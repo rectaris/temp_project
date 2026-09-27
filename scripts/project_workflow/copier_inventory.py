@@ -108,6 +108,7 @@ SOURCE_REQUIRED = [
     "tests/fixtures/feature-scoring/cases.json",
     "scripts/agent-eval.py",
     "scripts/project_workflow/agent_eval_definitions.py",
+    "scripts/project_workflow/agent_eval_execution.py",
     "tests/test-agent-eval.py",
     "tests/test-harness-comparison.py",
     "tests/test-harness-profiles.py",

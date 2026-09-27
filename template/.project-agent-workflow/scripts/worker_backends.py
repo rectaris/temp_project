@@ -311,6 +311,7 @@ class WorkerBackend:
         last_message_path: Path,
         model: str,
         reasoning: str,
+        json_events: bool = False,
     ) -> list[str]:
         raise NotImplementedError
 
@@ -332,8 +333,11 @@ class CodexBackend(WorkerBackend):
         last_message_path: Path,
         model: str,
         reasoning: str,
+        json_events: bool = False,
     ) -> list[str]:
-        return [
+        """Return the exact Codex argv; json_events adds --json before the prompt."""
+
+        argv = [
             executable,
             "exec",
             "--dangerously-bypass-approvals-and-sandbox",
@@ -350,8 +354,11 @@ class CodexBackend(WorkerBackend):
             f'model_reasoning_effort="{reasoning}"',
             "--output-last-message",
             str(last_message_path),
-            "-",
         ]
+        if json_events:
+            argv.append("--json")
+        argv.append("-")
+        return argv
 
 
 RUNNER_BACKENDS: dict[str, type[WorkerBackend]] = {CODEX_BACKEND_ID: CodexBackend}

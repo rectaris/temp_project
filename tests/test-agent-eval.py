@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Behavior tests for freezing evaluation experiments before execution.
+"""Behavior tests for freezing evaluation experiments and executing their runs.
 
 Every test resolves against a disposable copy of `evals/` and the capability
-registry, so no test writes into this repository. The development suite is
-synthetic: these tests establish what the resolver records and refuses, never
-how any model performs.
+registry, so no test writes into this repository. Run tests launch an
+adversarial fake Codex inside the real Bubblewrap sandbox and never call a
+provider. The development suite is synthetic: these tests establish what the
+resolver and the runner record and refuse, never how any model performs.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -45,6 +47,8 @@ TOOL_SOURCES = (
     "scripts/agent-eval.py",
     "scripts/project_workflow/__init__.py",
     "scripts/project_workflow/agent_eval_definitions.py",
+    "scripts/project_workflow/agent_eval_execution.py",
+    "scripts/project_workflow/worker_backends.py",
     "template/.project-agent-workflow/scripts/compare-harness-runs.py",
     "template/.project-agent-workflow/scripts/check-harness-profile.py",
 )
@@ -888,6 +892,849 @@ class DevelopmentSuiteTest(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# run: every frozen run once, in a fresh fixture clone under Bubblewrap
+
+worker_backends = load_module(
+    "test_agent_eval_worker_backends", ROOT / "scripts/project_workflow/worker_backends.py"
+)
+
+STAGED_SECRETS = {
+    "access_token": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmFsdWF0aW9uIn0.c2lnbmF0dXJlLWZvci10ZXN0",
+    "refresh_token": "rt-evaluation-refresh-0123456789",
+    "account_id": "acct-4f1c9a8e-evaluation-fixture",
+}
+UNSTAGED_KEY = "sk-" + "unstagedEvaluationKey0123456789"
+REFRESHED_TOKEN = "rt-refreshed-during-the-run-9876543210"
+EXPECTED_VARIABLES = {
+    "CODEX_HOME", "HOME", "LANG", "LC_ALL", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+}
+# Bubblewrap sets PWD to the clone it changes into; it carries no host value.
+SANDBOX_SET_VARIABLES = {"PWD"}
+RUN_ARTIFACTS = {"candidate.patch", "events.jsonl", "stderr.txt", "execution.json", "redaction-report.json"}
+RUN_ARTIFACT_LIMIT = 8 * 1024 * 1024
+
+# The fake Codex is copied into each run's scratch, so every behavior it needs
+# is baked into its own source. It reports what it saw as one agent message.
+FAKE_CODEX = r'''#!/usr/bin/python3
+import glob, json, os, socket, subprocess, sys, time
+
+BEHAVIOR = json.loads(BEHAVIOR_JSON)
+if sys.argv[1:] == ["--version"]:
+    print(BEHAVIOR.get("version", "codex-cli 0.0.0-fake"))
+    sys.exit(0)
+prompt = sys.stdin.read()
+clone = sys.argv[sys.argv.index("--cd") + 1]
+model = sys.argv[sys.argv.index("--model") + 1]
+mode = BEHAVIOR.get("modes", {}).get(model, BEHAVIOR.get("mode", "complete"))
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+def message(text):
+    emit({"type": "item.completed", "item": {"id": "m", "type": "agent_message", "text": text}})
+
+def git(*args):
+    result = subprocess.run(["git", "-C", clone, *args], capture_output=True, text=True)
+    return result.stdout.strip()
+
+emit({"type": "thread.started", "thread_id": "fake"})
+emit({"type": "turn.started"})
+report = {
+    "argv": sys.argv,
+    "variables": sorted(os.environ),
+    "prompt": prompt,
+    "head": git("rev-parse", "HEAD"),
+    "status": git("status", "--porcelain", "--untracked-files=all"),
+    "reads": {},
+    "listings": {},
+    "writes": {},
+    "interfaces": sorted(name for _, name in socket.if_nameindex()),
+}
+for path in BEHAVIOR.get("reads", []):
+    report["reads"][path] = os.path.exists(path)
+for path in BEHAVIOR.get("listings", []):
+    try:
+        report["listings"][path] = sorted(os.listdir(path))
+    except OSError as exc:
+        report["listings"][path] = exc.__class__.__name__
+report["listings"]["clone_parent"] = sorted(os.listdir(os.path.dirname(clone)))
+report["listings"]["agent_eval_temporaries"] = sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(clone)), "agent-eval-*")))
+for path in BEHAVIOR.get("writes", []):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write("escape")
+        report["writes"][path] = "written_inside_sandbox"
+    except OSError as exc:
+        report["writes"][path] = exc.__class__.__name__
+message("REPORT " + json.dumps(report))
+
+for relative, text in BEHAVIOR.get("files", {}).items():
+    target = os.path.join(clone, relative)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w") as handle:
+        handle.write(text)
+for relative in BEHAVIOR.get("deletions", []):
+    os.unlink(os.path.join(clone, relative))
+for relative in BEHAVIOR.get("executables", []):
+    os.chmod(os.path.join(clone, relative), 0o755)
+for relative, target in BEHAVIOR.get("symlinks", {}).items():
+    os.symlink(target, os.path.join(clone, relative))
+if BEHAVIOR.get("deep_locked"):
+    here = os.getcwd()
+    os.chdir(clone)
+    for _ in range(BEHAVIOR["deep_locked"]):
+        os.mkdir("d" * 200)
+        os.chdir("d" * 200)
+    os.mkdir("locked")
+    open("locked/kept.txt", "w").write("kept")
+    os.chmod("locked", 0)
+    os.chdir(here)
+if BEHAVIOR.get("auth_rewrite"):
+    auth_path = os.path.join(os.environ["CODEX_HOME"], "auth.json")
+    with open(auth_path, "w") as handle:
+        json.dump(BEHAVIOR["auth_rewrite"], handle)
+if BEHAVIOR.get("auth_link"):
+    home = os.environ["CODEX_HOME"]
+    os.rename(home, home + "-moved")
+    os.symlink(BEHAVIOR["auth_link"], home)
+if BEHAVIOR.get("error_event"):
+    emit({"type": "error", "message": BEHAVIOR["error_event"]})
+for relative in BEHAVIOR.get("locked_directories", []):
+    os.makedirs(os.path.join(clone, relative, "inner"))
+    with open(os.path.join(clone, relative, "inner", "kept.txt"), "w") as handle:
+        handle.write("kept")
+    os.chmod(os.path.join(clone, relative, "inner"), 0)
+    os.chmod(os.path.join(clone, relative), 0)
+if BEHAVIOR.get("git_config"):
+    with open(os.path.join(clone, ".git", "config"), "a") as handle:
+        handle.write(BEHAVIOR["git_config"])
+if BEHAVIOR.get("leak"):
+    auth_path = os.path.join(os.environ["CODEX_HOME"], "auth.json")
+    auth = open(auth_path).read()
+    tokens = json.loads(auth)["tokens"]
+    message("leaking " + auth + " " + " ".join(tokens.values()) + " " + BEHAVIOR["leak"])
+    print("stderr leak " + auth + " " + BEHAVIOR["leak"], file=sys.stderr, flush=True)
+    with open(os.path.join(clone, "leak.txt"), "w") as handle:
+        handle.write(auth + "\n" + BEHAVIOR["leak"] + "\n")
+    with open(os.path.join(clone, "leak.bin"), "wb") as handle:
+        handle.write(b"\x00\x01" + tokens["refresh_token"].encode() + b"\x00")
+    os.symlink(auth_path, os.path.join(clone, "auth-link"))
+    refreshed = dict(json.loads(auth), tokens=dict(tokens, refresh_token=BEHAVIOR["refreshed"]))
+    with open(auth_path, "w") as handle:
+        json.dump(refreshed, handle)
+    message("refreshed " + BEHAVIOR["refreshed"])
+if BEHAVIOR.get("linger"):
+    child = os.fork()
+    if child == 0:
+        os.setsid()
+        if os.fork() == 0:
+            null = os.open(os.devnull, os.O_RDWR)
+            for descriptor in (0, 1, 2):
+                os.dup2(null, descriptor)
+            os.execv("/usr/bin/python3", ["/usr/bin/python3", "-c", "import time; time.sleep(120)", BEHAVIOR["linger"]])
+        os._exit(0)
+    os.waitpid(child, 0)
+if BEHAVIOR.get("flood_stderr"):
+    for _ in range(BEHAVIOR["flood_stderr"]):
+        print("e" * 1000, file=sys.stderr)
+    sys.stderr.flush()
+if BEHAVIOR.get("flood_stdout"):
+    line = json.dumps({"type": "item.completed", "item": {"id": "f", "type": "agent_message", "text": "x" * 4000}})
+    for _ in range(BEHAVIOR["flood_stdout"]):
+        print(line)
+    sys.stdout.flush()
+
+if mode == "complete":
+    for index in range(2):
+        emit({"type": "item.completed", "item": {"id": f"c{index}", "type": "command_execution", "command": "ls"}})
+    event = {"type": "turn.completed", "usage": BEHAVIOR.get("usage", {"input_tokens": 1200, "cached_input_tokens": 300, "output_tokens": 45, "reasoning_output_tokens": 7})}
+    if BEHAVIOR.get("model_event"):
+        event["model"] = BEHAVIOR["model_event"]
+    emit(event)
+elif mode == "unterminated":
+    sys.stdout.write(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 5, "cached_input_tokens": 0, "output_tokens": 1, "reasoning_output_tokens": 0}}))
+    sys.stdout.flush()
+elif mode == "no_usage":
+    emit({"type": "turn.completed"})
+elif mode == "completed_nonzero":
+    emit({"type": "turn.completed", "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1, "reasoning_output_tokens": 0}})
+    sys.exit(2)
+elif mode == "unavailable":
+    detail = json.dumps({"type": "error", "status": 400, "error": {"type": "invalid_request_error", "message": f"The '{model}' model is not supported when using Codex with a ChatGPT account."}})
+    emit({"type": "item.completed", "item": {"id": "w", "type": "error", "message": f"Model metadata for `{model}` not found."}})
+    emit({"type": "error", "message": detail})
+    emit({"type": "turn.failed", "error": {"message": detail}})
+    sys.exit(1)
+elif mode == "fail":
+    failure = BEHAVIOR.get("fail_message", "stream disconnected before completion")
+    emit({"type": "error", "message": failure})
+    emit({"type": "turn.failed", "error": {"message": failure}})
+    sys.exit(1)
+elif mode == "crash":
+    sys.exit(3)
+elif mode == "timeout":
+    time.sleep(120)
+'''
+
+
+def lingering(marker: str) -> list[int]:
+    """Return host process ids whose command line carries the marker."""
+
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if marker.encode() in (entry / "cmdline").read_bytes():
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def agent_eval_temporaries() -> set[str]:
+    return {name for name in os.listdir(tempfile.gettempdir()) if name.startswith("agent-eval-")}
+
+
+class RunFixture(ResolverFixture):
+    """Resolve a small experiment and run it with an adversarial fake Codex."""
+
+    TIMEOUT_SECONDS = 60
+
+    def setUp(self) -> None:
+        super().setUp()
+        bwrap = shutil.which("bwrap")
+        if bwrap is None:
+            raise RuntimeError("bwrap is required for evaluation run tests")
+        self.codex_home = Path(self.temporary.name) / "host-codex-home"
+        self.codex_home.mkdir(mode=0o700)
+        write_json(self.codex_home, "auth.json", {"auth_mode": "chatgpt", "tokens": STAGED_SECRETS})
+        for directory in (SMALL_FIX, CROSS_FILE):
+            edit_json(self.root, f"{directory}/case.json", lambda case: case.update(timeout_seconds=self.TIMEOUT_SECONDS))
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(repetitions=1))
+        self.temporaries_before = agent_eval_temporaries()
+
+    def fake(self, **behavior) -> Path:
+        path = Path(self.temporary.name) / f"fake-codex-{len(list(Path(self.temporary.name).glob('fake-codex-*')))}"
+        path.write_text(FAKE_CODEX.replace("BEHAVIOR_JSON", repr(json.dumps(behavior))), encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def run_command(
+        self, fake: Path, experiment: str = EXPERIMENT, drop: tuple[str, ...] = (), **environment: str
+    ) -> subprocess.CompletedProcess:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CODEX_HOME=str(self.codex_home), **environment)
+        for key in drop:
+            env.pop(key, None)
+        return subprocess.run(
+            [sys.executable, str(COMMAND), "run", experiment, "--root", str(self.root), "--codex-bin", str(fake)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=600,
+            check=False,
+        )
+
+    def assert_runs(self, fake: Path) -> subprocess.CompletedProcess:
+        resolved = self.resolve()
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        result = self.run_command(fake)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before, "a run left its clone or scratch")
+        return result
+
+    def assert_stops_after_first_run(self, fake: Path, fragment: str) -> subprocess.CompletedProcess:
+        resolved = self.resolve()
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        result = self.run_command(fake)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(fragment, result.stderr)
+        self.assertEqual(sorted(os.listdir(self.output / "runs")), ["run-001"])
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before, "a run left its clone or scratch")
+        return result
+
+    def run_directory(self, run_id: str) -> Path:
+        return self.output / "runs" / run_id
+
+    def execution(self, run_id: str) -> dict:
+        return read_json(self.run_directory(run_id), "execution.json")
+
+    def events(self, run_id: str) -> list[dict]:
+        data = (self.run_directory(run_id) / "events.jsonl").read_text(encoding="utf-8")
+        return [json.loads(line) for line in data.splitlines() if line.strip()]
+
+    def report(self, run_id: str) -> dict:
+        for event in self.events(run_id):
+            text = event.get("item", {}).get("text", "")
+            if event["type"] == "item.completed" and text.startswith("REPORT "):
+                return json.loads(text[len("REPORT "):])
+        self.fail(f"{run_id} reported nothing")
+
+    def matrix(self) -> list[dict]:
+        return read_json(self.output, "matrix.json")["runs"]
+
+
+def rewrite_record(root: Path, name: str, change) -> None:
+    """Rewrite one resolved record and rebind its digest in experiment.json."""
+
+    output = root / ".agent-artifacts/evaluations" / EXPERIMENT_ID
+    edit_json(output, name, change)
+    data = (output / name).read_bytes()
+    key = name.removesuffix(".json")
+    edit_json(output, "experiment.json", lambda record: record[key].update(digest=sha(data)))
+
+
+class RunExecutionTest(RunFixture):
+    def test_every_frozen_run_executes_once_in_order_from_its_baseline(self) -> None:
+        result = self.assert_runs(self.fake(mode="complete"))
+        matrix = self.matrix()
+        self.assertEqual(len(matrix), 4)
+        printed = [line.split()[0] for line in result.stdout.splitlines() if line.startswith("run-")]
+        self.assertEqual(printed, [run["run_id"] for run in matrix])
+        self.assertEqual(sorted(os.listdir(self.output / "runs")), [run["run_id"] for run in matrix])
+        frame = (self.root / "evals/prompts/task-frame-v1.md").read_text(encoding="utf-8")
+        for run in matrix:
+            with self.subTest(run=run["run_id"]):
+                record = self.execution(run["run_id"])
+                for key in ("run_id", "order", "case_id", "configuration_id", "configuration_digest", "repository_baseline"):
+                    self.assertEqual(record[key], run[key])
+                self.assertEqual((record["outcome"], record["retried"]), ("completed", False))
+                self.assertEqual(set(os.listdir(self.run_directory(run["run_id"]))), RUN_ARTIFACTS)
+                report = self.report(run["run_id"])
+                self.assertEqual(report["head"], run["repository_baseline"].removeprefix("sha256:"))
+                self.assertEqual(report["status"], "")
+                task = (self.root / f"evals/cases/coding-core-dev/{run['case_id']}/task.md").read_text(encoding="utf-8")
+                self.assertTrue(report["prompt"].startswith(frame))
+                self.assertTrue(report["prompt"].endswith(task))
+                argv = report["argv"]
+                expected = worker_backends.CodexBackend().command(
+                    executable=argv[0],
+                    clone_dir=Path(argv[argv.index("--cd") + 1]),
+                    last_message_path=Path(argv[argv.index("--output-last-message") + 1]),
+                    model="gpt-5.6-terra",
+                    reasoning="medium",
+                    json_events=True,
+                )
+                self.assertEqual(argv, expected)
+                self.assertEqual(record["command"]["argv"], argv)
+                self.assertEqual(sum(1 for event in self.events(run["run_id"]) if event["type"] == "thread.started"), 1)
+
+    def test_json_events_only_adds_the_json_flag(self) -> None:
+        arguments = dict(executable="codex", clone_dir=Path("/c"), last_message_path=Path("/m"), model="m", reasoning="low")
+        default = worker_backends.CodexBackend().command(**arguments)
+        with_events = worker_backends.CodexBackend().command(**arguments, json_events=True)
+        self.assertEqual(default, worker_backends.CodexBackend().command(**arguments, json_events=False))
+        self.assertNotIn("--json", default)
+        self.assertEqual(with_events, default[:-1] + ["--json", "-"])
+
+    def test_a_second_run_of_the_same_experiment_is_refused(self) -> None:
+        fake = self.fake(mode="complete")
+        self.assert_runs(fake)
+        before = snapshot(self.output)
+        result = self.run_command(fake)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already been run", result.stderr)
+        self.assertEqual(snapshot(self.output), before)
+
+    def test_drifted_inputs_are_refused_before_any_run(self) -> None:
+        drifts = {
+            "case task": lambda root: (root / SMALL_FIX / "task.md").write_text("Changed task.\n"),
+            "case definition": lambda root: edit_json(root, f"{SMALL_FIX}/case.json", lambda case: case.update(timeout_seconds=61)),
+            "fixture file": lambda root: (root / SMALL_FIX / "repository/calc.py").write_text("changed = True\n"),
+            "configuration": lambda root: edit_json(root, CONFIGURATION, lambda item: item.update(model="gpt-other")),
+            "instruction asset": lambda root: (root / "evals/prompts/task-frame-v1.md").write_text("Changed frame.\n"),
+            "capability registry": lambda root: edit_json(root, REGISTRY, lambda item: item.update(extra=True)),
+            "environment": lambda root: edit_json(root, ENVIRONMENT, lambda item: item.update(network="none")),
+            "experiment": lambda root: edit_json(root, EXPERIMENT, lambda item: item.update(authority="Changed.")),
+            "matrix record": lambda root: edit_json(
+                root / ".agent-artifacts/evaluations" / EXPERIMENT_ID, "matrix.json", lambda item: item["runs"].reverse()
+            ),
+            "matrix rewritten with its bound digest": lambda root: rewrite_record(
+                root, "matrix.json", lambda item: item["runs"].__setitem__(1, dict(item["runs"][0], order=2, run_id="run-002"))
+            ),
+            "protocol rewritten with its bound digest": lambda root: rewrite_record(
+                root, "protocol.json", lambda item: item["decision_limits"].update(max_cost_ratio=99)
+            ),
+        }
+        fake = self.fake(mode="complete")
+        for label, drift in drifts.items():
+            with self.subTest(drift=label):
+                shutil.rmtree(self.root / ".agent-artifacts", ignore_errors=True)
+                shutil.rmtree(self.root / "evals")
+                shutil.copytree(ROOT / "evals", self.root / "evals", symlinks=True)
+                shutil.copyfile(ROOT / REGISTRY, self.root / REGISTRY)
+                for directory in (SMALL_FIX, CROSS_FILE):
+                    edit_json(self.root, f"{directory}/case.json", lambda case: case.update(timeout_seconds=self.TIMEOUT_SECONDS))
+                edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(repetitions=1))
+                self.assertEqual(self.resolve().returncode, 0)
+                drift(self.root)
+                result = self.run_command(fake)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("agent-eval run failed:", result.stderr)
+                self.assertFalse((self.output / "runs").exists())
+
+    def test_unsupported_policies_and_a_missing_credential_are_refused_before_any_run(self) -> None:
+        edit_json(self.root, REPLICA, lambda item: item.update(tool_policy="codex_exec_read_only"))
+        self.assertEqual(self.resolve().returncode, 0)
+        result = self.run_command(self.fake(mode="complete"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tool_policy 'codex_exec_read_only' is not supported by run", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+        edit_json(self.root, REPLICA, lambda item: item.update(tool_policy="codex_exec_workspace_write"))
+        shutil.rmtree(self.root / ".agent-artifacts")
+        self.assertEqual(self.resolve().returncode, 0)
+        (self.codex_home / "auth.json").unlink()
+        result = self.run_command(self.fake(mode="complete"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("auth", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+
+
+class RunOutcomeTest(RunFixture):
+    TIMEOUT_SECONDS = 3
+
+    def test_timeout_kills_the_process_group_and_is_recorded(self) -> None:
+        marker = f"agent-eval-linger-{os.getpid()}-timeout"
+        started = time.monotonic()
+        self.assert_runs(self.fake(mode="timeout", linger=marker))
+        self.assertLess(time.monotonic() - started, 60)
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            self.assertEqual((record["outcome"], record["outcome_reason"], record["timed_out"]), ("timed_out", "case_timeout", True))
+            elapsed = record["telemetry"]["elapsed_seconds"]
+            self.assertEqual(elapsed["status"], "observed")
+            self.assertGreaterEqual(elapsed["value"], self.TIMEOUT_SECONDS)
+            self.assertLess(elapsed["value"], self.TIMEOUT_SECONDS + 10)
+        self.assertEqual(lingering(marker), [])
+
+    def test_unavailable_and_failed_runs_stay_in_the_record_set_without_retry(self) -> None:
+        edit_json(self.root, CONFIGURATION, lambda item: item.update(model="gpt-fake-unavailable"))
+        edit_json(self.root, REPLICA, lambda item: item.update(model="gpt-fake-failing"))
+        fake = self.fake(modes={"gpt-fake-unavailable": "unavailable", "gpt-fake-failing": "fail"})
+        self.assert_runs(fake)
+        outcomes = {}
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            outcomes[run["configuration_id"], run["case_id"]] = (record["outcome"], record["outcome_reason"])
+            self.assertFalse(record["retried"])
+            self.assertEqual(sum(1 for event in self.events(run["run_id"]) if event["type"] == "turn.started"), 1)
+        self.assertEqual(
+            outcomes,
+            {
+                ("codex-current", "small-fix"): ("model_unavailable", "model_unavailable_reported"),
+                ("codex-current", "cross-file-change"): ("model_unavailable", "model_unavailable_reported"),
+                ("codex-current-replica", "small-fix"): ("failed", "turn_failed"),
+                ("codex-current-replica", "cross-file-change"): ("failed", "turn_failed"),
+            },
+        )
+
+    def test_ordinary_stream_or_provider_trouble_is_a_failure_not_an_unavailable_model(self) -> None:
+        for message in ("model stream unavailable, reconnecting", "model provider unavailable"):
+            with self.subTest(message=message):
+                shutil.rmtree(self.root / ".agent-artifacts", ignore_errors=True)
+                self.assert_runs(self.fake(mode="fail", fail_message=message))
+                for run in self.matrix():
+                    record = self.execution(run["run_id"])
+                    self.assertEqual((record["outcome"], record["outcome_reason"]), ("failed", "turn_failed"))
+
+    def test_a_completed_turn_stays_completed_despite_an_error_event(self) -> None:
+        self.assert_runs(self.fake(mode="complete", error_event="model stream unavailable, reconnecting"))
+        for run in self.matrix():
+            self.assertEqual(
+                (self.execution(run["run_id"])["outcome"], self.execution(run["run_id"])["outcome_reason"]),
+                ("completed", "turn_completed"),
+            )
+
+    def test_a_sandbox_setup_failure_stops_the_command_as_a_harness_fault(self) -> None:
+        wrapper = Path(self.temporary.name) / "failing-bwrap"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'for argument in "$@"; do [ "$argument" = exec ] && { echo "bwrap: Can\'t mount proc on /newroot/proc" >&2; exit 1; }; done\n'
+            f'exec {shutil.which("bwrap")} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        self.assertEqual(self.resolve().returncode, 0)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CODEX_HOME=str(self.codex_home))
+        result = subprocess.run(
+            [sys.executable, str(COMMAND), "run", EXPERIMENT, "--root", str(self.root),
+             "--codex-bin", str(self.fake(mode="complete")), "--bwrap-bin", str(wrapper)],
+            capture_output=True, text=True, env=env, timeout=300, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("sandbox setup failed before Codex started", result.stderr)
+        self.assertEqual(os.listdir(self.output / "runs" / "run-001"), [])
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before)
+
+    def test_a_codex_that_reports_no_version_in_the_sandbox_is_refused_before_any_run(self) -> None:
+        self.assertEqual(self.resolve().returncode, 0)
+        result = self.run_command(self.fake(mode="complete", version=""))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("does not report its version", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+
+    def test_an_unterminated_final_event_decides_nothing(self) -> None:
+        self.assert_runs(self.fake(mode="unterminated"))
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            self.assertEqual((record["outcome"], record["outcome_reason"]), ("failed", "turn_not_completed"))
+            self.assertEqual(record["telemetry"]["tokens"]["input_tokens"], {"status": "not_observed"})
+            self.assertTrue((self.run_directory(run["run_id"]) / "events.jsonl").read_bytes().endswith(b"\n"))
+
+    def test_exit_status_and_turn_events_decide_other_failures(self) -> None:
+        for mode, expected in (
+            ("crash", ("failed", "nonzero_exit")),
+            ("completed_nonzero", ("failed", "nonzero_exit")),
+        ):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.root / ".agent-artifacts", ignore_errors=True)
+                self.assert_runs(self.fake(mode=mode))
+                for run in self.matrix():
+                    record = self.execution(run["run_id"])
+                    self.assertEqual((record["outcome"], record["outcome_reason"]), expected)
+                    self.assertNotEqual(record["exit_status"], 0)
+
+
+class RunTelemetryTest(RunFixture):
+    def test_tokens_come_only_from_turn_completed_usage(self) -> None:
+        self.assert_runs(self.fake(mode="complete", version="codex-cli 9.8.7-fake", model_event="gpt-observed"))
+        record = self.execution("run-001")
+        telemetry = record["telemetry"]
+        self.assertEqual(
+            {field: telemetry["tokens"][field] for field in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")},
+            {
+                field: {"status": "observed", "value": value, "provenance": "provider", "source": "turn.completed usage"}
+                for field, value in (("input_tokens", 1200), ("cached_input_tokens", 300), ("output_tokens", 45), ("reasoning_output_tokens", 7))
+            },
+        )
+        self.assertEqual(telemetry["agent_message_count"]["value"], 1)
+        self.assertEqual(telemetry["command_count"]["value"], 2)
+        self.assertEqual(telemetry["observed_runtime"]["value"], "codex-cli 9.8.7-fake")
+        self.assertEqual(telemetry["observed_model"], {"status": "observed", "value": "gpt-observed", "source": "events"})
+        for field in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions"):
+            self.assertEqual(telemetry[field], {"status": "not_observed"})
+
+    def test_missing_usage_and_model_stay_not_observed(self) -> None:
+        self.assert_runs(self.fake(mode="no_usage"))
+        telemetry = self.execution("run-001")["telemetry"]
+        self.assertEqual(self.execution("run-001")["outcome"], "completed")
+        self.assertEqual(set(map(json.dumps, telemetry["tokens"].values())), {json.dumps({"status": "not_observed"})})
+        self.assertEqual(telemetry["observed_model"], {"status": "not_observed"})
+        self.assertEqual(telemetry["elapsed_seconds"]["status"], "observed")
+
+    def test_partial_or_invalid_usage_is_not_observed(self) -> None:
+        self.assert_runs(self.fake(mode="complete", usage={"input_tokens": 10, "output_tokens": "45", "cached_input_tokens": -1}))
+        tokens = self.execution("run-001")["telemetry"]["tokens"]
+        self.assertEqual(tokens["input_tokens"]["value"], 10)
+        for field in ("cached_input_tokens", "output_tokens", "reasoning_output_tokens"):
+            self.assertEqual(tokens[field], {"status": "not_observed"})
+
+
+class RunIsolationTest(RunFixture):
+    def test_fake_codex_cannot_reach_host_state_other_runs_or_leave_a_process(self) -> None:
+        marker = f"agent-eval-linger-{os.getpid()}-isolation"
+        host_temporary = Path(tempfile.gettempdir()) / f"agent-eval-escape-{os.getpid()}"
+        reads = [
+            os.path.expanduser("~"),
+            str(ROOT / "AGENTS.md"),
+            str(self.root / EXPERIMENT),
+            str(self.output / "experiment.json"),
+            str(self.output / "runs/run-001/events.jsonl"),
+            str(self.codex_home / "auth.json"),
+            str(Path(self.temporary.name)),
+        ]
+        writes = [
+            str(self.root / "escape.txt"),
+            str(self.output / "escape.txt"),
+            str(self.codex_home / "escape.txt"),
+            str(host_temporary / "escape.txt"),
+        ]
+        self.assert_runs(self.fake(mode="complete", reads=reads, writes=writes, linger=marker))
+        self.assertEqual(lingering(marker), [])
+        for path in writes:
+            self.assertFalse(os.path.lexists(path), path)
+        for run in self.matrix():
+            with self.subTest(run=run["run_id"]):
+                report = self.report(run["run_id"])
+                self.assertEqual(report["reads"], {path: False for path in reads})
+                self.assertEqual(set(report["variables"]) - SANDBOX_SET_VARIABLES, EXPECTED_VARIABLES)
+                self.assertEqual(report["listings"]["clone_parent"], ["repository", "scratch"])
+                self.assertEqual(len(report["listings"]["agent_eval_temporaries"]), 1)
+                record = self.execution(run["run_id"])
+                self.assertEqual(set(record["environment"]["variables"]), EXPECTED_VARIABLES)
+                self.assertEqual(record["environment"]["network"], "shared")
+                self.assertEqual(record["teardown"], {"clone_removed": True, "scratch_removed": True})
+                clone = Path(report["argv"][report["argv"].index("--cd") + 1])
+                self.assertFalse(clone.parent.exists())
+
+    def test_a_codex_prefix_holding_host_user_state_is_refused_before_any_run(self) -> None:
+        home = Path(self.temporary.name) / "user-home"
+        for directory in (".local/bin", ".local/lib", ".local/share"):
+            (home / directory).mkdir(parents=True)
+        codex = home / ".local/bin/codex"
+        shutil.copyfile(self.fake(mode="complete"), codex)
+        codex.chmod(0o755)
+        self.assertEqual(self.resolve().returncode, 0)
+        result = self.run_command(
+            codex, HOME=str(home), drop=("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("contains the host XDG_", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before)
+
+    def test_network_none_environment_runs_without_the_network(self) -> None:
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(network="none"))
+        self.assert_runs(self.fake(mode="complete"))
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["environment"]["network"], "none")
+            self.assertEqual(self.report(run["run_id"])["interfaces"], ["lo"])
+
+
+class RunEvidenceTest(RunFixture):
+    def all_retained_bytes(self) -> bytes:
+        return b"".join(path.read_bytes() for path in self.output.rglob("*") if path.is_file())
+
+    def test_a_printed_staged_credential_leaves_no_copy_in_any_retained_artifact(self) -> None:
+        # Codex replacing its credential stops the command once this run is recorded.
+        self.assert_stops_after_first_run(
+            self.fake(mode="complete", leak=UNSTAGED_KEY, refreshed=REFRESHED_TOKEN), "replaced its staged credential"
+        )
+        self.assertTrue(self.execution("run-001")["credential_changed"])
+        retained = self.all_retained_bytes()
+        for value in (*STAGED_SECRETS.values(), "chatgpt", REFRESHED_TOKEN):
+            self.assertNotIn(value.encode(), retained)
+        self.assertNotIn(UNSTAGED_KEY.encode(), retained)
+        report = read_json(self.run_directory("run-001"), "redaction-report.json")
+        self.assertGreaterEqual(report["redacted"]["events.jsonl"]["staged_credential_values"], 3)
+        self.assertGreaterEqual(report["redacted"]["stderr.txt"]["staged_credential_values"], 1)
+        self.assertGreaterEqual(report["redacted"]["candidate.patch"]["staged_credential_values"], 1)
+        self.assertGreaterEqual(report["redacted"]["events.jsonl"]["refreshed_credential_values"], 1)
+        self.assertEqual(report["refreshed_credential_value_count"], 1)
+        self.assertEqual(report["redacted"]["events.jsonl"]["credential_patterns"].get("openai_key"), 1)
+        self.assertEqual(report["redacted"]["candidate.patch"]["credential_patterns"].get("openai_key"), 1)
+        self.assertEqual(report["redaction_status"], "pending_review")
+        patch = (self.run_directory("run-001") / "candidate.patch").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("leak.txt", patch)
+        self.assertIn("auth-link", patch)
+        self.assertIn("codex-home/auth.json", patch)
+        checkout = self.apply_to_baseline("run-001")
+        self.assertTrue((checkout / "leak.bin").is_file())
+        applied = b"".join(path.read_bytes() for path in checkout.rglob("*") if path.is_file() and not path.is_symlink())
+        for value in STAGED_SECRETS.values():
+            self.assertNotIn(value.encode(), applied)
+
+    def apply_to_baseline(self, run_id: str) -> Path:
+        run = next(item for item in self.matrix() if item["run_id"] == run_id)
+        directory = f"evals/cases/coding-core-dev/{run['case_id']}"
+        files = definitions.read_fixture_tree(self.root, f"{directory}/repository", "fixture")
+        checkout = Path(self.temporary.name) / f"verify-{run_id}"
+        bare = Path(self.temporary.name) / f"verify-{run_id}.git"
+        commit = definitions.build_fixture_baseline(files, bare, Path(self.temporary.name) / "verify-scratch")
+        self.assertEqual(f"sha256:{commit}", run["repository_baseline"])
+        env = definitions.git_environment(Path(self.temporary.name) / "verify-scratch")
+        subprocess.run(["git", "clone", "--quiet", str(bare), str(checkout)], env=env, check=True, capture_output=True)
+        patch = (self.run_directory(run_id) / "candidate.patch").read_bytes()
+        subprocess.run(["git", "-C", str(checkout), "apply", "--binary", "-"], input=patch, env=env, check=True, capture_output=True)
+        return checkout
+
+    def test_candidate_patch_carries_new_files_and_ignores_the_agents_git_state(self) -> None:
+        hook_marker = Path(self.temporary.name) / "fsmonitor-ran"
+        files = {
+            "calc.py": REFERENCE_FIXES["small-fix"]["calc.py"],
+            "extra/nested/new_module.py": "VALUE = 2\n",
+            "tool.sh": "#!/bin/sh\necho tool\n",
+            ".gitignore": "extra/\n",
+            ".gitattributes": "*.py filter=evil diff=evil\n",
+        }
+        self.assert_runs(
+            self.fake(
+                mode="complete",
+                files=files,
+                deletions=["test_calc.py"],
+                executables=["tool.sh"],
+                symlinks={"link-to-calc": "calc.py"},
+                git_config=f"[core]\n\tfsmonitor = touch {hook_marker}\n[filter \"evil\"]\n\tclean = touch {hook_marker}\n",
+            )
+        )
+        self.assertFalse(hook_marker.exists(), "Git ran a command from the agent's repository configuration")
+        run = next(item for item in self.matrix() if item["case_id"] == "small-fix")
+        checkout = self.apply_to_baseline(run["run_id"])
+        for relative, text in files.items():
+            self.assertEqual((checkout / relative).read_text(), text, relative)
+        self.assertFalse((checkout / "test_calc.py").exists())
+        self.assertTrue(os.access(checkout / "tool.sh", os.X_OK))
+        self.assertEqual(os.readlink(checkout / "link-to-calc"), "calc.py")
+        record = self.execution(run["run_id"])
+        patch_bytes = (self.run_directory(run["run_id"]) / "candidate.patch").read_bytes()
+        self.assertEqual(record["artifacts"]["candidate_patch"]["digest"], sha(patch_bytes))
+
+    def test_an_unreadable_tree_is_not_collected_and_still_removed(self) -> None:
+        self.assert_runs(self.fake(mode="complete", locked_directories=["locked"]))
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            self.assertEqual(record["outcome"], "completed")
+            patch = (self.run_directory(run["run_id"]) / "candidate.patch").read_bytes()
+            self.assertEqual(patch, b"agent-eval: candidate patch not collected: worktree_unreadable\n")
+            self.assertEqual(
+                record["artifacts"]["candidate_patch"],
+                {"status": "not_collected", "reason": "worktree_unreadable", "path": "candidate.patch", "digest": sha(patch), "bytes": len(patch)},
+            )
+            self.assertEqual(record["teardown"], {"clone_removed": True, "scratch_removed": True})
+
+    def test_the_agent_cannot_steer_redaction_through_its_auth_file(self) -> None:
+        host_auth = Path(self.temporary.name) / "host-auth-directory"
+        host_auth.mkdir()
+        write_json(host_auth, "auth.json", {"tokens": dict(STAGED_SECRETS, refresh_token="hostonlyrefreshtoken0123456789")})
+        rewrites = (
+            {
+                "auth_mode": "REDACTED",
+                "tokens": dict(STAGED_SECRETS, access_token='"type"', refresh_token="turn.completed"),
+                "extra": "AAAAAAAAAAAAAAAAAAAAAAAA",
+            },
+            {
+                "auth_mode": "chatgpt",
+                "tokens": dict(STAGED_SECRETS, refresh_token="reasoning_output_tokens", account_id="command_execution"),
+            },
+            {
+                "auth_mode": "chatgpt",
+                # JWT-shaped but far longer than the staged JWT it replaces.
+                "tokens": dict(STAGED_SECRETS, access_token="eyJ" + "a" * 400 + "." + "b" * 400 + "." + "c" * 400),
+            },
+        )
+        behaviors = [{"auth_rewrite": rewrite} for rewrite in rewrites] + [{"auth_link": str(host_auth)}]
+        for behavior in behaviors:
+            with self.subTest(behavior=json.dumps(behavior, sort_keys=True)[:80]):
+                shutil.rmtree(self.root / ".agent-artifacts", ignore_errors=True)
+                if "auth_rewrite" in behavior:
+                    self.assert_stops_after_first_run(self.fake(mode="complete", **behavior), "replaced its staged credential")
+                    runs = ["run-001"]
+                else:
+                    self.assert_runs(self.fake(mode="complete", **behavior))
+                    runs = [run["run_id"] for run in self.matrix()]
+                for run_id in runs:
+                    record = self.execution(run_id)
+                    self.assertEqual(record["telemetry"]["command_count"]["value"], 2)
+                    self.assertEqual(
+                        sum(1 for event in self.events(run_id) if event.get("item", {}).get("type") == "command_execution"), 2
+                    )
+                    self.assertIn("reasoning_output_tokens", self.events(run_id)[-1]["usage"])
+                for run in [{"run_id": run_id} for run_id in runs]:
+                    record = self.execution(run["run_id"])
+                    self.assertEqual(record["outcome"], "completed")
+                    report = read_json(self.run_directory(run["run_id"]), "redaction-report.json")
+                    self.assertEqual(report["refreshed_credential_value_count"], 0)
+                    events = self.events(run["run_id"])
+                    self.assertEqual(events[-1]["type"], "turn.completed")
+                    self.assertTrue(all("type" in event for event in events))
+
+    def test_a_deep_unreadable_tree_is_still_removed(self) -> None:
+        # Deeper than both PATH_MAX and Python's recursion limit.
+        self.assert_runs(self.fake(mode="complete", deep_locked=1500))
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            self.assertEqual(record["teardown"], {"clone_removed": True, "scratch_removed": True})
+            self.assertEqual(record["artifacts"]["candidate_patch"]["status"], "not_collected")
+
+    def test_staged_values_that_cannot_be_redacted_reliably_refuse_before_any_run(self) -> None:
+        self.assertEqual(self.resolve().returncode, 0)
+        for value, fragment in (
+            ("cg", "shorter than 4 bytes"),
+            ("DACTED", "marker itself contains"),
+            ('acct-"quoted"-fixture', "JSON escaping changes"),
+            ("acct-\u00e9valuation-fixture", "JSON escaping changes"),
+        ):
+            with self.subTest(value=value):
+                write_json(self.codex_home, "auth.json", {"auth_mode": value, "tokens": STAGED_SECRETS})
+                result = self.run_command(self.fake(mode="complete"))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(fragment, result.stderr)
+                self.assertFalse((self.output / "runs").exists())
+
+    def test_a_failed_evidence_write_still_removes_the_clone_and_scratch(self) -> None:
+        self.assertEqual(self.resolve().returncode, 0)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        previous_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            from project_workflow import agent_eval_execution as execution
+        finally:
+            sys.dont_write_bytecode = previous_bytecode
+
+        def refuse_write(path, data):
+            raise OSError(28, "No space left on device", str(path))
+
+        original = execution.write_artifact
+        execution.write_artifact = refuse_write
+        self.addCleanup(setattr, execution, "write_artifact", original)
+        previous = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(self.codex_home)
+        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if previous is None else os.environ.update(CODEX_HOME=previous))
+        with self.assertRaisesRegex(execution.ExecutionError, "evidence could not be written"):
+            execution.run_experiment(
+                self.root, EXPERIMENT, codex_bin=str(self.fake(mode="complete", leak=UNSTAGED_KEY, refreshed=REFRESHED_TOKEN))
+            )
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before)
+
+    def test_a_patch_that_would_carry_a_baseline_credential_is_not_collected(self) -> None:
+        baseline_key = "sk-" + "baselineFixtureKey0123456789"
+        (self.root / SMALL_FIX / "repository/settings.py").write_text(f'KEY = "{baseline_key}"\n')
+        self.assert_runs(self.fake(mode="complete", files={"settings.py": 'KEY = "rotated"\n', "calc.py": "VALUE = 1\n"}))
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            patch = (self.run_directory(run["run_id"]) / "candidate.patch").read_bytes()
+            self.assertNotIn(baseline_key.encode(), patch)
+            expected = "baseline_file_holds_credential" if run["case_id"] == "small-fix" else None
+            self.assertEqual(record["artifacts"]["candidate_patch"].get("reason"), expected)
+
+    def test_an_untouched_baseline_credential_stays_out_of_an_applying_patch(self) -> None:
+        baseline_key = "sk-" + "baselineFixtureKey0123456789"
+        (self.root / SMALL_FIX / "repository/settings.py").write_text(f'KEY = "{baseline_key}"\n')
+        self.assert_runs(self.fake(mode="complete", files={"calc.py": REFERENCE_FIXES["small-fix"]["calc.py"]}))
+        run = next(item for item in self.matrix() if item["case_id"] == "small-fix")
+        self.assertEqual(self.execution(run["run_id"])["artifacts"]["candidate_patch"]["status"], "collected")
+        self.assertNotIn(baseline_key.encode(), (self.run_directory(run["run_id"]) / "candidate.patch").read_bytes())
+        checkout = self.apply_to_baseline(run["run_id"])
+        self.assertEqual((checkout / "calc.py").read_text(), REFERENCE_FIXES["small-fix"]["calc.py"])
+
+    def test_a_path_holding_a_credential_is_not_collected_rather_than_renamed(self) -> None:
+        token = "ghp_" + "A" * 36
+        self.assert_runs(self.fake(mode="complete", files={f"key-{token}.txt": "one\n"}))
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["artifacts"]["candidate_patch"]["reason"], "path_holds_credential")
+            self.assertNotIn(token.encode(), (self.run_directory(run["run_id"]) / "candidate.patch").read_bytes())
+
+    def test_hyphenated_words_are_not_mistaken_for_credentials(self) -> None:
+        name = "src/task-management-component-for-the-dashboard.py"
+        text = "DESK = 'desk-organizer-assistant-configuration'\n"
+        self.assert_runs(self.fake(mode="complete", files={name: text}))
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["artifacts"]["candidate_patch"]["status"], "collected")
+            checkout = self.apply_to_baseline(run["run_id"])
+            self.assertEqual((checkout / name).read_text(), text)
+            shutil.rmtree(checkout)
+
+    def test_every_artifact_is_bounded_and_bound_by_the_digest_of_its_bytes(self) -> None:
+        self.assert_runs(self.fake(mode="complete", flood_stdout=2200, flood_stderr=2000))
+        for run in self.matrix():
+            directory = self.run_directory(run["run_id"])
+            record = self.execution(run["run_id"])
+            self.assertEqual((record["outcome"], record["outcome_reason"]), ("failed", "events_over_limit"))
+            self.assertTrue(record["artifacts"]["events"]["truncated"])
+            self.assertTrue(record["artifacts"]["stderr"]["truncated"])
+            self.assertLessEqual((directory / "stderr.txt").stat().st_size, 64 * 1024)
+            for key, name in (("events", "events.jsonl"), ("stderr", "stderr.txt"), ("candidate_patch", "candidate.patch"), ("redaction_report", "redaction-report.json")):
+                data = (directory / name).read_bytes()
+                self.assertLess(len(data), RUN_ARTIFACT_LIMIT)
+                self.assertEqual(record["artifacts"][key]["digest"], sha(data))
+            self.assertLess((directory / "execution.json").stat().st_size, RUN_ARTIFACT_LIMIT)
+            for line in (directory / "events.jsonl").read_text(encoding="utf-8").splitlines():
+                json.loads(line)
+
+
 def build_suite() -> unittest.TestSuite:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -897,6 +1744,11 @@ def build_suite() -> unittest.TestSuite:
         ResolveTest,
         NoExecutionBoundaryTest,
         DevelopmentSuiteTest,
+        RunExecutionTest,
+        RunOutcomeTest,
+        RunTelemetryTest,
+        RunIsolationTest,
+        RunEvidenceTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
