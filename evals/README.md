@@ -183,3 +183,66 @@ The development replication with a real model runs outside numbered plans as an 
 6. `python3 scripts/agent-eval.py compare evals/experiments/codex-replication-dev.json --format json`, saved under `.agent-artifacts/evaluations/codex-replication-dev/`.
 7. Read the coverage, both sides' outcomes, quality passes and critical violations with their denominators, and the confirmed model and runtime counts. The comparison is a replication, so the recommendation stays withheld; differences between the sides describe run-to-run variation, not an effect.
 8. Keep `runs/` local. Review each `redaction-report.json`, which stays `pending_review`, before sharing any artifact.
+
+## Running shared-network experiments in a Docker container
+
+A run with `shared_for_provider` shares the network namespace of the host it runs on, so the evaluated process can reach every abstract-namespace UNIX socket of that namespace, such as a desktop X11 display socket.
+Check the host first:
+
+```sh
+awk 'NR>1 && $8 ~ /^@/ {print $8}' /proc/net/unix | grep -iE 'x11|wayland'
+```
+
+When this prints a socket and no separate headless host or VM is available, run the experiment inside a Docker container.
+A container on Docker's default bridge network has its own network namespace, so the host's abstract sockets are not visible there, while the provider stays reachable.
+The 2026-09-28 development replication ran this way: `codex-replication-dev` completed all eight runs, and verify and compare finished, within four minutes.
+
+Bubblewrap needs user namespaces inside the container, and the runner's `--disable-userns` writes `/proc/sys/user/max_user_namespaces`.
+Docker's default seccomp and AppArmor profiles block the first, and its read-only `/proc/sys` blocks the second, so the container runs with `--security-opt seccomp=unconfined`, `--security-opt apparmor=unconfined` and `--security-opt systempaths=unconfined`.
+These options weaken the container's own isolation from the host kernel. Bubblewrap stays the boundary around the evaluated process, the container runs as the invoking non-root user, and nothing else of the host is mounted: no Docker socket, no host home, no Codex state and not the working checkout.
+
+1. Build a minimal image with Bubblewrap, Git and Python:
+
+   ```sh
+   mkdir -p ~/.local/state/project-agent-workflow/evaluations/docker
+   cat > ~/.local/state/project-agent-workflow/evaluations/docker/Dockerfile <<'DOCKERFILE'
+   FROM ubuntu:24.04
+   RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+         bubblewrap git python3 python3-yaml ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+   DOCKERFILE
+   docker build -t agent-eval-runner:1 ~/.local/state/project-agent-workflow/evaluations/docker
+   ```
+
+2. Make a separate workspace outside the repository: a fresh clone of the committed branch, and a private HOME that holds only a copy of the Codex login. Refresh the host login first, for example with one short `codex exec`, so that no run needs to refresh the copied credential; a run that replaces it stops the experiment, and a refresh inside the container may invalidate the host login.
+
+   ```sh
+   E=~/.local/state/project-agent-workflow/evaluations/<experiment-id>-<date>
+   mkdir -p "$E/home/.codex" && chmod 700 "$E/home" "$E/home/.codex"
+   git clone -b dev <repository> "$E/temp_project"
+   install -m 600 ~/.codex/auth.json "$E/home/.codex/auth.json"
+   ```
+
+3. Mount the Codex installation read-only at its host path, so that `codex` resolves to the same executable and the runner admits the same installation prefix. With an nvm-installed Codex that is the Node prefix, such as `~/.nvm/versions/node/<version>`. Check the environment before the real run:
+
+   ```sh
+   N=$(dirname "$(dirname "$(command -v codex)")")
+   docker run --rm --user "$(id -u):$(id -g)" \
+     --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+     -e HOME="$E/home" -e LANG=C.UTF-8 -e PATH="$N/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+     -v "$E:$E" -v "$N:$N:ro" -w "$E/temp_project" agent-eval-runner:1 \
+     sh -c 'awk "NR>1 && \$8 ~ /^@/" /proc/net/unix | wc -l; codex --version; bwrap --unshare-all --unshare-user --new-session --disable-userns --cap-drop ALL --die-with-parent --ro-bind / / true && echo bwrap-ok'
+   ```
+
+   The socket count must be `0`, the version must equal the `cli_version` the configurations declare, and Bubblewrap must print `bwrap-ok`.
+
+4. Run the four commands of the real-model replication inside the same container invocation, with the same options and mounts, replacing the `sh -c` check with `resolve`, `run`, `verify` and `compare` in that order. Verify and compare use the same clone, so their code digests agree.
+
+5. Delete the copied login afterwards and keep `runs/` local:
+
+   ```sh
+   rm -f "$E/home/.codex/auth.json"
+   ```
+
+The container shares the host kernel and the default bridge network can reach any network address, so this path removes the exposure to the host's abstract sockets only; it does not add CPU, memory or network limits.
