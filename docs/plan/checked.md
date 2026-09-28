@@ -304,3 +304,4 @@ id	path
 386	docs/plan/checked/2026/09/16-31/386-compare-named-run-configurations-with-pinned-policy-digest.md
 416	docs/plan/checked/2026/09/16-31/416-freeze-evaluation-experiments-before-execution.md
 418	docs/plan/checked/2026/09/16-31/418-execute-evaluation-runs-in-isolated-codex-sandboxes.md
+387	docs/plan/checked/2026/09/16-31/387-verify-evaluation-runs-and-compare-rederived-observations.md
