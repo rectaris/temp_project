@@ -1,6 +1,6 @@
 # Verify each evaluation candidate in a fresh sandbox, emit schema-2 run observations and compare them with the existing command
 
-status: in_progress
+status: replan_required
 primary_invariant: An evaluation run's acceptance comes only from deterministic validation of its candidate patch applied to the frozen baseline in a fresh network-less, credential-free sandbox, and every run, including failures, becomes one schema-2 observation that the existing comparison command judges.
 task_types:
   - harness_evaluation
@@ -74,6 +74,8 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:a4096d9bc7cda8a80d255a5257887261a388bd06cef28d0ecf89f4471e39df06","stage":"focused","witness":"python3 tests/test-agent-eval.py"}
 integration_gates:
   - docs/plan/backlog/418-execute-evaluation-runs-in-isolated-codex-sandboxes.md must reach a checked archive before this plan starts, because verify consumes its run records.
+replan_reason_codes:
+  - security_boundary_drift
 checked_summary_ja: 評価の候補を新しいサンドボックスで独立に検証し、schema 2 の実行記録を出力して既存の比較コマンドで比べる。
 
 ## Decisions
