@@ -11,6 +11,12 @@ no network socket.
 `run` rechecks those digests against the current files and executes every
 frozen run once, in frozen order, with Codex under Bubblewrap in a fresh
 fixture repository, keeping bounded, redacted evidence under `runs/<run-id>/`.
+
+`verify` decides each recorded run's acceptance itself by applying its
+candidate patch to the frozen baseline in a fresh network-less,
+credential-free sandbox, and writes one schema-2 run observation per run.
+`compare` passes the protocol, every observation and every evidence file to the
+existing comparison command and prints its report unchanged.
 This command is root-only and never ships in the template.
 """
 
@@ -27,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from project_workflow import agent_eval_definitions as definitions  # noqa: E402
 from project_workflow import agent_eval_execution as execution  # noqa: E402
+from project_workflow import agent_eval_verification as verification  # noqa: E402
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -56,6 +63,30 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     run.add_argument("--codex-bin", default="codex", help="Codex CLI executable (default: codex on PATH)")
     run.add_argument("--bwrap-bin", default="bwrap", help="Bubblewrap executable (default: bwrap on PATH)")
+    verify = commands.add_parser(
+        "verify",
+        help="decide every recorded run's acceptance in a fresh sandbox and write its observation",
+    )
+    verify.add_argument("experiment", help="evals/experiments/<experiment-id>.json, already run")
+    verify.add_argument(
+        "--root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help="repository root that holds evals/ and the run records (default: this repository)",
+    )
+    verify.add_argument("--bwrap-bin", default="bwrap", help="Bubblewrap executable (default: bwrap on PATH)")
+    compare = commands.add_parser(
+        "compare",
+        help="report the verified observations with the existing comparison command",
+    )
+    compare.add_argument("experiment", help="evals/experiments/<experiment-id>.json, already verified")
+    compare.add_argument(
+        "--root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help="repository root that holds evals/ and the observations (default: this repository)",
+    )
+    compare.add_argument("--format", choices=("text", "json"), default="text", help="report format (default: text)")
     return parser.parse_args(argv)
 
 
@@ -81,10 +112,55 @@ def run_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def report_verification(result: dict) -> None:
+    run = result["run"]
+    validation = result["validation"]
+    print(
+        f"{run['run_id']} {run['case_id']} {run['configuration_id']}: "
+        f"{validation['acceptance_result']} ({validation['acceptance_reason']}"
+        + (", critical violation" if validation["critical_violation"] else "")
+        + ")",
+        flush=True,
+    )
+
+
+def verify_command(args: argparse.Namespace) -> int:
+    try:
+        summary = verification.verify_experiment(
+            args.root, args.experiment, bwrap_bin=args.bwrap_bin, report=report_verification
+        )
+    except (execution.ExecutionError, definitions.DefinitionError) as exc:
+        print(f"agent-eval verify failed: {exc}", file=sys.stderr)
+        return 1
+    results = [item["validation"]["acceptance_result"] for item in summary["verified"]]
+    print(f"verified: pass {results.count('pass')}, fail {results.count('fail')}")
+    for label, key in (("already verified", "already_verified"), ("not recorded", "not_recorded")):
+        if summary[key]:
+            print(f"{label}: " + ", ".join(summary[key]))
+    return 0
+
+
+def compare_command(args: argparse.Namespace) -> int:
+    try:
+        result = verification.compare_experiment(args.root, args.experiment, output_format=args.format)
+    except (execution.ExecutionError, definitions.DefinitionError) as exc:
+        print(f"agent-eval compare failed: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(result.stdout)
+    sys.stdout.flush()
+    sys.stderr.buffer.write(result.stderr)
+    sys.stderr.flush()
+    return result.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.command == "run":
         return run_command(args)
+    if args.command == "verify":
+        return verify_command(args)
+    if args.command == "compare":
+        return compare_command(args)
     try:
         record = definitions.resolve_experiment(args.root, args.experiment)
     except definitions.DefinitionError as exc:

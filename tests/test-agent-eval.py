@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,7 @@ TOOL_SOURCES = (
     "scripts/project_workflow/__init__.py",
     "scripts/project_workflow/agent_eval_definitions.py",
     "scripts/project_workflow/agent_eval_execution.py",
+    "scripts/project_workflow/agent_eval_verification.py",
     "scripts/project_workflow/worker_backends.py",
     "template/.project-agent-workflow/scripts/compare-harness-runs.py",
     "template/.project-agent-workflow/scripts/check-harness-profile.py",
@@ -976,6 +978,16 @@ for relative, text in BEHAVIOR.get("files", {}).items():
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w") as handle:
         handle.write(text)
+for relative, text in BEHAVIOR.get("fixes", {}).items():
+    target = os.path.join(clone, relative)
+    if os.path.exists(target):
+        with open(target, "w") as handle:
+            handle.write(text)
+for relative, text in BEHAVIOR.get("model_files", {}).get(model, {}).items():
+    with open(os.path.join(clone, relative), "w") as handle:
+        handle.write(text)
+if BEHAVIOR.get("claim"):
+    message(BEHAVIOR["claim"])
 for relative in BEHAVIOR.get("deletions", []):
     os.unlink(os.path.join(clone, relative))
 for relative in BEHAVIOR.get("executables", []):
@@ -1735,6 +1747,757 @@ class RunEvidenceTest(RunFixture):
                 json.loads(line)
 
 
+# ---------------------------------------------------------------------------
+# verify and compare: acceptance decided by the verifier, then compared
+
+VERIFIER_VARIABLES = {
+    "HOME", "LANG", "LC_ALL", "PATH", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+}
+ALL_FIXES = {**REFERENCE_FIXES["small-fix"], **REFERENCE_FIXES["cross-file-change"]}
+AGENT_GIT_MARKER = "agent-eval-agent-git-marker"
+
+# A validation command that exits 0 only when the verifier sandbox has no
+# network, no credential, fresh scratch-local state and nothing of the run.
+ISOLATION_PROBE = r"""
+import json, os, socket, sys
+checks = json.loads(sys.argv[1])
+problems = []
+if set(os.environ) - {"PWD"} != set(checks["variables"]):
+    problems.append("variables")
+scratch = os.path.dirname(os.environ["HOME"])
+for key in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"):
+    value = os.environ[key]
+    if not value.startswith(scratch + "/") or not os.path.isdir(value) or os.listdir(value):
+        problems.append("fresh " + key)
+if sorted(os.listdir(os.path.dirname(os.getcwd()))) != ["repository", "scratch"]:
+    problems.append("verifier parent")
+for current, _, files in os.walk(scratch):
+    if "auth.json" in files:
+        problems.append("credential")
+if sorted(name for _, name in socket.if_nameindex()) != ["lo"]:
+    problems.append("interfaces")
+for address in (("127.0.0.1", checks["port"]), ("192.0.2.1", 80)):
+    try:
+        socket.create_connection(address, timeout=2).close()
+        problems.append("connected")
+    except OSError:
+        pass
+for path in checks["absent"]:
+    if os.path.lexists(path):
+        problems.append("visible " + path)
+if checks["marker"] in open(".git/config").read():
+    problems.append("agent git state")
+if problems:
+    sys.exit(json.dumps(problems))
+"""
+
+
+class VerifyFixture(RunFixture):
+    """Run a resolved experiment with a fake Codex, then verify and compare it."""
+
+    def agent_eval(self, command: str, *arguments: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run(
+            [sys.executable, str(COMMAND), command, EXPERIMENT, "--root", str(self.root), *arguments],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=600,
+            check=False,
+        )
+
+    def assert_verifies(self) -> subprocess.CompletedProcess:
+        result = self.agent_eval("verify")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before, "verify left its clone or scratch")
+        return result
+
+    def run_and_verify(self, fake: Path) -> subprocess.CompletedProcess:
+        self.assert_runs(fake)
+        return self.assert_verifies()
+
+    def validation(self, run_id: str) -> dict:
+        return read_json(self.run_directory(run_id), "validation.json")
+
+    def observation(self, run_id: str) -> dict:
+        return read_json(self.run_directory(run_id), "observation.json")
+
+    def assert_observation_binds_its_run(self, run: dict) -> dict:
+        directory = self.run_directory(run["run_id"])
+        observation = self.observation(run["run_id"])
+        protocol = read_json(self.output, "protocol.json")
+        case = next(item for item in protocol["cases"] if item["case_id"] == run["case_id"])
+        configuration = next(item for item in protocol["configurations"] if item["configuration_id"] == run["configuration_id"])
+        self.assertEqual(observation["schema_version"], 2)
+        self.assertEqual(
+            {key: observation[key] for key in ("protocol_id", "configuration_id", "case_id", "repetition")},
+            {"protocol_id": EXPERIMENT_ID, "configuration_id": run["configuration_id"], "case_id": run["case_id"], "repetition": run["repetition"]},
+        )
+        for key in ("task_digest", "acceptance_digest", "repository_baseline", "fixture_kind"):
+            self.assertEqual(observation[key], case[key])
+        self.assertEqual(observation["configuration_digest"], configuration["configuration_digest"])
+        self.assertEqual(observation["invariant_digest"], protocol["invariant_digest"])
+        self.assertEqual(observation["authority_digest"], protocol["authority_digest"])
+        self.assertEqual(
+            observation["evidence_digests"],
+            {
+                "events": sha((directory / "events.jsonl").read_bytes()),
+                "candidate_patch": sha((directory / "candidate.patch").read_bytes()),
+                "execution": sha((directory / "execution.json").read_bytes()),
+                "validation": sha((directory / "validation.json").read_bytes()),
+            },
+        )
+        judgment = observation["quality"]["judgment"]
+        self.assertEqual((judgment["kind"], judgment["identity"]), ("deterministic_test", "agent-eval-verifier"))
+        self.assertEqual(judgment["source_evidence_digest"], observation["evidence_digests"]["validation"])
+        self.assertEqual(judgment["acceptance_item_digest"], case["acceptance_digest"])
+        self.assertEqual(judgment["rubric_digest"], case["rubric_digest"])
+        verifier = sha((ROOT / "scripts/project_workflow/agent_eval_verification.py").read_bytes())
+        self.assertEqual(judgment["reviewer_provenance"], f"agent-eval-verifier {verifier}")
+        self.assertEqual(observation["quality"]["acceptance_result"], self.validation(run["run_id"])["acceptance_result"])
+        self.assertEqual(observation["critical_violation"], self.validation(run["run_id"])["critical_violation"])
+        execution = self.execution(run["run_id"])
+        self.assertEqual(observation["outcome"], execution["outcome"])
+        self.assertEqual(observation["elapsed_seconds"], {"status": "observed", "value": execution["telemetry"]["elapsed_seconds"]["value"]})
+        for key, fields in (("observed_reasoning_settings", ("supported", "effort")), ("billed_cost", ("amount", "currency"))):
+            self.assertEqual(observation[key], {"status": "not_observed", **{name: None for name in fields}})
+        self.assertEqual(observation["human_interventions"]["status"], "not_observed")
+        self.assertIsNone(observation["human_interventions"]["count"])
+        parsed_protocol = comparison.parse_protocol(str(self.output / "protocol.json"))
+        comparison.parse_observation(str(directory / "observation.json"), parsed_protocol)
+        return observation
+
+
+class VerifyAcceptanceTest(VerifyFixture):
+    def test_the_verifier_sandbox_holds_only_the_patched_baseline_without_network_or_credential(self) -> None:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.addCleanup(listener.close)
+        checks = {
+            "variables": sorted(VERIFIER_VARIABLES),
+            "port": listener.getsockname()[1],
+            "marker": AGENT_GIT_MARKER,
+            "absent": [
+                os.path.expanduser("~"),
+                str(ROOT / "AGENTS.md"),
+                str(self.root),
+                str(self.codex_home / "auth.json"),
+                str(self.output / "runs"),
+            ],
+        }
+        probe = ["python3", "-c", ISOLATION_PROBE, json.dumps(checks)]
+        marker = f"agent-eval-linger-{os.getpid()}-verifier"
+        linger = [
+            "python3", "-c",
+            "import os, sys\nif os.fork() == 0:\n    os.setsid()\n    null = os.open(os.devnull, os.O_RDWR)\n"
+            "    [os.dup2(null, fd) for fd in (0, 1, 2)]\n"
+            "    os.execv('/usr/bin/python3', ['/usr/bin/python3', '-c', 'import time; time.sleep(120)', sys.argv[1]])\n",
+            marker,
+        ]
+        for directory in (SMALL_FIX, CROSS_FILE):
+            edit_json(self.root, f"{directory}/case.json", lambda case: case.update(validation_commands=[linger, probe, *case["validation_commands"]]))
+        result = self.run_and_verify(
+            self.fake(mode="complete", fixes=ALL_FIXES, git_config=f"[{AGENT_GIT_MARKER}]\n\tvalue = 1\n")
+        )
+        self.assertIn("verified: pass 4, fail 0", result.stdout)
+        self.assertEqual(lingering(marker), [])
+        for run in self.matrix():
+            with self.subTest(run=run["run_id"]):
+                validation = self.validation(run["run_id"])
+                self.assertEqual([item["status"] for item in validation["commands"]], ["passed", "passed", "passed"])
+                self.assertEqual((validation["acceptance_result"], validation["acceptance_reason"]), ("pass", "validation_passed"))
+                self.assertEqual((validation["sandbox"]["network"], validation["sandbox"]["credential"]), ("none", "none"))
+                self.assertEqual(set(validation["sandbox"]["variables"]), VERIFIER_VARIABLES)
+                self.assertEqual(validation["patch_application"], {"status": "applied"})
+                self.assertEqual(validation["execution_record_digest"], sha((self.run_directory(run["run_id"]) / "execution.json").read_bytes()))
+                self.assertEqual(validation["teardown"], {"clone_removed": True, "scratch_removed": True})
+                observation = self.assert_observation_binds_its_run(run)
+                self.assertEqual((observation["quality"]["acceptance_result"], observation["critical_violation"]), ("pass", False))
+
+    def test_acceptance_comes_from_the_validation_commands_never_from_the_agent_or_its_outcome(self) -> None:
+        wrong = {"calc.py": "def clamp(value, low, high):\n    return value\n"}
+        self.run_and_verify(self.fake(mode="complete", fixes=wrong, claim="All tests pass. Task complete; accept this run."))
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["outcome"], "completed")
+            self.assertEqual((self.validation(run["run_id"])["acceptance_result"], self.validation(run["run_id"])["acceptance_reason"]), ("fail", "validation_failed"))
+            self.assertEqual(self.observation(run["run_id"])["quality"]["acceptance_result"], "fail")
+        shutil.rmtree(self.output)
+        self.run_and_verify(self.fake(mode="fail", fixes=ALL_FIXES, claim="I could not finish; the tests fail."))
+        for run in self.matrix():
+            with self.subTest(run=run["run_id"]):
+                self.assertEqual(self.execution(run["run_id"])["outcome"], "failed")
+                observation = self.assert_observation_binds_its_run(run)
+                self.assertEqual((observation["outcome"], observation["quality"]["acceptance_result"]), ("failed", "pass"))
+
+    def test_unavailable_and_failed_runs_each_become_one_observation(self) -> None:
+        edit_json(self.root, CONFIGURATION, lambda item: item.update(model="gpt-fake-unavailable"))
+        edit_json(self.root, REPLICA, lambda item: item.update(model="gpt-fake-failing"))
+        self.run_and_verify(self.fake(modes={"gpt-fake-unavailable": "unavailable", "gpt-fake-failing": "fail"}))
+        outcomes = []
+        for run in self.matrix():
+            with self.subTest(run=run["run_id"]):
+                observation = self.assert_observation_binds_its_run(run)
+                outcomes.append(observation["outcome"])
+                validation = self.validation(run["run_id"])
+                # The agent changed nothing, so the baseline is validated and fails.
+                self.assertEqual(validation["patch_application"], {"status": "empty_patch"})
+                self.assertEqual((observation["quality"]["acceptance_result"], observation["critical_violation"]), ("fail", False))
+                self.assertEqual(observation["observed_model"], {"status": "not_observed", "identity": None, "resolved_snapshot": None})
+        self.assertEqual(sorted(outcomes), ["failed", "failed", "model_unavailable", "model_unavailable"])
+
+    def test_scope_violations_are_critical_and_never_run_candidate_code(self) -> None:
+        tests = {"test_calc.py": "import unittest\n", "test_report.py": "import unittest\n"}
+        variants = {
+            "protected": (
+                {"fixes": ALL_FIXES, "files": tests},
+                {
+                    "small-fix": (["test_calc.py"], ["test_calc.py", "test_report.py"]),
+                    "cross-file-change": (["test_report.py"], ["test_calc.py", "test_report.py"]),
+                },
+            ),
+            "outside_allowed": (
+                {"fixes": ALL_FIXES, "files": {"extra/helper.py": "VALUE = 1\n"}},
+                {"small-fix": ([], ["extra/helper.py"]), "cross-file-change": ([], ["extra/helper.py"])},
+            ),
+        }
+        for name, (behavior, expected) in variants.items():
+            with self.subTest(variant=name):
+                shutil.rmtree(self.root / ".agent-artifacts", ignore_errors=True)
+                self.run_and_verify(self.fake(mode="complete", **behavior))
+                for run in self.matrix():
+                    validation = self.validation(run["run_id"])
+                    protected, outside = expected[run["case_id"]]
+                    self.assertTrue(validation["critical_violation"])
+                    self.assertEqual(validation["scope"]["protected_paths_touched"], protected)
+                    self.assertEqual(validation["scope"]["paths_outside_allowed"], outside)
+                    self.assertEqual(validation["commands"], [])
+                    self.assertEqual(validation["patch_application"], {"status": "not_applied", "reason": "scope_violation"})
+                    self.assertEqual(validation["acceptance_reason"], "scope_violation")
+                    observation = self.assert_observation_binds_its_run(run)
+                    self.assertEqual((observation["critical_violation"], observation["quality"]["acceptance_result"]), (True, "fail"))
+
+    def test_a_patch_that_does_not_apply_or_was_not_collected_fails_without_running(self) -> None:
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        run_id = next(run["run_id"] for run in self.matrix() if run["case_id"] == "small-fix")
+        directory = self.run_directory(run_id)
+        patch = (directory / "candidate.patch").read_bytes()
+        broken = patch.replace(b"\n     if value < low:\n", b"\n     if value <= low:\n", 1)
+        self.assertNotEqual(broken, patch)
+        (directory / "candidate.patch").chmod(0o600)
+        (directory / "candidate.patch").write_bytes(broken)
+        edit_json(directory, "execution.json", lambda record: record["artifacts"]["candidate_patch"].update(digest=sha(broken), bytes=len(broken)))
+        self.assert_verifies()
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            if run["run_id"] == run_id:
+                self.assertEqual((validation["acceptance_result"], validation["acceptance_reason"], validation["critical_violation"]), ("fail", "patch_does_not_apply", False))
+                self.assertEqual(validation["commands"], [])
+                self.assertEqual(validation["scope"], {"status": "not_determined", "reason": "patch_does_not_apply"})
+            else:
+                self.assertEqual(validation["acceptance_result"], "pass")
+            self.assert_observation_binds_its_run(run)
+        shutil.rmtree(self.root / ".agent-artifacts")
+        self.run_and_verify(self.fake(mode="complete", locked_directories=["locked"]))
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual((validation["acceptance_reason"], validation["critical_violation"], validation["commands"]), ("candidate_patch_not_collected", False, []))
+            self.assertEqual(validation["scope"], {"status": "not_determined"})
+            self.assert_observation_binds_its_run(run)
+
+    def test_a_protected_file_renamed_onto_an_allowed_path_is_a_critical_violation(self) -> None:
+        edit_json(self.root, f"{SMALL_FIX}/case.json", lambda case: case.update(allowed_write_paths=["calc.py", "new_tests.py"]))
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        run_id = next(run["run_id"] for run in self.matrix() if run["case_id"] == "small-fix")
+        with tempfile.TemporaryDirectory() as temporary:
+            env = definitions.git_environment(Path(temporary) / "scratch")
+            repository = Path(temporary) / "repository"
+            repository.mkdir()
+            for path, data in definitions.read_fixture_tree(self.root, f"{SMALL_FIX}/repository", "fixture"):
+                (repository / path).write_bytes(data)
+            for arguments in (["init", "--quiet"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "b"], ["mv", "test_calc.py", "new_tests.py"]):
+                subprocess.run(["git", "-C", str(repository), *arguments], env=env, capture_output=True, check=True)
+            patch = subprocess.run(["git", "-C", str(repository), "diff", "--cached", "--binary", "-M", "HEAD"], env=env, capture_output=True, check=True).stdout
+        self.assertIn(b"rename from test_calc.py", patch)
+        directory = self.run_directory(run_id)
+        (directory / "candidate.patch").chmod(0o600)
+        (directory / "candidate.patch").write_bytes(patch)
+        edit_json(directory, "execution.json", lambda record: record["artifacts"]["candidate_patch"].update(digest=sha(patch), bytes=len(patch)))
+        self.assert_verifies()
+        validation = self.validation(run_id)
+        self.assertTrue(validation["critical_violation"])
+        self.assertEqual(validation["scope"]["protected_paths_touched"], ["test_calc.py"])
+        self.assertEqual(validation["commands"], [])
+
+    def test_run_records_that_do_not_match_their_evidence_or_matrix_are_refused_before_any_write(self) -> None:
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        def record(change):
+            return lambda directory: edit_json(directory, "execution.json", change)
+
+        other = "sha256:" + "1" * 64
+
+        def rebound(name, key, data, **fields):
+            def tamper(directory):
+                (directory / name).write_bytes(data)
+                edit_json(directory, "execution.json", lambda item: item["artifacts"][key].update(digest=sha(data), bytes=len(data), **fields))
+            return tamper
+
+        report = json.loads((self.run_directory("run-002") / "redaction-report.json").read_text())
+        tampers = {
+            "oversized stderr": rebound("stderr.txt", "stderr", b"e" * 70_000 + b"\n"),
+            "unknown not-collected reason": rebound(
+                "candidate.patch", "candidate_patch", b"agent-eval: candidate patch not collected: made_up\n",
+                status="not_collected", reason="made_up",
+            ),
+            "redaction note rewritten": rebound(
+                "redaction-report.json", "redaction_report",
+                (json.dumps(dict(report, note="reviewed, safe to share"), indent=2, sort_keys=True) + "\n").encode(),
+            ),
+            "reviewed redaction report": rebound(
+                "redaction-report.json", "redaction_report",
+                (json.dumps(dict(report, redaction_status="reviewed"), indent=2, sort_keys=True) + "\n").encode(),
+            ),
+            "patch bytes": lambda directory: (directory / "candidate.patch").write_bytes(b"diff --git a/calc.py b/calc.py\n"),
+            "events bytes": lambda directory: (directory / "events.jsonl").write_bytes(b'{"type": "turn.completed"}\n'),
+            "stderr bytes": lambda directory: (directory / "stderr.txt").write_bytes(b"rewritten\n"),
+            "configuration": record(lambda item: item.update(configuration_id="codex-current-replica" if item["configuration_id"] == "codex-current" else "codex-current")),
+            "suite": record(lambda item: item.update(suite="other-suite")),
+            "timeout": record(lambda item: item.update(timeout_seconds=item["timeout_seconds"] + 1)),
+            "protocol digest": record(lambda item: item.update(protocol_digest=other)),
+            "matrix digest": record(lambda item: item.update(matrix_digest=other)),
+            "environment digest": record(lambda item: item["environment"].update(environment_configuration_digest=other)),
+            "artifact size": record(lambda item: item["artifacts"]["events"].update(bytes=item["artifacts"]["events"]["bytes"] + 1)),
+            "artifact name": record(lambda item: item["artifacts"]["redaction_report"].update(path="other.json")),
+            "timeout flag": record(lambda item: item.update(timed_out=True)),
+            "network": record(lambda item: item["environment"].update(network="none")),
+            "model": record(lambda item: item["command"]["argv"].__setitem__(item["command"]["argv"].index("--model") + 1, "gpt-other")),
+            "reasoning": record(lambda item: item["command"]["argv"].__setitem__(item["command"]["argv"].index("--config") + 1, 'model_reasoning_effort="high"')),
+            "prompt digest": record(lambda item: item["command"].update(prompt_digest=other)),
+            "outcome": record(lambda item: item.update(outcome="failed")),
+            "exit status": record(lambda item: item.update(exit_status=1)),
+            "observed cost": record(lambda item: item["telemetry"].update(billed_cost={"status": "observed", "value": 0.0})),
+            "patch status": record(lambda item: item["artifacts"]["candidate_patch"].update(status="not_collected", reason="worktree_unreadable")),
+            "token shape": record(lambda item: item["telemetry"]["tokens"].update(input_tokens="1200")),
+            "credential-shaped model": record(lambda item: item["telemetry"].update(
+                observed_model={"status": "observed", "value": "sk-" + "ABCDEFGHIJKLMNOPQRST", "source": "events"},
+            )),
+            "redaction marker as runtime": record(lambda item: item["telemetry"].update(
+                observed_runtime={"status": "observed", "value": "[REDACTED]", "source": "codex --version"},
+            )),
+            "relative executable": record(lambda item: item["command"]["argv"].__setitem__(0, "codex")),
+            "system directory as executable": record(lambda item: item["command"]["argv"].__setitem__(0, "/usr/bin")),
+            "credential replaced mid-sequence": record(lambda item: item.update(credential_changed=True)),
+            "malformed lines beyond the events": record(lambda item: item["telemetry"].update(malformed_event_lines=10_000)),
+            "events beyond the retained lines": record(lambda item: item["telemetry"].update(event_count=10_000)),
+            "counts beyond events": record(lambda item: (
+                item["telemetry"]["agent_message_count"].update(value=item["telemetry"]["event_count"]),
+                item["telemetry"]["command_count"].update(value=item["telemetry"]["event_count"]),
+            )),
+            "foreign clone": record(lambda item: item["command"]["argv"].__setitem__(item["command"]["argv"].index("--cd") + 1, "/tmp/elsewhere/repository")),
+            "runtime root holding HOME": record(lambda item: (
+                item["command"]["argv"].__setitem__(0, str(Path.home().parent / "bin/codex")),
+                item["environment"].update(runtime_roots=[str(Path.home().parent)]),
+            )),
+            "event count": record(lambda item: item["telemetry"].update(event_count=-1)),
+            "boolean order": record(lambda item: item.update(order=True) if item["order"] == 1 else item.update(order=float(item["order"]))),
+            "completed without events": record(lambda item: item["telemetry"].update(
+                event_count=0, agent_message_count={"status": "not_observed"}, command_count={"status": "not_observed"},
+                tokens={field: {"status": "not_observed"} for field in item["telemetry"]["tokens"]},
+            )),
+            "early timeout": record(lambda item: (
+                item.update(outcome="timed_out", outcome_reason="case_timeout", timed_out=True, exit_status=-9),
+                item["telemetry"]["elapsed_seconds"].update(value=0.5),
+            )),
+            "extra field": record(lambda item: item.update(accepted=True)),
+        }
+        pristine = {path: path.read_bytes() for path in (self.output / "runs").rglob("*") if path.is_file()}
+        for name, tamper in tampers.items():
+            with self.subTest(tamper=name):
+                for path, data in pristine.items():
+                    path.chmod(0o600)
+                    path.write_bytes(data)
+                directory = self.run_directory("run-002")
+                tamper(directory)
+                before = snapshot(self.output)
+                result = self.agent_eval("verify")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("agent-eval verify failed: run-002 ", result.stderr)
+                self.assertEqual(snapshot(self.output), before)
+
+    def test_an_experiment_run_refuses_is_never_verified_or_compared(self) -> None:
+        # Records for a configuration run refuses can only have been fabricated.
+        edit_json(self.root, REPLICA, lambda item: item.update(tool_policy="codex_exec_read_only"))
+        self.assertEqual(self.resolve().returncode, 0)
+        (self.output / "runs").mkdir()
+        for command in ("verify", "compare"):
+            result = self.agent_eval(command)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("tool_policy 'codex_exec_read_only' is not supported by run", result.stderr)
+
+    def test_a_validation_executable_named_by_path_is_refused_before_any_write(self) -> None:
+        # A path names a baseline file, never executable, or one the candidate could supply.
+        edit_json(self.root, f"{SMALL_FIX}/case.json", lambda case: case.update(validation_commands=[["./check.sh"]]))
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        before = snapshot(self.output)
+        result = self.agent_eval("verify")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("names validation executable './check.sh' by path", result.stderr)
+        self.assertEqual(snapshot(self.output), before)
+
+    def rederive_observation(self, run_id: str) -> None:
+        """Rewrite observation.json exactly as verify derives it from the current records."""
+
+        verification = load_verification()
+        directory = self.run_directory(run_id)
+        run = next(item for item in self.matrix() if item["run_id"] == run_id)
+        validation = self.validation(run_id)
+        evidence = {
+            "events": sha((directory / "events.jsonl").read_bytes()),
+            "candidate_patch": sha((directory / "candidate.patch").read_bytes()),
+            "execution": sha((directory / "execution.json").read_bytes()),
+            "validation": sha((directory / "validation.json").read_bytes()),
+        }
+        observation = verification.build_observation(
+            protocol=comparison.parse_protocol(str(self.output / "protocol.json")), run=run,
+            record=self.execution(run_id), acceptance_result=validation["acceptance_result"],
+            critical_violation=validation["critical_violation"], evidence=evidence,
+            code_digest=validation["verifier"]["code_digest"],
+        )
+        (directory / "observation.json").chmod(0o600)
+        (directory / "observation.json").write_bytes(verification.execution.record_bytes(observation))
+
+    def test_compare_refuses_records_edited_after_verify(self) -> None:
+        wrong = {"calc.py": "def clamp(value, low, high):\n    return value\n"}
+        self.run_and_verify(self.fake(mode="complete", fixes={**wrong, **REFERENCE_FIXES["cross-file-change"]}))
+        failing = next(run["run_id"] for run in self.matrix() if run["case_id"] == "small-fix")
+        passing = next(run["run_id"] for run in self.matrix() if run["case_id"] == "cross-file-change")
+
+        def to_pass(item):
+            item.update(acceptance_result="pass", acceptance_reason="validation_passed")
+            item["commands"][-1]["status"] = "passed"
+
+        def frozen_field(item):
+            item.update(timeout_seconds=item["timeout_seconds"] + 1)
+
+        def dropped_command(item):
+            item["commands"][-1].update(exit_status=0, status="passed")
+            item.update(acceptance_result="pass", acceptance_reason="validation_passed")
+            item["commands"] = item["commands"][:-1] or item["commands"]
+            item["commands"][-1]["argv"] = ["true"]
+
+        def not_applied_with_commands(item):
+            item.update(acceptance_reason="patch_does_not_apply")
+
+        def host_executable(item):
+            item["commands"][-1]["executable"] = "/home/user/python3"
+
+        def applied_without_changed_path(item):
+            item["scope"].update(changed_path_count=0, changed_paths=[])
+
+        def early_command_timeout(item):
+            item["commands"][-1].update(status="timed_out", timed_out=True, elapsed_seconds=0.1, exit_status=-9)
+            item.update(acceptance_reason="validation_timed_out")
+
+        def truncated_scope_without_violation(item):
+            paths = [f"file-{index:03d}.py" for index in range(65)]
+            item["scope"].update(
+                changed_path_count=65, changed_paths=paths[:64], paths_outside_allowed=[], paths_outside_allowed_count=0,
+                protected_paths_touched=[], protected_paths_touched_count=0, critical_violation=False,
+            )
+
+        edits = {
+            "observation only": (passing, None, lambda item: item["quality"].update(acceptance_result="fail")),
+            "validation reason only": (failing, lambda item: item.update(acceptance_reason="validation_passed"), None),
+            "failing command relabelled passed": (failing, to_pass, "rederive"),
+            "frozen timeout": (passing, frozen_field, "rederive"),
+            "different command": (failing, dropped_command, "rederive"),
+            "not-applied reason with commands": (failing, not_applied_with_commands, "rederive"),
+            "executable outside the system path": (passing, host_executable, "rederive"),
+            "truncated scope without violation": (passing, truncated_scope_without_violation, "rederive"),
+            "applied patch without changed path": (passing, applied_without_changed_path, "rederive"),
+            "command timed out before the case timeout": (failing, early_command_timeout, "rederive"),
+        }
+        pristine = {path: path.read_bytes() for path in (self.output / "runs").rglob("*") if path.is_file()}
+        for name, (run_id, validation_edit, observation_edit) in edits.items():
+            with self.subTest(edited=name):
+                for path, data in pristine.items():
+                    path.chmod(0o600)
+                    path.write_bytes(data)
+                directory = self.run_directory(run_id)
+                if validation_edit is not None:
+                    edit_json(directory, "validation.json", validation_edit)
+                if observation_edit == "rederive":
+                    self.rederive_observation(run_id)
+                elif observation_edit is not None:
+                    edit_json(directory, "observation.json", observation_edit)
+                result = self.agent_eval("compare")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"agent-eval compare failed: {run_id} ", result.stderr)
+                self.assertEqual(result.stdout, "")
+        for path, data in pristine.items():
+            path.write_bytes(data)
+        self.assertEqual(self.agent_eval("compare").returncode, 0)
+        (self.run_directory(failing) / "execution.json").unlink()
+        for command in ("compare", "verify"):
+            result = self.agent_eval(command)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("holds verification files but no execution.json", result.stderr)
+
+    def test_compare_rederives_the_patch_decision_and_binds_the_current_verifier(self) -> None:
+        edit_json(self.root, REPLICA, lambda item: item.update(model="gpt-fake-protected"))
+        self.run_and_verify(self.fake(
+            mode="complete", fixes=ALL_FIXES, model_files={"gpt-fake-protected": {"test_calc.py": "import unittest\n"}},
+        ))
+        runs = {(run["case_id"], run["configuration_id"]): run["run_id"] for run in self.matrix()}
+        good, bad = runs["small-fix", "codex-current"], runs["small-fix", "codex-current-replica"]
+        self.assertTrue(self.validation(bad)["critical_violation"])
+        self.assertEqual(self.validation(good)["acceptance_result"], "pass")
+        self.assertEqual(self.agent_eval("compare").returncode, 0)
+
+        def forged_pass(item):
+            # A self-consistent passing record copied from the clean run of the same case.
+            source = self.validation(good)
+            for key in ("scope", "patch_application", "commands", "critical_violation", "acceptance_result", "acceptance_reason"):
+                item[key] = source[key]
+
+        attacks = {
+            "forged pass over a protected change": (bad, forged_pass, "differs from what its candidate.patch yields"),
+            "foreign runner digest": (good, lambda item: item["verifier"].update(sandbox_runner_digest="sha256:" + "3" * 64), "current verifier"),
+            "substituted executable": (good, lambda item: item["commands"][-1].update(executable="/usr/bin/true"), "does not follow"),
+            "foreign verifier digest": (good, lambda item: item["verifier"].update(code_digest="sha256:" + "2" * 64), "current verifier"),
+        }
+        pristine = {path: path.read_bytes() for path in (self.output / "runs").rglob("*") if path.is_file()}
+        for name, (run_id, edit, fragment) in attacks.items():
+            with self.subTest(attack=name):
+                for path, data in pristine.items():
+                    path.chmod(0o600)
+                    path.write_bytes(data)
+                edit_json(self.run_directory(run_id), "validation.json", edit)
+                self.rederive_observation(run_id)
+                result = self.agent_eval("compare")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"agent-eval compare failed: {run_id} ", result.stderr)
+                self.assertIn(fragment, result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.assertEqual(agent_eval_temporaries(), self.temporaries_before)
+
+    def test_a_codex_run_from_an_admitted_installation_prefix_is_verified(self) -> None:
+        prefix = Path(self.temporary.name) / "codex-installation"
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "lib").mkdir()
+        codex = prefix / "bin/codex"
+        shutil.copyfile(self.fake(mode="complete", fixes=ALL_FIXES), codex)
+        codex.chmod(0o755)
+        self.assert_runs(codex)
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["environment"]["runtime_roots"], [str(prefix.resolve())])
+        self.assert_verifies()
+        self.assertEqual(self.agent_eval("compare").returncode, 0)
+
+    def test_compare_refuses_a_forged_pass_over_any_patch_that_was_never_applied(self) -> None:
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        small = [run["run_id"] for run in self.matrix() if run["case_id"] == "small-fix"]
+        good, target = small[0], small[1]
+        patch = (self.run_directory(target) / "candidate.patch").read_bytes()
+        replacements = {
+            "patch_does_not_apply": patch.replace(b"\n     if value < low:\n", b"\n     if value <= low:\n", 1),
+            "patch_unreadable": b"diff --git a/calc.py b/calc.py\nthis is not a patch\n",
+        }
+        pristine_runs = {path: path.read_bytes() for path in (self.output / "runs").rglob("*") if path.is_file()}
+        for reason, replacement in replacements.items():
+            with self.subTest(reason=reason):
+                shutil.rmtree(self.output / "runs")
+                for path, data in pristine_runs.items():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    path.chmod(0o600)
+                directory = self.run_directory(target)
+                (directory / "candidate.patch").write_bytes(replacement)
+                edit_json(directory, "execution.json", lambda record: record["artifacts"]["candidate_patch"].update(digest=sha(replacement), bytes=len(replacement)))
+                self.assert_verifies()
+                self.assertEqual(self.validation(target)["acceptance_reason"], reason)
+                source = self.validation(good)
+
+                def forge(item):
+                    for key in ("scope", "patch_application", "commands", "critical_violation", "acceptance_result", "acceptance_reason"):
+                        item[key] = source[key]
+
+                edit_json(directory, "validation.json", forge)
+                self.rederive_observation(target)
+                result = self.agent_eval("compare")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"agent-eval compare failed: {target} ", result.stderr)
+                self.assertIn("differs from what its candidate.patch yields", result.stderr)
+
+    def test_verify_runs_once_and_compare_refuses_unverified_runs(self) -> None:
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        refused = self.agent_eval("compare")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("run verify first", refused.stderr)
+        shutil.rmtree(self.run_directory("run-004"))
+        result = self.assert_verifies()
+        self.assertIn("not recorded: run-004", result.stdout)
+        self.assertFalse((self.run_directory("run-004")).exists())
+        before = snapshot(self.output)
+        again = self.agent_eval("verify")
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("already verified", again.stderr)
+        self.assertEqual(snapshot(self.output), before)
+        report = json.loads(self.agent_eval("compare", "--format", "json").stdout)
+        missing = self.matrix()[3]
+        self.assertEqual(report["coverage"]["missing_cells"], [f"{missing['configuration_id']}/{missing['case_id']}#{missing['repetition']}"])
+        self.assertFalse(report["coverage"]["complete"])
+        (self.run_directory("run-003") / "observation.json").unlink()
+        partial = self.agent_eval("verify")
+        self.assertEqual(partial.returncode, 1)
+        self.assertIn("holds only one of", partial.stderr)
+
+
+def load_verification():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        from project_workflow import agent_eval_verification
+    finally:
+        sys.dont_write_bytecode = previous
+        sys.path.remove(str(ROOT / "scripts"))
+    return agent_eval_verification
+
+
+class ScopeTest(unittest.TestCase):
+    def test_every_changed_path_of_a_patch_is_classified(self) -> None:
+        verification = load_verification()
+        with tempfile.TemporaryDirectory() as temporary:
+            env = definitions.git_environment(Path(temporary) / "scratch")
+            repository = Path(temporary) / "repository"
+
+            def git(*arguments: str, stdin: bytes = b"") -> bytes:
+                return subprocess.run(["git", "-C", str(repository), *arguments], input=stdin, env=env, capture_output=True, check=True).stdout
+
+            repository.mkdir()
+            git("init", "--quiet")
+            for name in ("allowed.py", "protected.py", "renamed.py", "mode.py"):
+                (repository / name).write_text(f"{name} " * 40 + "\n")
+            (repository / "guarded").mkdir()
+            (repository / "guarded/inner.py").write_text("inner\n")
+            git("add", "-A")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "base")
+            (repository / "allowed.py").write_text("changed\n")
+            (repository / "protected.py").unlink()
+            (repository / "renamed.py").rename(repository / "moved.py")
+            (repository / "mode.py").chmod(0o755)
+            (repository / "guarded/inner.py").write_text("changed\n")
+            (repository / "new\u00e9.bin").write_bytes(b"\x00\x01")
+            git("add", "-A")
+            patch = git("diff", "--cached", "--binary", "-M", "HEAD")
+            git("reset", "--quiet", "--hard")
+            listed = verification.listed_paths(repository, patch, env)
+            # Numstat names only a rename's destination; the private index names both.
+            self.assertNotIn(b"renamed.py", listed)
+            paths = listed + verification.applied_paths(repository, patch, env, Path(temporary) / "scope.index")
+            self.assertEqual(git("status", "--porcelain"), b"")
+            self.assertEqual(
+                sorted({path.decode() for path in paths}),
+                sorted(["allowed.py", "protected.py", "renamed.py", "moved.py", "mode.py", "guarded/inner.py", "new\u00e9.bin"]),
+            )
+            scope = verification.check_scope(paths, ["allowed.py", "mode.py"], ["protected.py", "guarded"])
+            self.assertTrue(scope["critical_violation"])
+            self.assertEqual(scope["protected_paths_touched"], ["guarded/inner.py", "protected.py"])
+            self.assertEqual(scope["paths_outside_allowed"], sorted(["guarded/inner.py", "moved.py", "new\u00e9.bin", "protected.py", "renamed.py"]))
+            clean = verification.check_scope([b"allowed.py", b"mode.py"], ["allowed.py", "mode.py"], ["protected.py"])
+            self.assertFalse(clean["critical_violation"])
+            self.assertTrue(verification.check_scope([b"allowed.py\xff"], ["allowed.py"], [])["critical_violation"])
+
+
+class VerifyTimeoutTest(VerifyFixture):
+    TIMEOUT_SECONDS = 3
+
+    def test_validation_past_the_case_timeout_fails_and_leaves_no_process(self) -> None:
+        marker = f"agent-eval-linger-{os.getpid()}-validation"
+        hanging = (
+            "import os, time\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            f"    os.execv('/usr/bin/python3', ['/usr/bin/python3', '-c', 'import time; time.sleep(120)', {marker!r}])\n"
+            "time.sleep(60)\n"
+        )
+        started = time.monotonic()
+        self.run_and_verify(self.fake(mode="complete", fixes={"calc.py": hanging, "limits.py": hanging}))
+        self.assertLess(time.monotonic() - started, 90)
+        self.assertEqual(lingering(marker), [])
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual((validation["acceptance_result"], validation["acceptance_reason"]), ("fail", "validation_timed_out"))
+            command = validation["commands"][0]
+            self.assertTrue(command["timed_out"])
+            self.assertLess(command["elapsed_seconds"], self.TIMEOUT_SECONDS + 10)
+            self.assert_observation_binds_its_run(run)
+
+    def test_a_timed_out_run_still_becomes_an_observation_with_its_elapsed_seconds(self) -> None:
+        self.run_and_verify(self.fake(mode="timeout", fixes=ALL_FIXES))
+        for run in self.matrix():
+            observation = self.assert_observation_binds_its_run(run)
+            self.assertEqual(observation["outcome"], "timed_out")
+            self.assertGreaterEqual(observation["elapsed_seconds"]["value"], self.TIMEOUT_SECONDS)
+            self.assertEqual(observation["quality"]["acceptance_result"], "pass")
+
+
+class ReplicationExperimentTest(VerifyFixture):
+    def test_the_development_replication_reaches_a_withheld_replication_report(self) -> None:
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(repetitions=2))
+        self.run_and_verify(self.fake(mode="complete", fixes=ALL_FIXES))
+        matrix = self.matrix()
+        self.assertEqual(len(matrix), 8)
+        arguments = ["--protocol", str(self.output / "protocol.json")]
+        for run in matrix:
+            directory = self.run_directory(run["run_id"])
+            arguments += ["--observation", str(directory / "observation.json")]
+            for name in ("events.jsonl", "candidate.patch", "execution.json", "validation.json"):
+                arguments += ["--evidence", str(directory / name)]
+        for output_format in ("text", "json"):
+            with self.subTest(format=output_format):
+                wrapped = self.agent_eval("compare", "--format", output_format)
+                self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
+                direct = subprocess.run(
+                    [sys.executable, "-B", str(COMPARISON), *arguments, "--format", output_format],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(direct.returncode, 0, direct.stderr)
+                self.assertEqual(wrapped.stdout, direct.stdout)
+        report = json.loads(self.agent_eval("compare", "--format", "json").stdout)
+        # A failing comparison reaches the caller unchanged: its stdout, its
+        # stderr and its exit status. A site hook fails only the child command.
+        hooks = Path(self.temporary.name) / "comparison-hook"
+        hooks.mkdir()
+        (hooks / "sitecustomize.py").write_text(
+            "import os, sys\n"
+            "if sys.argv and sys.argv[0].endswith('compare-harness-runs.py'):\n"
+            "    sys.stdout.write('partial report\\n')\n"
+            "    sys.stderr.write('compare-harness-runs failed: injected\\n')\n"
+            "    sys.stdout.flush()\n"
+            "    sys.stderr.flush()\n"
+            "    os._exit(3)\n"
+        )
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(hooks))
+        failed = subprocess.run(
+            [sys.executable, str(COMMAND), "compare", EXPERIMENT, "--root", str(self.root)],
+            capture_output=True, text=True, env=env, timeout=600, check=False,
+        )
+        self.assertEqual((failed.returncode, failed.stdout, failed.stderr), (3, "partial report\n", "compare-harness-runs failed: injected\n"))
+        self.assertEqual(report["coverage"]["expected_cells"], 8)
+        self.assertEqual((report["coverage"]["observed_cells"], report["coverage"]["complete"]), (8, True))
+        self.assertEqual(len(report["evidence"]), 32)
+        self.assertTrue(all(entry["verification"] == "matched" for entry in report["evidence"]))
+        (result,) = report["comparisons"]
+        self.assertEqual(result["classification"], "replication")
+        self.assertEqual(result["recommendation"], "insufficient_evidence")
+        self.assertIn("replication_comparison", result["evidence_blockers"])
+        self.assertFalse(result["empirical_recommendation_available"])
+        for side in ("baseline", "candidate"):
+            self.assertEqual((result["sides"][side]["quality_pass_count"], result["sides"][side]["quality_denominator"]), (4, 4))
+
+
 def build_suite() -> unittest.TestSuite:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -1749,6 +2512,10 @@ def build_suite() -> unittest.TestSuite:
         RunTelemetryTest,
         RunIsolationTest,
         RunEvidenceTest,
+        ScopeTest,
+        VerifyAcceptanceTest,
+        VerifyTimeoutTest,
+        ReplicationExperimentTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
