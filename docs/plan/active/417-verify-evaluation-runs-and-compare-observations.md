@@ -1,6 +1,6 @@
 # Verify each evaluation candidate in a fresh sandbox, emit schema-2 run observations and compare them with the existing command
 
-status: backlog
+status: in_progress
 primary_invariant: An evaluation run's acceptance comes only from deterministic validation of its candidate patch applied to the frozen baseline in a fresh network-less, credential-free sandbox, and every run, including failures, becomes one schema-2 observation that the existing comparison command judges.
 task_types:
   - harness_evaluation
