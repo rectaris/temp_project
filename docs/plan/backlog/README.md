@@ -26,43 +26,39 @@ Ruffによる検査を入れた[353](../checked/2026/09/16-31/353-enforce-bounde
    npm版のPyright 1.1.407をNode 24で導入し、同じ6ファイルの型を検査する。
    Pyrightは隠しディレクトリの下のファイルを解析しないため、配置ごとに設定ファイルを分ける。
 
-## 開発環境と進め方の規則の変更
+## 開発環境と進め方の規則の変更（完了）
 
-オーナーの指示で、2026-09-26 に見つかった開発環境と進め方の問題を、規則として定める5件を作った。2026-09-27 に1件を加えた。
-Issue #15の4件より先に、次の順に一件ずつ、それぞれ新しい会話セッションで実装する。
+2026-09-26 に見つかった開発環境と進め方の問題を規則として定める6件は、すべて完了した。
 
-1. [419：プランの行き先ごとに一つの番号予約](419-keep-one-plan-id-reservation-per-authoring-target.md)
-   下書きを直して確認し直しても、プラン番号が飛ばないようにする。
-2. [420：プランの開始時に一度だけ与える続行の承認](420-record-standing-owner-continuation-up-to-four-reviews.md)
-   オーナーが開始時に承認すれば、4回目のレビューまでは続行の承認を求めない。4回目の後の判断は、必ずオーナーが行う。
-3. [421：提供が終了したSparkからTerraへの置き換え](421-route-writable-work-to-terra-after-spark-retirement.md)
-   OpenAIは[2026-09-14にgpt-5.3-codex-sparkの提供を終了した](https://learn.chatgpt.com/docs/changelog#codex-2026-09-14-codex-spark-deprecation)。書き込みの作業はgpt-5.6-terraのmediumに統一し、生成先のプロジェクトでも更新時に置き換える。
-4. [424：計画ファイルに記録したオーナーの承認での続行](424-take-standing-authorization-from-the-plan-manifest.md)
-   オーナーの承認の言葉を計画ファイルの`standing_continuation_authorization`に記録しておけば、レビューで止まるたびに承認を求めずに、4回目のレビューまで続行する。421で開始時の記録を作らず承認を2回求めたため、2026-09-27に追加した。422と423にもこの承認を記録するので、422より先に実装する。
-5. [422：タスクのworktreeへのuv環境の用意](422-provision-task-worktrees-with-the-locked-uv-environment.md)
-   新しいworktreeを作るときに`uv sync --locked`で`.venv`を作り、ルートの検証をその環境で実行する。
-6. [423：サンドボックスから見えるPythonでの補助処理](423-run-sandboxed-python-helpers-from-a-reachable-interpreter.md)
-   ランナーをuvの仮想環境で動かしても、サンドボックスの中のPythonが動くようにする。422の完了後に始める。
+- [419](../checked/2026/09/16-31/419-keep-one-plan-id-reservation-per-authoring-target.md)：下書きを直して確認し直しても、プラン番号が飛ばない。
+- [420](../checked/2026/09/16-31/420-record-standing-owner-continuation-up-to-four-reviews.md)と[424](../checked/2026/09/16-31/424-take-standing-authorization-from-the-plan-manifest.md)：オーナーの承認の言葉を計画ファイルの`standing_continuation_authorization`に記録しておけば、4回目のレビューまでは続行の承認を求めない。4回目の後の判断は、必ずオーナーが行う。
+- [421](../checked/2026/09/16-31/421-route-writable-work-to-terra-after-spark-retirement.md)：[提供が終了した](https://learn.chatgpt.com/docs/changelog#codex-2026-09-14-codex-spark-deprecation)gpt-5.3-codex-sparkに代えて、書き込みの作業をgpt-5.6-terraのmediumに統一した。
+- [422](../checked/2026/09/16-31/422-provision-task-worktrees-with-the-locked-uv-environment.md)：新しいタスクのworktreeには`uv sync --locked`で`.venv`が作られ、ルートの検証はその環境で実行する。
+- [423](../checked/2026/09/16-31/423-run-sandboxed-python-helpers-from-a-reachable-interpreter.md)：ランナーをuvの仮想環境で動かしても、サンドボックスの中のPythonが動く。
 
-423が完了するまでは、`tests/test-sandboxed-plan-worker.py`をシステムの`python3`で実行する。
+## Issue #15の最小の評価実行（完了）
 
-## Issue #15の最小の評価実行
+[Issue #15](https://github.com/rectaris/temp_project/issues/15)のPhase 1のうち、同じCodexの構成を2回実行して既存の`compare-harness-runs.py`で比べるまでの4件は完了した。
+415と417は正規の再構成を経て、それぞれ386と387に置き換わった。
 
-[Issue #15](https://github.com/rectaris/temp_project/issues/15)のPhase 1のうち、同じCodexの構成を2回実行して既存の`compare-harness-runs.py`で比べ、結果が再現されることを示すまでを、4件に分けた。
-評価のツールはこのリポジトリ専用で、テンプレートには入れない。
-実験の記録は`.agent-artifacts/evaluations/<experiment-id>/`に置く。
+- [386](../checked/2026/09/16-31/386-compare-named-run-configurations-with-pinned-policy-digest.md)：比較形式のschema 2と、同じ構成どうしの`replication`
+- [416](../checked/2026/09/16-31/416-freeze-evaluation-experiments-before-execution.md)：実行前に確定する評価の定義
+- [418](../checked/2026/09/16-31/418-execute-evaluation-runs-in-isolated-codex-sandboxes.md)：分離したCodexのサンドボックスでの実行
+- [387](../checked/2026/09/16-31/387-verify-evaluation-runs-and-compare-rederived-observations.md)：独立した検証と、記録をもう一度導いたうえでの比較
 
-次の順に一件ずつ、それぞれ新しい会話セッションで実装する。
-番号は作成順に割り当てたため、418が417より先になる。
+2026-09-28 に、番号付きのプランの外で、実モデルでの再現性の確認を1回行った。
+この機械にはデスクトップのX11の抽象ソケットがあるため、[evals/README.md](../../../evals/README.md)に記録したDockerのコンテナの中で実行した。
+`dev`の`aafbdf7`を別の場所にcloneし、Codex CLI 0.157.1で`codex-replication-dev`（合成の2事例、2構成、2回、合計8回）を実行した。
 
-1. [415：違う次元の集合による実行構成の比較](415-compare-named-run-configurations-by-changed-dimensions.md)
-   比較形式にschema 2を加え、同じ構成どうしの比較を`replication`として報告する。schema 1の比較は変えない。
-2. [416：実行前に確定する評価の定義](416-freeze-evaluation-experiments-before-execution.md)
-3. [418：分離したCodexのサンドボックスでの実行](418-execute-evaluation-runs-in-isolated-codex-sandboxes.md)
-4. [417：独立した検証と比較](417-verify-evaluation-runs-and-compare-observations.md)
+- 8回すべてが完了し、8回すべてが検証に合格した。重大な違反は0件だった。
+- 平均の所要時間は、`codex-current`が25.8秒、`codex-current-replica`が24.5秒で、比は0.947だった。
+- small-fixの4回は両側とも同じpatchを出し、cross-file-changeは4回のうち3回が同じpatchだった。
+- 8回の合計で、入力は671,727トークン（大部分はキャッシュ）、出力は5,329トークンだった。
+- 比較の分類は`replication`で、推奨は`insufficient_evidence`として保留された。合成かつ調整用の事例で、モデルの識別情報も観測できていないためである。
 
-4件の完了後、番号付きのプランの外で、実モデルを使って同じ構成どうしの比較を1回行う。
-Codexの利用枠を消費し、その結果は再現性の確認であって、構成を採用する根拠にはならない。
+この単純な事例では、同じ構成を繰り返したときの揺れは所要時間で約5%にとどまり、完了と品質には揺れがなかった。
+事例が易しいため、難しい課題での揺れの大きさはこの結果からは分からない。
+実行の記録は、この機械の`~/.local/state/project-agent-workflow/evaluations/replication-20260927/`に残しており、リポジトリには含めない。
 
 ## 能力と実装の境界によるOpenCode Goへの委任
 
@@ -83,14 +79,14 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
 次の順に一件ずつ実装する。
 
 1. [410：Issue #14の基盤](../checked/2026/09/16-31/410-resolve-codex-runner-through-capability-registry.md)（完了）
-2. Issue #15の最小の評価実行（前の節の415、416、418、417と、実モデルでの再現性の確認）
+2. Issue #15の最小の評価実行（完了。前の節を参照）
 3. [404：読み取り専用の能力を処理するOpenCode Goの実装](404-run-read-only-capabilities-through-opencode-go-backend.md)
 4. [405：どの能力も有効にしない実装の設定](405-seed-disabled-opencode-go-backend-configuration.md)
 5. [406：能力による発見とCopierの配布](406-discover-read-only-capabilities-through-registry.md)
    元の399の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
 6. [407：WorkerBackendを通じた試行ごとの起動情報](407-bind-worker-backend-dispatch-provenance.md)
    前提は基盤だけで、OpenCodeを名指ししない。
-7. Issue #15による読み取り専用の動作の比較
+7. Issue #15による読み取り専用の動作の比較（Phase 1の評価ツールはCodexの書き込みの事例だけを扱うため、OpenCode Goの読み取り専用の事例を比べるには評価ツールの拡張が要る）
 8. [408：Codex以外で最初の書き込みの実装](408-add-opencode-go-writable-backend.md)
 9. [409：書き込みの能力の発見とCopierの配布](409-discover-plan-implementation-backends-through-registry.md)
    元の396の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
