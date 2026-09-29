@@ -1,19 +1,19 @@
-# Run read-only capabilities with an explicitly approved OpenCode executable
+# Run read-only capabilities through the isolated OpenCode V2 API
 
 status: in_progress
 implementation_mode: parent_direct
-primary_invariant: The parent-approved, digest-pinned OpenCode runtime obeys a read/glob/grep-only model tool policy inside a credential-free, relay-only sandbox over exact read-only input copies; malicious-runtime source interpretation is explicitly outside the owner-approved guarantee.
 replan_sources:
-  - docs/plan/active/404-run-read-only-capabilities-through-opencode-go-backend.md
-replan_contract: docs/plan/replanned/contracts/404-run-read-only-capabilities-with-approved-opencode-runtime.json
-successor_plans:
   - docs/plan/active/388-run-read-only-capabilities-with-approved-opencode-runtime.md
+replan_contract: docs/plan/replanned/contracts/388-run-read-only-capabilities-through-opencode-v2-api.json
+successor_plans:
+  - docs/plan/active/389-run-read-only-capabilities-through-opencode-v2-api.md
 inherited_acceptance_digests:
   - sha256:6a93344caf98fde95f6920a3db153727b5203c0bc6f8700503494d5c2c64b59c
   - sha256:2c6b904e8013fa92f54ad13d9707d3d2ad62ba0d96eca963e72e395529132af0
   - sha256:518cd64e6d0416977a47728c0c8c65705c78b4d993a7b86279942f16329a2426
 integration_source_ids:
-  - 404
+  - 388
+primary_invariant: The parent-approved, digest-pinned OpenCode runtime obeys a read/glob/grep-only model tool policy inside a credential-free, relay-only sandbox over exact read-only input copies; malicious-runtime source interpretation is explicitly outside the owner-approved guarantee.
 task_types:
   - template_workflow
   - security
@@ -26,28 +26,28 @@ implementation_risk: high
 implementation_ambiguity: ordinary
 plan_purpose: implementation
 feasibility_evidence:
-  - {"kind":"reproduced_defect","evidence":"The stopped 404 sandbox allowed a hostile CLI to interpret admitted source even after seccomp denied execve and execveat. The owner then explicitly approved trusting an audited, fixed CLI instead; the original impossible guarantee is not claimed."}
-  - {"kind":"bounded_prototype","evidence":"Installed OpenCode 2.0.15 offered only read/glob/grep and rejected a synthetic bash tool call with an error event. Source/ref/index bytes stayed unchanged. The exact runtime digest and local response evidence are retained in plan-404-20260928/model-tool-denial-probe.txt."}
-  - {"kind":"existing_mechanism","evidence":"The retained twelve-file candidate passed 25 preflight cases and template alignment before review; the real CLI completed through the checked relay with a local fake upstream. These observations support implementation feasibility, not candidate acceptance."}
-  - {"kind":"bounded_prototype","evidence":"/usr/bin/python3 -I -S imported http.server, json, os, socket, ssl, subprocess and threading on this host, allowing the stdlib-only relay launcher to run without exposing a home-based Python installation."}
+  - {"evidence":"With actual per-call authorization, pinned OpenCode 2.0.15 CLI run output loses terminal events. The retained real-runtime regression fails closed. Source analysis links this to early noninteractive finalization; stopped 388 records the exact evidence.","kind":"reproduced_defect"}
+  - {"evidence":"v2-probe.py used the same pinned executable, isolated authenticated serve --stdio, actual policy authorizer and local fake upstream. It observed the answer, execution.succeeded, matching durable idle/succeeded and assistant stop; source/ref/index stayed unchanged.","kind":"bounded_prototype"}
+  - {"evidence":"The V2 prototype completed a real read of docs/guide.md with only glob/grep/read advertised. Shell requests and missing terminal finishes were refused; the provider credential was absent from sandbox output. No real inference, installation or upgrade occurred.","kind":"bounded_prototype"}
+  - {"evidence":"All twelve promoted candidate paths already implement approved-byte copying, explicit enablement, exact readonly snapshots, checked credential relay, bounded evidence and hostile-runtime host confinement. Their prior preflights are not successor acceptance.","kind":"existing_mechanism"}
 completion_conditions:
-  - The generic capability command preserves native Codex resolution without a process and dispatches an explicitly enabled OpenCode request with a bounded task, exact model, explicit inputs and parent-approved executable SHA-256.
+  - The generic command retains native Codex resolution without a process and obtains an answer through an isolated authenticated OpenCode V2 API using a bounded task, exact model, explicit inputs and parent-approved executable SHA-256.
   - The executable is copied and digest-verified before any probe or request; missing or mismatched approval is refused without executing it, and source-path replacement cannot change the executable used after approval.
-  - Absolute, traversing, linked, non-regular, secret and private configuration inputs are refused; snapshot bytes are complete and read-only. The sandbox exposes no host home or credential, permits only relay network access and leaves source/ref/index unchanged.
+  - Reject absolute, traversing, linked, non-regular, secret and auto-loaded configuration/instruction inputs explicitly; snapshots remain complete and read-only. No host home or credential, non-relay network path or source/ref/index mutation is exposed.
   - Under the owner-approved CLI trust assumption, real OpenCode offers only read/glob/grep and refuses model-requested shell/exec/subagent actions and repository config/plugin/MCP/skill loading. Hostile-runtime in-process interpretation of admitted source is not a claimed protection.
   - A request returns bounded advisory evidence with exact file/symbol references, source digests, uncertainty and confidence, keeping requested backend/model separate from observed runtime identity and never treating a digest, version or local fixture as provider inference proof.
-  - Launch failure, cancellation, invalid Unicode or JSON, nonzero exit, error/tool-error events, empty/incomplete output, model drift, 429, 500 and timeout fail boundedly without retry or fallback. Stop error streams promptly rather than exhausting the relay budget.
-  - OpenCode owns its feature probe, event parser and sandbox argv; the launcher uses system Python only, while standalone operation, fresh HOME/XDG, disabled project config/model fetch and the unchanged checked credential relay remain enforced.
-  - Root/template registry, invocation and backend copies remain aligned and inventoried; focused checks and both unchanged authoritative suites pass after independent acceptance of the exact in-scope patch.
+  - Refuse launch/cancellation/JSON/Unicode errors, failed tools, permission requests, model drift, 429/500, timeout, feed loss, unfinished tools and incomplete outcomes boundedly, without retry or fallback. Observe errors while waiting; never accept HTTP 204 or text alone.
+  - Use one fresh API session and parent input ID. Require an uninterrupted event feed through execution success, complete paginated history, the matching typed durable outcome and final assistant stop. Keep system-only Python, private server lifetime and checked relay ownership.
+  - Root/template registry, invocation and backend copies remain byte-aligned and inventoried under the existing Copier-template alignment check.
 completion_witness_map:
-  - {"condition_sha256":"sha256:61ffcc5a0f20d7eaf406a529de9192802a30655d6549b726d24a583c5e33ea36","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+  - {"condition_sha256":"sha256:f8980570d60e196a8cae722664d13c6302b086b0f12d8490b4e55231a6bd1a88","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"condition_sha256":"sha256:9dd08ea2f188a5aa074868d4e96d0bd001bb277d33955e62678fca4bd7d2d61e","witness":"python3 tests/test-sandboxed-plan-worker.py"}
-  - {"condition_sha256":"sha256:57182414a4b041ee4e96f0b5fddab9dd068fef541987ca45d1db47d46cd3979a","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+  - {"condition_sha256":"sha256:924038e80f6eb8cfe6316332a5990aec672a0537688b3b660ed304172a4e8fcb","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"condition_sha256":"sha256:65cc44ea2add3dda3213928f1ae9b98241fbe7cecc3d969f2bed1e7595f6e051","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"condition_sha256":"sha256:51fcbe540b4e007a82bbd8bfccf4e58a96a99564bb086b2ffdb026c75a173053","witness":"python3 tests/test-sandboxed-plan-worker.py"}
-  - {"condition_sha256":"sha256:e5b461d4af9c718c6b6638d6361d9406d7848bc6da88eb7175c033908241dfed","witness":"python3 tests/test-sandboxed-plan-worker.py"}
-  - {"condition_sha256":"sha256:d12a65f1f85c60152bb4256afdfea9f71394df51aa17d72adddc0553e27d7488","witness":"python3 tests/test-sandboxed-plan-worker.py"}
-  - {"condition_sha256":"sha256:de1a69bb5c5db6c44a270b57742f1495bf36fa98fdfd902be1d075640771732d","witness":"python3 scripts/check-copier-template.py"}
+  - {"condition_sha256":"sha256:d88392bb3a49a7305f12f908e06719993371b7b1b649d72751a1a53455cef32a","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+  - {"condition_sha256":"sha256:4a4d9dbc15c61c5fc35dbde08633363b7646b250832d7db2eec4a92d6076cc21","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+  - {"condition_sha256":"sha256:1071aa34796a2eaeea4026de7fe44e18119466b463bc9f0578507652aac3bd8f","witness":"python3 scripts/check-copier-template.py"}
 write_scope:
   - scripts/run-read-only-worker.py
   - template/.project-agent-workflow/scripts/run-read-only-worker.py
@@ -73,6 +73,7 @@ context_files:
   - template/.project-agent-workflow/ownership.yaml
   - docs/plan/checked/2026/09/01-15/359-isolate-opencode-go-inference-credentials.md
   - docs/plan/replanned/2026/09/16-31/404-run-read-only-capabilities-through-opencode-go-backend.md
+  - docs/plan/replanned/2026/09/16-31/388-run-read-only-capabilities-with-approved-opencode-runtime.md
 required_specs:
   - docs/agent/SPEC_PLAN_WORKFLOW.md
   - docs/agent/SPEC_SECURITY.md
@@ -100,7 +101,7 @@ integration_gates:
   - docs/plan/checked/2026/09/01-15/359-isolate-opencode-go-inference-credentials.md
   - The Issue #14 foundation plan must reach a checked archive before this plan starts. It adds the managed Capability Registry in docs/agent/capability-registry.json and its template copy, and the WorkerBackend boundary with CodexBackend in scripts/project_workflow/worker_backends.py and its template copy, while every capability still resolves to the unchanged Codex path.
   - The Issue #15 minimal Evaluation Controller must reach a checked archive before this plan starts, so that one controlled run uses fresh Git state, isolated HOME, TMP and XDG directories, a fresh independent verifier and Plan-319-compatible run observations compared by the existing compare-harness-runs.py.
-checked_summary_ja: 親が承認した実行ファイルを固定し、OpenCode Goによる読み取り専用調査を隔離環境で実行する。
+checked_summary_ja: 固定したOpenCodeの隔離APIを使い、読み取り専用調査の回答と実行完了を確認する。
 
 ## Decisions
 
@@ -110,24 +111,30 @@ checked_summary_ja: 親が承認した実行ファイルを固定し、OpenCode 
 - The owner selected 「安全条件を維持して再構成・続行」 and then, after the stronger counterexample, 「CLIを監査・固定して信頼する条件へ変更」. The latter selection explicitly authorized the preceding safety amendment. No other requirement or acceptance authority changes.
 - Keep parent-direct implementation, parent-owned adoption/review/validation/lifecycle/publication, the generic Capability Registry and WorkerBackend boundary, optional repository_exploration enablement and the unchanged native Codex default. Preserve every promoted product change as candidate work, not accepted work.
 - Require an explicit expected executable SHA-256 from the parent at invocation, verify a private executable copy before any feature probe, and execute that same copy. A matching digest identifies approved bytes; it does not itself perform or prove an audit. Keep the exact model configuration and credential relay contract unchanged.
-- Keep the fail-closed feature probe and actual-runtime conformance audit. Offer only read/glob/grep, disable project configuration/model fetch/plugins/MCP/skills and do not introduce shell tools, fallback backends or retries. Use a system Python interpreter already covered by the system mounts, not an additional home installation mount.
 - Test host confinement with the hostile fake CLI and test model tool restrictions with the installed approved CLI using synthetic local provider responses. Do not claim the hostile fixture proves that a malicious runtime cannot interpret source. No installation, authentication or real provider inference is authorized by these conformance tests.
 - Resolve the prior review's bounded-input, parser, evidence, launch/cancellation and short-write defects. Remove the unused task-file path rather than add an unrelated file-admission interface; retain the bounded inline task. Treat all prior review findings as evidence requiring parent assessment, not automatic permission to broaden scope.
 - Stop terminal error events during process supervision as well as classifying final output. Preserve bounded process teardown and transport refusals, without promising to retract a request already in flight when an error is observed.
 - Keep root/template counterparts byte-aligned, register source inventory and document the approved-runtime requirement in the invocation and module guidance. Plan 405 remains responsible for default configuration seeding and plan 406 for broader discovery documentation.
-- Retain the stopped 404 ledger and its review receipt unchanged. Start a fresh successor ledger only after publishing this reconstruction; no old review slot or standing continuation authorization is invented or reused. Keep the original managed 404 worktree identity through retained publication and final retirement.
+- The owner selected 「V2サーバーAPI方式を実証して続行」. The bounded prototype established answer plus actual execution completion. Replace CLI run event-output consumption with the private native V2 HTTP API; do not reopen stopped 404 or 388 execution ledgers.
+- Start serve --stdio --hostname 127.0.0.1 --port 0 inside the existing network namespace. Hold stdin as its lifetime lease, authenticate loopback control with a fresh server-only password and validate readiness/version before creating one fresh session. Keep provider credentials solely in the unchanged parent relay.
+- Subscribe before prompting and require server.connected. Correlate one parent-created user input ID, its inbox delivery and all session events. Read the whole bounded unfiltered message timeline to exhaustion after wait; HTTP 204 discards generation failure and is not success evidence.
+- Accept only execution.succeeded with its event-derived idle/succeeded record, settled allowed tools and final assistant finish stop on the exact model. Refuse relevant permission/form requests, retries, step/tool failures, malformed/truncated feeds, conflicting input or outcomes and unbounded pagination. Do not cancel the feed merely because wait returned.
+- Explicitly deny every session tool by default, then allow read/glob/grep and deny external_directory. Reject automatic instruction/configuration inputs including nested AGENTS.md at admission; project-config disable alone does not stop that read-tool discovery. Never silently rewrite the admitted file set.
+- Preserve prior digest, parser, snapshot, cancellation and hostile-host-confinement regressions. Update real conformance to use the actual policy authorizer and native API, test a real allowed read and forbidden tool requests, and verify command-level completion without model credentials leaving the parent relay.
+- The parent retains the original managed 404 worktree identity for retained reconstruction publication and final retirement. Initialize a fresh ledger and independent reviewer registry after publication. Inherit no standing review-continuation authorization or spent review slots.
 
 ## Tasks
 
-- [ ] Publish the reconstruction with all twelve dirty product paths promoted intact to this successor, then initialize its fresh parent-direct ledger, registries and route evidence in the retained bound worktree.
-- [ ] Implement verified executable copying, explicit parent digest admission and system-only launcher selection; update invocation guidance and both template counterparts.
-- [ ] Resolve the confirmed input/parser/evidence/supervision/snapshot defects and preserve all original default-resolution and relay behavior.
-- [ ] Add deterministic regression cases for approval mismatch and replacement, parser/Unicode bounds, launch/cancellation, short writes and prompt terminal error handling; verify real CLI model-tool denial and hostile-fixture host confinement separately.
-- [ ] Run disposable-copy adversarial preflight, obtain fresh independent review of the exact patch and owner-amended acceptance, and resolve findings only within the governed budget.
-- [ ] Run declared focused checks, then the unchanged authoritative suites once for the acceptable candidate; complete the plan records, commit and publish locally through the original 404 worktree binding without pushing.
+- [ ] Publish only the schema-4 lifecycle transition while retaining all twelve candidate product paths; initialize a fresh parent-direct ledger and route evidence in the original bound worktree.
+- [ ] Replace CLI run output parsing with a bounded authenticated private V2 server API client, concurrent event supervision, complete history audit and owned teardown; mirror backend changes.
+- [ ] Complete explicit input/configuration admission and preserve executable approval, native default resolution, snapshot integrity, evidence schema and the unchanged parent credential relay.
+- [ ] Update deterministic regressions and real-runtime conformance with actual authorization, allowed read, prohibited tools, incomplete outcomes, identity mismatch, feed loss and pagination bounds; exercise the shipped command.
+- [ ] Run disposable-copy adversarial preflight, obtain fresh independent review of the exact patch and resolve findings only within the governed budget.
+- [ ] Run declared focused checks and the unchanged authoritative suites once for the acceptable candidate; complete records, commit and publish locally through the original 404 binding without pushing.
 
 ## Validation Notes
 
-- Reconstructed from stopped plan 404 following the two owner selections recorded above. Original counterexamples, review receipt and feasibility observations remain in the 404 archive and private `~/.local/state/project-agent-workflow/plan-404-20260928/` directory. No existing preflight observation is successor acceptance.
-- The amended trust assumption is explicit: executable integrity plus a bounded runtime conformance audit establishes which trusted implementation is being exercised, not impossibility of malicious native code interpreting its inputs. The runtime audit must check actual tool exposure, denied tool calls, hostile configuration isolation and the existing relay path for the exact executable digest.
-- Integration gates retain their existing references and resolve through checked plans 359 and 410, plus 386, 416, 418 and 387 for the Evaluation Controller; checked evidence is already recorded in the source notes. Preserve those obligations and their validation authority.
+- Reconstructed after the owner-authorized V2 API prototype. The 388 archive retains the failure, source analysis, exact runtime pin and local evidence paths. Prototype evidence supports feasibility only; it is not independent review or acceptance.
+- Inherited acceptance item 2 is subject only to the recorded owner amendment: trust the audited fixed CLI, without claiming prevention of malicious-runtime in-process source interpretation. All model-tool, host credential, write, input, configuration, plugin/MCP/skill and provider restrictions remain required.
+- Integration gates retain their existing references and resolve through checked plans 359 and 410, plus 386, 416, 418 and 387 for the Evaluation Controller, as recorded in the source archives.
+- The complete requirement/scope/condition/witness correspondence is checked through create-root-plan.py before its rendered product contract is embedded in the schema-4 reconstruction. Reconstruction-specific lineage and parent-direct metadata are supplied by the separate atomic reconstruction contract.

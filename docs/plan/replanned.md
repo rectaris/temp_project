@@ -83,3 +83,4 @@ id	path	contract
 415	docs/plan/replanned/2026/09/16-31/415-compare-named-run-configurations-by-changed-dimensions.md	docs/plan/replanned/contracts/415-compare-named-run-configurations-by-changed-dimensions.json
 417	docs/plan/replanned/2026/09/16-31/417-verify-evaluation-runs-and-compare-observations.md	docs/plan/replanned/contracts/417-verify-evaluation-runs-and-compare-observations.json
 404	docs/plan/replanned/2026/09/16-31/404-run-read-only-capabilities-through-opencode-go-backend.md	docs/plan/replanned/contracts/404-run-read-only-capabilities-with-approved-opencode-runtime.json
+388	docs/plan/replanned/2026/09/16-31/388-run-read-only-capabilities-with-approved-opencode-runtime.md	docs/plan/replanned/contracts/388-run-read-only-capabilities-through-opencode-v2-api.json
