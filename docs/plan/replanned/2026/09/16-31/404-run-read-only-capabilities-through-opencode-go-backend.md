@@ -1,23 +1,7 @@
 # Run a read-only capability through an isolated OpenCode Go backend
 
-status: in_progress
+status: replanned
 implementation_mode: parent_direct
-primary_invariant: A read-only capability request resolved to the OpenCode Go backend reads only the admitted snapshot files and returns a bounded advisory evidence artifact, with no shell, no network except the relay socket, no credential and no repository write.
-replan_sources:
-  - docs/plan/active/397-isolate-read-only-opencode-go-helper.md
-  - docs/plan/active/398-seed-opencode-go-helper-configuration.md
-  - docs/plan/active/399-integrate-opencode-go-read-only-helper.md
-replan_contract: docs/plan/replanned/contracts/397-target-read-only-capability-backends.json
-successor_plans:
-  - docs/plan/active/404-run-read-only-capabilities-through-opencode-go-backend.md
-  - docs/plan/active/405-seed-disabled-opencode-go-backend-configuration.md
-  - docs/plan/active/406-discover-read-only-capabilities-through-registry.md
-inherited_acceptance_digests:
-  - sha256:6a93344caf98fde95f6920a3db153727b5203c0bc6f8700503494d5c2c64b59c
-  - sha256:2c6b904e8013fa92f54ad13d9707d3d2ad62ba0d96eca963e72e395529132af0
-  - sha256:518cd64e6d0416977a47728c0c8c65705c78b4d993a7b86279942f16329a2426
-integration_source_ids:
-  - 397
 task_types:
   - template_workflow
   - security
@@ -100,10 +84,18 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:6a93344caf98fde95f6920a3db153727b5203c0bc6f8700503494d5c2c64b59c","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"acceptance_sha256":"sha256:2c6b904e8013fa92f54ad13d9707d3d2ad62ba0d96eca963e72e395529132af0","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"acceptance_sha256":"sha256:518cd64e6d0416977a47728c0c8c65705c78b4d993a7b86279942f16329a2426","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/404-run-read-only-capabilities-through-opencode-go-backend.md
+replan_contract: docs/plan/replanned/contracts/404-run-read-only-capabilities-with-approved-opencode-runtime.json
 integration_gates:
-  - docs/plan/checked/2026/09/01-15/359-isolate-opencode-go-inference-credentials.md
-  - The Issue #14 foundation plan must reach a checked archive before this plan starts. It adds the managed Capability Registry in docs/agent/capability-registry.json and its template copy, and the WorkerBackend boundary with CodexBackend in scripts/project_workflow/worker_backends.py and its template copy, while every capability still resolves to the unchanged Codex path.
-  - The Issue #15 minimal Evaluation Controller must reach a checked archive before this plan starts, so that one controlled run uses fresh Git state, isolated HOME, TMP and XDG directories, a fresh independent verifier and Plan-319-compatible run observations compared by the existing compare-harness-runs.py.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/388-run-read-only-capabilities-with-approved-opencode-runtime.md
+inherited_acceptance_digests:
+  - sha256:6a93344caf98fde95f6920a3db153727b5203c0bc6f8700503494d5c2c64b59c
+  - sha256:2c6b904e8013fa92f54ad13d9707d3d2ad62ba0d96eca963e72e395529132af0
+  - sha256:518cd64e6d0416977a47728c0c8c65705c78b4d993a7b86279942f16329a2426
 checked_summary_ja: 読み取り専用の能力の要求を、隔離した OpenCode Go の実装で処理し、利用者を特定しない形式の証拠として返す。
 
 ## Decisions
@@ -138,3 +130,16 @@ checked_summary_ja: 読み取り専用の能力の要求を、隔離した OpenC
 ## Validation Notes
 
 - Reconstructed on 2026-09-26 from plans 397 to 399 on the owner's instruction under Issue #14: the source plans added an OpenCode-specific helper command, skill and routing entry, while the owner now requires read-only delegation to request a capability through the Capability Registry and the WorkerBackend boundary, with OpenCode Go as one optional backend.
+- Resumed on 2026-09-29 in the existing task-bound worktree at source HEAD `7ad269abebf3216710cb021294ddbb3f638c7c38`, retaining the twelve dirty product paths in `write_scope`. The original execution `plan-404-20260928` was active with no formal reviews or validation events; its existing reviewer and continuation registries and standing authorization were retained, not recreated.
+- Integration gates resolve to checked plans 359 and 410, plus 386, 416, 418 and 387 for the minimal Evaluation Controller. The recorded real-model replication is summarized in `docs/plan/backlog/README.md`. The retained baseline runner result was 274 passing tests. Native resolution still returned `repo_explorer` with `process_started: false` when the shipped command was exercised.
+- The candidate extends registry schema 1 with the optional `opencode-go` / `read_only_process` implementation of `repository_exploration`, while retaining Codex first. It adds `ReadOnlyBackend` under `WorkerBackend`, snapshot admission and backend-neutral evidence, and keeps root/generated copies identical through sibling-module lookup in their different layouts. These are candidate interfaces, not accepted implementation.
+- On resume, the root backend still contained the host-home mount injected by the interrupted local adversarial script; the template counterpart retained the intended mount. No residual mutation process was found. The parent restored the intended mount and moved subsequent mutation runs to disposable copies without exposing the real account home. No actual credential disclosure was established.
+- Parent diagnostic work added a chmod-and-overwrite adversarial attempt and bounded refusals for non-string JSON event/reference fields and missing terminal stop events. The current candidate's 25 read-only-helper tests passed, including the real installed OpenCode 2.0.15 process through a local fake upstream, which returned completed evidence after two relay requests. The runtime probe admitted standalone JSON mode and the project-configuration/model-fetch switches. No real provider inference was performed. The template alignment check also passed. These were preflight observations, not focused or authoritative acceptance.
+- First independent review used a fresh read-only Codex session requested as `gpt-5.6-sol` with high reasoning. Its first prompt carried the exact ReviewPacket, and its retained runtime manifest observed 52 tool calls. Receipt: `~/.local/state/project-agent-workflow/plan-404-20260928/review-receipt.json`; runtime manifest: `.agent-logs/codex-session-3d280ac52163a633/manifest.json`. Both transcript and hook evidence are present with redaction review pending. The ledger recorded `REVIEW-VERDICT: High,Medium,Low` once; no review budget was reset.
+- The parent reproduced the High finding in the real sandbox using a synthetic admitted shell script: the hostile CLI invoked `/bin/sh /workspace/src/tool.sh`, observed its expected output, and still received evidence status `completed`; source, refs and index stayed unchanged. Read-only mounts and mode 0444 prevent writes/direct execution but do not prevent a mounted interpreter from executing admitted source. Evidence and the exact throwaway reproduction are retained as `interpreter-execution-reproduction.txt` and `.py` under the same private execution directory.
+- The ledger is stopped at `replan_required` with `security_boundary_drift`. The admitted-files/read-only-mount premise does not establish the unchanged no-shell/no-repository-execution acceptance condition; executable availability and the trusted launcher boundary need reconsideration before further product edits. Other review findings about task-file admission, configuration parsing, launch/cancellation failures, evidence bounds and short writes remain unresolved; the interpreter-prefix finding also needs reconciliation with checked runtime-mount policy.
+- No focused validation, authoritative suite, completion, archive, commit or publication was attempted after review. The source `dev` checkout remains unchanged, and the candidate plus this stop record remain in the bound worktree. A local template-feedback draft records the interrupted live-mutation hazard without asserting template attribution.
+- The owner selected 「安全条件を維持して再構成・続行」 in this conversation on 2026-09-29. This authorizes reconstruction, not weakening the original acceptance or safety conditions; the stopped execution remains stopped, and no successor has been admitted.
+- A bounded feasibility probe outside numbered implementation then denied both `execve` and `execveat` inside the hostile fixture with a loaded seccomp filter. Starting `/bin/sh` failed with permission denied, but the same running CLI still interpreted the admitted `src/app.py` bytes in-process and observed `answer() == 42`. The artifact still reported completed and source/ref/index bytes stayed unchanged. Exact evidence: `in-process-execution-probe.py` and `.txt` in the private execution directory. A process-execution denial therefore does not establish the literal hostile-CLI/no-repository-code-execution condition; any narrower trust assumption requires an explicit owner decision before successor admission.
+- After that counterexample, the owner selected 「CLIを監査・固定して信頼する条件へ変更」. The presented and approved option explicitly removes the guarantee against a malicious CLI interpreting admitted source in its own process. It instead trusts the audited, fixed CLI while prohibiting model-requested shell/exec tools, repository configuration, plugins, MCP servers and skills; host credentials remain hidden, inputs remain explicit, repository writes remain forbidden and network access remains restricted to the relay. This changes the security assumption behind inherited acceptance item 2; it is not a claim that the original hostile-runtime guarantee passed. The earlier 「安全条件を維持して再構成・続行」 instruction remains the authorization to continue through reconstruction, now subject to this separately approved amendment.
+- A bounded probe of installed OpenCode 2.0.15, SHA-256 `b8ed44e893a3307cf23b4e0c83a4bb52b2c38d580fff33d3d9ec16477efb6077`, supplied a synthetic provider response requesting `bash` to execute the admitted script. The actual CLI reported that bash was unavailable, emitted error tool events and offered only read/glob/grep; source/ref/index bytes stayed unchanged. Repeated synthetic responses eventually reached the relay request budget, so the successor must also stop at the first error event rather than rely on budget exhaustion. Evidence is `model-tool-denial-probe.py` and `.txt` beside the prior counterexamples. `/usr/bin/python3 -I -S` successfully imported the standard-library modules used by the relay launcher. These are feasibility observations, not successor acceptance or provider inference.

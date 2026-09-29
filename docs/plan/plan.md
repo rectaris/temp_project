@@ -1,4 +1,4 @@
 # Active Plan
 
 id	path	status
-404	docs/plan/active/404-run-read-only-capabilities-through-opencode-go-backend.md	in_progress
+388	docs/plan/active/388-run-read-only-capabilities-with-approved-opencode-runtime.md	in_progress
