@@ -307,3 +307,4 @@ id	path
 387	docs/plan/checked/2026/09/16-31/387-verify-evaluation-runs-and-compare-rederived-observations.md
 389	docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md
 392	docs/plan/checked/2026/10/01-15/392-record-standing-authorization-at-reconstructed-plan-start.md
+405	docs/plan/checked/2026/10/01-15/405-seed-disabled-opencode-go-backend-configuration.md

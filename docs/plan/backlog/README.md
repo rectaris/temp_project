@@ -81,7 +81,7 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
 1. [410：Issue #14の基盤](../checked/2026/09/16-31/410-resolve-codex-runner-through-capability-registry.md)（完了）
 2. Issue #15の最小の評価実行（完了。前の節を参照）
 3. [404：読み取り専用の能力を処理するOpenCode Goの実装](404-run-read-only-capabilities-through-opencode-go-backend.md)
-4. [405：どの能力も有効にしない実装の設定](405-seed-disabled-opencode-go-backend-configuration.md)
+4. [405：どの能力も有効にしない実装の設定](../checked/2026/10/01-15/405-seed-disabled-opencode-go-backend-configuration.md)（完了）
 5. [406：能力による発見とCopierの配布](406-discover-read-only-capabilities-through-registry.md)
    元の399の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
 6. [407：WorkerBackendを通じた試行ごとの起動情報](407-bind-worker-backend-dispatch-provenance.md)

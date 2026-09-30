@@ -1,6 +1,6 @@
 # Seed a disabled project-owned OpenCode Go backend configuration
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 standing_continuation_authorization: 4回目のレビューまでの続行を承認する
 primary_invariant: Every installation starts with no capability enabled for the OpenCode Go backend, and a project-owned backend configuration is never replaced by a Copier update.
@@ -93,11 +93,11 @@ checked_summary_ja: OpenCode Go の実装の設定を、どの能力も有効に
 
 ## Tasks
 
-- [ ] Before product edits, resolve every predecessor and integration gate to its checked archive or recorded evidence, prepare the parent-direct execution ledger with the reviewer registry, continuation registry, review-route check and adversarial preflight, and record the unchanged baseline behavior this plan must keep.
-- [ ] Add the root configuration and the generated seed, register the seed in GENERATED_REQUIRED and assert its content in the template checker.
-- [ ] Make OpenCodeGoBackend load the project-owned file by default and add the unenabled-capability, unknown-model, unsupported-protocol and unregistered-capability refusals.
-- [ ] Extend tests/fixtures/orchestration/copier-update-source-inventory.txt and tests/copier-update.sh so the versioned update source contains every managed file this plan adds, reading the whole v1.4.5 migration guardian rule in references/orchestration.md before running the update suite; do not weaken the fixture grammar.
-- [ ] Obtain independent review of the exact in-scope patch and its security cases through a fresh read-only reviewer whose first prompt carries the ReviewPacket marker, resolve findings within the existing budget, run the focused checks, then the unchanged authoritative suites once, and publish through manage-plan-worktrees.py without pushing.
+- [x] Before product edits, resolve every predecessor and integration gate to its checked archive or recorded evidence, prepare the parent-direct execution ledger with the reviewer registry, continuation registry, review-route check and adversarial preflight, and record the unchanged baseline behavior this plan must keep.
+- [x] Add the root configuration and the generated seed, register the seed in GENERATED_REQUIRED and assert its content in the template checker.
+- [x] Make OpenCodeGoBackend load the project-owned file by default and add the unenabled-capability, unknown-model, unsupported-protocol and unregistered-capability refusals.
+- [x] Extend tests/fixtures/orchestration/copier-update-source-inventory.txt and tests/copier-update.sh so the versioned update source contains every managed file this plan adds, reading the whole v1.4.5 migration guardian rule in references/orchestration.md before running the update suite; do not weaken the fixture grammar.
+- [x] Obtain independent review of the exact in-scope patch and its security cases through a fresh read-only reviewer whose first prompt carries the ReviewPacket marker, resolve findings within the existing budget, run the focused checks, then the unchanged authoritative suites once, and publish through manage-plan-worktrees.py without pushing.
 
 ## Validation Notes
 
@@ -109,3 +109,11 @@ checked_summary_ja: OpenCode Go の実装の設定を、どの能力も有効に
 - The dirty product patch remains isolated in the plan405 task-bound worktree. Independent reviewer manifests are retained locally for codex-session-eeb833edd822a8cc, codex-session-9bfa3396ac45ea74, codex-session-528a29ebf92293ef and codex-session-c3b6834d97b3bf3c; raw transcripts and validation output remain outside the plan.
 - Repair392 is checked at docs/plan/checked/2026/10/01-15/392-record-standing-authorization-at-reconstructed-plan-start.md and locally published in commit 26442326685fe6e3cec4b1584e93144ee7d40a00, after clearing its fourth independent review and passing its unchanged focused and authoritative suites. The owner's separate instruction 「392を実行して405を再開」 authorizes this source resumption.
 - Canonical activation changes only deferred to in_progress and removes the exact fulfilled repair prerequisite. The leading owner quotation, all requirements, acceptance digests, safety conditions, scope, validation authority and external-effect authority remain unchanged. Initialize a fresh source ledger; never reopen plan-405-20260930. Retain its two prior formal reviews and the complete nine-path product patch; the next fresh source review is the third, within the owner's fourth-review bound.
+- Fresh execution plan-405-resumed-20261001 binds canonical activation commit 8541ef54e3a8a3c81cb5140bfd6f5d83e39cef16 and the unchanged nine-path product target sha256:4c046a87558a62327de77d1d36d5c61abd8310f4d2599d47554b2e247d6045f4. The exact leading owner quotation was registered before formal review; the original stopped ledger and preserved product bytes remain unchanged.
+- The fresh adversarial preflight passed 14 default-loading, configuration-refusal, native-resolution and signal-isolation tests. The actual run-read-only-worker.py CLI with the disabled root seed printed backend codex, native profile repo_explorer and process_started false.
+- The third source formal review, runtime-proven fresh read-only codex-session-f78f95efebe611b7, cleared the complete exact patch with REVIEW-VERDICT: none. Its first turn carried the exact ReviewPacket, and observed hook evidence plus the receipt were admitted into the fresh parent-owned reviewer registry. No fourth source review or additional source correction was needed.
+- All three unchanged focused commands passed once in the task worktree's locked environment: python3 tests/test-sandboxed-plan-worker.py (322 tests, including actual OpenCode 2.0.15 local-fixture conformance and bounded failure cases); python3 scripts/check-copier-template.py; tests/copier-update.sh --require-copier (real fresh copies and updates preserving customized project configuration bytes).
+- Both unchanged authoritative commands passed once in the same task environment: scripts/lint-project-workflow.sh and tests/smoke.sh. No command, acceptance item, witness, fixture grammar, security boundary or external-effect authority was weakened.
+- Parent completion and archive gates passed before any source HEAD or plan-byte mutation. The accepted nine-path product patch is isolated in commit 476245c; the lifecycle commit records completion and checked archival separately. Publication uses manage-plan-worktrees.py to update only local dev and remove the exact task worktree and branch, without a push.
+- Generic automatic discovery remains outside this plan in 406. tests/test-sandboxed-plan-worker.py stays unchanged because its existing helper-class import already includes the new consumer-visible default-loading and refusal cases. Root and generated seeds contain no credential; real upstream Go inference was not attempted.
+- Exact fresh receipts, manifests and captured validation output remain local under /home/rectaris/.local/state/project-agent-workflow/plan-405-resumed-20261001; raw transcripts and local feedback drafts remain untracked.
