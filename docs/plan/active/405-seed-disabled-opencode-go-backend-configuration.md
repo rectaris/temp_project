@@ -1,7 +1,6 @@
 # Seed a disabled project-owned OpenCode Go backend configuration
 
-status: deferred
-completion_deferred_reason: Await checked repair plan 392; the first-promotion owner quotation needs an append-only committed lifecycle record before this source plan can validate or resume.
+status: in_progress
 implementation_mode: parent_direct
 standing_continuation_authorization: 4回目のレビューまでの続行を承認する
 primary_invariant: Every installation starts with no capability enabled for the OpenCode Go backend, and a project-owned backend configuration is never replaced by a Copier update.
@@ -108,3 +107,5 @@ checked_summary_ja: OpenCode Go の実装の設定を、どの能力も有効に
 - Execution plan-405-20260930 stopped after authoritative scripts/lint-project-workflow.sh exited 1 on the protected standing_continuation_authorization projection; tests/smoke.sh was not reached. The three focused commands had passed on reviewed product target sha256:4c046a87558a62327de77d1d36d5c61abd8310f4d2599d47554b2e247d6045f4. One added-test module-isolation correction preceded the second clearing review.
 - Bounded read-only reproduction confirmed the exact verifier failure; fresh independent diagnosis and separate classification receipts bound invariant sha256:abe8ce7fc85606d29dac521debd997d3ee19a9f5f651e160215d723dac6ce449 and unchanged requirements, safety, write scope, acceptance, validation authority and external effects. The external ledger is repair_required and must not reopen. Separate repair 392 must be checked before canonical activation and a fresh source run.
 - The dirty product patch remains isolated in the plan405 task-bound worktree. Independent reviewer manifests are retained locally for codex-session-eeb833edd822a8cc, codex-session-9bfa3396ac45ea74, codex-session-528a29ebf92293ef and codex-session-c3b6834d97b3bf3c; raw transcripts and validation output remain outside the plan.
+- Repair392 is checked at docs/plan/checked/2026/10/01-15/392-record-standing-authorization-at-reconstructed-plan-start.md and locally published in commit 26442326685fe6e3cec4b1584e93144ee7d40a00, after clearing its fourth independent review and passing its unchanged focused and authoritative suites. The owner's separate instruction 「392を実行して405を再開」 authorizes this source resumption.
+- Canonical activation changes only deferred to in_progress and removes the exact fulfilled repair prerequisite. The leading owner quotation, all requirements, acceptance digests, safety conditions, scope, validation authority and external-effect authority remain unchanged. Initialize a fresh source ledger; never reopen plan-405-20260930. Retain its two prior formal reviews and the complete nine-path product patch; the next fresh source review is the third, within the owner's fourth-review bound.
