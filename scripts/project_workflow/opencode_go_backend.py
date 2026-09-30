@@ -26,6 +26,11 @@ transport bridge, and the relay attaches the parent-selected session itself.
 
 The module is written for two layouts. It loads its siblings from its own
 directory, so the root and generated copies stay byte-identical.
+
+When no configuration is supplied, the backend reads the project's
+docs/agent/opencode-go.json, seeded with enabled_capabilities empty. The generic
+invocation accepts this file through --backend-config; it does not infer
+provider authorization or executable approval from configuration enablement.
 """
 
 from __future__ import annotations
@@ -668,9 +673,11 @@ def parse_configuration(raw: bytes) -> BackendConfiguration:
     )
 
 
-def read_configuration(path: Path) -> BackendConfiguration:
-    """Read one caller-supplied configuration without following a final link."""
+def read_configuration(path: Path | None = None) -> BackendConfiguration:
+    """Read the project-owned default or one explicit configuration safely."""
 
+    if path is None:
+        path = Path(__file__).resolve().parents[2] / "docs/agent/opencode-go.json"
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
     except OSError as exc:
@@ -1147,7 +1154,7 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
     def __init__(
         self,
         *,
-        configuration: BackendConfiguration,
+        configuration: BackendConfiguration | None = None,
         binary: Path,
         expected_binary_sha256: str,
         bwrap: str,
@@ -1156,8 +1163,28 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         target: Any = None,
         cancel: threading.Event | None = None,
     ) -> None:
+        self.configuration = configuration if configuration is not None else read_configuration()
+        module_directory = Path(__file__).resolve().parent
+        registry_root = (
+            module_directory.parent
+            if module_directory.parent.name == ".project-agent-workflow"
+            else module_directory.parents[1]
+        )
+        try:
+            registry = BACKENDS.load_registry(registry_root / "docs/agent/capability-registry.json")
+            for capability in self.configuration.enabled_capabilities:
+                declared = registry.get(capability)
+                if declared is None or not any(
+                    implementation.backend == BACKEND_ID
+                    for implementation in declared.implementations
+                ):
+                    raise ConfigurationError(
+                        f"backend {BACKEND_ID} enables {capability!r}, which the registry does not map to it"
+                    )
+        except BACKENDS.RegistryError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        self._registry = registry
         bwrap = system_bubblewrap(bwrap)
-        self.configuration = configuration
         self._preparation_cancel = cancel
         self._binary_directory = tempfile.TemporaryDirectory(prefix="paw-approved-opencode-")
         try:
@@ -1224,8 +1251,23 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         *,
         cancel: threading.Event | None = None,
     ) -> dict[str, Any]:
-        probe = self.probe()
+        if request.capability not in self.configuration.enabled_capabilities:
+            raise ConfigurationError(f"capability {request.capability!r} is not enabled for {BACKEND_ID}")
+        try:
+            implementation = BACKENDS.resolve_read_only(
+                self._registry, request.capability,
+                {BACKEND_ID: self.configuration.enabled_capabilities},
+            )
+        except BACKENDS.RegistryError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        if implementation.backend != BACKEND_ID:
+            raise ConfigurationError("the requested capability does not resolve to this backend")
         upstream_model = self.configuration.upstream_model(request.model)
+        try:
+            TRANSPORT.validate_protocol(self.configuration.protocol)
+        except TRANSPORT.TransportError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        probe = self.probe()
         limits = self.configuration.limits
         private = Path(tempfile.mkdtemp(prefix="paw-opencode-go-"))
         try:

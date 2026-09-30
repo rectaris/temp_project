@@ -768,6 +768,27 @@ def require_worker_backend_alignment() -> None:
                 for directory in (".codex/agents", "template/.codex/agents"):
                     if not (ROOT / directory / f"{profile}.toml").is_file():
                         fail(f"capability registry names a missing profile: {directory}/{profile}.toml")
+    backend_spec = importlib.util.spec_from_file_location(
+        "copier_template_opencode_go_backend", ROOT / "scripts/project_workflow/opencode_go_backend.py"
+    )
+    if backend_spec is None or backend_spec.loader is None:
+        fail("could not load the OpenCode Go backend")
+    backend_module = importlib.util.module_from_spec(backend_spec)
+    sys.modules[backend_spec.name] = backend_module
+    backend_spec.loader.exec_module(backend_module)
+    seed_path = "template/docs/agent/opencode-go.json.jinja"
+    if "docs/agent/opencode-go.json" not in GENERATED_REQUIRED or seed_path not in SOURCE_REQUIRED:
+        fail("the project-owned OpenCode Go configuration seed must be inventoried")
+    if read("docs/agent/opencode-go.json") != read(seed_path):
+        fail("root and generated OpenCode Go configuration seeds differ")
+    try:
+        configuration = backend_module.read_configuration()
+        if configuration.enabled_capabilities:
+            fail("the shipped OpenCode Go configuration must enable no capability")
+        if configuration.protocol != "chat_completions":
+            fail("the shipped OpenCode Go configuration must use chat_completions")
+    except backend_module.ConfigurationError as exc:
+        fail(f"the disabled OpenCode Go configuration seed is invalid: {exc}")
 
 
 def require_opencode_go_transport_alignment() -> None:

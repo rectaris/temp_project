@@ -815,6 +815,98 @@ class OpenCodeGoConfigurationTests(unittest.TestCase):
         with self.assertRaises(OGB.ConfigurationError):
             OGB.parse_configuration(b'{"schema_version": 1, "schema_version": 1}')
 
+    def test_default_configuration_reads_project_edits_in_both_managed_layouts(self) -> None:
+        for relative in ("scripts/project_workflow", ".project-agent-workflow/scripts"):
+            with (
+                self.subTest(layout=relative),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.dict(sys.modules),
+            ):
+                project = Path(directory)
+                modules = project / relative
+                modules.mkdir(parents=True)
+                for name in ("opencode_go_backend.py", "opencode_go_transport.py", "worker_backends.py"):
+                    shutil.copyfile(BACKEND_PATH.with_name(name), modules / name)
+                registry_root = project / (".project-agent-workflow" if relative.startswith(".project-agent-workflow") else "")
+                registry_file = registry_root / "docs/agent/capability-registry.json"
+                registry_file.parent.mkdir(parents=True)
+                shutil.copyfile(REGISTRY_PATH, registry_file)
+                config = project / "docs/agent/opencode-go.json"
+                config.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / "docs/agent/opencode-go.json", config)
+                backend_module = load(modules / "opencode_go_backend.py", "default_config_" + relative.replace("/", "_"))
+                registry = WB.load_registry(REGISTRY_PATH)
+                disabled = backend_module.read_configuration()
+                self.assertEqual(
+                    WB.resolve_read_only(registry, "repository_exploration", {"opencode-go": disabled.enabled_capabilities}).backend,
+                    "codex",
+                )
+                config.write_text(json.dumps(configuration_document(models={"project-model": MODEL})), encoding="utf-8")
+                edited = backend_module.read_configuration()
+                self.assertEqual(edited.upstream_model("project-model"), MODEL)
+                self.assertEqual(
+                    WB.resolve_read_only(registry, "repository_exploration", {"opencode-go": edited.enabled_capabilities}).backend,
+                    "opencode-go",
+                )
+                binary = write_fake_cli(project / "opencode", "answer")
+                backend = backend_module.create_backend(
+                    binary=binary, expected_binary_sha256=executable_digest(binary),
+                    bwrap="/usr/bin/bwrap",
+                    credential_source=backend_module.credential_source(environment_name=CREDENTIAL_VARIABLE, file_path=None),
+                    authorize=lambda _request: False,
+                )
+                try:
+                    with mock.patch.object(backend, "probe", side_effect=AssertionError("runtime started")):
+                        with self.assertRaisesRegex(backend_module.ConfigurationError, "model map"):
+                            backend.run(
+                                WB.ReadOnlyRequest("repository_exploration", "Find it.", MODEL), None,
+                            )
+                finally:
+                    backend.close()
+                config.unlink()
+                with self.assertRaises(backend_module.ConfigurationError):
+                    backend_module.read_configuration()
+
+    def test_direct_dispatch_refuses_disabled_unknown_model_and_protocol_before_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            binary = write_fake_cli(Path(directory) / "opencode", "answer")
+            credential = OGB.credential_source(environment_name=CREDENTIAL_VARIABLE, file_path=None)
+            for document, requested_model, message in (
+                (configuration_document(enabled_capabilities=[]), MODEL, "not enabled"),
+                (configuration_document(), "unknown-model", "model map"),
+                (configuration_document(), MODEL, "protocol"),
+            ):
+                with self.subTest(message=message):
+                    configuration = OGB.parse_configuration(json.dumps(document).encode())
+                    if message == "protocol":
+                        configuration = OGB.BackendConfiguration(
+                            configuration.enabled_capabilities, "responses", configuration.models, configuration.limits,
+                        )
+                    backend = OGB.create_backend(
+                        configuration=configuration, binary=binary,
+                        expected_binary_sha256=executable_digest(binary), bwrap="/usr/bin/bwrap",
+                        credential_source=credential, authorize=lambda _request: False,
+                    )
+                    try:
+                        with mock.patch.object(backend, "probe", side_effect=AssertionError("runtime started")):
+                            with self.assertRaisesRegex(OGB.ConfigurationError, message):
+                                backend.run(WB.ReadOnlyRequest("repository_exploration", "Find it.", requested_model), None)
+                    finally:
+                        backend.close()
+            for capability in ("deep_review", "missing-capability", "plan_implementation"):
+                configuration = OGB.parse_configuration(json.dumps(
+                    configuration_document(enabled_capabilities=[capability])
+                ).encode())
+                with self.subTest(capability=capability), mock.patch(
+                    "subprocess.Popen", side_effect=AssertionError("runtime started")
+                ):
+                    with self.assertRaisesRegex(OGB.ConfigurationError, "does not map"):
+                        OGB.create_backend(
+                            configuration=configuration, binary=binary,
+                            expected_binary_sha256=executable_digest(binary), bwrap="/usr/bin/bwrap",
+                            credential_source=credential, authorize=lambda _request: False,
+                        )
+
     def test_deep_json_and_oversized_integers_are_bounded_refusals_in_both_readers(self) -> None:
         for raw in (b"[" * 12000 + b"0" + b"]" * 12000, b'{"schema_version":' + b"9" * 5000 + b"}"):
             with self.subTest(size=len(raw)):

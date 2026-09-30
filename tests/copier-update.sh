@@ -325,6 +325,9 @@ fi
 test -f "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_transport.py"
 cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
   "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/template/.project-agent-workflow/scripts/opencode_go_backend.py" \
+  "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_backend.py"
+cmp "$root/docs/agent/opencode-go.json" "$browser_legacy_out/docs/agent/opencode-go.json"
 if grep -q '^  opencode_go:$' "$browser_legacy_out/docs/agent/external-services.yaml"; then
   echo "Copier update registered opencode_go in a project-owned older external-service policy" >&2
   exit 1
@@ -1840,6 +1843,7 @@ run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
 test -f "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
 cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
   "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/docs/agent/opencode-go.json" "$opencode_go_out/docs/agent/opencode-go.json"
 grep -q '^  opencode_go:$' "$opencode_go_out/docs/agent/external-services.yaml"
 grep -q 'OpenCode Go Inference' "$opencode_go_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
 (cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
@@ -1854,6 +1858,7 @@ fi
 opencode_go_v1_out="$tmp/opencode-go-fresh-copy-v1"
 run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
   --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$opencode_go_v1_out" >/dev/null
+cmp "$root/docs/agent/opencode-go.json" "$opencode_go_v1_out/docs/agent/opencode-go.json"
 grep -q '^version: 1$' "$opencode_go_v1_out/docs/agent/external-services.yaml"
 grep -q '^  opencode_go:$' "$opencode_go_v1_out/docs/agent/external-services.yaml"
 (cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
@@ -2193,6 +2198,21 @@ printf '%s\n' \
   '  - refs/heads/main' \
   '  - refs/heads/release' \
   >"$preserved_project_out/docs/agent/git-retirement.yaml"
+cat >"$preserved_project_out/docs/agent/opencode-go.json" <<'EOF_PRESERVED_OPENCODE_GO'
+{
+  "schema_version": 1,
+  "backend": "opencode-go",
+  "enabled_capabilities": ["repository_exploration"],
+  "protocol": "chat_completions",
+  "models": {"project-model": "glm-5.3"},
+  "limits": {
+    "wall_deadline_seconds": 45,
+    "max_upstream_requests": 4,
+    "max_request_bytes": 65536,
+    "max_response_bytes": 131072
+  }
+}
+EOF_PRESERVED_OPENCODE_GO
 preserved_manifest="$tmp/v141-project-preservation-manifest.txt"
 cat >"$preserved_manifest" <<'EOF_PRESERVED_MANIFEST'
 docs/plan/active/900-project-owned-work.md
@@ -2201,6 +2221,7 @@ docs/plan/backlog/902-project-owned-member-b.md
 docs/plan/execution-groups/900-project-owned-group.json
 docs/plan/checked/2026/08/01-15/899-project-owned-history.md
 docs/agent/git-retirement.yaml
+docs/agent/opencode-go.json
 EOF_PRESERVED_MANIFEST
 fixture_git "$preserved_project_out" add -A
 fixture_git "$preserved_project_out" commit -m "Create project-owned plans, groups, configuration and history" >/dev/null
