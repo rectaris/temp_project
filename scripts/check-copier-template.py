@@ -716,15 +716,27 @@ def require_worker_backend_alignment() -> None:
     """Keep the capability boundary identical in both layouts.
 
     The runner resolves plan_implementation through this module and registry,
-    so a generated project that shipped a different copy would launch its
-    workers through a different boundary than the one this repository tests.
-    Every profile the registry names must also exist as a root profile and a
-    template seed, because the registry names profiles it never owns.
+    and the read-only invocation resolves read-only capabilities through them
+    and dispatches an enabled process backend, so a generated project that
+    shipped a different copy would delegate through a different boundary than
+    the one this repository tests. Every profile the registry names must also
+    exist as a root profile and a template seed, because the registry names
+    profiles it never owns.
+
+    The root keeps the modules under scripts/project_workflow/ and the
+    invocation under scripts/, while the generated layout keeps all of them in
+    one flat scripts directory. The sibling-module import path is the only
+    layout difference, and it is rewritten at run time rather than in the
+    copies: the invocation looks for each module beside itself and then under
+    project_workflow/, and each module loads its siblings from its own
+    directory. The copies are therefore required to be byte-identical.
     """
 
     for root_relative, template_relative in (
         ("scripts/project_workflow/worker_backends.py", "template/.project-agent-workflow/scripts/worker_backends.py"),
         ("docs/agent/capability-registry.json", "template/.project-agent-workflow/docs/agent/capability-registry.json"),
+        ("scripts/project_workflow/opencode_go_backend.py", "template/.project-agent-workflow/scripts/opencode_go_backend.py"),
+        ("scripts/run-read-only-worker.py", "template/.project-agent-workflow/scripts/run-read-only-worker.py"),
     ):
         root_file = ROOT / root_relative
         template_file = ROOT / template_relative
@@ -743,6 +755,11 @@ def require_worker_backend_alignment() -> None:
     try:
         registry = module.load_registry(ROOT / "docs/agent/capability-registry.json")
         module.resolve_plan_implementation(ROOT / "docs/agent/capability-registry.json")
+        for identifier, capability in registry.items():
+            if capability.access == module.READ_ONLY:
+                default = module.resolve_read_only(registry, identifier, {})
+                if default.kind != module.NATIVE_PROFILE:
+                    fail(f"read-only capability {identifier} must default to a native profile")
     except module.RegistryError as exc:
         fail(f"capability registry is invalid: {exc}")
     for capability in registry.values():

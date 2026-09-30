@@ -9927,6 +9927,20 @@ from opencode_go_transport import (  # noqa: E402
     UpstreamOutcomeTests,
 )
 
+# Read-only capability dispatch runs one sandboxed OpenCode process through the
+# same relay, so its resolution, snapshot, evidence and isolation cases run here
+# as well.
+from opencode_go_helpers import (  # noqa: E402
+    OpenCodeGoConfigurationTests,
+    OpenCodeGoSandboxTests,
+    ReadOnlyEvidenceTests,
+    ReadOnlyInputSnapshotTests,
+    ReadOnlyInvocationTests,
+    ReadOnlyLayoutTests,
+    ReadOnlyResolutionTests,
+    RealOpenCodeConformanceTests,
+)
+
 
 if __name__ == "__main__":
     unittest.main()
