@@ -1,6 +1,7 @@
 # Seed a disabled project-owned OpenCode Go backend configuration
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Await checked repair plan 392; the first-promotion owner quotation needs an append-only committed lifecycle record before this source plan can validate or resume.
 implementation_mode: parent_direct
 standing_continuation_authorization: 4回目のレビューまでの続行を承認する
 primary_invariant: Every installation starts with no capability enabled for the OpenCode Go backend, and a project-owned backend configuration is never replaced by a Copier update.
@@ -104,3 +105,6 @@ checked_summary_ja: OpenCode Go の実装の設定を、どの能力も有効に
 - Reconstructed on 2026-09-26 from plans 397 to 399 on the owner's instruction under Issue #14: the source plans added an OpenCode-specific helper command, skill and routing entry, while the owner now requires read-only delegation to request a capability through the Capability Registry and the WorkerBackend boundary, with OpenCode Go as one optional backend.
 - Promoted on 2026-09-30 following the owner's implementation request in this conversation. The owner's verbatim standing continuation authorization is 「4回目のレビューまでの続行を承認する」; it permits only the existing eligible same-plan continuations through the fourth review, not diagnosis, repair, reconstruction or final owner acceptance.
 - The predecessor resolves through the 404 → 388 → 389 reconstruction chain to checked plan 389. Checked plan 359 establishes the unchanged credential-isolation gate. Native Codex resolution and the approved-runtime, relay-only security boundary remain unchanged.
+- Execution plan-405-20260930 stopped after authoritative scripts/lint-project-workflow.sh exited 1 on the protected standing_continuation_authorization projection; tests/smoke.sh was not reached. The three focused commands had passed on reviewed product target sha256:4c046a87558a62327de77d1d36d5c61abd8310f4d2599d47554b2e247d6045f4. One added-test module-isolation correction preceded the second clearing review.
+- Bounded read-only reproduction confirmed the exact verifier failure; fresh independent diagnosis and separate classification receipts bound invariant sha256:abe8ce7fc85606d29dac521debd997d3ee19a9f5f651e160215d723dac6ce449 and unchanged requirements, safety, write scope, acceptance, validation authority and external effects. The external ledger is repair_required and must not reopen. Separate repair 392 must be checked before canonical activation and a fresh source run.
+- The dirty product patch remains isolated in the plan405 task-bound worktree. Independent reviewer manifests are retained locally for codex-session-eeb833edd822a8cc, codex-session-9bfa3396ac45ea74, codex-session-528a29ebf92293ef and codex-session-c3b6834d97b3bf3c; raw transcripts and validation output remain outside the plan.
