@@ -305,3 +305,4 @@ id	path
 416	docs/plan/checked/2026/09/16-31/416-freeze-evaluation-experiments-before-execution.md
 418	docs/plan/checked/2026/09/16-31/418-execute-evaluation-runs-in-isolated-codex-sandboxes.md
 387	docs/plan/checked/2026/09/16-31/387-verify-evaluation-runs-and-compare-rederived-observations.md
+389	docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md

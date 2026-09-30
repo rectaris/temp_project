@@ -1,6 +1,6 @@
 # Run read-only capabilities through the isolated OpenCode V2 API
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 replan_sources:
   - docs/plan/active/388-run-read-only-capabilities-with-approved-opencode-runtime.md
@@ -125,12 +125,12 @@ checked_summary_ja: 固定したOpenCodeの隔離APIを使い、読み取り専�
 
 ## Tasks
 
-- [ ] Publish only the schema-4 lifecycle transition while retaining all twelve candidate product paths; initialize a fresh parent-direct ledger and route evidence in the original bound worktree.
-- [ ] Replace CLI run output parsing with a bounded authenticated private V2 server API client, concurrent event supervision, complete history audit and owned teardown; mirror backend changes.
-- [ ] Complete explicit input/configuration admission and preserve executable approval, native default resolution, snapshot integrity, evidence schema and the unchanged parent credential relay.
-- [ ] Update deterministic regressions and real-runtime conformance with actual authorization, allowed read, prohibited tools, incomplete outcomes, identity mismatch, feed loss and pagination bounds; exercise the shipped command.
-- [ ] Run disposable-copy adversarial preflight, obtain fresh independent review of the exact patch and resolve findings only within the governed budget.
-- [ ] Run declared focused checks and the unchanged authoritative suites once for the acceptable candidate; complete records, commit and publish locally through the original 404 binding without pushing.
+- [x] Publish only the schema-4 lifecycle transition while retaining all twelve candidate product paths; initialize a fresh parent-direct ledger and route evidence in the original bound worktree.
+- [x] Replace CLI run output parsing with a bounded authenticated private V2 server API client, concurrent event supervision, complete history audit and owned teardown; mirror backend changes.
+- [x] Complete explicit input/configuration admission and preserve executable approval, native default resolution, snapshot integrity, evidence schema and the unchanged parent credential relay.
+- [x] Update deterministic regressions and real-runtime conformance with actual authorization, allowed read, prohibited tools, incomplete outcomes, identity mismatch, feed loss and pagination bounds; exercise the shipped command.
+- [x] Run disposable-copy adversarial preflight, obtain fresh independent review of the exact patch and resolve findings only within the governed budget.
+- [x] Run declared focused checks and the unchanged authoritative suites once for the acceptable candidate; complete records, commit and publish locally through the original 404 binding without pushing.
 
 ## Validation Notes
 
@@ -138,3 +138,15 @@ checked_summary_ja: 固定したOpenCodeの隔離APIを使い、読み取り専�
 - Inherited acceptance item 2 is subject only to the recorded owner amendment: trust the audited fixed CLI, without claiming prevention of malicious-runtime in-process source interpretation. All model-tool, host credential, write, input, configuration, plugin/MCP/skill and provider restrictions remain required.
 - Integration gates retain their existing references and resolve through checked plans 359 and 410, plus 386, 416, 418 and 387 for the Evaluation Controller, as recorded in the source archives.
 - The complete requirement/scope/condition/witness correspondence is checked through create-root-plan.py before its rendered product contract is embedded in the schema-4 reconstruction. Reconstruction-specific lineage and parent-direct metadata are supplied by the separate atomic reconstruction contract.
+- Published the reconstruction as `fdd69876f7ece594b432f2f37ce68445c907a221`; accepted product commit: `f679276c26e2d1fc5a93e42ae5c4960d496839fc`. Product changes are confined to the twelve declared files; the original credential transport is unchanged.
+- Retained parent-owned evidence under `/home/rectaris/.local/state/project-agent-workflow/plan-389-20260930/`. Four fresh read-only Sol reviews reported, in order, `Medium,Low`, `Medium,Low`, `High,Medium`, and `Medium,Low`. Each stopped epoch remains unchanged; no review budget was reset through reconstruction or a new session.
+- After the first review the owner selected 「同じ計画で上限4回まで続行」 in this task conversation. Separate bound authorizations admitted epochs 1, 2 and 3 through the existing continuation commands; no retrospective standing authorization was registered. The shared continuation registry and reviewer registry retain all four admissions.
+- The final disposable-copy preflight passed 43 tests, template alignment and 28 deliberate safety mutations with failing mutated cases and passing restored cases. Earlier preflight evidence also retains two insufficient regression assertions and one missing test argument; these test defects were corrected without weakening requirements.
+- Corrected private snapshot permissions, preparation and teardown cancellation, policy-checker exceptions and credential inheritance, contiguous fresh-session durable events, conservative forwarding evidence, trusted system Bubblewrap selection, exact managed-module layout selection and independent relay-error precedence. Durable sequence checking applies only to this fresh, non-forked session; ephemeral permission events still depend on the uninterrupted trusted-runtime feed.
+- The fourth review left an unbounded credential-file read and an uncaught extreme numeric conversion. The owner then selected 「2件の限定修正と検証を承認」. The separate owner-resolution ledger admitted only the root backend, its template counterpart and `tests/opencode_go_helpers.py`; no fifth review or new plan was created.
+- That bounded correction caps credential-file reads at 8192 bytes, retains owner-only regular-file and credential-shape checks, observes cancellation between bounded reads, closes the descriptor on refusal, and converts unusable numeric limits into a configuration refusal. Three focused correction scenarios passed, including actual SIGTERM during reading, a 64 MiB sparse-file refusal and a valid multi-chunk credential.
+- In the task worktree's own `uv run --locked` environment, the declared focused suite passed once: `python3 tests/test-sandboxed-plan-worker.py` ran 320 tests successfully, and `python3 scripts/check-copier-template.py` passed. The unchanged authoritative suite then passed once: `scripts/lint-project-workflow.sh` and `tests/smoke.sh`, both exit 0. Exact command results and output digests are in `owner-resolution/focused-report.json` and `owner-resolution/authoritative-report.json`.
+- The shipped invocation completed with approved OpenCode 2.0.15, the actual policy authorizer, a credential file and one local synthetic upstream response. Source files, Git refs and the index were unchanged; the answer referenced the admitted guide. Real conformance also exercised an allowed read and denied shell/execute/subagent/bash/task requests. No Go-provider inference, CLI installation, upgrade or authentication occurred; provider model execution remains `not_observed`.
+- After reviewing those results, the owner separately selected 「検証済み修正を最終受入れ」. `owner-resolution/acceptance.json` binds that statement to the exact correction and both validation events. The owner-acceptance event and completion/archive gates passed before product commit; this is owner acceptance after four reviews, not a claim that a fifth independent review cleared the correction.
+- Helpers were read-only source investigators and independent reviewers with no write authority. The main session retained all implementation, evidence assessment, validation, lifecycle, commit and publication decisions. No public links changed; plans 405 and 406 retain their separate configuration/discovery documentation scope.
+- The task owner lease expired before commit. `prepare` could not resolve the original active 404 file after reconstruction; the supported `resume` command renewed the same recorded task binding and verified its existing environment without resync. No hook was bypassed and no alternate worktree or task identity was created.
