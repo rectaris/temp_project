@@ -4512,6 +4512,459 @@ class PlanRestructureTest(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("exact checked references", rejected.stderr)
 
+    def prepare_standing_promotion(
+        self, *, late=False, interrupted=False, prior_start=False,
+        prior_status=None, prior_duplicate=False, intermediate=None,
+        promotion_index=None, after_deferred=False,
+        published_leaf=None,
+        quotation="Continue the eligible same-plan review rounds.",
+    ):
+        self.spec["successors"][0]["content"] += (
+            "\n## Validation Notes\n\n- Prepared the unchanged requirement.\n"
+        )
+        coupled, module, target_path, successor_path = self.prepare_coupled_spec(
+            include_rebind=True,
+        )
+        assert target_path
+        result = self.run_spec_data(coupled, "standing-source.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checked = self.check_successor(successor_path)
+        if prior_start or prior_status:
+            target = self.repo / target_path
+            deferred = target.read_text(encoding="utf-8")
+            started = re.sub(
+                r"^completion_deferred_reason: .*\n", "",
+                deferred.replace("status: deferred\n", f"status: {prior_status or 'in_progress'}\n", 1),
+                flags=re.MULTILINE,
+            )
+            index = self.repo / "docs/plan/plan.md"
+            original_index = index.read_text(encoding="utf-8")
+            target.write_text(started, encoding="utf-8")
+            index.write_text(
+                original_index.replace(f"{target_path}\tdeferred", f"{target_path}\t{prior_status or 'in_progress'}"),
+                encoding="utf-8",
+            )
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "an earlier implementation start")
+            target.write_text(deferred, encoding="utf-8")
+            index.write_text(original_index, encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "return to unstarted backlog preparation")
+        if prior_duplicate:
+            target = self.repo / target_path
+            duplicate = (
+                self.repo / "docs/plan/checked/2026/09/16-31" / Path(target_path).name
+                if prior_duplicate == "checked"
+                else self.repo / target_path.replace("/active/", "/backlog/", 1)
+            )
+            duplicate.parent.mkdir(parents=True, exist_ok=True)
+            duplicate.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "duplicate the unstarted successor")
+            duplicate.unlink()
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "remove the earlier duplicate")
+        backlog = self.move_successor_to_backlog(
+            target_path, Path(target_path).name[:3], from_status="deferred",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "keep the successor unstarted")
+        state = module.verify_repository_contracts()
+        original = [
+            item["updated_content"] for item in state["rebind_records"]
+            if item["plan_path"] == target_path
+        ][-1]
+        replacement = {
+            "scope": "manifest", "field": "predecessor_plans",
+            "old": successor_path, "new": checked, "count": 1,
+        }
+        lineage = {
+            "schema_version": 3, "operation": "rebind_lineage",
+            "source_head": git(self.repo, "rev-parse", "HEAD"),
+            "rebindings": [{
+                "kind": "lineage_rebind", "plan_path": target_path,
+                "owning_contract_path": state["live_successors"][target_path]["contract_path"],
+                "original_content_digest": digest(original),
+                "prior_effective_projection_digest": module.projection_digest(
+                    state["effective_projections"][target_path],
+                ),
+                "updated_content_digest": digest(original.replace(replacement["old"], checked, 1)),
+                "replacements": [replacement], "promoted_preservation_path": None,
+            }],
+        }
+        if published_leaf != "rebind":
+            rebound = self.run_spec_data(lineage, "standing-lineage.json")
+            self.assertEqual(rebound.returncode, 0, rebound.stderr)
+        if published_leaf:
+            if published_leaf != "rebind":
+                git(self.repo, "add", ".")
+                git(self.repo, "commit", "-qm", "publish the unstarted chain leaf")
+            backlog.write_text(
+                backlog.read_text(encoding="utf-8") + "- Retained pre-promotion note.\n",
+                encoding="utf-8",
+            )
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "append a pre-promotion lifecycle note")
+        quote_line = f"standing_continuation_authorization: {quotation}\n"
+        target = self.repo / target_path
+        backlog.rename(target)
+        target.write_text(
+            target.read_text(encoding="utf-8").replace(
+                "status: backlog\n",
+                "status: in_progress\n" + ("" if late else quote_line),
+                1,
+            ) + "- Owner quotation recorded at implementation start.\n",
+            encoding="utf-8",
+        )
+        index = self.repo / "docs/plan/plan.md"
+        index.write_text(
+            index.read_text(encoding="utf-8")
+            + f"{Path(target_path).name[:3]}\t{target_path}\tin_progress\n",
+            encoding="utf-8",
+        )
+        canonical_index = index.read_text(encoding="utf-8")
+        if promotion_index == "missing":
+            index.write_text(
+                canonical_index.replace(f"{Path(target_path).name[:3]}\t{target_path}\tin_progress\n", ""),
+                encoding="utf-8",
+            )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "first implementation-start promotion")
+        promotion = git(self.repo, "rev-parse", "HEAD")
+        if promotion_index == "missing":
+            index.write_text(canonical_index, encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "repair the index after noncanonical promotion")
+        if intermediate == "index_flap":
+            index.write_text(
+                canonical_index.replace(f"{target_path}\tin_progress", f"{target_path}\tready_to_archive"),
+                encoding="utf-8",
+            )
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "change only the owned index status")
+            index.write_text(canonical_index, encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "restore the owned index status")
+        if intermediate == "append_notes":
+            for note in ("- First append-only note.\n", "- Second append-only note.\n"):
+                target.write_text(target.read_text(encoding="utf-8") + note, encoding="utf-8")
+                git(self.repo, "add", ".")
+                git(self.repo, "commit", "-qm", "append a retained lifecycle note")
+        if intermediate == "unrelated_merge":
+            divergent_commit = git(
+                self.repo, "commit-tree", git(self.repo, "rev-parse", "HEAD^{tree}"),
+                "-p", promotion, "-m", "an unrelated branch without plan changes",
+            )
+        if late:
+            target.write_text(
+                target.read_text(encoding="utf-8").replace(
+                    "status: in_progress\n", "status: in_progress\n" + quote_line, 1,
+                ),
+                encoding="utf-8",
+            )
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "attempt a late quotation")
+        if interrupted:
+            promoted = target.read_text(encoding="utf-8")
+            target.write_text(promoted.replace(quote_line, "", 1), encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "remove the protected quotation")
+            target.write_text(promoted, encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "restore the protected quotation")
+        reason = "Await the independent quotation-history repair."
+        if intermediate in {"note_removal", "note_replacement", "defer_resume", "fork"}:
+            promoted = target.read_text(encoding="utf-8")
+            if intermediate == "defer_resume":
+                target.write_text(
+                    promoted.replace(
+                        "status: in_progress\n",
+                        f"status: deferred\ncompletion_deferred_reason: {reason}\n", 1,
+                    ), encoding="utf-8",
+                )
+            else:
+                target.write_text(promoted + "- First intermediate note.\n", encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "first intermediate lifecycle snapshot")
+            if intermediate == "fork":
+                target.write_text(promoted + "- Divergent intermediate note.\n", encoding="utf-8")
+                git(self.repo, "add", ".")
+                divergent_commit = git(
+                    self.repo, "commit-tree", git(self.repo, "write-tree"),
+                    "-p", promotion, "-m", "a divergent plan-changing branch",
+                )
+                target.write_text(
+                    promoted + "- First intermediate note.\n- Divergent intermediate note.\n",
+                    encoding="utf-8",
+                )
+            else:
+                target.write_text(
+                    promoted + ("- Replaced intermediate note.\n" if intermediate == "note_replacement" else ""),
+                    encoding="utf-8",
+                )
+                git(self.repo, "add", ".")
+                git(self.repo, "commit", "-qm", "rewrite or resume the intermediate snapshot")
+        target.write_text(
+            target.read_text(encoding="utf-8").replace(
+                "status: in_progress\n",
+                f"status: deferred\ncompletion_deferred_reason: {reason}\n", 1,
+            ) + "- Deferred for an independently classified repair.\n",
+            encoding="utf-8",
+        )
+        index.write_text(
+            index.read_text(encoding="utf-8").replace(
+                f"{target_path}\tin_progress", f"{target_path}\tdeferred", 1,
+            ),
+            encoding="utf-8",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "record the exact deferred snapshot")
+        if intermediate in {"fork", "unrelated_merge"}:
+            merged = git(
+                self.repo, "commit-tree", git(self.repo, "rev-parse", "HEAD^{tree}"),
+                "-p", git(self.repo, "rev-parse", "HEAD"), "-p", divergent_commit,
+                "-m", "merge divergent lifecycle histories",
+            )
+            git(self.repo, "update-ref", "HEAD", merged)
+        deferred = git(self.repo, "rev-parse", "HEAD")
+        if after_deferred:
+            paused = target.read_text(encoding="utf-8")
+            target.write_text(paused.replace(quote_line, "", 1), encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "remove authority after the declared cutoff")
+            target.write_text(paused, encoding="utf-8")
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "restore bytes while hiding later history")
+        baseline = json.loads((self.repo / module.REBIND_BASELINE_PATH).read_text(encoding="utf-8"))
+        prior = [item for item in baseline["records"] if item["plan_path"] == target_path][-1]
+        spec = {
+            "schema_version": 3, "operation": "adopt_standing_authorization",
+            "source_head": git(self.repo, "rev-parse", "HEAD"),
+            "adoption": {
+                "plan_path": target_path,
+                "owning_contract_path": prior["owning_contract_path"],
+                "prior_record_digest": prior["record_digest"],
+                "promotion_commit": promotion,
+                "deferred_commit": deferred,
+            },
+        }
+        return module, target_path, spec, quotation, reason
+
+    def test_standing_adoption_preserves_history_and_canonical_resumption(self) -> None:
+        module, target_path, spec, quotation, reason = self.prepare_standing_promotion()
+        baseline_path = self.repo / module.REBIND_BASELINE_PATH
+        previous = json.loads(baseline_path.read_text(encoding="utf-8"))["records"]
+        target = self.repo / target_path
+        plan_bytes = target.read_bytes()
+        contract = self.repo / spec["adoption"]["owning_contract_path"]
+        contract_bytes = contract.read_bytes()
+        adopted = self.run_spec_data(spec, "adopt-standing.json")
+        self.assertEqual(adopted.returncode, 0, adopted.stderr)
+        records = json.loads(baseline_path.read_text(encoding="utf-8"))["records"]
+        self.assertEqual(records[:-1], previous)
+        self.assertEqual(target.read_bytes(), plan_bytes)
+        self.assertEqual(contract.read_bytes(), contract_bytes)
+        self.assertEqual(self.run_verify().returncode, 0)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "accept the append-only quotation record")
+        state = module.verify_repository_contracts()
+        original = target.read_text(encoding="utf-8")
+        replacements = [
+            {"scope": "manifest", "field": "status", "old": "status: deferred\n",
+             "new": "status: in_progress\n", "count": 1},
+            {"scope": "manifest", "field": "completion_deferred_reason",
+             "old": f"completion_deferred_reason: {reason}\n", "new": "", "count": 1},
+        ]
+        updated = module.apply_exact_replacements(
+            original, replacements, kind="activation", label="test canonical resumption",
+        )
+        activation = {
+            "schema_version": 3, "operation": "rebind",
+            "source_head": git(self.repo, "rev-parse", "HEAD"),
+            "rebindings": [{
+                "kind": "activation", "plan_path": target_path,
+                "owning_contract_path": spec["adoption"]["owning_contract_path"],
+                "original_content_digest": digest(original),
+                "prior_effective_projection_digest": module.projection_digest(
+                    state["effective_projections"][target_path],
+                ),
+                "updated_content_digest": digest(updated),
+                "replacements": replacements, "promoted_preservation_path": None,
+            }],
+        }
+        resumed = self.run_spec_data(activation, "resume-standing.json")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        manifest = module.parse_manifest(target.read_text(encoding="utf-8"))
+        self.assertEqual(module.scalar(manifest, "status"), "in_progress")
+        self.assertEqual(module.scalar(manifest, "standing_continuation_authorization"), quotation)
+        self.assertEqual(module.items(manifest, "acceptance"), module.items(module.parse_manifest(original), "acceptance"))
+        self.assertEqual(self.run_verify().returncode, 0)
+
+    def test_standing_adoption_refuses_forged_or_stale_provenance_without_writes(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion()
+        baseline = self.repo / module.REBIND_BASELINE_PATH
+        target = self.repo / target_path
+        before = (baseline.read_bytes(), target.read_bytes(), (self.repo / "docs/plan/plan.md").read_bytes())
+        promotion = spec["adoption"]["promotion_commit"]
+        forged = git(
+            self.repo, "commit-tree", git(self.repo, "rev-parse", f"{promotion}^{{tree}}"),
+            "-p", git(self.repo, "rev-parse", f"{promotion}^"),
+            "-m", "an unrelated exact promotion copy",
+        )
+        for field, value in (
+            ("prior_record_digest", digest("a different chain leaf")),
+            ("promotion_commit", forged),
+            ("deferred_commit", spec["adoption"]["promotion_commit"]),
+            ("owning_contract_path", "docs/plan/replanned/contracts/002-data-coupled.json"),
+        ):
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(spec)
+                invalid["adoption"][field] = value
+                refused = self.run_spec_data(invalid, f"invalid-standing-{field}.json")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(
+                    (baseline.read_bytes(), target.read_bytes(), (self.repo / "docs/plan/plan.md").read_bytes()),
+                    before,
+                )
+
+    def test_standing_adoption_refuses_a_late_owner_quotation(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(late=True)
+        baseline = self.repo / module.REBIND_BASELINE_PATH
+        before = (baseline.read_bytes(), (self.repo / target_path).read_bytes())
+        refused = self.run_spec_data(spec, "late-standing.json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual((baseline.read_bytes(), (self.repo / target_path).read_bytes()), before)
+
+    def test_standing_adoption_refuses_removed_then_restored_authority(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(interrupted=True)
+        baseline = self.repo / module.REBIND_BASELINE_PATH
+        before = (baseline.read_bytes(), (self.repo / target_path).read_bytes())
+        refused = self.run_spec_data(spec, "interrupted-standing.json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual((baseline.read_bytes(), (self.repo / target_path).read_bytes()), before)
+
+    def test_standing_adoption_refuses_an_earlier_implementation_start(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(prior_start=True)
+        baseline = self.repo / module.REBIND_BASELINE_PATH
+        before = (baseline.read_bytes(), (self.repo / target_path).read_bytes())
+        refused = self.run_spec_data(spec, "prior-start-standing.json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual((baseline.read_bytes(), (self.repo / target_path).read_bytes()), before)
+
+    def assert_standing_history_refused(self, **history):
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(**history)
+        paths = (module.REBIND_BASELINE_PATH, target_path, "docs/plan/plan.md")
+        before = [(self.repo / path).read_bytes() for path in paths]
+        result = self.run_spec_data(spec, "invalid-standing-history.json")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([(self.repo / path).read_bytes() for path in paths], before)
+
+    def test_standing_adoption_refuses_intermediate_note_removal(self) -> None:
+        self.assert_standing_history_refused(intermediate="note_removal")
+
+    def test_standing_adoption_refuses_intermediate_note_replacement(self) -> None:
+        self.assert_standing_history_refused(intermediate="note_replacement")
+
+    def test_standing_adoption_refuses_defer_resume_without_activation(self) -> None:
+        self.assert_standing_history_refused(intermediate="defer_resume")
+
+    def test_standing_adoption_refuses_divergent_plan_history(self) -> None:
+        self.assert_standing_history_refused(intermediate="fork")
+
+    def test_standing_adoption_refuses_prior_archive_ready_state(self) -> None:
+        self.assert_standing_history_refused(prior_status="ready_to_archive")
+
+    def test_standing_adoption_refuses_prior_replan_required_state(self) -> None:
+        self.assert_standing_history_refused(prior_status="replan_required")
+
+    def test_standing_adoption_refuses_prior_duplicate_locations(self) -> None:
+        self.assert_standing_history_refused(prior_duplicate=True)
+
+    def test_standing_adoption_refuses_prior_archived_duplicate(self) -> None:
+        self.assert_standing_history_refused(prior_duplicate="checked")
+
+    def test_standing_adoption_refuses_control_characters_in_quotation(self) -> None:
+        self.assert_standing_history_refused(quotation="Continue\tthen\x7fstop.")
+
+    def test_standing_adoption_refuses_an_older_restored_deferred_cutoff(self) -> None:
+        self.assert_standing_history_refused(after_deferred=True)
+
+    def test_standing_adoption_refuses_missing_promotion_index(self) -> None:
+        self.assert_standing_history_refused(promotion_index="missing")
+
+    def test_standing_adoption_refuses_index_only_lifecycle_flap(self) -> None:
+        self.assert_standing_history_refused(intermediate="index_flap")
+
+    def test_standing_quotation_refuses_line_splitting_controls(self) -> None:
+        module = self.load_restructure_module("standing_line_separator_module")
+        for separator in ("\v", "\f", "\r", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=repr(separator)):
+                content = f"status: in_progress\nstanding_continuation_authorization: Continue{separator}\n## Decisions\n"
+                with self.assertRaises(module.RestructureError):
+                    module.validate_standing_quotation(content, "line separator")
+
+    def test_standing_adoption_accepts_a_published_lineage_leaf_with_notes(self) -> None:
+        _, target_path, spec, _, _ = self.prepare_standing_promotion(published_leaf="lineage")
+        result = self.run_spec_data(spec, "published-lineage-standing.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("- Retained pre-promotion note.\n", (self.repo / target_path).read_text())
+        self.assertEqual(self.run_verify().returncode, 0)
+
+    def test_standing_adoption_accepts_a_published_non_lineage_leaf_with_notes(self) -> None:
+        _, target_path, spec, _, _ = self.prepare_standing_promotion(published_leaf="rebind")
+        result = self.run_spec_data(spec, "published-rebind-standing.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("- Retained pre-promotion note.\n", (self.repo / target_path).read_text())
+        self.assertEqual(self.run_verify().returncode, 0)
+
+    def test_standing_adoption_accepts_sequential_append_only_notes(self) -> None:
+        _, target_path, spec, _, _ = self.prepare_standing_promotion(intermediate="append_notes")
+        result = self.run_spec_data(spec, "append-only-standing-history.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("- First append-only note.\n- Second append-only note.\n", (self.repo / target_path).read_text())
+        self.assertEqual(self.run_verify().returncode, 0)
+
+    def test_standing_adoption_accepts_unrelated_branch_merge(self) -> None:
+        _, _, spec, _, _ = self.prepare_standing_promotion(intermediate="unrelated_merge")
+        result = self.run_spec_data(spec, "unrelated-merge-standing-history.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_verify().returncode, 0)
+
+
+    def test_standing_record_refuses_tampered_projection_and_live_authority(self) -> None:
+        module, target_path, spec, quotation, _ = self.prepare_standing_promotion()
+        accepted = self.run_spec_data(spec, "standing-before-tamper.json")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        baseline_path = self.repo / module.REBIND_BASELINE_PATH
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        target = self.repo / target_path
+        paused = target.read_text(encoding="utf-8")
+        for field, value in (
+            ("prior_record_digest", digest("forked history")),
+            ("promotion_commit", spec["adoption"]["deferred_commit"]),
+            ("promotion_content", paused),
+            ("backlog_plan_path", "docs/plan/shelved/004-follow-up.md"),
+            ("resulting_validation_projection", {}),
+        ):
+            with self.subTest(field=field):
+                tampered = copy.deepcopy(baseline)
+                record = tampered["records"][-1]
+                record[field] = value
+                record["record_digest"] = module.canonical_digest(
+                    {key: item for key, item in record.items() if key != "record_digest"},
+                )
+                baseline_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+                self.assertNotEqual(self.run_verify().returncode, 0)
+        baseline_path.write_text(json.dumps(baseline) + "\n", encoding="utf-8")
+        for changed in (
+            paused.replace(quotation, "Continue indefinitely."),
+            paused.replace(f"standing_continuation_authorization: {quotation}\n", ""),
+        ):
+            target.write_text(changed, encoding="utf-8")
+            self.assertNotEqual(self.run_verify().returncode, 0)
+        target.write_text(paused, encoding="utf-8")
+        self.assertEqual(self.run_verify().returncode, 0)
+
     def prepare_reservation(self, label: str):
         coupled, _, target_path, successor_path = self.prepare_coupled_spec(
             include_rebind=True

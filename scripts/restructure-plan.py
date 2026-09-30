@@ -167,7 +167,10 @@ JOURNAL_TRANSITIONS = {
     "complete": set(),
     "rolled_back": set(),
 }
-REBIND_KINDS = {"rebind", "activation", "reservation", "lineage_rebind"}
+REBIND_KINDS = {
+    "rebind", "activation", "reservation", "lineage_rebind",
+    "standing_authorization_adoption",
+}
 RESERVATION_FIELDS = {
     "write_scope",
     "preservation_scope",
@@ -4487,6 +4490,75 @@ def validate_reservation_specs(
     return records
 
 
+def build_standing_authorization_adoption(
+    raw: Any, transaction_id: str,
+) -> dict[str, Any]:
+    """Materialize committed evidence, never a replacement plan or quotation."""
+    label = "standing authorization adoption"
+    spec = exact_object(
+        raw,
+        {
+            "plan_path", "owning_contract_path", "prior_record_digest",
+            "promotion_commit", "deferred_commit",
+        },
+        label,
+    )
+    plan_path = normalized_path(spec["plan_path"], PLAN_PATH_RE, label)
+    contract_path = normalized_path(
+        spec["owning_contract_path"], CONTRACT_PATH_RE, label,
+    )
+    for field in ("promotion_commit", "deferred_commit"):
+        if not isinstance(spec[field], str) or not re.fullmatch(
+            r"[0-9a-f]{40}", spec[field],
+        ):
+            raise RestructureError(f"{label} has an invalid {field}")
+    if spec["deferred_commit"] != run_git("rev-parse", "HEAD").decode("ascii").strip():
+        raise RestructureError(f"{label} deferred commit must equal the transaction source HEAD")
+    chained = [
+        record for record in load_rebind_baseline()
+        if record["plan_path"] == plan_path
+    ]
+    if not chained or chained[-1]["record_digest"] != spec["prior_record_digest"]:
+        raise RestructureError(f"{label} requires the exact prior chain leaf")
+    prior = chained[-1]
+    if contract_path != prior["owning_contract_path"]:
+        raise RestructureError(f"{label} owning contract mismatch")
+    backlog_path = f"docs/plan/backlog/{PurePosixPath(plan_path).name}"
+    original = prior["updated_content"]
+    updated = committed_plan_bytes(spec["deferred_commit"], plan_path, label)
+    parent = committed_plan_bytes(
+        f"{spec['promotion_commit']}^", backlog_path, label,
+    )
+    promoted = committed_plan_bytes(spec["promotion_commit"], plan_path, label)
+    record = {
+        "kind": "standing_authorization_adoption",
+        "transaction_id": transaction_id,
+        "owning_contract_path": contract_path,
+        "owning_contract_digest": prior["owning_contract_digest"],
+        "plan_path": plan_path,
+        "original_content": original,
+        "original_content_digest": sha256(original.encode("utf-8")),
+        "updated_content": updated,
+        "updated_content_digest": sha256(updated.encode("utf-8")),
+        "prior_effective_projection_digest": projection_digest(
+            prior["resulting_validation_projection"],
+        ),
+        "resulting_validation_projection": prior["resulting_validation_projection"],
+        "replacements": [],
+        "promoted_preservation_path": None,
+        "prior_record_digest": prior["record_digest"],
+        "promotion_commit": spec["promotion_commit"],
+        "deferred_commit": spec["deferred_commit"],
+        "backlog_plan_path": backlog_path,
+        "promotion_parent_content": parent,
+        "promotion_parent_content_digest": sha256(parent.encode("utf-8")),
+        "promotion_content": promoted,
+        "promotion_content_digest": sha256(promoted.encode("utf-8")),
+    }
+    record["record_digest"] = canonical_digest(record)
+    return record
+
+
 def validate_schema_three_spec(
     spec: dict[str, Any], *, schema_version: int = 3
 ) -> dict[str, Any]:
@@ -4495,6 +4567,49 @@ def validate_schema_three_spec(
         raise RestructureError(
             "schema-4 specifications support only the reconstruct operation"
         )
+    if operation == "adopt_standing_authorization":
+        exact_object(
+            spec,
+            {"schema_version", "operation", "source_head", "adoption"},
+            "schema-3 standing authorization adoption specification",
+        )
+        if spec["source_head"] != current_head():
+            raise RestructureError("source HEAD mismatch")
+        transaction_id = canonical_digest(
+            {"source_head": spec["source_head"], "specification": spec},
+        )
+        adoption = build_standing_authorization_adoption(
+            spec["adoption"], transaction_id,
+        )
+        repository_state = verify_repository_contracts(
+            pending_standing_adoption=adoption,
+        )
+        expected_dirty = dirty_product_paths()
+        active_text, rows, _ = current_active_records()
+        replanned_text = REPLANNED_INDEX.read_text(encoding="utf-8")
+        return {
+            "operation": "rebind",
+            "pending_standing_adoption": adoption,
+            "transaction_id": transaction_id,
+            "source_head": spec["source_head"],
+            "active_text": active_text,
+            "active_new": render_active(rows),
+            "replanned_text": replanned_text,
+            "replanned_new": replanned_text,
+            "replanned_existed": True,
+            "source_files": [],
+            "destinations": [],
+            "updated_files": [],
+            "baseline_new": json.dumps(
+                {"schema_version": 1, "records": repository_state["rebind_records"]},
+                ensure_ascii=False, sort_keys=True, indent=2,
+            ) + "\n",
+            "baseline_original": repository_state["rebind_baseline_content"],
+            "expected_dirty_product_paths": expected_dirty,
+            "expected_dirty_product_snapshot": dirty_product_snapshot(expected_dirty),
+            "result_path": REBIND_BASELINE_PATH,
+            "rebind_record_digests": [adoption["record_digest"]],
+        }
     if operation == "reserve":
         exact_object(
             spec,
@@ -6432,6 +6547,7 @@ def execute(
         repository_state = verify_repository_contracts(
             legacy_stopped_sources=legacy_stopped_sources,
             pending_reservations=state.get("pending_reservations"),
+            pending_standing_adoption=state.get("pending_standing_adoption"),
         )
         apply_referrer_context_rebinds(state)
         project_companion_baseline(state, repository_state)
@@ -7174,6 +7290,13 @@ def load_rebind_baseline() -> list[dict[str, Any]]:
         }
         if isinstance(raw, dict) and raw.get("kind") == "reservation":
             base_fields = base_fields | {"authorizing_commit"}
+        if isinstance(raw, dict) and raw.get("kind") == "standing_authorization_adoption":
+            base_fields |= {
+                "prior_record_digest", "promotion_commit", "deferred_commit",
+                "backlog_plan_path", "promotion_parent_content",
+                "promotion_parent_content_digest", "promotion_content",
+                "promotion_content_digest",
+            }
         record = exact_object(
             raw,
             base_fields,
@@ -7774,6 +7897,284 @@ def validate_reservation_authorization(
     return field
 
 
+def validate_standing_quotation(content: str, label: str) -> str:
+    quotation = scalar(parse_manifest(content), "standing_continuation_authorization")
+    canonical_line = f"standing_continuation_authorization: {quotation}"
+    header = content[:manifest_body_offset(content)]
+    field_lines = [
+        line[:-1] if line.endswith("\n") else line
+        for line in content.splitlines(keepends=True)
+        if re.match(r"^\s*standing_continuation_authorization\s*:", line)
+    ]
+    if (
+        not quotation or admission_placeholder(quotation)
+        or len(quotation.encode("utf-8")) > 400
+        or quotation.splitlines() != [quotation]
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in quotation)
+        or field_lines != [canonical_line]
+        or header.splitlines().count(canonical_line) != 1
+    ):
+        raise RestructureError(f"{label} requires one canonical bounded owner quotation")
+    return quotation
+
+
+def validate_standing_snapshot(
+    original: str, updated: str, ignored_fields: set[str], label: str,
+) -> None:
+    """Permit only the named manifest fields and append-only notes, not tasks."""
+    before = parse_manifest(original)
+    after = parse_manifest(updated)
+    if any(
+        before.get(field) != after.get(field)
+        for field in (set(before) | set(after)) - ignored_fields
+    ):
+        raise RestructureError(f"{label} changes the protected plan projection")
+    original_parts = split_validation_notes(
+        project_lifecycle_fields(original, ignored_fields),
+    )
+    updated_parts = split_validation_notes(
+        project_lifecycle_fields(updated, ignored_fields),
+    )
+    if original_parts[0] != updated_parts[0] or original_parts[2] != updated_parts[2]:
+        raise RestructureError(f"{label} changes bytes outside append-only notes")
+    before_notes, after_notes = original_parts[1], updated_parts[1]
+    if before_notes is None or after_notes is None or not after_notes.startswith(before_notes):
+        raise RestructureError(f"{label} rewrites Validation Notes")
+    if len(after_notes[len(before_notes):].encode("utf-8")) > 65_536:
+        raise RestructureError(f"{label} Validation Notes append is too large")
+
+
+def committed_plan_locations(commit: str, name: str) -> list[str]:
+    """Find every lifecycle location of this exact identity in one Git tree."""
+    paths = run_git(
+        "ls-tree", "-r", "--name-only", commit, "--", "docs/plan",
+    ).decode().splitlines()
+    return [
+        path for path in paths
+        if PurePosixPath(path).name == name
+        and PurePosixPath(path).parts[2] in {"active", "backlog", "shelved", "checked", "replanned"}
+    ]
+
+
+def committed_plan_index_identity(commit: str, name: str) -> list[tuple[str, str, str]]:
+    rows = active_rows(run_git("show", f"{commit}:docs/plan/plan.md").decode("utf-8"))
+    return [row for row in rows if row[0] == name[:3]]
+
+
+def validate_standing_publication_cutoff(record: dict[str, Any], label: str) -> None:
+    """An uncommitted record binds HEAD; its first publication retains that parent."""
+    head = run_git("rev-parse", "HEAD").decode("ascii").strip()
+    committed = json.loads(run_git("show", f"{head}:{REBIND_BASELINE_PATH}"))["records"]
+    deferred = record["deferred_commit"]
+    if record not in committed:
+        if deferred != head:
+            raise RestructureError(f"{label} deferred cutoff is not the transaction source HEAD")
+        return
+    pattern = f'^[[:space:]]*"record_digest"[[:space:]]*:[[:space:]]*"{record["record_digest"]}"'
+    publications = run_git(
+        "log", "--full-history", "--ancestry-path", "--format=%H", "--max-count=2",
+        "-G", pattern, f"{deferred}..{head}", "--", REBIND_BASELINE_PATH,
+    ).decode("ascii").splitlines()
+    if len(publications) != 1:
+        raise RestructureError(f"{label} requires one immutable publication after its source cutoff")
+    publication = publications[0]
+    parents = run_git("rev-list", "--parents", "-n", "1", publication).decode("ascii").split()
+    published = json.loads(run_git("show", f"{publication}:{REBIND_BASELINE_PATH}"))["records"]
+    if parents != [publication, deferred] or record not in published:
+        raise RestructureError(f"{label} first publication does not bind its source cutoff")
+
+
+def validate_standing_authorization_adoption(
+    record: dict[str, Any], prior: dict[str, Any] | None, label: str,
+) -> None:
+    """Prove the first promotion and one exact later deferred chain leaf."""
+    if (
+        prior is None or record["prior_record_digest"] != prior["record_digest"]
+        or record["replacements"] or record["promoted_preservation_path"] is not None
+    ):
+        raise RestructureError(f"{label} requires the exact prior chain leaf")
+    plan_path = record["plan_path"]
+    backlog_path = f"docs/plan/backlog/{PurePosixPath(plan_path).name}"
+    if record["backlog_plan_path"] != backlog_path:
+        raise RestructureError(f"{label} has a different backlog identity")
+    promotion, deferred = record["promotion_commit"], record["deferred_commit"]
+    for commit in (promotion, deferred):
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise RestructureError(f"{label} has an invalid commit")
+        if not commit_is_ancestor_of_head(commit):
+            raise RestructureError(f"{label} commit is not an ancestor of HEAD")
+    if len(run_git("rev-list", "--parents", "-n", "1", promotion).split()) != 2:
+        raise RestructureError(f"{label} promotion requires one exact parent")
+    if subprocess.run(
+        ["git", "merge-base", "--is-ancestor", promotion, deferred],
+        cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).returncode != 0:
+        raise RestructureError(f"{label} deferred snapshot precedes the promotion")
+    parent = committed_plan_bytes(f"{promotion}^", backlog_path, label)
+    promoted = committed_plan_bytes(promotion, plan_path, label)
+    snapshot = committed_plan_bytes(deferred, plan_path, label)
+    for field, actual in (
+        ("promotion_parent_content", parent), ("promotion_content", promoted),
+        ("updated_content", snapshot),
+    ):
+        if record[field] != actual or record[f"{field}_digest"] != sha256(actual.encode("utf-8")):
+            raise RestructureError(f"{label} committed plan blob mismatch")
+    try:
+        committed_records = json.loads(
+            run_git("show", f"{promotion}:{REBIND_BASELINE_PATH}"),
+        )["records"]
+        committed_chain = [
+            item for item in committed_records if item.get("plan_path") == plan_path
+        ]
+        if run_git("ls-tree", "--name-only", f"{promotion}^", "--", REBIND_BASELINE_PATH).strip():
+            parent_records = json.loads(
+                run_git("show", f"{promotion}^:{REBIND_BASELINE_PATH}"),
+            )["records"]
+        else:
+            parent_records = []
+        parent_chain = [item for item in parent_records if item.get("plan_path") == plan_path]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RestructureError(f"{label} promotion has an invalid committed baseline") from exc
+    if not committed_chain or committed_chain[-1] != prior:
+        raise RestructureError(f"{label} prior chain leaf was not committed at promotion")
+    original = record["original_content"]
+    if parent_chain != committed_chain[:len(parent_chain)]:
+        raise RestructureError(f"{label} promotion changes its committed chain prefix")
+    unpublished = committed_chain[len(parent_chain):]
+    if unpublished:
+        if any(item["kind"] != "lineage_rebind" for item in unpublished):
+            raise RestructureError(f"{label} unpublished promotion tail is not canonical lineage")
+        parent_baseline = unpublished[0]["original_content"]
+    else:
+        parent_baseline = original
+    validate_lifecycle_evolution(
+        parent_baseline, parent, f"{label} committed pre-promotion lifecycle",
+    )
+    before, first, paused = (parse_manifest(text) for text in (original, promoted, snapshot))
+    parent_manifest = parse_manifest(parent)
+    if (
+        scalar(before, "status") not in {"backlog", "deferred"}
+        or scalar(parent_manifest, "status") != "backlog"
+        or scalar(parent_manifest, "completion_deferred_reason")
+        or "standing_continuation_authorization" in before
+        or "standing_continuation_authorization" in parent_manifest
+        or scalar(first, "status") != "in_progress"
+        or scalar(first, "completion_deferred_reason")
+        or scalar(paused, "status") != "deferred"
+        or not scalar(paused, "completion_deferred_reason").strip()
+    ):
+        raise RestructureError(f"{label} requires first backlog promotion and a concrete deferred snapshot")
+    quotation = validate_standing_quotation(promoted, label)
+    if quotation != validate_standing_quotation(snapshot, label):
+        raise RestructureError(f"{label} changes the owner quotation")
+    validate_standing_snapshot(
+        original, promoted,
+        {"status", "completion_deferred_reason", "standing_continuation_authorization"},
+        label,
+    )
+    validate_standing_snapshot(
+        promoted, snapshot, {"status", "completion_deferred_reason"}, label,
+    )
+    name = PurePosixPath(plan_path).name
+    paths = [
+        plan_path, backlog_path, f"docs/plan/shelved/{name}",
+        f":(glob)docs/plan/checked/**/{name}", f":(glob)docs/plan/replanned/**/{name}",
+    ]
+    validate_standing_publication_cutoff(record, label)
+    for commit, expected in (
+        (f"{promotion}^", backlog_path), (promotion, plan_path), (deferred, plan_path),
+    ):
+        present = committed_plan_locations(commit, name)
+        if present != [expected]:
+            raise RestructureError(f"{label} has an alternate lifecycle path")
+        content = committed_plan_bytes(commit, expected, label)
+        expected_rows = (
+            [(name[:3], expected, scalar(parse_manifest(content), "status"))]
+            if expected == plan_path else []
+        )
+        if committed_plan_index_identity(commit, name) != expected_rows:
+            raise RestructureError(f"{label} historical active index does not match its lifecycle")
+    history = run_git(
+        "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
+        "--max-count=257", f"{promotion}^", "--", *paths,
+    ).decode("ascii").splitlines()
+    if len(history) > 256:
+        raise RestructureError(f"{label} promotion history exceeds its bounded proof")
+    if not history:
+        raise RestructureError(f"{label} has no pre-promotion plan history")
+    history = [history[0]] + run_git(
+        "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
+        "--max-count=257", f"{history[0]}..{promotion}^",
+        "--", *paths, "docs/plan/plan.md",
+    ).decode("ascii").splitlines()
+    if len(history) > 256:
+        raise RestructureError(f"{label} promotion index history exceeds its bounded proof")
+    for commit in history:
+        present = committed_plan_locations(commit, name)
+        index_rows = committed_plan_index_identity(commit, name)
+        if not present and not index_rows:
+            continue
+        if len(present) != 1:
+            raise RestructureError(f"{label} has an alternate or missing prior lifecycle path")
+        path = present[0]
+        manifest = parse_manifest(committed_plan_bytes(commit, path, label))
+        expected_rows = (
+            [(name[:3], path, scalar(manifest, "status"))]
+            if PurePosixPath(path).parts[2] == "active" else []
+        )
+        if index_rows != expected_rows:
+            raise RestructureError(f"{label} has an inconsistent prior active index")
+        if (
+            scalar(manifest, "status") not in {"backlog", "deferred", "shelved"}
+            or PurePosixPath(path).parts[2] in {"checked", "replanned"}
+            or "standing_continuation_authorization" in manifest
+        ):
+            raise RestructureError(f"{label} is not the first implementation-start quotation")
+    file_history = set(run_git(
+        "log", "--full-history", "--format=%H", "--max-count=257",
+        f"{promotion}..{deferred}", "--", *paths,
+    ).decode("ascii").splitlines())
+    later = run_git(
+        "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
+        "--max-count=257", f"{promotion}..{deferred}", "--", *paths, "docs/plan/plan.md",
+    ).decode("ascii").splitlines()
+    if len(later) > 256:
+        raise RestructureError(f"{label} deferred history exceeds its bounded proof")
+    previous_commit, previous_content, previous_status = promotion, promoted, "in_progress"
+    for commit in later:
+        index_rows = committed_plan_index_identity(commit, name)
+        if commit not in file_history:
+            parents = run_git("rev-list", "--parents", "-n", "1", commit).decode("ascii").split()[1:]
+            if all(index_rows == committed_plan_index_identity(parent_commit, name) for parent_commit in parents):
+                continue
+        if subprocess.run(
+            ["git", "merge-base", "--is-ancestor", previous_commit, commit],
+            cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).returncode != 0:
+            raise RestructureError(f"{label} has divergent plan-changing history")
+        present = committed_plan_locations(commit, name)
+        if present != [plan_path]:
+            raise RestructureError(f"{label} has an alternate lifecycle path")
+        content = committed_plan_bytes(commit, plan_path, label)
+        manifest = parse_manifest(content)
+        status = scalar(manifest, "status")
+        if index_rows != [(name[:3], plan_path, status)]:
+            raise RestructureError(f"{label} has an inconsistent intermediate active index")
+        if (
+            status not in {"in_progress", "deferred"}
+            or bool(scalar(manifest, "completion_deferred_reason").strip()) != (status == "deferred")
+            or (previous_status == "deferred" and status != "deferred")
+            or validate_standing_quotation(content, label) != quotation
+        ):
+            raise RestructureError(f"{label} has an invalid intermediate quotation or lifecycle")
+        validate_standing_snapshot(
+            previous_content, content,
+            {"status", "completion_deferred_reason"} if previous_status == "in_progress" else set(),
+            label,
+        )
+        previous_commit, previous_content, previous_status = commit, content, status
+
+
 def stranded_plan_lifecycle(path: str) -> str:
     return PurePosixPath(path).parts[2]
 
@@ -8070,13 +8471,14 @@ def verify_rebind_records(
                 projection
             ):
                 raise RestructureError(f"{label} prior projection digest mismatch")
-            reproduced = apply_exact_replacements(
-                record["original_content"],
-                record["replacements"],
-                kind=record["kind"],
-                label=label,
-            )
-            if reproduced != record["updated_content"]:
+            if record["kind"] == "standing_authorization_adoption":
+                validate_standing_authorization_adoption(
+                    record, chain[index - 1] if index else None, label,
+                )
+            elif apply_exact_replacements(
+                record["original_content"], record["replacements"],
+                kind=record["kind"], label=label,
+            ) != record["updated_content"]:
                 raise RestructureError(f"{label} replacement reproduction mismatch")
             if record["kind"] == "rebind":
                 if manifest_identity_values(before) != manifest_identity_values(after):
@@ -8109,7 +8511,7 @@ def verify_rebind_records(
                     record["replacements"],
                     label,
                 )
-            else:
+            elif record["kind"] == "activation":
                 protected = REBIND_PROTECTED_FIELDS - {"status", "preservation_scope"}
                 if any(before.get(field) != after.get(field) for field in protected):
                     raise RestructureError(
@@ -8822,6 +9224,7 @@ def verify_repository_contracts(
     *,
     legacy_stopped_sources: set[str] | None = None,
     pending_reservations: dict[str, str] | None = None,
+    pending_standing_adoption: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     allowed_legacy_stopped_sources = legacy_stopped_sources or set()
     registered_sources = load_pre_boundary_contract_sources()
@@ -8837,6 +9240,8 @@ def verify_repository_contracts(
     immutable_history = historical_contract_snapshot(rows)
     baseline_content = rebind_baseline_content()
     rebind_records = load_rebind_baseline()
+    if pending_standing_adoption is not None:
+        rebind_records = [*rebind_records, pending_standing_adoption]
     rebind_record_digests = {
         record["record_digest"] for record in rebind_records
     }
