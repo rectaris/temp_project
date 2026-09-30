@@ -1,7 +1,8 @@
 # Seed a disabled project-owned OpenCode Go backend configuration
 
-status: backlog
+status: in_progress
 implementation_mode: parent_direct
+standing_continuation_authorization: 4回目のレビューまでの続行を承認する
 primary_invariant: Every installation starts with no capability enabled for the OpenCode Go backend, and a project-owned backend configuration is never replaced by a Copier update.
 replan_sources:
   - docs/plan/active/397-isolate-read-only-opencode-go-helper.md
@@ -17,7 +18,7 @@ inherited_acceptance_digests:
 integration_source_ids:
   - 398
 predecessor_plans:
-  - docs/plan/active/404-run-read-only-capabilities-through-opencode-go-backend.md
+  - docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md
 task_types:
   - template_workflow
   - security
@@ -101,3 +102,5 @@ checked_summary_ja: OpenCode Go の実装の設定を、どの能力も有効に
 ## Validation Notes
 
 - Reconstructed on 2026-09-26 from plans 397 to 399 on the owner's instruction under Issue #14: the source plans added an OpenCode-specific helper command, skill and routing entry, while the owner now requires read-only delegation to request a capability through the Capability Registry and the WorkerBackend boundary, with OpenCode Go as one optional backend.
+- Promoted on 2026-09-30 following the owner's implementation request in this conversation. The owner's verbatim standing continuation authorization is 「4回目のレビューまでの続行を承認する」; it permits only the existing eligible same-plan continuations through the fourth review, not diagnosis, repair, reconstruction or final owner acceptance.
+- The predecessor resolves through the 404 → 388 → 389 reconstruction chain to checked plan 389. Checked plan 359 establishes the unchanged credential-isolation gate. Native Codex resolution and the approved-runtime, relay-only security boundary remain unchanged.
