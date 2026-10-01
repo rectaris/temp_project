@@ -3,7 +3,8 @@
 status: replan_required
 implementation_mode: parent_direct
 standing_continuation_authorization: 4回目のレビューまでの続行を承認する
-replan_required_reason: Preserving a pre-existing project-owned capability bridge requires a pre-write Copier rule outside this plan's exact write_scope.
+replan_reason_codes:
+  - scope_drift
 primary_invariant: Root and generated installations discover read-only delegation through one provider-neutral skill and capability-based routing guidance, while default resolution, Codex routing, Sol review and every existing validation stay unchanged.
 replan_sources:
   - docs/plan/active/397-isolate-read-only-opencode-go-helper.md
