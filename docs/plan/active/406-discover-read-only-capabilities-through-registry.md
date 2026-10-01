@@ -1,7 +1,8 @@
 # Discover read-only capabilities through the registry in skills, routing and Copier distribution
 
-status: backlog
+status: in_progress
 implementation_mode: parent_direct
+standing_continuation_authorization: 4回目のレビューまでの続行を承認する
 primary_invariant: Root and generated installations discover read-only delegation through one provider-neutral skill and capability-based routing guidance, while default resolution, Codex routing, Sol review and every existing validation stay unchanged.
 replan_sources:
   - docs/plan/active/397-isolate-read-only-opencode-go-helper.md
@@ -21,8 +22,8 @@ inherited_acceptance_digests:
 integration_source_ids:
   - 399
 predecessor_plans:
-  - docs/plan/active/404-run-read-only-capabilities-through-opencode-go-backend.md
-  - docs/plan/active/405-seed-disabled-opencode-go-backend-configuration.md
+  - docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md
+  - docs/plan/checked/2026/10/01-15/405-seed-disabled-opencode-go-backend-configuration.md
 task_types:
   - template_workflow
   - security
@@ -141,3 +142,5 @@ checked_summary_ja: 読み取り専用の委任を、能力の名前で要求す
 ## Validation Notes
 
 - Reconstructed on 2026-09-26 from plans 397 to 399 on the owner's instruction under Issue #14: the source plans added an OpenCode-specific helper command, skill and routing entry, while the owner now requires read-only delegation to request a capability through the Capability Registry and the WorkerBackend boundary, with OpenCode Go as one optional backend.
+- Promoted on 2026-10-01 on the owner's implementation request in this conversation. The exact standing authorization is 「4回目のレビューまでの続行を承認する」; it grants only eligible same-plan continuation through the fourth review, not diagnosis, repair, reconstruction or terminal owner acceptance.
+- Predecessor 404 resolves through the 404 → 388 → 389 reconstruction chain to checked plan 389; predecessor 405 and credential-isolation gate 359 are checked. Inherited acceptance item 2 retains the owner amendment recorded by checked 389: trust the audited, digest-pinned runtime without claiming protection against malicious-runtime in-process interpretation. No new safety amendment is introduced here.

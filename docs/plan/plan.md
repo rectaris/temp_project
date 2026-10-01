@@ -1,3 +1,4 @@
 # Active Plan
 
-No active development items.
+id	path	status
+406	docs/plan/active/406-discover-read-only-capabilities-through-registry.md	in_progress
