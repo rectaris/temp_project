@@ -1,6 +1,6 @@
 # Discover read-only capabilities through the registry in skills, routing and Copier distribution
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 standing_continuation_authorization: 4回目のレビューまでの続行を承認する
 replan_sources:
@@ -127,16 +127,21 @@ checked_summary_ja: 読み取り専用の委任を、能力の名前で要求す
 
 ## Tasks
 
-- [ ] Verify checked predecessors 389, 405 and 401, the credential-isolation gate 359, the source-406 lineage adoption, and unchanged native read-only resolution before product edits.
-- [ ] Add the capability-delegate skill, its worker-contract reference, UI metadata and the root and generated bridges.
-- [ ] Add the capability-based routing entry to root and generated AGENTS instructions, spec-index and orchestration guidance, and their checker markers.
-- [ ] Register the bridge in ownership.yaml, update the ownership digest in both validate-copier-update.py copies, extend skill parity and generated bridge assertions and smoke coverage.
-- [ ] Add the pre-write Copier preservation rule for a project-owned capability-delegate bridge and prove update preserves that bridge without weakening fixture grammar.
-- [ ] Run the combined helper and configuration cases, and exercise both the native-profile resolution under the seeded configuration and process dispatch under an enabled implementation.
-- [ ] Extend tests/fixtures/orchestration/copier-update-source-inventory.txt and tests/copier-update.sh so the versioned update source contains every managed file this plan adds, reading the whole v1.4.5 migration guardian rule in references/orchestration.md before running the update suite.
-- [ ] Obtain independent review of the exact in-scope patch and security cases, resolve findings within the existing budget, run focused checks, then the unchanged authoritative suites once, and publish through manage-plan-worktrees.py without pushing.
+- [x] Verify checked predecessors 389, 405 and 401, the credential-isolation gate 359, the source-406 lineage adoption, and unchanged native read-only resolution before product edits.
+- [x] Add the capability-delegate skill, its worker-contract reference, UI metadata and the root and generated bridges.
+- [x] Add the capability-based routing entry to root and generated AGENTS instructions, spec-index and orchestration guidance, and their checker markers.
+- [x] Register the bridge in ownership.yaml, update the ownership digest in both validate-copier-update.py copies, extend skill parity and generated bridge assertions and smoke coverage.
+- [x] Add the pre-write Copier preservation rule for a project-owned capability-delegate bridge and prove update preserves that bridge without weakening fixture grammar.
+- [x] Run the combined helper and configuration cases, and exercise both the native-profile resolution under the seeded configuration and process dispatch under an enabled implementation.
+- [x] Extend tests/fixtures/orchestration/copier-update-source-inventory.txt and tests/copier-update.sh so the versioned update source contains every managed file this plan adds, reading the whole v1.4.5 migration guardian rule in references/orchestration.md before running the update suite.
+- [x] Obtain independent review of the exact in-scope patch and security cases, resolve findings within the existing budget, run focused checks, then the unchanged authoritative suites once, and publish through manage-plan-worktrees.py without pushing.
 
 ## Validation Notes
 
 - Reconstructed from stopped source 406 after checked plan 401 supplied the narrowly bounded stopped-standing-authorization adoption route. The owner instruction in this conversation is 「@docs/plan/active/406-discover-read-only-capabilities-through-registry.md について、作業が中断されたので、最後まで実装作業をせよ。」; it authorizes continuing implementation through this successor, not reopening the source ledger or changing the preserved acceptance items.
 - Source 406 remains terminal `replan_required` for `scope_drift`; its rejected candidate and ledger evidence remain private outside the repository. This successor adds `copier.yml` solely for the pre-write bridge collision boundary that source 406 identified as outside its write scope.
+- Product implementation commit 1165c3d8c76f0e957c874fe2910b7997dd1a8df3 adds the provider-neutral capability-delegate skill, root/generated bridges, capability-based routing guidance, ownership/inventory/checker coverage and the `_skip_if_exists` pre-write preservation rule for a project-owned capability-delegate bridge.
+- Focused evidence passed: `python3 scripts/check-root-agent-policy.py`, `python3 scripts/check-copier-template.py`, `python3 tests/test-sandboxed-plan-worker.py` (322 tests), `PATH="$PWD/.venv/bin:$PATH" tests/copier-update.sh --require-copier`, and native resolution smoke `python3 scripts/run-read-only-worker.py repository_exploration --task 'Inspect the admitted policy without changing it.' --model glm-5.3 --input docs/agent/SPEC_SECURITY.md --backend-config docs/agent/opencode-go.json` returned `read_only_resolution` with `backend: codex`, `profiles: [repo_explorer]` and `process_started: false`.
+- Before the Copier update suite, the full v1.4.5 validation-witness migration guardian rule in `references/orchestration.md` was read. The focused Copier suite passed with the preserved-bridge fixture updating managed files while preserving the pre-existing project-owned `.agents/skills/capability-delegate/SKILL.md` bytes.
+- Independent read-only review `ReviewPacket plan-411 capability-delegate registry routing copier preservation` returned `REVIEW-VERDICT: none`; evidence summary confirmed the skip-if-existing preservation boundary, ownership digest parity, capability-only routing, native resolution and unchanged Sol/Orca authority boundaries.
+- Authoritative validation passed once for the accepted patch through the task worktree's locked environment: `PATH="$PWD/.venv/bin:$PATH" scripts/lint-project-workflow.sh` and `PATH="$PWD/.venv/bin:$PATH" tests/smoke.sh`. No High, Medium or Low review findings remain.
