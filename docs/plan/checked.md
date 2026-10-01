@@ -308,3 +308,4 @@ id	path
 389	docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md
 392	docs/plan/checked/2026/10/01-15/392-record-standing-authorization-at-reconstructed-plan-start.md
 405	docs/plan/checked/2026/10/01-15/405-seed-disabled-opencode-go-backend-configuration.md
+401	docs/plan/checked/2026/10/01-15/401-adopt-pre-review-stopped-standing-quotation.md
