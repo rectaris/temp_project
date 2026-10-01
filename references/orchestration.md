@@ -37,6 +37,23 @@ The main agent owns interpretation, final integration, validation acceptance, pl
 - `docs_researcher`: read-only external or version-specific research.
 - `sequential_plan_worker`: read-only implementation contract for exactly one assigned active plan; writable execution must route through `scripts/run-sandboxed-plan-worker.py`.
 
+## Read-only capability routing
+
+Request read-only helpers by capability name through `.agents/skills/capability-delegate/SKILL.md`, never by provider.
+The managed Capability Registry at `docs/agent/capability-registry.json` owns implementations; project-owned backend configuration only enables registered implementations and supplies exact models and limits.
+
+- `repository_exploration` defaults to the native `repo_explorer` profile.
+- `evidence_synthesis` defaults to the native `evidence_synthesizer` profile.
+- `documentation_research` defaults to the native `docs_researcher` profile.
+- `deep_review` defaults to the native `change_reviewer` profile; Sol remains reserved for independent review.
+- Resolve with `scripts/run-read-only-worker.py`, a bounded task and explicit repository input paths. The disabled seed starts no process.
+- A `read_only_resolution` with `process_started: false` names the existing native Codex profile for the parent to invoke unchanged; resolution itself is not helper execution.
+- An explicitly enabled process implementation returns bounded `read_only_evidence`; accept only exit 0 and `status: completed`, verify important claims and keep requested identity separate from observed identity.
+- Reject unknown capabilities, unsupported dispatch and failed or incomplete evidence without automatic retry or backend fallback.
+- Provider names belong only to backend-specific configuration and modules, not routing choices. Writable Codex routing, profile models and the Sol review role stay unchanged.
+- The parent retains adoption, authorization, validation, review acceptance, apply, publication and lifecycle decisions. Evidence is advisory and never substitutes for these gates.
+- Orca is transport metadata only and grants no review, validation, apply, publication or lifecycle authority.
+
 ## Plan Selection
 
 - Select the runnable active plan from the active-plan index (`docs/plan/plan.md`) by finding the one row whose `status` column is `in_progress` and whose plan file also declares `status: in_progress`.

@@ -9,6 +9,16 @@ default_reads:
   - docs/agent/SPEC_USER_COMMUNICATION.md
 
 task_types:
+  read_only_delegation:
+    summary: Bounded repository_exploration, evidence_synthesis, documentation_research or deep_review helper requests by capability name.
+    required:
+      - .agents/skills/capability-delegate/SKILL.md
+      - references/orchestration.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional:
+      - path: docs/agent/SPEC_EXTERNAL_SERVICES.md
+        when: an explicitly enabled process implementation requires an external inference call.
+
   planning_docs:
     summary: Root or template plan files, plan indexes, checked archives, or plan workflow policy.
     required:

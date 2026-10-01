@@ -1837,6 +1837,52 @@ done
 grep -q '^_commit: v1.2.1$' "$v111_out/.copier-answers.yml"
 fixture_git "$v111_out" diff --check
 
+assert_capability_distribution() {
+  capability_out=$1
+  capability_bridge_mode=${2:-managed_bridge}
+  for capability_file in \
+    .agents/skills/capability-delegate/SKILL.md \
+    .project-agent-workflow/skills/capability-delegate/SKILL.md \
+    .project-agent-workflow/skills/capability-delegate/agents/openai.yaml \
+    .project-agent-workflow/skills/capability-delegate/references/worker-contract.md \
+    .project-agent-workflow/docs/agent/capability-registry.json \
+    .project-agent-workflow/scripts/worker_backends.py \
+    .project-agent-workflow/scripts/opencode_go_backend.py \
+    .project-agent-workflow/scripts/run-read-only-worker.py
+  do
+    if [ "$capability_bridge_mode" = preserve_project_bridge ] && [ "$capability_file" = .agents/skills/capability-delegate/SKILL.md ]; then
+      continue
+    fi
+    cmp "$root/template/$capability_file" "$capability_out/$capability_file"
+  done
+  python3 - "$capability_out" <<'PY_CAPABILITY_COPY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for capability, profile in (
+    ("repository_exploration", "repo_explorer"),
+    ("evidence_synthesis", "evidence_synthesizer"),
+    ("documentation_research", "docs_researcher"),
+    ("deep_review", "change_reviewer"),
+):
+    completed = subprocess.run(
+        [sys.executable, ".project-agent-workflow/scripts/run-read-only-worker.py",
+         capability, "--task", "Inspect the admitted policy without changing it.",
+         "--model", "glm-5.3", "--input", "docs/agent/PROJECT_POLICY.md",
+         "--backend-config", "docs/agent/opencode-go.json"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    result = json.loads(completed.stdout)
+    assert result["record_type"] == "read_only_resolution", result
+    assert result["capability"] == capability and result["profiles"] == [profile], result
+    assert result["backend"] == "codex" and result["process_started"] is False, result
+PY_CAPABILITY_COPY
+}
+assert_capability_distribution "$browser_legacy_out"
+
 opencode_go_out="$tmp/opencode-go-fresh-copy"
 run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
   --data-file "$root/tests/fixtures/broad.answers.yml" "$update_source" "$opencode_go_out" >/dev/null
@@ -1844,6 +1890,7 @@ test -f "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.
 cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
   "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
 cmp "$root/docs/agent/opencode-go.json" "$opencode_go_out/docs/agent/opencode-go.json"
+assert_capability_distribution "$opencode_go_out"
 grep -q '^  opencode_go:$' "$opencode_go_out/docs/agent/external-services.yaml"
 grep -q 'OpenCode Go Inference' "$opencode_go_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
 (cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
@@ -1867,6 +1914,23 @@ if (cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-ex
   echo "generated version 1 policy authorized a disabled opencode_go read" >&2
   exit 1
 fi
+
+capability_collision_out="$tmp/capability-project-bridge-collision"
+run_copier copy -q -f --trust --vcs-ref v1.2.1 \
+  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$capability_collision_out" >/dev/null
+fixture_git "$capability_collision_out" init -b main >/dev/null
+fixture_git "$capability_collision_out" config user.email "ci@example.invalid"
+fixture_git "$capability_collision_out" config user.name "CI"
+mkdir -p "$capability_collision_out/.agents/skills/capability-delegate"
+printf '# Project-owned delegation bridge\n\nPreserve this policy.\n' \
+  >"$capability_collision_out/.agents/skills/capability-delegate/SKILL.md"
+cp "$capability_collision_out/.agents/skills/capability-delegate/SKILL.md" "$tmp/capability-project-bridge-before"
+fixture_git "$capability_collision_out" add -A
+fixture_git "$capability_collision_out" commit -qm "Create project-owned bridge collision"
+run_copier update -q --trust --defaults --vcs-ref "$target_ref" \
+  "$capability_collision_out" >"$tmp/capability-collision.stdout" 2>"$tmp/capability-collision.stderr"
+assert_capability_distribution "$capability_collision_out" preserve_project_bridge
+cmp "$tmp/capability-project-bridge-before" "$capability_collision_out/.agents/skills/capability-delegate/SKILL.md"
 
 python_lint_out="$tmp/python-lint-update"
 run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \

@@ -189,6 +189,7 @@ REQUIRED_ROOT_FILES = [
 ]
 
 REUSABLE_SKILLS = (
+    "capability-delegate",
     "decision-audit",
     "define-referents-first",
     "graph-memory",
@@ -1030,6 +1031,8 @@ def check_sandboxed_worker_fallback() -> None:
 def check_reusable_skill_parity() -> None:
     for skill in REUSABLE_SKILLS:
         relative_files = ["SKILL.md", "agents/openai.yaml"]
+        if skill == "capability-delegate":
+            relative_files.append("references/worker-contract.md")
         if skill == "mcp-ops":
             relative_files.append("references/provider-call-execution-context.md")
         if skill == "decision-audit":
@@ -1049,6 +1052,11 @@ def check_reusable_skill_parity() -> None:
             if not root_path.is_file() or not template_path.is_file():
                 fail(f"missing reusable skill file for parity: {skill}/{relative}")
             template_text = template_path.read_text(encoding="utf-8")
+            if skill == "capability-delegate":
+                template_text = template_text.replace(
+                    ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+                    "references/orchestration.md",
+                )
             if skill == "natural-japanese":
                 template_text = template_text.replace(
                     ".project-agent-workflow/skills/natural-japanese/",
@@ -1061,6 +1069,90 @@ def check_reusable_skill_parity() -> None:
             ).replace(".agents/skills/", ".codex/skills/")
             if root_path.read_text(encoding="utf-8") != template_text:
                 fail(f"root/template reusable skill drift: {skill}/{relative}")
+
+
+def check_read_only_capability_routing() -> None:
+    """Enforce discovery, capability routing and the unchanged authority boundary."""
+    bridge = ".agents/skills/capability-delegate/SKILL.md"
+    root_bridge = (ROOT / bridge).read_text(encoding="utf-8")
+    generated_bridge = (ROOT / "template" / bridge).read_text(encoding="utf-8")
+    if ".codex/skills/capability-delegate/SKILL.md" not in root_bridge:
+        fail("root capability-delegate bridge has no managed skill target")
+    if generated_bridge != root_bridge.replace(
+        ".codex/skills/", ".project-agent-workflow/skills/"
+    ):
+        fail("root/generated capability-delegate discovery bridges differ")
+    route_line = (
+        f"- Request read-only helpers by capability name through `{bridge}`: "
+        "`repository_exploration`, `evidence_synthesis`, `documentation_research` "
+        "or `deep_review`. Keep native Codex routing and Sol review unchanged; "
+        "provider names are backend configuration, not routing concepts."
+    )
+    for relative in (
+        "AGENTS.md", "template/AGENTS.md.jinja",
+        "template/.project-agent-workflow/AGENTS.md.jinja",
+    ):
+        if relative == "AGENTS.md":
+            expected = "- Read-only: use `capability-delegate`."
+        elif relative == "template/.project-agent-workflow/AGENTS.md.jinja":
+            expected = (
+                "- Use `capability-delegate` for read-only; treat helper output as advisory."
+            )
+        else:
+            expected = route_line
+        if expected not in (ROOT / relative).read_text(encoding="utf-8").splitlines():
+            fail(f"{relative} lacks the capability-based helper route")
+    for relative, prefix, orchestration in (
+        ("docs/agent/spec-index.yaml", "", "references/orchestration.md"),
+        ("template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja",
+         ".project-agent-workflow/",
+         ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"),
+    ):
+        # The route is literal YAML; the generated project metadata contains Jinja.
+        text = (ROOT / relative).read_text(encoding="utf-8").split("task_types:\n", 1)[1]
+        route = yaml.safe_load(text.split("\n  planning_docs:", 1)[0])["read_only_delegation"]
+        if route["required"] != [bridge, orchestration, f"{prefix}docs/agent/SPEC_SECURITY.md"]:
+            fail(f"{relative} does not route capability delegation to its policy and skill")
+        if route["conditional"] != [{
+            "path": f"{prefix}docs/agent/SPEC_EXTERNAL_SERVICES.md",
+            "when": "an explicitly enabled process implementation requires an external inference call.",
+        }]:
+            fail(f"{relative} changes process-dispatch policy routing")
+    def routing_section(relative: str) -> str:
+        return (ROOT / relative).read_text(encoding="utf-8").split(
+            "## Read-only capability routing\n", 1
+        )[1].split("\n## ", 1)[0]
+    root_section = routing_section("references/orchestration.md")
+    generated_section = routing_section(
+        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+    ).replace(".project-agent-workflow/", "")
+    if root_section != generated_section:
+        fail("root/generated read-only capability routing guidance differs")
+    skill = (ROOT / ".codex/skills/capability-delegate/SKILL.md").read_text(encoding="utf-8")
+    contract = (
+        ROOT / ".codex/skills/capability-delegate/references/worker-contract.md"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "repository_exploration", "evidence_synthesis", "documentation_research",
+        "deep_review", "read_only_resolution", "process_started: false",
+        "read_only_evidence", "status: completed", "unsupported", "advisory",
+        "Sol", "Orca", "references/worker-contract.md",
+    ):
+        if marker not in skill:
+            fail(f"capability-delegate skill lacks its {marker} contract")
+    for marker in (
+        "scripts/run-read-only-worker.py", "--task", "--model", "--input",
+        "--backend-config", "--backend-sha256", "--credential-env",
+        "--provider-configured", "--task-authorized", "profiles",
+        "requested.backend", "requested.model", "observed.provider_model",
+        "source_digests", "unresolved_questions", "confidence", "escalation_reason",
+        "without automatic retry or fallback", "malicious runtime",
+    ):
+        if marker not in contract:
+            fail(f"capability-delegate worker reference lacks {marker}")
+    for text in (skill, root_section):
+        if re.search(r"\b(?:opencode|omp|local models)\b", text, re.IGNORECASE):
+            fail("read-only capability routing names a provider as a routing concept")
 
 
 def decision_reuse_instruction_lines(relative: str, reference: str) -> tuple[str, ...]:
@@ -4628,6 +4720,7 @@ def main() -> int:
     check_agent_model_profiles()
     check_sandboxed_worker_fallback()
     check_reusable_skill_parity()
+    check_read_only_capability_routing()
     check_decision_reuse_scenarios()
     check_natural_japanese_contract()
     check_mcp_execution_context()

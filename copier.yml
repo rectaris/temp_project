@@ -28,6 +28,7 @@ _skip_if_exists:
   - "/.codex/config.toml"
   - "/.codex/hooks.json"
   - "/.codex/agents/*.toml"
+  - "/.agents/skills/capability-delegate/SKILL.md"
   - "/docs/agent/**"
   - "/docs/plan/**"
 

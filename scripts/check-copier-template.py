@@ -3983,6 +3983,45 @@ def require_completion_gate_distribution() -> None:
         fail("generated plan-workflow specification must not claim the root-only activation detector")
 
 
+def require_capability_delegate_skill() -> None:
+    """Keep the new skill, bridge and versioned update distribution complete."""
+    for relative in ("SKILL.md", "agents/openai.yaml", "references/worker-contract.md"):
+        root_skill = read(f".codex/skills/capability-delegate/{relative}")
+        managed = read(
+            f"template/.project-agent-workflow/skills/capability-delegate/{relative}"
+        ).replace(
+            ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+            "references/orchestration.md",
+        ).replace(".project-agent-workflow/", "")
+        if root_skill != managed:
+            fail(f"capability-delegate managed counterpart differs: {relative}")
+    bridge = ".agents/skills/capability-delegate/SKILL.md"
+    if f"  - {bridge}\n" not in read("template/.project-agent-workflow/ownership.yaml"):
+        fail("Copier ownership does not reserve the capability-delegate bridge")
+    if f'  - "/{bridge}"\n' not in read("copier.yml"):
+        fail("copier.yml must preserve project-owned capability-delegate bridges before update writes")
+    if read(f"template/{bridge}") != read(bridge).replace(
+        ".codex/skills/", ".project-agent-workflow/skills/"
+    ):
+        fail("generated capability-delegate bridge differs from the root bridge")
+    inventory = set(read(
+        "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+    ).splitlines())
+    for relative in (
+        f"template/{bridge}",
+        "template/.project-agent-workflow/skills/capability-delegate/SKILL.md",
+        "template/.project-agent-workflow/skills/capability-delegate/agents/openai.yaml",
+        "template/.project-agent-workflow/skills/capability-delegate/references/worker-contract.md",
+        "template/.project-agent-workflow/docs/agent/capability-registry.json",
+        "template/.project-agent-workflow/scripts/worker_backends.py",
+        "template/.project-agent-workflow/scripts/opencode_go_backend.py",
+        "template/.project-agent-workflow/scripts/run-read-only-worker.py",
+        "template/docs/agent/opencode-go.json.jinja",
+    ):
+        if relative not in inventory:
+            fail(f"versioned Copier update source lacks read-only delegation file: {relative}")
+
+
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--print-source-required":
         print("\n".join(SOURCE_REQUIRED))
@@ -4030,6 +4069,7 @@ def main() -> int:
     require_browser_automation_contract()
     require_verify_copier_update_skill()
     require_natural_japanese_skill()
+    require_capability_delegate_skill()
     for question in REMOVED_LOCAL_WORKFLOW_QUESTIONS:
         if re.search(rf"^{re.escape(question)}:", copier_yml, re.MULTILINE):
             fail(f"copier.yml still prompts for local workflow question: {question}")

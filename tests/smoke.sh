@@ -207,6 +207,33 @@ assert_managed_orchestration_reports() {
   out=$1
   managed_agents="$out/.project-agent-workflow/AGENTS.md"
   managed_orchestration="$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+  python3 - "$out" <<'PY_CAPABILITY_SMOKE'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for capability, profile in (
+    ("repository_exploration", "repo_explorer"),
+    ("evidence_synthesis", "evidence_synthesizer"),
+    ("documentation_research", "docs_researcher"),
+    ("deep_review", "change_reviewer"),
+):
+    completed = subprocess.run(
+        [sys.executable, ".project-agent-workflow/scripts/run-read-only-worker.py",
+         capability, "--task", "Inspect the admitted policy without changing it.",
+         "--model", "glm-5.3", "--input", "docs/agent/PROJECT_POLICY.md",
+         "--backend-config", "docs/agent/opencode-go.json"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    result = json.loads(completed.stdout)
+    assert result == {
+        "schema_version": 1, "record_type": "read_only_resolution",
+        "capability": capability, "backend": "codex", "kind": "native_profile",
+        "profiles": [profile], "process_started": False,
+    }, result
+PY_CAPABILITY_SMOKE
 
   grep -Eqi 'without waiting for per-task user instruction|without requiring a per-task user instruction' "$managed_agents" "$managed_orchestration"
   grep -qi 'final ownership' "$managed_agents"
