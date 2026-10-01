@@ -3206,6 +3206,19 @@ def check_owner_resolution_boundary() -> None:
         ):
             if marker not in policy:
                 fail(f"{relative} missing standing-authorization rule: {marker}")
+        if relative in {
+            "docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "references/orchestration.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+        }:
+            for marker in (
+                "`adopt_stopped_standing_authorization`",
+                "`stopped_standing_authorization_adoption`",
+                "source ledger", "repair-deferred adoption",
+            ):
+                if marker not in policy:
+                    fail(f"{relative} missing stopped-quotation preservation rule: {marker}")
 
     source = read("scripts/plan-execution-state.py")
     for marker in (

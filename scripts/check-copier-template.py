@@ -2905,6 +2905,17 @@ def require_plan_standing_authorization_alignment() -> None:
     ):
         if marker not in read(relative):
             fail(f"{relative} missing plan-recorded standing authorization support: {marker}")
+    for relative in (
+        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+    ):
+        for marker in (
+            "`adopt_stopped_standing_authorization`",
+            "`stopped_standing_authorization_adoption`",
+            "repair-deferred adoption",
+        ):
+            if marker not in read(relative):
+                fail(f"{relative} missing stopped-quotation preservation rule: {marker}")
 
 
 def require_review_turn_zero_contract() -> None:

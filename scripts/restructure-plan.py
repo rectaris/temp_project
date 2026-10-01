@@ -170,6 +170,7 @@ JOURNAL_TRANSITIONS = {
 REBIND_KINDS = {
     "rebind", "activation", "reservation", "lineage_rebind",
     "standing_authorization_adoption",
+    "stopped_standing_authorization_adoption",
 }
 RESERVATION_FIELDS = {
     "write_scope",
@@ -4490,30 +4491,108 @@ def validate_reservation_specs(
     return records
 
 
+STOPPED_EXECUTION_COUNTERS = (
+    "candidate_generations", "correction_rounds", "focused_validation_events",
+    "authoritative_validation_events", "parent_direct_remediation_rounds",
+    "writable_attempt_starts", "writable_attempt_closures",
+)
+
+
+def stopped_source_execution_evidence(
+    raw_path: Any, plan_path: str, promotion: str, promoted: str, label: str,
+) -> dict[str, Any]:
+    """Read an untouched canonical source ledger; never grant execution authority."""
+    if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+        raise RestructureError(f"{label} requires an absolute source execution state path")
+    path = Path(raw_path)
+    script = Path(__file__).with_name("plan-execution-state.py")
+    module_spec = importlib.util.spec_from_file_location(
+        "restructure_source_execution_state", script,
+    )
+    if module_spec is None or module_spec.loader is None:
+        raise RestructureError(f"{label} cannot load the source execution state reader")
+    execution = importlib.util.module_from_spec(module_spec)
+    sys.modules[module_spec.name] = execution
+    module_spec.loader.exec_module(execution)
+    try:
+        execution.require_outside_repository(path, "source execution state")
+        lock_path = path.with_name(path.name + ".lock")
+        execution.reject_symlink_ancestors(lock_path, include_target=True)
+        with os.fdopen(os.open(
+            lock_path,
+            os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+        ), "rb") as lock:
+            metadata = os.fstat(lock.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_nlink != 1
+                or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600
+            ):
+                raise execution.StateError("source execution lock must be an existing private regular file")
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+            state, state_digest = execution.read_state_with_digest(
+                path, require_canonical=True,
+            )
+        epoch = execution.execution_epoch(state)
+    except (OSError, execution.StateError) as exc:
+        raise RestructureError(f"{label} source execution evidence: {exc}") from exc
+    if (
+        state["schema_version"] != 6
+        or state["plan_path"] != plan_path
+        or state["source_head"] != promotion
+        or state["plan_digest"] != sha256(promoted.encode("utf-8"))
+        or state["state"] != "replan_required"
+        or state["replan_reason_codes"] != ["scope_drift"]
+        or state["open_attempt_id"]
+        or not epoch
+        or epoch["epoch"] != 0
+        or state["events"][-1]["event_type"] != "scope_drift"
+        or any(state[field] != 0 for field in STOPPED_EXECUTION_COUNTERS)
+        or any(event["event_type"] == "parent_review" for event in state["events"])
+    ):
+        raise RestructureError(
+            f"{label} requires the exact pre-review scope-drift source ledger with no spent budget"
+        )
+    return {
+        "state_digest": state_digest,
+        "genesis_digest": state["genesis_digest"],
+        "event_chain_digest": state["event_chain_digest"],
+        "source_head": state["source_head"],
+        "plan_digest": state["plan_digest"],
+        "primary_invariant_digest": state["primary_invariant_digest"],
+        "state": state["state"],
+        "replan_reason_codes": state["replan_reason_codes"],
+        "epoch": 0,
+        "review_rounds": 0,
+        "counters": {field: state[field] for field in STOPPED_EXECUTION_COUNTERS},
+    }
+
+
 def build_standing_authorization_adoption(
-    raw: Any, transaction_id: str,
+    raw: Any, transaction_id: str, *, stopped: bool = False,
 ) -> dict[str, Any]:
     """Materialize committed evidence, never a replacement plan or quotation."""
-    label = "standing authorization adoption"
-    spec = exact_object(
-        raw,
-        {
-            "plan_path", "owning_contract_path", "prior_record_digest",
-            "promotion_commit", "deferred_commit",
-        },
-        label,
-    )
+    label = "stopped standing authorization adoption" if stopped else "standing authorization adoption"
+    cutoff_field = "stopped_commit" if stopped else "deferred_commit"
+    fields = {
+        "plan_path", "owning_contract_path", "prior_record_digest",
+        "promotion_commit", cutoff_field,
+    }
+    if stopped:
+        fields.add("source_execution_state")
+    spec = exact_object(raw, fields, label)
     plan_path = normalized_path(spec["plan_path"], PLAN_PATH_RE, label)
     contract_path = normalized_path(
         spec["owning_contract_path"], CONTRACT_PATH_RE, label,
     )
-    for field in ("promotion_commit", "deferred_commit"):
+    for field in ("promotion_commit", cutoff_field):
         if not isinstance(spec[field], str) or not re.fullmatch(
             r"[0-9a-f]{40}", spec[field],
         ):
             raise RestructureError(f"{label} has an invalid {field}")
-    if spec["deferred_commit"] != run_git("rev-parse", "HEAD").decode("ascii").strip():
-        raise RestructureError(f"{label} deferred commit must equal the transaction source HEAD")
+    if spec[cutoff_field] != run_git("rev-parse", "HEAD").decode("ascii").strip():
+        raise RestructureError(f"{label} cutoff commit must equal the transaction source HEAD")
     chained = [
         record for record in load_rebind_baseline()
         if record["plan_path"] == plan_path
@@ -4525,13 +4604,13 @@ def build_standing_authorization_adoption(
         raise RestructureError(f"{label} owning contract mismatch")
     backlog_path = f"docs/plan/backlog/{PurePosixPath(plan_path).name}"
     original = prior["updated_content"]
-    updated = committed_plan_bytes(spec["deferred_commit"], plan_path, label)
+    updated = committed_plan_bytes(spec[cutoff_field], plan_path, label)
     parent = committed_plan_bytes(
         f"{spec['promotion_commit']}^", backlog_path, label,
     )
     promoted = committed_plan_bytes(spec["promotion_commit"], plan_path, label)
     record = {
-        "kind": "standing_authorization_adoption",
+        "kind": "stopped_standing_authorization_adoption" if stopped else "standing_authorization_adoption",
         "transaction_id": transaction_id,
         "owning_contract_path": contract_path,
         "owning_contract_digest": prior["owning_contract_digest"],
@@ -4548,13 +4627,18 @@ def build_standing_authorization_adoption(
         "promoted_preservation_path": None,
         "prior_record_digest": prior["record_digest"],
         "promotion_commit": spec["promotion_commit"],
-        "deferred_commit": spec["deferred_commit"],
+        cutoff_field: spec[cutoff_field],
         "backlog_plan_path": backlog_path,
         "promotion_parent_content": parent,
         "promotion_parent_content_digest": sha256(parent.encode("utf-8")),
         "promotion_content": promoted,
         "promotion_content_digest": sha256(promoted.encode("utf-8")),
     }
+    if stopped:
+        record["execution_evidence"] = stopped_source_execution_evidence(
+            spec["source_execution_state"], plan_path,
+            spec["promotion_commit"], promoted, label,
+        )
     record["record_digest"] = canonical_digest(record)
     return record
 
@@ -4567,7 +4651,7 @@ def validate_schema_three_spec(
         raise RestructureError(
             "schema-4 specifications support only the reconstruct operation"
         )
-    if operation == "adopt_standing_authorization":
+    if operation in {"adopt_standing_authorization", "adopt_stopped_standing_authorization"}:
         exact_object(
             spec,
             {"schema_version", "operation", "source_head", "adoption"},
@@ -4580,6 +4664,7 @@ def validate_schema_three_spec(
         )
         adoption = build_standing_authorization_adoption(
             spec["adoption"], transaction_id,
+            stopped=operation == "adopt_stopped_standing_authorization",
         )
         repository_state = verify_repository_contracts(
             pending_standing_adoption=adoption,
@@ -7290,13 +7375,19 @@ def load_rebind_baseline() -> list[dict[str, Any]]:
         }
         if isinstance(raw, dict) and raw.get("kind") == "reservation":
             base_fields = base_fields | {"authorizing_commit"}
-        if isinstance(raw, dict) and raw.get("kind") == "standing_authorization_adoption":
+        if isinstance(raw, dict) and raw.get("kind") in {
+            "standing_authorization_adoption", "stopped_standing_authorization_adoption",
+        }:
             base_fields |= {
-                "prior_record_digest", "promotion_commit", "deferred_commit",
+                "prior_record_digest", "promotion_commit",
                 "backlog_plan_path", "promotion_parent_content",
                 "promotion_parent_content_digest", "promotion_content",
                 "promotion_content_digest",
             }
+            if raw["kind"] == "stopped_standing_authorization_adoption":
+                base_fields |= {"stopped_commit", "execution_evidence"}
+            else:
+                base_fields.add("deferred_commit")
         record = exact_object(
             raw,
             base_fields,
@@ -7829,6 +7920,20 @@ def validate_lifecycle_evolution(
     )
 
 
+def validate_rebind_leaf_lifecycle(
+    record: dict[str, Any], baseline: str, live: str, label: str,
+) -> None:
+    """A stopped quotation adoption freezes the source; other leaves keep their gates."""
+    if record["kind"] == "stopped_standing_authorization_adoption":
+        if baseline != live:
+            raise RestructureError(f"{label} stopped adoption projection changed")
+        validate_canonical_stopped_manifest(
+            parse_manifest(live), label, expected_reason_codes=["scope_drift"],
+        )
+    else:
+        validate_lifecycle_evolution(baseline, live, label)
+
+
 def commit_is_ancestor_of_head(commit: str) -> bool:
     completed = subprocess.run(
         ["git", "merge-base", "--is-ancestor", commit, "HEAD"],
@@ -7965,29 +8070,92 @@ def validate_standing_publication_cutoff(record: dict[str, Any], label: str) -> 
     """An uncommitted record binds HEAD; its first publication retains that parent."""
     head = run_git("rev-parse", "HEAD").decode("ascii").strip()
     committed = json.loads(run_git("show", f"{head}:{REBIND_BASELINE_PATH}"))["records"]
-    deferred = record["deferred_commit"]
+    cutoff = record[
+        "stopped_commit" if record["kind"] == "stopped_standing_authorization_adoption"
+        else "deferred_commit"
+    ]
     if record not in committed:
-        if deferred != head:
-            raise RestructureError(f"{label} deferred cutoff is not the transaction source HEAD")
+        if cutoff != head:
+            raise RestructureError(f"{label} cutoff is not the transaction source HEAD")
         return
     pattern = f'^[[:space:]]*"record_digest"[[:space:]]*:[[:space:]]*"{record["record_digest"]}"'
     publications = run_git(
         "log", "--full-history", "--ancestry-path", "--format=%H", "--max-count=2",
-        "-G", pattern, f"{deferred}..{head}", "--", REBIND_BASELINE_PATH,
+        "-G", pattern, f"{cutoff}..{head}", "--", REBIND_BASELINE_PATH,
     ).decode("ascii").splitlines()
     if len(publications) != 1:
         raise RestructureError(f"{label} requires one immutable publication after its source cutoff")
     publication = publications[0]
     parents = run_git("rev-list", "--parents", "-n", "1", publication).decode("ascii").split()
     published = json.loads(run_git("show", f"{publication}:{REBIND_BASELINE_PATH}"))["records"]
-    if parents != [publication, deferred] or record not in published:
+    if parents != [publication, cutoff] or record not in published:
         raise RestructureError(f"{label} first publication does not bind its source cutoff")
+
+
+def validate_stopped_execution_evidence(
+    value: Any, promotion: str, promoted: str, label: str,
+) -> None:
+    """Check the bounded parent-verified source facts frozen at record creation."""
+    evidence = exact_object(
+        value,
+        {
+            "state_digest", "genesis_digest", "event_chain_digest", "source_head",
+            "plan_digest", "primary_invariant_digest", "state", "replan_reason_codes",
+            "epoch", "review_rounds", "counters",
+        },
+        f"{label} execution evidence",
+    )
+    for field in (
+        "state_digest", "genesis_digest", "event_chain_digest", "plan_digest",
+        "primary_invariant_digest",
+    ):
+        if not isinstance(evidence[field], str) or not SHA_RE.fullmatch(evidence[field]):
+            raise RestructureError(f"{label} has an invalid execution {field}")
+    counters = exact_object(
+        evidence["counters"], set(STOPPED_EXECUTION_COUNTERS), f"{label} execution counters",
+    )
+    if (
+        evidence["source_head"] != promotion
+        or evidence["plan_digest"] != sha256(promoted.encode("utf-8"))
+        or evidence["primary_invariant_digest"] != sha256(
+            scalar(parse_manifest(promoted), "primary_invariant").encode("utf-8")
+        )
+        or evidence["state"] != "replan_required"
+        or evidence["replan_reason_codes"] != ["scope_drift"]
+        or type(evidence["epoch"]) is not int
+        or evidence["epoch"] != 0
+        or type(evidence["review_rounds"]) is not int
+        or evidence["review_rounds"] != 0
+        or any(type(count) is not int or count != 0 for count in counters.values())
+    ):
+        raise RestructureError(f"{label} execution evidence is not an unspent scope-drift stop")
+
+
+def validate_stopped_standing_manifest(
+    manifest: dict[str, str | list[str]], label: str, *, current: bool = False,
+) -> None:
+    """Admit only pre-review scope-stop metadata, never a resumed source."""
+    status = scalar(manifest, "status")
+    annotation = scalar(manifest, "replan_required_reason")
+    reasons = items(manifest, "replan_reason_codes")
+    if (
+        status not in {"in_progress", "replan_required"}
+        or scalar(manifest, "completion_deferred_reason")
+        or (status == "in_progress" and (annotation or reasons))
+        or (status == "replan_required" and reasons != ["scope_drift"]
+            and not (not current and not reasons and bounded_admission_text(annotation, 400)))
+        or (annotation and not bounded_admission_text(annotation, 400))
+        or (current and (status != "replan_required" or annotation))
+    ):
+        raise RestructureError(f"{label} has invalid pre-review scope-stop metadata")
 
 
 def validate_standing_authorization_adoption(
     record: dict[str, Any], prior: dict[str, Any] | None, label: str,
 ) -> None:
-    """Prove the first promotion and one exact later deferred chain leaf."""
+    """Prove the first promotion and an admitted immutable committed cutoff."""
+    stopped = record["kind"] == "stopped_standing_authorization_adoption"
+    stopped_fields = {"status", "replan_reason_codes", "replan_required_reason"}
     if (
         prior is None or record["prior_record_digest"] != prior["record_digest"]
         or record["replacements"] or record["promoted_preservation_path"] is not None
@@ -7997,8 +8165,9 @@ def validate_standing_authorization_adoption(
     backlog_path = f"docs/plan/backlog/{PurePosixPath(plan_path).name}"
     if record["backlog_plan_path"] != backlog_path:
         raise RestructureError(f"{label} has a different backlog identity")
-    promotion, deferred = record["promotion_commit"], record["deferred_commit"]
-    for commit in (promotion, deferred):
+    promotion = record["promotion_commit"]
+    cutoff = record["stopped_commit" if stopped else "deferred_commit"]
+    for commit in (promotion, cutoff):
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise RestructureError(f"{label} has an invalid commit")
         if not commit_is_ancestor_of_head(commit):
@@ -8006,13 +8175,13 @@ def validate_standing_authorization_adoption(
     if len(run_git("rev-list", "--parents", "-n", "1", promotion).split()) != 2:
         raise RestructureError(f"{label} promotion requires one exact parent")
     if subprocess.run(
-        ["git", "merge-base", "--is-ancestor", promotion, deferred],
+        ["git", "merge-base", "--is-ancestor", promotion, cutoff],
         cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     ).returncode != 0:
-        raise RestructureError(f"{label} deferred snapshot precedes the promotion")
+        raise RestructureError(f"{label} source cutoff precedes the promotion")
     parent = committed_plan_bytes(f"{promotion}^", backlog_path, label)
     promoted = committed_plan_bytes(promotion, plan_path, label)
-    snapshot = committed_plan_bytes(deferred, plan_path, label)
+    snapshot = committed_plan_bytes(cutoff, plan_path, label)
     for field, actual in (
         ("promotion_parent_content", parent), ("promotion_content", promoted),
         ("updated_content", snapshot),
@@ -8060,10 +8229,17 @@ def validate_standing_authorization_adoption(
         or "standing_continuation_authorization" in parent_manifest
         or scalar(first, "status") != "in_progress"
         or scalar(first, "completion_deferred_reason")
-        or scalar(paused, "status") != "deferred"
-        or not scalar(paused, "completion_deferred_reason").strip()
+        or (not stopped and (
+            scalar(paused, "status") != "deferred"
+            or not scalar(paused, "completion_deferred_reason").strip()
+        ))
     ):
         raise RestructureError(f"{label} requires first backlog promotion and a concrete deferred snapshot")
+    if stopped:
+        validate_stopped_standing_manifest(paused, label, current=True)
+        validate_stopped_execution_evidence(
+            record["execution_evidence"], promotion, promoted, label,
+        )
     quotation = validate_standing_quotation(promoted, label)
     if quotation != validate_standing_quotation(snapshot, label):
         raise RestructureError(f"{label} changes the owner quotation")
@@ -8073,7 +8249,8 @@ def validate_standing_authorization_adoption(
         label,
     )
     validate_standing_snapshot(
-        promoted, snapshot, {"status", "completion_deferred_reason"}, label,
+        promoted, snapshot,
+        stopped_fields if stopped else {"status", "completion_deferred_reason"}, label,
     )
     name = PurePosixPath(plan_path).name
     paths = [
@@ -8082,7 +8259,7 @@ def validate_standing_authorization_adoption(
     ]
     validate_standing_publication_cutoff(record, label)
     for commit, expected in (
-        (f"{promotion}^", backlog_path), (promotion, plan_path), (deferred, plan_path),
+        (f"{promotion}^", backlog_path), (promotion, plan_path), (cutoff, plan_path),
     ):
         present = committed_plan_locations(commit, name)
         if present != [expected]:
@@ -8132,14 +8309,14 @@ def validate_standing_authorization_adoption(
             raise RestructureError(f"{label} is not the first implementation-start quotation")
     file_history = set(run_git(
         "log", "--full-history", "--format=%H", "--max-count=257",
-        f"{promotion}..{deferred}", "--", *paths,
+        f"{promotion}..{cutoff}", "--", *paths,
     ).decode("ascii").splitlines())
     later = run_git(
         "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
-        "--max-count=257", f"{promotion}..{deferred}", "--", *paths, "docs/plan/plan.md",
+        "--max-count=257", f"{promotion}..{cutoff}", "--", *paths, "docs/plan/plan.md",
     ).decode("ascii").splitlines()
     if len(later) > 256:
-        raise RestructureError(f"{label} deferred history exceeds its bounded proof")
+        raise RestructureError(f"{label} source history exceeds its bounded proof")
     previous_commit, previous_content, previous_status = promotion, promoted, "in_progress"
     for commit in later:
         index_rows = committed_plan_index_identity(commit, name)
@@ -8160,16 +8337,23 @@ def validate_standing_authorization_adoption(
         status = scalar(manifest, "status")
         if index_rows != [(name[:3], plan_path, status)]:
             raise RestructureError(f"{label} has an inconsistent intermediate active index")
-        if (
+        if stopped:
+            validate_stopped_standing_manifest(manifest, label)
+            if previous_status == "replan_required" and status != "replan_required":
+                raise RestructureError(f"{label} resumes a stopped source")
+        elif (
             status not in {"in_progress", "deferred"}
             or bool(scalar(manifest, "completion_deferred_reason").strip()) != (status == "deferred")
             or (previous_status == "deferred" and status != "deferred")
-            or validate_standing_quotation(content, label) != quotation
         ):
-            raise RestructureError(f"{label} has an invalid intermediate quotation or lifecycle")
+            raise RestructureError(f"{label} has an invalid intermediate lifecycle")
+        if validate_standing_quotation(content, label) != quotation:
+            raise RestructureError(f"{label} has an invalid intermediate quotation")
         validate_standing_snapshot(
             previous_content, content,
-            {"status", "completion_deferred_reason"} if previous_status == "in_progress" else set(),
+            stopped_fields if stopped else (
+                {"status", "completion_deferred_reason"} if previous_status == "in_progress" else set()
+            ),
             label,
         )
         previous_commit, previous_content, previous_status = commit, content, status
@@ -8471,7 +8655,9 @@ def verify_rebind_records(
                 projection
             ):
                 raise RestructureError(f"{label} prior projection digest mismatch")
-            if record["kind"] == "standing_authorization_adoption":
+            if record["kind"] in {
+                "standing_authorization_adoption", "stopped_standing_authorization_adoption",
+            }:
                 validate_standing_authorization_adoption(
                     record, chain[index - 1] if index else None, label,
                 )
@@ -8561,7 +8747,8 @@ def verify_rebind_records(
             and isinstance(replan_original, str)
             and replan_original != state["live_content"]
         ):
-            validate_lifecycle_evolution(
+            validate_rebind_leaf_lifecycle(
+                chain[-1],
                 previous_content,
                 replan_original,
                 f"rebind baseline final projection: {path}",
@@ -8584,7 +8771,8 @@ def verify_rebind_records(
                 previous_content,
                 state,
             ):
-                validate_lifecycle_evolution(
+                validate_rebind_leaf_lifecycle(
+                    chain[-1],
                     previous_content,
                     state["live_content"],
                     f"rebind baseline final projection: {path}",

@@ -4518,7 +4518,14 @@ class PlanRestructureTest(unittest.TestCase):
         promotion_index=None, after_deferred=False,
         published_leaf=None,
         quotation="Continue the eligible same-plan review rounds.",
+        pre_review_stop=False, spent_generation=False,
     ):
+        if pre_review_stop:
+            shutil.copytree(ROOT / "scripts", self.repo / "scripts", dirs_exist_ok=True)
+            git(self.repo, "add", "scripts")
+            git(self.repo, "commit", "-qm", "install canonical source evidence readers")
+            self.spec["source"]["head"] = git(self.repo, "rev-parse", "HEAD")
+            self.write_spec()
         self.spec["successors"][0]["content"] += (
             "\n## Validation Notes\n\n- Prepared the unchanged requirement.\n"
         )
@@ -4631,6 +4638,66 @@ class PlanRestructureTest(unittest.TestCase):
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "first implementation-start promotion")
         promotion = git(self.repo, "rev-parse", "HEAD")
+        if pre_review_stop:
+            external = self.base / "source-execution"
+            external.mkdir(mode=0o700)
+            self.source_execution = external / "execution.json"
+            preparation = subprocess.run(
+                [
+                    sys.executable, "scripts/plan-execution-state.py",
+                    "prepare-parent-direct", str(self.source_execution),
+                    "--run-id", "source-pre-review-stop", "--plan", target_path,
+                    "--source-head", promotion,
+                    "--lifecycle-state", str(external / "lifecycle.json"),
+                    "--reviewer-registry", str(external / "reviewers.jsonl"),
+                    "--continuation-registry", str(external / "continuations.jsonl"),
+                ], cwd=self.repo, text=True, capture_output=True,
+            )
+            self.assertEqual(preparation.returncode, 0, preparation.stderr)
+            source_state = json.loads(self.source_execution.read_text(encoding="utf-8"))
+            if spent_generation:
+                scope = module.items(module.parse_manifest(target.read_text(encoding="utf-8")), "write_scope")
+                generated = self.repo / scope[0]
+                if scope[0].endswith("/"):
+                    generated /= "candidate.py"
+                generated.parent.mkdir(parents=True, exist_ok=True)
+                generated.write_text("read_only_reference = 'https://example.invalid/reference'\n", encoding="utf-8")
+                git(self.repo, "add", "-N", "--", str(generated.relative_to(self.repo)))
+                patch = subprocess.check_output(
+                    ["git", "diff", "--binary", "--full-index", promotion, "--", *scope],
+                    cwd=self.repo,
+                )
+                lifecycle = json.dumps(
+                    {
+                        "implementation_mode": "parent_direct", "source_head": promotion,
+                        "admitted_diff_digest": digest(patch),
+                    }, sort_keys=True, separators=(",", ":"),
+                ).encode()
+                lifecycle_path = external / "lifecycle.json"
+                lifecycle_path.write_bytes(lifecycle)
+                lifecycle_path.chmod(0o600)
+                generation = subprocess.run(
+                    [
+                        sys.executable, "scripts/plan-execution-state.py", "record",
+                        str(self.source_execution), "--run-id", "source-pre-review-stop",
+                        "--event-id", "source-generation", "--event-type", "candidate_generation",
+                        "--implementation-mode", "parent_direct",
+                        "--lifecycle-state", str(lifecycle_path),
+                        "--candidate-lifecycle-digest", digest(lifecycle),
+                    ], cwd=self.repo, text=True, capture_output=True,
+                )
+                self.assertEqual(generation.returncode, 0, generation.stderr)
+            stopped = subprocess.run(
+                [
+                    sys.executable, "scripts/plan-execution-state.py", "record",
+                    str(self.source_execution), "--run-id", "source-pre-review-stop",
+                    "--event-id", "source-scope-stop", "--event-type", "scope_drift",
+                    "--invariant-digest", source_state["primary_invariant_digest"],
+                    "--implementation-mode", "parent_direct",
+                    "--lifecycle-state", str(external / "lifecycle.json"),
+                ], cwd=self.repo, text=True, capture_output=True,
+            )
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
         if promotion_index == "missing":
             index.write_text(canonical_index, encoding="utf-8")
             git(self.repo, "add", ".")
@@ -4704,21 +4771,29 @@ class PlanRestructureTest(unittest.TestCase):
                 )
                 git(self.repo, "add", ".")
                 git(self.repo, "commit", "-qm", "rewrite or resume the intermediate snapshot")
+        cutoff_status = "replan_required" if pre_review_stop else "deferred"
+        cutoff_metadata = (
+            "replan_reason_codes:\n  - scope_drift\n"
+            if pre_review_stop else f"completion_deferred_reason: {reason}\n"
+        )
         target.write_text(
             target.read_text(encoding="utf-8").replace(
                 "status: in_progress\n",
-                f"status: deferred\ncompletion_deferred_reason: {reason}\n", 1,
-            ) + "- Deferred for an independently classified repair.\n",
+                f"status: {cutoff_status}\n{cutoff_metadata}", 1,
+            ) + (
+                "- Stopped for scope drift before formal review.\n"
+                if pre_review_stop else "- Deferred for an independently classified repair.\n"
+            ),
             encoding="utf-8",
         )
         index.write_text(
             index.read_text(encoding="utf-8").replace(
-                f"{target_path}\tin_progress", f"{target_path}\tdeferred", 1,
+                f"{target_path}\tin_progress", f"{target_path}\t{cutoff_status}", 1,
             ),
             encoding="utf-8",
         )
         git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "record the exact deferred snapshot")
+        git(self.repo, "commit", "-qm", "record the exact stopped snapshot" if pre_review_stop else "record the exact deferred snapshot")
         if intermediate in {"fork", "unrelated_merge"}:
             merged = git(
                 self.repo, "commit-tree", git(self.repo, "rev-parse", "HEAD^{tree}"),
@@ -4748,7 +4823,156 @@ class PlanRestructureTest(unittest.TestCase):
                 "deferred_commit": deferred,
             },
         }
+        if pre_review_stop:
+            spec["operation"] = "adopt_stopped_standing_authorization"
+            spec["adoption"]["stopped_commit"] = spec["adoption"].pop("deferred_commit")
+            spec["adoption"]["source_execution_state"] = str(self.source_execution)
         return module, target_path, spec, quotation, reason
+
+    def assert_stopped_adoption_refused(self, **history) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(
+            pre_review_stop=True, **history,
+        )
+        protected = [
+            self.repo / module.REBIND_BASELINE_PATH, self.repo / target_path,
+            self.repo / "docs/plan/plan.md", self.source_execution,
+        ]
+        before = [path.read_bytes() for path in protected]
+        refused = self.run_spec_data(spec, "stopped-adoption.json")
+        self.assertNotEqual(refused.returncode, 0, refused.stderr)
+        self.assertEqual([path.read_bytes() for path in protected], before)
+
+    def test_stopped_adoption_refuses_a_canonical_source_with_spent_generation(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(
+            pre_review_stop=True, spent_generation=True,
+        )
+        state = json.loads(self.source_execution.read_text(encoding="utf-8"))
+        self.assertEqual(state["candidate_generations"], 1)
+        paths = [
+            self.repo / module.REBIND_BASELINE_PATH, self.repo / target_path,
+            self.repo / "docs/plan/plan.md", self.source_execution,
+        ]
+        before = [path.read_bytes() for path in paths]
+        refused = self.run_spec_data(spec, "spent-source-adoption.json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_stopped_adoption_preserves_source_and_portable_proof(self) -> None:
+        module, target_path, spec, quotation, _ = self.prepare_standing_promotion(
+            pre_review_stop=True, intermediate="append_notes",
+        )
+        protected = [
+            self.repo / target_path,
+            self.repo / spec["adoption"]["owning_contract_path"],
+            self.source_execution,
+            self.source_execution.parent / "reviewers.jsonl",
+            self.source_execution.parent / "continuations.jsonl",
+        ]
+        before = [path.read_bytes() for path in protected]
+        adopted = self.run_spec_data(spec, "stopped-adoption.json")
+        self.assertEqual(adopted.returncode, 0, adopted.stderr)
+        self.assertEqual([path.read_bytes() for path in protected], before)
+        replayed = self.run_spec_data(spec, "stopped-adoption-replay.json")
+        self.assertNotEqual(replayed.returncode, 0)
+        self.assertEqual([path.read_bytes() for path in protected], before)
+        git(self.repo, "add", "docs/plan/replanned/baselines")
+        git(self.repo, "commit", "-qm", "publish the stopped-source quotation proof")
+        self.source_execution.unlink()
+        verified = self.run_verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        manifest = module.parse_manifest((self.repo / target_path).read_text(encoding="utf-8"))
+        self.assertEqual(module.scalar(manifest, "status"), "replan_required")
+        self.assertEqual(module.scalar(manifest, "standing_continuation_authorization"), quotation)
+
+    def test_stopped_adoption_refuses_late_quotation(self) -> None:
+        self.assert_stopped_adoption_refused(late=True)
+
+    def test_stopped_adoption_refuses_removed_and_restored_quotation(self) -> None:
+        self.assert_stopped_adoption_refused(interrupted=True)
+
+    def test_stopped_adoption_refuses_prior_implementation_start(self) -> None:
+        self.assert_stopped_adoption_refused(prior_start=True)
+
+    def test_stopped_adoption_refuses_intermediate_index_only_drift(self) -> None:
+        self.assert_stopped_adoption_refused(intermediate="index_flap")
+
+    def test_stopped_adoption_refuses_deferred_and_resumed_history(self) -> None:
+        self.assert_stopped_adoption_refused(intermediate="defer_resume")
+
+    def test_stopped_adoption_refuses_missing_and_mismatched_source_evidence(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(pre_review_stop=True)
+        malformed = self.source_execution.parent / "malformed-execution.json"
+        malformed.write_bytes(b"{}\n")
+        malformed.chmod(0o600)
+        malformed_lock = malformed.with_name(malformed.name + ".lock")
+        malformed_lock.write_bytes(b"")
+        malformed_lock.chmod(0o600)
+        paths = [
+            self.repo / module.REBIND_BASELINE_PATH, self.repo / target_path,
+            self.source_execution,
+        ]
+        before = [path.read_bytes() for path in paths]
+        def external_inventory():
+            return {
+                path.relative_to(self.source_execution.parent).as_posix():
+                    path.read_bytes() if path.is_file() else None
+                for path in self.source_execution.parent.rglob("*")
+            }
+        inventory_before = external_inventory()
+        for source in (
+            self.source_execution.parent / "absent-parent/execution.json",
+            self.source_execution.parent / "reviewers.jsonl",
+            malformed,
+            self.repo / target_path,
+        ):
+            with self.subTest(source=source.name):
+                invalid = copy.deepcopy(spec)
+                invalid["adoption"]["source_execution_state"] = str(source)
+                refused = self.run_spec_data(invalid, "invalid-source-evidence.json")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual([path.read_bytes() for path in paths], before)
+                self.assertEqual(external_inventory(), inventory_before)
+
+    def test_stopped_adoption_portable_proof_refuses_spent_or_malformed_counters(self) -> None:
+        module, target_path, spec, _, _ = self.prepare_standing_promotion(pre_review_stop=True)
+        adopted = self.run_spec_data(spec, "stopped-adoption.json")
+        self.assertEqual(adopted.returncode, 0, adopted.stderr)
+        baseline_path = self.repo / module.REBIND_BASELINE_PATH
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        for field, value in (
+            ("epoch", 1), ("review_rounds", 1), ("review_rounds", False),
+            ("plan_digest", digest("another promoted plan")),
+            *((counter, 1) for counter in module.STOPPED_EXECUTION_COUNTERS),
+        ):
+            with self.subTest(field=field, value=value):
+                invalid = copy.deepcopy(baseline)
+                record = invalid["records"][-1]
+                evidence = record["execution_evidence"]
+                if field in module.STOPPED_EXECUTION_COUNTERS:
+                    evidence["counters"][field] = value
+                else:
+                    evidence[field] = value
+                record["record_digest"] = module.canonical_digest(
+                    {key: value for key, value in record.items() if key != "record_digest"}
+                )
+                baseline_path.write_text(json.dumps(invalid, indent=2) + "\n", encoding="utf-8")
+                self.assertNotEqual(self.run_verify().returncode, 0)
+        baseline_path.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual(self.run_verify().returncode, 0)
+        target = self.repo / target_path
+        target.write_text(
+            target.read_text(encoding="utf-8").replace(
+                "status: replan_required\nreplan_reason_codes:\n  - scope_drift\n",
+                "status: in_progress\n", 1,
+            ), encoding="utf-8",
+        )
+        index = self.repo / "docs/plan/plan.md"
+        index.write_text(
+            index.read_text(encoding="utf-8").replace(
+                f"{target_path}\treplan_required", f"{target_path}\tin_progress", 1,
+            ), encoding="utf-8",
+        )
+        self.assertNotEqual(self.run_verify().returncode, 0)
 
     def test_standing_adoption_preserves_history_and_canonical_resumption(self) -> None:
         module, target_path, spec, quotation, reason = self.prepare_standing_promotion()
