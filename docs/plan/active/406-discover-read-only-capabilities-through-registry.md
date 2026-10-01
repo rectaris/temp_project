@@ -1,8 +1,9 @@
 # Discover read-only capabilities through the registry in skills, routing and Copier distribution
 
-status: in_progress
+status: replan_required
 implementation_mode: parent_direct
 standing_continuation_authorization: 4回目のレビューまでの続行を承認する
+replan_required_reason: Preserving a pre-existing project-owned capability bridge requires a pre-write Copier rule outside this plan's exact write_scope.
 primary_invariant: Root and generated installations discover read-only delegation through one provider-neutral skill and capability-based routing guidance, while default resolution, Codex routing, Sol review and every existing validation stay unchanged.
 replan_sources:
   - docs/plan/active/397-isolate-read-only-opencode-go-helper.md
@@ -144,3 +145,6 @@ checked_summary_ja: 読み取り専用の委任を、能力の名前で要求す
 - Reconstructed on 2026-09-26 from plans 397 to 399 on the owner's instruction under Issue #14: the source plans added an OpenCode-specific helper command, skill and routing entry, while the owner now requires read-only delegation to request a capability through the Capability Registry and the WorkerBackend boundary, with OpenCode Go as one optional backend.
 - Promoted on 2026-10-01 on the owner's implementation request in this conversation. The exact standing authorization is 「4回目のレビューまでの続行を承認する」; it grants only eligible same-plan continuation through the fourth review, not diagnosis, repair, reconstruction or terminal owner acceptance.
 - Predecessor 404 resolves through the 404 → 388 → 389 reconstruction chain to checked plan 389; predecessor 405 and credential-isolation gate 359 are checked. Inherited acceptance item 2 retains the owner amendment recorded by checked 389: trust the audited, digest-pinned runtime without claiming protection against malicious-runtime in-process interpretation. No new safety amendment is introduced here.
+- Diagnostic Copier update exited 1: the pre-existing project-owned `.agents/skills/capability-delegate/SKILL.md` failed byte comparison at byte 1, line 1 after the refused update. The current `copier.yml` has no skip-if-existing rule for that bridge, and its update validators run after the write. A pre-write preservation rule requires `copier.yml`, which is outside this plan's write_scope; the external execution ledger records `scope_drift` and is terminal `replan_required`.
+- Preserved the rejected product candidate outside the repository at `/home/rectaris/.local/state/project-agent-workflow/plan-406-20261001/rejected-candidate.patch`, SHA-256 `0849a585b7dcf7ed91a99312bd5926255ba89ec4d23f1d39913e52b3ecfe6888`. The native four-capability command smoke and enabled dispatch through the approved actual runtime passed with a local synthetic upstream; 23 targeted helper/configuration cases passed. No formal review, focused-validation event or authoritative validation occurred. The separate fixture-validator diagnostic timed out after 180 seconds without a verdict.
+- The owner selected 「計画を再構成し、後継計画で実装を続行する」 on 2026-10-01, preserving all requirements and explicitly including the pre-write Copier collision boundary in the successor. This authorization does not reopen the stopped execution ledger or reset review budgets.
