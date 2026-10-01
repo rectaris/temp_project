@@ -84,3 +84,4 @@ id	path	contract
 417	docs/plan/replanned/2026/09/16-31/417-verify-evaluation-runs-and-compare-observations.md	docs/plan/replanned/contracts/417-verify-evaluation-runs-and-compare-observations.json
 404	docs/plan/replanned/2026/09/16-31/404-run-read-only-capabilities-through-opencode-go-backend.md	docs/plan/replanned/contracts/404-run-read-only-capabilities-with-approved-opencode-runtime.json
 388	docs/plan/replanned/2026/09/16-31/388-run-read-only-capabilities-with-approved-opencode-runtime.md	docs/plan/replanned/contracts/388-run-read-only-capabilities-through-opencode-v2-api.json
+406	docs/plan/replanned/2026/10/01-15/406-discover-read-only-capabilities-through-registry.md	docs/plan/replanned/contracts/406-discover-read-only-capability-registry-copier-preservation.json

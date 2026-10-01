@@ -1,4 +1,4 @@
 # Active Plan
 
 id	path	status
-406	docs/plan/active/406-discover-read-only-capabilities-through-registry.md	replan_required
+411	docs/plan/active/411-discover-read-only-capabilities-through-registry.md	in_progress
