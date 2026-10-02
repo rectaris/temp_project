@@ -86,7 +86,7 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
    元の399の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
 6. [407：WorkerBackendを通じた試行ごとの起動情報](407-bind-worker-backend-dispatch-provenance.md)
    前提は基盤だけで、OpenCodeを名指ししない。
-7. Issue #15による読み取り専用の動作の比較（Phase 1の評価ツールはCodexの書き込みの事例だけを扱うため、OpenCode Goの読み取り専用の事例を比べるには評価ツールの拡張が要る）
+7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../active/413-connect-read-only-evaluation-runtime.md)（実装中）、[414：OpenCode Goでの実行](414-run-read-only-evaluation-cases-through-opencode-go.md)で比べられるようにする。
 8. [408：Codex以外で最初の書き込みの実装](408-add-opencode-go-writable-backend.md)
 9. [409：書き込みの能力の発見とCopierの配布](409-discover-plan-implementation-backends-through-registry.md)
    元の396の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
@@ -94,6 +94,33 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
 OpenCode Goは`plan_implementation`だけに登録し、`bounded_implementation`はCodexの既存の設定に残す。
 `bounded_implementation`にはサンドボックスを通る実装候補の経路がないためである。
 どの完了も、実際のモデルで品質が向上したことを意味しない。
+
+## OpenCode Goのモデルの発見と自動採点
+
+OpenCode Goで使えるモデルを毎日調べ、新しいモデルだけを読み取り専用の課題で採点し、オーナーが確認した結果から読み取り専用に使うモデルを選ぶ。
+2026-10-02 のオーナーの指示「提案の方針でプランを作成せよ。」で、次の方針が決まった。
+
+- 実行はこの機械のsystemdのユーザータイマーで1日1回行う。GitHub Actionsは使わない。
+- 採点の結果は、手元の採点用のcloneの確認用ブランチに台帳の変更として残す。`dev`への直接のコミットとpushは行わない。
+- PRは、オーナーが確認付きで実行する公開のコマンドで作る。PRの公開には、その場のユーザーの確認が要るためである。mergeはオーナーが行う。
+- 自動選択は読み取り専用の`repository_exploration`だけに適用し、書き込みの能力には適用しない。
+- 予算はオーナーが指定していないため、既定値を繰り返し2回、1日あたり新しいモデル2件、実行8回とし、`evals/model-scoring.json`で変えられるようにする。
+
+一覧の`https://opencode.ai/zen/go/v1/models`は認証なしで取得でき、モデルのIDだけを返す。
+プロトコル、料金、学習への利用の有無は返さない。
+転送路はchat/completionsだけを扱うため、他の形式のモデルは一度だけ試して測定できない（`not_measurable`）と記録する。
+学習への利用の有無は、オーナーが台帳の`data_use`を`no_training`にしたものだけを選択の対象にする。
+OpenCode Goの実行箱はネットワークを持たないため、Codexの比較で使ったDockerのコンテナは要らない。
+
+413の完了後、次の順に一件ずつ実装する。
+
+1. [425：公開のモデル一覧の取得](425-discover-opencode-go-models-into-a-local-catalog.md)
+2. [414：OpenCode Goでの読み取り専用の評価の実行](414-run-read-only-evaluation-cases-through-opencode-go.md)
+3. [426：未測定のモデルの採点と台帳](426-score-unmeasured-opencode-go-models-into-a-reviewed-ledger.md)
+4. [427：確認済みの台帳からの選択](427-select-the-read-only-opencode-go-model-from-the-reviewed-ledger.md)
+5. [428：毎日の実行とオーナーによる公開](428-schedule-daily-model-scoring-and-publish-on-owner-request.md)
+
+台帳の点数は同じ課題群で測った値であり、別の課題で確かめない限り、性能が向上した根拠にはならない。
 
 ## 別セッションでの並列実装
 
