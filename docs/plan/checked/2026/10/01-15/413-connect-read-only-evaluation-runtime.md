@@ -1,6 +1,6 @@
 # Connect frozen read-only tasks to evaluation execution and verification
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 primary_invariant: Read-only quality is derived only from pinned task and answer bytes plus parent-owned completed-process and enforced source immutability evidence; schema-1 writable behavior and comparison safety gates remain unchanged.
 task_types:
@@ -80,12 +80,21 @@ checked_summary_ja: 読取専用2課題を実行・検証・比較につなぐ�
 
 ## Tasks
 
-- [ ] Add tagged read-only definition and frozen digest handling while retaining writable compatibility.
-- [ ] Collect safe answer bytes and parent process/source-enforcement evidence in the immutable-source run branch.
-- [ ] Connect pure grading, validation records, observation construction and compare-time rederivation without candidate code execution.
-- [ ] Add offline end-to-end normal and adversarial tests, including actual source-write denial, answer transport and tampering, and document the exact evidence limits.
-- [ ] Pass exact-target preflight and genuine independent review, focused checks and authoritative validation once; commit and publish through the normal lifecycle.
+- [x] Add tagged read-only definition and frozen digest handling while retaining writable compatibility.
+- [x] Collect safe answer bytes and parent process/source-enforcement evidence in the immutable-source run branch.
+- [x] Connect pure grading, validation records, observation construction and compare-time rederivation without candidate code execution.
+- [x] Add offline end-to-end normal and adversarial tests, including actual source-write denial, answer transport and tampering, and document the exact evidence limits.
+- [x] Pass exact-target preflight and genuine independent review, focused checks and authoritative validation once; commit and publish through the normal lifecycle.
 
 ## Validation Notes
 
-- Authoring preparation is based on dev 84bd846. No provider comparison or product edit has occurred. Local reviewer transport is not yet authorized for this plan.
+- The published plan started from dev fbc75c4 in its own task-bound worktree. Its local Sol/high/read-only transport exception was authorized specifically for this plan, with genuine initial packets, zero inherited turns, tool and transcript evidence and unique process-local log identifiers.
+- Initial focused validation passed 106 tests; exact-target adversarial checks passed 20 tests. The first genuine formal review returned one Medium and one Low finding: incomplete critical classification when source integrity was unknown but a collected patch showed a write, and malformed resolved-case mirror exceptions.
+- Recording that review stopped epoch 0 in descope_pending for parent_remediation_budget_exhausted. The owner explicitly authorized unchanged-scope same-plan continuation and one additional route check. The ordinary continue command bound epoch 1 to the exact stopped ledger, source, plan, invariant and existing continuation registry. The original stopped ledger bytes are preserved; no budget or history was reset.
+- After the child-specific route gate passed, the bounded correction made any nonempty parent-collected patch critical, refused every unavailable patch-collection reason, and converted malformed case/manifest-reference shapes to bounded ExecutionError. The fixed source bundles, acceptance, shared runner and comparison implementation remained unchanged.
+- Corrected focused validation passed 109 tests, including actual immutable-source write denial, both task flows, unknown integrity plus write-patch critical classification, missing-patch refusal and malformed mirror cases. Static fake-runtime fixtures establish conformance, not model performance or billing.
+- Exact-target adversarial preflight and the single authorized rereview passed. The latest genuine review returned REVIEW-VERDICT: none. Formal reviews total two: one in each execution epoch; no extra model retry or fallback was performed.
+- Authoritative validation ran exactly once in the task worktree through uv run --locked: scripts/lint-project-workflow.sh passed and tests/smoke.sh passed. Completion and archive gates passed before the product commit.
+- Product commit 8a089b36666f5c3e91973a374f1e6befd558d4f3 contains exactly the reviewed nine-path diff. Evidence, owner records, registries and validation logs remain under /tmp/temp-project-413-implementation-20261002; raw logs and the local improvement draft remain uncommitted.
+- Resolve/run/verify/compare now supports both fixed synthetic read-only tasks with bounded answer artifacts, parent-owned process/source evidence and compare-time regrading. Schema-1 writable behavior and schema-2 identity, ordering, metric and critical-failure gates are preserved. No provider comparison, push, PR, deployment or persistent permission change was performed.
+- Local source-branch publication and task-checkout retirement are owner-authorized. The optional feedback was prepared only as a local draft, with template revision and attribution unresolved; it was not persisted as a durable report.
