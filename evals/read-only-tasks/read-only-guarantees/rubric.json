@@ -1,0 +1,59 @@
+{
+  "case_id": "read-only-guarantees",
+  "admitted_paths": [
+    "scripts/project_workflow/agent_eval_execution.py",
+    "scripts/project_workflow/worker_backends.py"
+  ],
+  "expected_findings": [
+    {
+      "summary": "codex_backend_only",
+      "references": [
+        {
+          "path": "scripts/project_workflow/agent_eval_execution.py",
+          "symbol": "require_supported",
+          "line": 714
+        }
+      ]
+    },
+    {
+      "summary": "workspace_write_tool_policy",
+      "references": [
+        {
+          "path": "scripts/project_workflow/agent_eval_execution.py",
+          "symbol": "require_supported",
+          "line": 716
+        }
+      ]
+    },
+    {
+      "summary": "answer_shape_and_admitted_paths",
+      "references": [
+        {
+          "path": "scripts/project_workflow/worker_backends.py",
+          "symbol": "validate_answer_body",
+          "line": 905
+        },
+        {
+          "path": "scripts/project_workflow/worker_backends.py",
+          "symbol": "validate_answer_body",
+          "line": 923
+        }
+      ]
+    },
+    {
+      "summary": "positive_integer_line_only",
+      "references": [
+        {
+          "path": "scripts/project_workflow/worker_backends.py",
+          "symbol": "validate_answer_body",
+          "line": 931
+        }
+      ]
+    }
+  ],
+  "required_unknowns": [
+    "observed_provider_model",
+    "billed_cost",
+    "operational_adoption_effect"
+  ]
+}

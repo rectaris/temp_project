@@ -113,6 +113,7 @@ SOURCE_REQUIRED = [
     "scripts/project_workflow/agent_eval_definitions.py",
     "scripts/project_workflow/agent_eval_execution.py",
     "scripts/project_workflow/agent_eval_verification.py",
+    "scripts/project_workflow/agent_eval_read_only.py",
     "tests/test-agent-eval.py",
     "tests/test-harness-comparison.py",
     "tests/test-harness-profiles.py",

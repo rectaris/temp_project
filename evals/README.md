@@ -246,3 +246,29 @@ These options weaken the container's own isolation from the host kernel. Bubblew
    ```
 
 The container shares the host kernel and the default bridge network can reach any network address, so this path removes the exposure to the host's abstract sockets only; it does not add CPU, memory or network limits.
+
+## Fixed read-only tasks and offline scoring
+
+`read-only-tasks/read-only-callers` identifies direct syntactic calls in one frozen file.
+`read-only-tasks/read-only-guarantees` maps a fixed statement catalog to decisive source guards.
+Their source revision is `4a29647126722d1bbb6146617d861acb635d81cc`; these snapshots do not assert current repository-wide behavior.
+Each bundle keeps its gold rubric outside the evaluated `repository/`.
+
+The root-only `project_workflow.agent_eval_read_only` API freezes task, acceptance, rubric and sources against a manifest whose digest the parent separately pins, then scores finite fact identifiers and exact references.
+It rejects false or missing facts, wrong anchors, duplicate findings, incorrect unknown identifiers, invalid JSON, absent completion evidence and writes.
+Missing write evidence fails acceptance while remaining unknown; an observed write is a critical violation.
+The parent must collect completion and write observations independently, never from answer text.
+An arbitrary caller-supplied observation is not authenticated by this offline API.
+Retain the immutable freeze while scoring; re-freeze to check filesystem integrity before reuse.
+
+`tests/fixtures/agent-eval-read-only` contains a manifest and 22 synthetic parent-observation examples.
+These are conformance inputs, not runtime receipts or provider measurements.
+The existing `tests/test-agent-eval.py` suite covers the offline scorer and existing writable behavior without model calls.
+
+These bundles are not schema-1 runnable cases and are intentionally outside `evals/cases/`.
+Resolve/run/verify/compare integration, independent live completion/write collection and comparison-input revalidation remain follow-up work.
+Requested model identifiers, fixture tests and source facts never establish the actual provider model, billing cost or operational adoption effect.
+Existing comparison/adoption rules and shared answer validation remain unchanged.
+
+The combined structure/path guarantee requires two distinct decisive anchors.
+The regression suite pins the historical source revision and manifest digest independently of the manifest it checks.

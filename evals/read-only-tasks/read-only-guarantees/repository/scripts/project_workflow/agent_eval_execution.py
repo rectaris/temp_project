@@ -1,0 +1,1433 @@
+"""Execute each frozen evaluation run once in its own Bubblewrap sandbox.
+
+This module is root-only evaluation tooling for this repository. `run` reads
+the experiment that `resolve` froze under `.agent-artifacts/evaluations/`,
+refuses it when any bound digest no longer matches the current files, and then
+executes every run of its matrix exactly once, in frozen order.
+
+Each run starts from a fresh fixture repository at its case baseline. Codex
+runs under Bubblewrap with only that writable clone and a fresh scratch
+directory mounted, fresh HOME, TMPDIR and XDG directories inside the scratch,
+a staged copy of `auth.json` as its only credential, and an allowlisted
+environment. The run keeps only bounded, redacted evidence under
+`runs/<run-id>/` of its experiment and removes its clone and scratch.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from types import ModuleType
+from typing import Any, Callable, Sequence
+
+from project_workflow import agent_eval_definitions as definitions
+from project_workflow import worker_backends
+
+
+SCHEMA_VERSION = 1
+RUNNER_COMMAND = "scripts/run-sandboxed-plan-worker.py"
+RUNS_DIRECTORY = "runs"
+EXECUTION_RECORD = "execution.json"
+EVENTS_RECORD = "events.jsonl"
+STDERR_RECORD = "stderr.txt"
+PATCH_RECORD = "candidate.patch"
+REDACTION_REPORT = "redaction-report.json"
+
+# The comparison command accepts evidence files of at most 8 MiB, and every
+# retained artifact must stay below that bound.
+MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
+MAX_RECORD_BYTES = 8 * 1024 * 1024
+EVENTS_CAPTURE_BYTES = 7 * 1024 * 1024
+STDERR_CAPTURE_BYTES = 1024 * 1024
+STDERR_RETAINED_BYTES = 64 * 1024
+VERSION_TIMEOUT_SECONDS = 30
+VERSION_OUTPUT_BYTES = 4096
+MAX_OBSERVED_TEXT = 128
+DRAIN_CHUNK_BYTES = 65536
+JOIN_SECONDS = 5.0
+
+# Bounds on reading the working tree the evaluated agent left behind.
+MAX_WORKTREE_ENTRIES = 4096
+MAX_WORKTREE_DEPTH = 32
+MAX_WORKTREE_BYTES = 32 * 1024 * 1024
+
+# A staged credential value shorter than this cannot be replaced without
+# rewriting unrelated evidence, so an auth file holding one refuses the run.
+MIN_REDACTABLE_VALUE_BYTES = 4
+MAX_AUTH_BYTES = 256 * 1024
+# A refreshed credential is accepted for redaction only in the shape of the
+# staged value it replaces: a JWT for a JWT, otherwise a long run of token
+# characters with no path or dot separators, so no event key, event type or
+# file path can be chosen for redaction.
+REFRESHED_JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+REFRESHED_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,}")
+REDACTION_MARKER = b"[REDACTED]"
+
+SUPPORTED_BACKEND = worker_backends.CODEX_BACKEND_ID
+SUPPORTED_CONTEXT_POLICY = "task_frame_then_case_task"
+SUPPORTED_TOOL_POLICY = "codex_exec_workspace_write"
+SUPPORTED_SUBAGENT_TOPOLOGY = "single_agent"
+
+OUTCOMES = ("completed", "failed", "timed_out", "model_unavailable")
+TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
+NOT_OBSERVED = {"status": "not_observed"}
+
+# Credential shapes redacted from events and stderr in addition to the staged
+# auth.json values. They recognize known shapes, not every secret.
+# Each token shape starts at a word boundary, so ordinary hyphenated words
+# such as "task-..." or "disk-..." never match.
+_TOKEN_START = rb"(?<![A-Za-z0-9])"
+CREDENTIAL_PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = (
+    ("openai_key", re.compile(_TOKEN_START + rb"sk-[A-Za-z0-9_-]{16,}")),
+    ("github_token", re.compile(_TOKEN_START + rb"gh[pousr]_[A-Za-z0-9_]{16,}")),
+    ("github_pat", re.compile(_TOKEN_START + rb"github_pat_[A-Za-z0-9_]{20,}")),
+    ("slack_token", re.compile(_TOKEN_START + rb"xox[baprs]-[A-Za-z0-9-]{16,}")),
+    ("aws_access_key", re.compile(_TOKEN_START + rb"AKIA[0-9A-Z]{16}(?![0-9A-Z])")),
+    ("jwt", re.compile(_TOKEN_START + rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+    ("bearer_token", re.compile(rb"(?i)(?<=bearer )[A-Za-z0-9._~+/-]{16,}=*")),
+    (
+        "private_key",
+        re.compile(
+            rb"-----BEGIN [A-Z ]*PRIVATE KEY-----[A-Za-z0-9+/=\\ \t\r\n]*?-----END [A-Z ]*PRIVATE KEY-----"
+        ),
+    ),
+)
+
+# A turn failure reports that one named model is unsupported, unavailable,
+# missing or inaccessible. The model must be named, quoted or shaped like a
+# model identifier, so ordinary stream or provider trouble that merely
+# mentions "model" stays a failure.
+_MODEL_NAME = r"(?:['\"`][^'\"`\s]{1,100}['\"`]|[A-Za-z][\w.:/-]*[-\d][\w.:/-]*)"
+_MODEL_REFUSAL = r"(?:is\s+)?(?:not supported|unsupported|not available|unavailable|does not exist|not found)\b"
+MODEL_UNAVAILABLE_PATTERNS = (
+    re.compile(rf"{_MODEL_NAME}\s+model\s+{_MODEL_REFUSAL}", re.IGNORECASE),
+    re.compile(rf"\bmodel\s+{_MODEL_NAME}\s+{_MODEL_REFUSAL}", re.IGNORECASE),
+    re.compile(
+        rf"(?:do(?:es)? not have access|no access|not allowed to (?:use|access))\s+(?:to\s+)?(?:the\s+)?model\s+{_MODEL_NAME}",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bmodel_not_found\b"),
+)
+OBSERVED_TEXT = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?")
+
+
+class ExecutionError(ValueError):
+    """A precondition, recheck or harness failure that stops `run`."""
+
+
+def utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------------------
+# Redaction
+
+
+def credential_fields(auth_bytes: bytes) -> dict[tuple[Any, ...], str] | None:
+    """Map every nonempty string value of a JSON auth file to its key path.
+
+    Returns None when the file is not JSON.
+    """
+
+    try:
+        parsed: Any = json.loads(auth_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return None
+    fields: dict[tuple[Any, ...], str] = {}
+    pending: list[tuple[tuple[Any, ...], Any]] = [((), parsed)]
+    while pending:
+        path, item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend((path + (key,), value) for key, value in item.items())
+        elif isinstance(item, list):
+            pending.extend((path + (index,), value) for index, value in enumerate(item))
+        elif isinstance(item, str) and item:
+            fields[path] = item
+    return fields
+
+
+def credential_leaves(auth_bytes: bytes) -> list[str]:
+    """Return every nonempty string value of an auth file.
+
+    A file that is not JSON contributes each nonempty stripped line instead.
+    """
+
+    fields = credential_fields(auth_bytes)
+    if fields is None:
+        leaves = [line.strip() for line in auth_bytes.decode("utf-8", "replace").splitlines()]
+    else:
+        leaves = list(fields.values())
+    return sorted({leaf for leaf in leaves if leaf})
+
+
+def read_staged_auth(scratch: Path) -> bytes | None:
+    """Read scratch/codex-home/auth.json without following links, within a bound."""
+
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    descriptors: list[int] = []
+    try:
+        descriptors.append(os.open(scratch, directory_flags))
+        descriptors.append(os.open("codex-home", directory_flags, dir_fd=descriptors[-1]))
+        descriptors.append(os.open("auth.json", file_flags, dir_fd=descriptors[-1]))
+        if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
+            return None
+        data = os.read(descriptors[-1], MAX_AUTH_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+    return data if len(data) <= MAX_AUTH_BYTES else None
+
+
+def refreshed_shape_matches(staged: str, value: str) -> bool:
+    """Accept a refreshed value only in the staged value's shape and length range."""
+
+    shape = REFRESHED_JWT if REFRESHED_JWT.fullmatch(staged) else REFRESHED_TOKEN
+    return bool(shape.fullmatch(value)) and len(staged) // 2 <= len(value) <= 2 * len(staged)
+
+
+class Redactor:
+    """Replace staged credential values and credential shapes with one marker.
+
+    Every nonempty string value of the staged auth.json is replaced, whatever
+    its length. A value shorter than MIN_REDACTABLE_VALUE_BYTES refuses the
+    run instead, because replacing it would rewrite unrelated evidence and
+    keeping it would retain a staged value. Values Codex refreshed during the
+    run are replaced too and counted separately.
+    """
+
+    def __init__(self, auth_bytes: bytes) -> None:
+        leaves = credential_leaves(auth_bytes)
+        short = [leaf for leaf in leaves if len(leaf.encode("utf-8")) < MIN_REDACTABLE_VALUE_BYTES]
+        if short:
+            raise ExecutionError(
+                f"the Codex auth file holds {len(short)} string value(s) shorter than "
+                f"{MIN_REDACTABLE_VALUE_BYTES} bytes, which cannot be redacted without rewriting "
+                "unrelated evidence; run refuses rather than retain them"
+            )
+        if any(leaf.encode("utf-8") in REDACTION_MARKER for leaf in leaves):
+            raise ExecutionError("the Codex auth file holds a value that the redaction marker itself contains")
+        if any(json.dumps(leaf)[1:-1] != leaf for leaf in leaves):
+            raise ExecutionError(
+                "the Codex auth file holds a value that JSON escaping changes, so a quoted copy of it could "
+                "escape redaction; run refuses rather than retain it"
+            )
+        self.staged_fields = credential_fields(auth_bytes) or {}
+        self.staged_value_count = len(leaves)
+        self.refreshed_value_count = 0
+        self._kinds: dict[bytes, str] = {}
+        self._add(leaves, "staged")
+
+    @property
+    def values(self) -> list[bytes]:
+        # Replace longer values first, so a value that contains another is
+        # replaced whole.
+        return sorted(self._kinds, key=lambda value: (-len(value), value))
+
+    def _add(self, leaves: list[str], kind: str) -> None:
+        # No accepted value changes under JSON escaping, so its raw bytes also
+        # find it however deeply it is quoted inside events.
+        for leaf in leaves:
+            self._kinds.setdefault(leaf.encode("utf-8"), kind)
+
+    def add_refreshed(self, scratch: Path) -> bool:
+        """Also replace credentials Codex refreshed in its staged auth file.
+
+        Only a changed value at a key path that held a staged value, in that
+        staged value's shape, is accepted, so the agent cannot make redaction
+        rewrite event keys, event types, file paths or the marker. Other values
+        in that file are not redacted. Returns whether any staged value
+        changed, which means Codex replaced the credential during the run.
+        """
+
+        data = read_staged_auth(scratch)
+        if data is None:
+            return False
+        current = credential_fields(data) or {}
+        changed = [path for path, value in self.staged_fields.items() if current.get(path, value) != value]
+        fresh = sorted(
+            {
+                current[path]
+                for path in changed
+                if isinstance(current.get(path), str)
+                and refreshed_shape_matches(self.staged_fields[path], current[path])
+            }
+        )
+        self.refreshed_value_count = len(fresh)
+        self._add(fresh, "refreshed")
+        return bool(changed)
+
+    def redact_values(self, data: bytes) -> tuple[bytes, dict[str, int]]:
+        counts = {"staged_credential_values": 0, "refreshed_credential_values": 0}
+        for value in self.values:
+            occurrences = data.count(value)
+            if occurrences:
+                counts[f"{self._kinds[value]}_credential_values"] += occurrences
+                data = data.replace(value, REDACTION_MARKER)
+        return data, counts
+
+    def redact_all(self, data: bytes) -> tuple[bytes, dict[str, Any]]:
+        data, counts = self.redact_values(data)
+        patterns: dict[str, int] = {}
+        for name, pattern in CREDENTIAL_PATTERNS:
+            data, replaced = pattern.subn(REDACTION_MARKER, data)
+            if replaced:
+                patterns[name] = replaced
+        return data, {**counts, "credential_patterns": patterns}
+
+    def contains_value(self, data: bytes) -> bool:
+        return any(value in data for value in self._kinds)
+
+    def contains_credential(self, data: bytes) -> bool:
+        return self.contains_value(data) or any(pattern.search(data) for _, pattern in CREDENTIAL_PATTERNS)
+
+
+def drop_partial_line(data: bytes) -> bytes:
+    """Drop bytes after the last newline, so a cut secret is never retained."""
+
+    end = data.rfind(b"\n")
+    return data[: end + 1] if end >= 0 else b""
+
+
+def fit_lines(data: bytes, limit: int) -> tuple[bytes, bool]:
+    """Keep whole lines below `limit` bytes; report whether anything was cut."""
+
+    if len(data) < limit:
+        return data, False
+    return drop_partial_line(data[: limit - 1]), True
+
+
+# ---------------------------------------------------------------------------
+# Bounded process execution
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    # Once the leader is reaped its id may be reused, so never signal it then.
+    if process.returncode is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
+def run_bounded_process(
+    argv: Sequence[str],
+    *,
+    env: dict[str, str],
+    stdin: bytes,
+    timeout_seconds: float,
+    stdout_limit: int,
+    stderr_limit: int,
+    cwd: Path | None = None,
+) -> dict[str, Any]:
+    """Run one command with stdin under a hard time bound and output bounds.
+
+    The command starts in its own process group, which is killed when the
+    time bound passes or stdout exceeds its bound. Stderr beyond its bound is
+    drained and discarded. Neither bound is a retry signal.
+    """
+
+    started = time.monotonic()
+    process = subprocess.Popen(  # noqa: S603 - argv is parent-owned and fully resolved
+        list(argv),
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    lock = threading.Lock()
+    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    limits = {"stdout": max(0, int(stdout_limit)), "stderr": max(0, int(stderr_limit))}
+    truncated = {"stdout": False, "stderr": False}
+    read_failures: list[str] = []
+
+    def feed() -> None:
+        try:
+            assert process.stdin is not None
+            process.stdin.write(stdin)
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                assert process.stdin is not None
+                process.stdin.close()
+            except OSError:
+                pass
+
+    def drain(stream: Any, key: str) -> None:
+        try:
+            while True:
+                chunk = stream.read(DRAIN_CHUNK_BYTES)
+                if not chunk:
+                    return
+                with lock:
+                    room = limits[key] - len(buffers[key])
+                    if room > 0:
+                        buffers[key] += chunk[:room]
+                    overflowed = len(chunk) > room
+                    if overflowed:
+                        truncated[key] = True
+                if overflowed and key == "stdout":
+                    _kill_group(process)
+                    return
+        except (OSError, MemoryError) as exc:
+            with lock:
+                read_failures.append(f"{key} reader stopped early: {exc.__class__.__name__}")
+            _kill_group(process)
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    threads = [
+        threading.Thread(target=feed, daemon=True),
+        threading.Thread(target=drain, args=(process.stdout, "stdout"), daemon=True),
+        threading.Thread(target=drain, args=(process.stderr, "stderr"), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    timed_out = False
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(process)
+        process.wait()
+    except BaseException:
+        # An interrupted parent never leaves the sandbox running.
+        _kill_group(process)
+        process.wait()
+        raise
+    elapsed = time.monotonic() - started
+    for thread in threads:
+        thread.join(timeout=JOIN_SECONDS)
+    if any(thread.is_alive() for thread in threads):
+        _kill_group(process)
+        for thread in threads:
+            thread.join(timeout=JOIN_SECONDS)
+        if any(thread.is_alive() for thread in threads):
+            read_failures.append("a pipe reader did not finish after the process group was killed")
+    return {
+        "returncode": process.returncode,
+        "stdout": bytes(buffers["stdout"]),
+        "stderr": bytes(buffers["stderr"]),
+        "stdout_truncated": truncated["stdout"],
+        "stderr_truncated": truncated["stderr"],
+        "timed_out": timed_out,
+        "elapsed_seconds": elapsed,
+        "read_failures": read_failures,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Event interpretation
+
+
+def parse_events(stdout: bytes) -> tuple[list[dict[str, Any]], int]:
+    """Return the JSON object events and the count of other nonempty lines."""
+
+    events: list[dict[str, Any]] = []
+    malformed = 0
+    for line in stdout.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            malformed += 1
+            continue
+        if isinstance(value, dict) and isinstance(value.get("type"), str):
+            events.append(value)
+        else:
+            malformed += 1
+    return events, malformed
+
+
+def _failure_messages(events: list[dict[str, Any]]) -> list[str]:
+    messages: list[str] = []
+    for event in events:
+        if event["type"] == "error" and isinstance(event.get("message"), str):
+            messages.append(event["message"])
+        elif event["type"] == "turn.failed":
+            error = event.get("error")
+            if isinstance(error, dict) and isinstance(error.get("message"), str):
+                messages.append(error["message"])
+    return messages
+
+
+def classify_outcome(result: dict[str, Any], events: list[dict[str, Any]]) -> tuple[str, str]:
+    """Classify one run from its exit status and events; never retry."""
+
+    if result["timed_out"]:
+        return "timed_out", "case_timeout"
+    failed_turn = any(event["type"] == "turn.failed" for event in events)
+    completed_turn = any(event["type"] == "turn.completed" for event in events)
+    complete_output = not result["stdout_truncated"] and not result["read_failures"]
+    if complete_output and result["returncode"] == 0 and completed_turn and not failed_turn:
+        return "completed", "turn_completed"
+    for message in _failure_messages(events):
+        if any(pattern.search(message) for pattern in MODEL_UNAVAILABLE_PATTERNS):
+            return "model_unavailable", "model_unavailable_reported"
+    if result["stdout_truncated"]:
+        return "failed", "events_over_limit"
+    if result["read_failures"]:
+        return "failed", "output_unreadable"
+    if failed_turn:
+        return "failed", "turn_failed"
+    if result["returncode"] != 0:
+        return "failed", "nonzero_exit"
+    return "failed", "turn_not_completed"
+
+
+def observed_text(value: Any, redactor: Redactor) -> str | None:
+    """Return a bounded printable identifier, or None when it cannot be reported."""
+
+    if not isinstance(value, str) or not OBSERVED_TEXT.fullmatch(value):
+        return None
+    raw = value.encode("utf-8")
+    if redactor.contains_value(raw) or REDACTION_MARKER in raw:
+        return None
+    if any(pattern.search(raw) for _, pattern in CREDENTIAL_PATTERNS):
+        return None
+    return value
+
+
+def telemetry(
+    result: dict[str, Any],
+    events: list[dict[str, Any]],
+    malformed: int,
+    cli_version: str | None,
+    redactor: Redactor,
+) -> dict[str, Any]:
+    """Keep only values the run observed; everything else is not_observed."""
+
+    completed = [event for event in events if event["type"] == "turn.completed"]
+    tokens: dict[str, Any] = {}
+    for field in TOKEN_FIELDS:
+        values = []
+        for event in completed:
+            usage = event.get("usage")
+            value = usage.get(field) if isinstance(usage, dict) else None
+            if type(value) is not int or value < 0:
+                values = []
+                break
+            values.append(value)
+        tokens[field] = (
+            {
+                "status": "observed",
+                "value": sum(values),
+                "provenance": "provider",
+                "source": "turn.completed usage",
+            }
+            if completed and values
+            else dict(NOT_OBSERVED)
+        )
+
+    def count(item_type: str) -> dict[str, Any]:
+        if not events:
+            return dict(NOT_OBSERVED)
+        total = 0
+        for event in events:
+            item = event.get("item")
+            if event["type"] == "item.completed" and isinstance(item, dict) and item.get("type") == item_type:
+                total += 1
+        return {"status": "observed", "value": total, "source": "events"}
+
+    models = set()
+    for event in events:
+        model = event.get("model")
+        if model is not None:
+            models.add(observed_text(model, redactor))
+    observed_model = (
+        {"status": "observed", "value": next(iter(models)), "source": "events"}
+        if len(models) == 1 and None not in models
+        else dict(NOT_OBSERVED)
+    )
+    return {
+        "elapsed_seconds": {
+            "status": "observed",
+            "value": round(result["elapsed_seconds"], 3),
+            "boundary": "process_start_to_exit",
+        },
+        "tokens": tokens,
+        "agent_message_count": count("agent_message"),
+        "command_count": count("command_execution"),
+        "event_count": len(events),
+        "malformed_event_lines": malformed,
+        "observed_model": observed_model,
+        "observed_runtime": (
+            {"status": "observed", "value": cli_version, "source": "codex --version"}
+            if cli_version is not None
+            else dict(NOT_OBSERVED)
+        ),
+        "observed_reasoning_settings": dict(NOT_OBSERVED),
+        "instruction_loading": dict(NOT_OBSERVED),
+        "billed_cost": dict(NOT_OBSERVED),
+        "human_interventions": dict(NOT_OBSERVED),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Resolved record recheck
+
+
+def _read_record(root: Path, relative: str) -> tuple[dict[str, Any], bytes]:
+    try:
+        data = definitions.read_regular(root, relative, "resolved record", MAX_RECORD_BYTES)
+        return definitions.parse_json_object(data, f"resolved record {relative}"), data
+    except definitions.DefinitionError as exc:
+        raise ExecutionError(str(exc)) from exc
+
+
+def _require_equal(label: str, frozen: Any, current: Any) -> None:
+    if frozen != current:
+        raise ExecutionError(f"{label} no longer matches the current files; resolve a new experiment id")
+
+
+# Inputs resolve reads, mirrored into a private root so the frozen records can
+# be derived again without writing into this repository.
+MIRRORED_DIRECTORIES = ("evals", "docs/agent")
+
+
+def _mirror_inputs(root: Path, mirror: Path, record: dict[str, Any]) -> None:
+    extra = set()
+    for configuration in record.get("configurations", []):
+        selection = configuration.get("harness_profile_selection") if isinstance(configuration, dict) else None
+        if isinstance(selection, dict):
+            for item in selection.get("selected_revisions", []):
+                if isinstance(item, dict) and isinstance(item.get("asset_path"), str):
+                    extra.add(item["asset_path"])
+    for relative in MIRRORED_DIRECTORIES:
+        source = root / relative
+        if os.path.islink(source) or not source.is_dir():
+            raise ExecutionError(f"{relative}/ must be a plain directory to recheck the resolved experiment")
+        shutil.copytree(source, mirror / relative, symlinks=True)
+    for relative in sorted(extra):
+        parts = PurePosixPath(relative).parts
+        if not parts or PurePosixPath(relative).is_absolute() or ".." in parts:
+            raise ExecutionError(f"selected Harness Profile asset path is not repository-relative: {relative}")
+        target = mirror / relative
+        if os.path.lexists(target):
+            continue
+        source = root / relative
+        if os.path.islink(source) or not source.is_file():
+            raise ExecutionError(f"selected Harness Profile asset is not a regular file: {relative}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target, follow_symlinks=False)
+
+
+def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[str, Any]:
+    """Load the frozen experiment and refuse it unless the current files reproduce it.
+
+    The three resolved records are compared byte for byte with a fresh resolve
+    of the current inputs at the recorded freeze time, so a changed case,
+    configuration, instruction asset, registry, environment or experiment, and
+    a rewritten record, protocol or matrix, each refuse before any run.
+    """
+
+    try:
+        _, experiment_id = definitions.require_experiment_path(experiment_path)
+        output = definitions.evaluation_directory(root, experiment_id)
+    except definitions.DefinitionError as exc:
+        raise ExecutionError(str(exc)) from exc
+    relative = output.relative_to(root).as_posix()
+    stored = {
+        name: _read_record(root, f"{relative}/{name}")
+        for name in (definitions.EXPERIMENT_RECORD, definitions.PROTOCOL_RECORD, definitions.MATRIX_RECORD)
+    }
+    record = stored[definitions.EXPERIMENT_RECORD][0]
+    matrix = stored[definitions.MATRIX_RECORD][0]
+    if record.get("record_type") != "resolved_evaluation_experiment" or record.get("experiment_id") != experiment_id:
+        raise ExecutionError(f"{relative}/{definitions.EXPERIMENT_RECORD} is not this experiment's resolved record")
+    frozen_at = record.get("frozen_at")
+    if not isinstance(frozen_at, str):
+        raise ExecutionError("the resolved experiment record has no freeze time")
+
+    mirror = Path(tempfile.mkdtemp(prefix="agent-eval-recheck-"))
+    try:
+        _mirror_inputs(root, mirror, record)
+        try:
+            definitions.resolve_experiment(mirror, experiment_path, tool_root=tool_root, frozen_at=frozen_at)
+        except definitions.DefinitionError as exc:
+            raise ExecutionError(f"the current files no longer resolve this experiment: {exc}") from exc
+        fresh = definitions.evaluation_directory(mirror, experiment_id)
+        for name, (_, data) in stored.items():
+            if (fresh / name).read_bytes() != data:
+                raise ExecutionError(
+                    f"{relative}/{name} differs from a fresh resolve of the current files; "
+                    "resolve a new experiment id"
+                )
+    finally:
+        remove_tree(mirror)
+
+    try:
+        cases: dict[str, dict[str, Any]] = {}
+        for index, frozen in enumerate(record["cases"]):
+            current = definitions.parse_case(root, frozen["reference"], index)
+            _require_equal(f"case {frozen['reference']} fixture tree", frozen["fixture_tree"], current["fixture_tree"])
+            cases[frozen["case_id"]] = {"frozen": frozen, "files": current.pop("_files")}
+        environments = {item["environment_id"]: item for item in record["environments"]}
+        configurations = {
+            item["configuration_id"]: item | {"environment": environments[item["environment_id"]]}
+            for item in record["configurations"]
+        }
+        runs = matrix["runs"]
+    except definitions.DefinitionError as exc:
+        raise ExecutionError(f"the resolved experiment no longer matches the current files: {exc}") from exc
+    except (KeyError, TypeError) as exc:
+        raise ExecutionError(f"the resolved experiment record is malformed: {exc!r}") from exc
+    return {
+        "experiment_id": experiment_id,
+        "output": output,
+        "record": record,
+        "record_digest": definitions.digest_bytes(stored[definitions.EXPERIMENT_RECORD][1]),
+        "runs": runs,
+        "cases": cases,
+        "configurations": configurations,
+    }
+
+
+def require_supported(configuration: dict[str, Any]) -> None:
+    """Refuse a configuration whose declared policy this runner does not implement."""
+
+    label = f"run configuration {configuration['configuration_id']}"
+    checks = (
+        ("backend", configuration["backend"], SUPPORTED_BACKEND),
+        ("context_policy", configuration["context_policy"], SUPPORTED_CONTEXT_POLICY),
+        ("tool_policy", configuration["tool_policy"], SUPPORTED_TOOL_POLICY),
+        ("subagent_topology", configuration["subagent_topology"], SUPPORTED_SUBAGENT_TOPOLOGY),
+    )
+    for key, value, supported in checks:
+        if value != supported:
+            raise ExecutionError(f"{label} {key} {value!r} is not supported by run; only {supported!r} is")
+    if not configuration["reasoning_settings"]["supported"]:
+        raise ExecutionError(f"{label} must declare a reasoning effort for the Codex backend")
+    environment = configuration["environment"]
+    if environment["sandbox"] != "bubblewrap" or environment["cache_policy"] != "cold":
+        raise ExecutionError(f"{label} environment must be a cold Bubblewrap environment")
+
+
+def build_prompt(root: Path, configuration: dict[str, Any], case: dict[str, Any]) -> bytes:
+    """Concatenate the instruction assets, selected Harness Profile assets and task."""
+
+    parts: list[tuple[str, str]] = [(item["path"], item["digest"]) for item in configuration["instruction_assets"]]
+    selection = configuration["harness_profile_selection"]
+    if selection is not None:
+        parts.extend((item["asset_path"], item["content_digest"]) for item in selection["selected_revisions"])
+    parts.append((case["task"]["path"], case["task"]["digest"]))
+    chunks: list[bytes] = []
+    for path, digest in parts:
+        try:
+            data = definitions.read_regular(root, path, "prompt input", definitions.MAX_INSTRUCTION_ASSET_BYTES)
+        except definitions.DefinitionError as exc:
+            raise ExecutionError(str(exc)) from exc
+        _require_equal(f"prompt input {path}", digest, definitions.digest_bytes(data))
+        chunks.append(data if data.endswith(b"\n") else data + b"\n")
+    return b"\n".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# Fixture repository and candidate patch
+
+
+def _git(arguments: Sequence[str], environment: dict[str, str], *, stdin: bytes = b"") -> bytes:
+    try:
+        result = subprocess.run(
+            ["git", *arguments],
+            input=stdin,
+            capture_output=True,
+            env=environment,
+            cwd=environment["TMPDIR"],
+            timeout=definitions.GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise ExecutionError(f"git {arguments[0]} could not run: {exc.__class__.__name__}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise ExecutionError(f"git {arguments[0]} failed: " + (detail[-1] if detail else f"exit {result.returncode}"))
+    return result.stdout
+
+
+def create_fixture_clone(
+    files: list[tuple[str, bytes]], commit: str, work: Path, clone: Path
+) -> Path:
+    """Rebuild the frozen baseline and check out a fresh writable clone of it."""
+
+    bare = work / "baseline.git"
+    built = definitions.build_fixture_baseline(files, bare, work / "git-scratch")
+    if built != commit:
+        raise ExecutionError(f"the rebuilt fixture baseline {built} differs from the frozen baseline {commit}")
+    environment = definitions.git_environment(work / "git-scratch")
+    _git(["clone", "--quiet", "--no-hardlinks", "--branch", definitions.BASELINE_IDENTITY["branch"], str(bare), str(clone)], environment)
+    _git(["-C", str(clone), "remote", "remove", "origin"], environment)
+    head = _git(["-C", str(clone), "rev-parse", "--verify", "HEAD^{commit}"], environment).decode().strip()
+    if head != commit:
+        raise ExecutionError(f"the fixture clone is at {head}, not at the frozen baseline {commit}")
+    return bare
+
+
+class Unrepresentable(Exception):
+    """The working tree holds an entry a candidate patch cannot represent."""
+
+
+def read_worktree(clone: Path) -> list[tuple[bytes, str, bytes]]:
+    """Read the tree the agent left, without following any link.
+
+    Returns (path, mode, data) for every regular file and symlink outside the
+    top-level `.git`. Symlink data is the link text, never its target.
+    """
+
+    entries: list[tuple[bytes, str, bytes]] = []
+    counters = {"entries": 0, "bytes": 0}
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+
+    def visit(descriptor: int, prefix: bytes, depth: int) -> None:
+        if depth > MAX_WORKTREE_DEPTH:
+            raise Unrepresentable("worktree_too_deep")
+        names: list[str] = []
+        # Entries are counted while they are listed, so a directory flood
+        # stops at the bound instead of being read whole.
+        with os.scandir(descriptor) as iterator:
+            for entry in iterator:
+                if depth == 0 and entry.name == ".git":
+                    continue
+                counters["entries"] += 1
+                if counters["entries"] > MAX_WORKTREE_ENTRIES:
+                    raise Unrepresentable("worktree_too_many_entries")
+                names.append(entry.name)
+        for name in sorted(names):
+            raw = os.fsencode(name)
+            if raw == b".git" or re.search(rb"[\x00-\x1f\x7f]", raw):
+                raise Unrepresentable("worktree_unrepresentable_name")
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise Unrepresentable("worktree_unrepresentable_name") from exc
+            info = os.lstat(name, dir_fd=descriptor)
+            path = prefix + raw
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(name, directory_flags, dir_fd=descriptor)
+                try:
+                    visit(child, path + b"/", depth + 1)
+                finally:
+                    os.close(child)
+            elif stat.S_ISLNK(info.st_mode):
+                target = os.fsencode(os.readlink(name, dir_fd=descriptor))
+                entries.append((path, "120000", target))
+            elif stat.S_ISREG(info.st_mode):
+                counters["bytes"] += info.st_size
+                if counters["bytes"] > MAX_WORKTREE_BYTES:
+                    raise Unrepresentable("worktree_too_large")
+                handle = os.open(name, file_flags, dir_fd=descriptor)
+                try:
+                    chunks = []
+                    remaining = info.st_size + 1
+                    while remaining > 0:
+                        chunk = os.read(handle, min(remaining, DRAIN_CHUNK_BYTES))
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        remaining -= len(chunk)
+                finally:
+                    os.close(handle)
+                data = b"".join(chunks)
+                if len(data) != info.st_size:
+                    raise Unrepresentable("worktree_changed_while_read")
+                mode = "100755" if info.st_mode & 0o111 else "100644"
+                entries.append((path, mode, data))
+            else:
+                raise Unrepresentable("worktree_special_file")
+
+    try:
+        root = os.open(clone, directory_flags)
+    except OSError as exc:
+        raise Unrepresentable("worktree_unreadable") from exc
+    try:
+        visit(root, b"", 0)
+    except OSError as exc:
+        raise Unrepresentable("worktree_unreadable") from exc
+    finally:
+        os.close(root)
+    return entries
+
+
+def _quote_path(path: bytes) -> bytes:
+    return b'"' + path.replace(b"\\", b"\\\\").replace(b'"', b'\\"') + b'"'
+
+
+def candidate_import_stream(entries: list[tuple[bytes, str, bytes]]) -> bytes:
+    identity = definitions.BASELINE_IDENTITY
+    message = b"evaluation candidate\n"
+    chunks = [
+        b"commit refs/heads/candidate\n",
+        f"committer {identity['committer']} {identity['timestamp']}\n".encode("utf-8"),
+        f"data {len(message)}\n".encode("ascii"),
+        message,
+        b"deleteall\n",
+    ]
+    for path, mode, data in entries:
+        chunks.append(f"M {mode} inline ".encode("ascii") + _quote_path(path) + b"\n")
+        chunks.append(f"data {len(data)}\n".encode("ascii"))
+        chunks.append(data)
+        chunks.append(b"\n")
+    chunks.append(b"done\n")
+    return b"".join(chunks)
+
+
+def not_collected_patch(reason: str) -> bytes:
+    """The bounded patch evidence kept when no candidate patch could be built.
+
+    It is no valid patch, so applying it fails rather than reading as an
+    empty change.
+    """
+
+    return f"agent-eval: candidate patch not collected: {reason}\n".encode("ascii")
+
+
+def collect_candidate_patch(
+    clone: Path,
+    bare: Path,
+    work: Path,
+    baseline_files: list[tuple[str, bytes]],
+    redactor: Redactor,
+) -> tuple[bytes | None, str | None, dict[str, Any]]:
+    """Diff the agent's final tree against the baseline without its `.git`.
+
+    Git runs only on the parent-built bare repository with no system or user
+    configuration, so nothing the agent wrote into its clone's Git directory
+    or attributes can run or alter the diff. Every changed file's bytes, link
+    text and path lose staged credential values and credential shapes before
+    they enter the candidate tree, so neither a text nor a binary patch can
+    carry them. The patch must still apply to the frozen baseline, so it is
+    refused, never rewritten, when a baseline file it touches or its own text
+    would carry a credential, and when redaction would merge two paths.
+    Returns (patch, not-collected reason, redaction counts).
+    """
+
+    summary: dict[str, Any] = {
+        "staged_credential_values": 0,
+        "refreshed_credential_values": 0,
+        "credential_patterns": {},
+    }
+
+    def merge(counts: dict[str, Any]) -> None:
+        for key in ("staged_credential_values", "refreshed_credential_values"):
+            summary[key] += counts[key]
+        for name, count in counts["credential_patterns"].items():
+            summary["credential_patterns"][name] = summary["credential_patterns"].get(name, 0) + count
+
+    try:
+        entries = read_worktree(clone)
+    except Unrepresentable as exc:
+        return None, str(exc), summary
+    baseline = {path.encode("utf-8"): data for path, data in baseline_files}
+    left = {path for path, _, _ in entries}
+    touched = {path for path, mode, data in entries if not (mode == "100644" and baseline.get(path) == data)}
+    touched |= set(baseline) - left
+    # Git writes a touched baseline file's removed and context lines into the
+    # patch, and they cannot be rewritten without breaking its application.
+    if any(redactor.contains_credential(baseline[path]) for path in touched if path in baseline):
+        return None, "baseline_file_holds_credential", summary
+    # A rewritten path would name a file the agent never wrote, so a path
+    # carrying a credential refuses the patch instead.
+    if any(redactor.contains_credential(path) for path in touched):
+        return None, "path_holds_credential", summary
+    redacted_entries: list[tuple[bytes, str, bytes]] = []
+    for path, mode, data in entries:
+        if path in touched:
+            data, counts = redactor.redact_all(data)
+            merge(counts)
+        redacted_entries.append((path, mode, data))
+    environment = definitions.git_environment(work / "git-scratch")
+    try:
+        _git([f"--git-dir={bare}", "fast-import", "--quiet", "--done"], environment, stdin=candidate_import_stream(redacted_entries))
+    except ExecutionError:
+        return None, "candidate_tree_refused", summary
+    patch = _git(
+        [
+            f"--git-dir={bare}", "diff", "--binary", "--full-index", "--no-renames",
+            "--no-ext-diff", "--no-textconv", "--no-color",
+            f"refs/heads/{definitions.BASELINE_IDENTITY['branch']}", "refs/heads/candidate",
+        ],
+        environment,
+    )
+    if redactor.contains_credential(patch):
+        return None, "patch_holds_credential", summary
+    if len(patch) >= MAX_ARTIFACT_BYTES:
+        return None, "patch_over_limit", summary
+    return patch, None, summary
+
+
+# ---------------------------------------------------------------------------
+# Sandbox
+
+
+def load_runner(tool_root: Path) -> ModuleType:
+    try:
+        return definitions.load_tool_module(tool_root, RUNNER_COMMAND, "agent_eval_sandboxed_runner")
+    except definitions.DefinitionError as exc:
+        raise ExecutionError(str(exc)) from exc
+
+
+def codex_launch(
+    runner: ModuleType, codex_bin: str, *, repo_root: Path, clone: Path, scratch: Path
+) -> tuple[str, tuple[Path, ...]]:
+    """Return the Codex executable path the sandbox runs and its read-only runtime roots.
+
+    An installation whose prefix holds bin/ and lib/ is mounted read-only after
+    the runner's own admission check refuses a prefix that contains HOME, the
+    host CODEX_HOME, the repository, the clone or the scratch. Any other
+    executable is copied into the run scratch.
+    """
+
+    try:
+        resolved = Path(os.path.realpath(runner.require_executable("codex", codex_bin)))
+        if runner.is_sandbox_system_path(resolved):
+            return str(resolved), ()
+        prefix = next(
+            (
+                parent
+                for parent in resolved.parents
+                if parent != Path("/") and (parent / "bin").is_dir() and (parent / "lib").is_dir()
+            ),
+            None,
+        )
+        if prefix is None:
+            copied = scratch / "codex-cli"
+            shutil.copyfile(resolved, copied)
+            copied.chmod(0o500)
+            return str(copied), ()
+        admitted = runner.admit_interpreter_runtime_root(
+            prefix, repo_root=repo_root, clone_dir=clone, scratch_dir=scratch
+        )
+        for label, state in host_state_directories():
+            if runner.path_is_within(admitted, state):
+                raise ExecutionError(
+                    f"the Codex installation prefix {admitted} contains the host {label} directory "
+                    f"{state}, so it cannot be mounted into the evaluation sandbox"
+                )
+        return str(resolved), (admitted,)
+    except runner.RunnerError as exc:
+        raise ExecutionError(f"the Codex executable cannot run in the evaluation sandbox: {exc}") from exc
+
+
+def host_state_directories() -> list[tuple[str, Path]]:
+    """Host directories that hold user configuration, caches, state and keys."""
+
+    home = Path.home()
+    defaults = {
+        "XDG_CONFIG_HOME": home / ".config",
+        "XDG_CACHE_HOME": home / ".cache",
+        "XDG_STATE_HOME": home / ".local" / "state",
+        "XDG_DATA_HOME": home / ".local" / "share",
+    }
+    directories = [
+        (key, Path(os.environ[key]) if os.path.isabs(os.environ.get(key, "")) else default)
+        for key, default in defaults.items()
+    ]
+    directories.extend((name, home / name) for name in (".ssh", ".gnupg", ".aws", ".docker", ".kube"))
+    return directories
+
+
+def check_codex_launch(runner: ModuleType, codex_bin: str, repo_root: Path) -> None:
+    """Refuse, before any run, a Codex executable the sandbox cannot mount safely."""
+
+    base = Path(tempfile.mkdtemp(prefix="agent-eval-launch-check-"))
+    try:
+        (base / "repository").mkdir()
+        (base / "scratch").mkdir()
+        codex_launch(runner, codex_bin, repo_root=repo_root, clone=base / "repository", scratch=base / "scratch")
+    finally:
+        remove_tree(base)
+
+
+def sandbox_environment(runner: ModuleType, scratch: Path, codex_home: Path) -> dict[str, str]:
+    """PATH, locale and scratch-local state paths; nothing else from the host."""
+
+    locale = os.environ.get("LC_ALL") or os.environ.get("LANG") or "C.UTF-8"
+    paths = {
+        "HOME": scratch / "home",
+        "TMPDIR": scratch / "tmp",
+        "XDG_CONFIG_HOME": scratch / "xdg" / "config",
+        "XDG_CACHE_HOME": scratch / "xdg" / "cache",
+        "XDG_STATE_HOME": scratch / "xdg" / "state",
+        "XDG_DATA_HOME": scratch / "xdg" / "data",
+        "PYTHONPYCACHEPREFIX": scratch / "pycache",
+    }
+    for path in paths.values():
+        path.mkdir(parents=True, exist_ok=True)
+    environment = {"PATH": os.environ.get("PATH", runner.DEFAULT_PATH), "LANG": locale, "LC_ALL": locale}
+    environment.update({key: str(value) for key, value in paths.items()})
+    environment["CODEX_HOME"] = str(codex_home)
+    return environment
+
+
+def read_cli_version(
+    runner: ModuleType, bwrap_bin: str, codex_bin: str, repo_root: Path, base: Path, redactor: Redactor
+) -> str | None:
+    """Run `codex --version` in its own network-less sandbox before the run."""
+
+    clone = base / "version-clone"
+    scratch = base / "version-scratch"
+    clone.mkdir(mode=0o700)
+    scratch.mkdir(mode=0o700)
+    try:
+        executable, roots = codex_launch(runner, codex_bin, repo_root=repo_root, clone=clone, scratch=scratch)
+        codex_home = scratch / "codex-home"
+        codex_home.mkdir(mode=0o700)
+        argv = runner.build_bwrap_command(
+            bwrap_bin=bwrap_bin, clone_dir=clone, scratch_dir=scratch, command=[executable, "--version"],
+            env_vars=sandbox_environment(runner, scratch, codex_home), network_enabled=False, runtime_roots=roots,
+        )
+        result = run_bounded_process(
+            argv, env={"PATH": os.environ.get("PATH", runner.DEFAULT_PATH)}, stdin=b"",
+            timeout_seconds=VERSION_TIMEOUT_SECONDS, stdout_limit=VERSION_OUTPUT_BYTES,
+            stderr_limit=VERSION_OUTPUT_BYTES,
+        )
+    finally:
+        remove_tree(clone)
+        remove_tree(scratch)
+    if result["returncode"] != 0 or result["timed_out"] or result["stdout_truncated"]:
+        return None
+    lines = result["stdout"].decode("utf-8", "replace").strip().splitlines()
+    return observed_text(lines[0].strip(), redactor) if len(lines) == 1 else None
+
+
+TEARDOWN_BATCH = 1024
+
+
+def remove_tree(path: Path) -> bool:
+    """Remove a tree the agent may have made hostile; report success, never raise.
+
+    The walk is iterative and holds one directory descriptor at a time, so
+    neither nesting deeper than Python's recursion limit, nor paths longer than
+    PATH_MAX, nor more directories than open descriptors can stop it. Every
+    directory is made traversable before its entries are listed, and links are
+    never followed.
+    """
+
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        if not os.path.lexists(path):
+            return True
+        if os.path.islink(path) or not stat.S_ISDIR(os.lstat(path).st_mode):
+            os.unlink(path)
+            return not os.path.lexists(path)
+        os.chmod(path, 0o700)
+        descriptor = os.open(path, directory_flags)
+        names: list[str] = []
+        try:
+            while True:
+                with os.scandir(descriptor) as iterator:
+                    batch = []
+                    for entry in iterator:
+                        batch.append((entry.name, entry.is_dir(follow_symlinks=False)))
+                        if len(batch) >= TEARDOWN_BATCH:
+                            break
+                if not batch:
+                    if not names:
+                        break
+                    parent = os.open("..", directory_flags, dir_fd=descriptor)
+                    os.close(descriptor)
+                    descriptor = parent
+                    os.rmdir(names.pop(), dir_fd=descriptor)
+                    continue
+                child_name = None
+                for name, is_directory in batch:
+                    if is_directory:
+                        child_name = child_name or name
+                    else:
+                        os.unlink(name, dir_fd=descriptor)
+                if child_name is not None:
+                    os.chmod(child_name, 0o700, dir_fd=descriptor)
+                    child = os.open(child_name, directory_flags, dir_fd=descriptor)
+                    os.close(descriptor)
+                    descriptor = child
+                    names.append(child_name)
+        finally:
+            os.close(descriptor)
+        os.rmdir(path)
+    except (OSError, ValueError):
+        return False
+    return not os.path.lexists(path)
+
+
+def write_artifact(path: Path, data: bytes) -> dict[str, Any]:
+    if len(data) >= MAX_ARTIFACT_BYTES:
+        raise ExecutionError(f"artifact {path.name} would reach the {MAX_ARTIFACT_BYTES}-byte bound")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(descriptor, view)
+            view = view[written:]
+    finally:
+        os.close(descriptor)
+    return {"path": path.name, "digest": definitions.digest_bytes(data), "bytes": len(data)}
+
+
+def record_bytes(value: Any) -> bytes:
+    return (json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# One run
+
+
+def execute_run(
+    *,
+    context: dict[str, Any],
+    run: dict[str, Any],
+    runner: ModuleType,
+    root: Path,
+    bwrap_bin: str,
+    codex_bin: str,
+    run_directory: Path,
+) -> dict[str, Any]:
+    case = context["cases"][run["case_id"]]
+    frozen_case = case["frozen"]
+    configuration = context["configurations"][run["configuration_id"]]
+    environment = configuration["environment"]
+    network_enabled = environment["network"] == "shared_for_provider"
+    base = Path(tempfile.mkdtemp(prefix=f"agent-eval-{run['run_id']}-"))
+    clone = base / "repository"
+    scratch = base / "scratch"
+    work = base / "work"
+    started_at = utc_now()
+    try:
+        work.mkdir(mode=0o700)
+        scratch.mkdir(mode=0o700)
+        bare = create_fixture_clone(case["files"], frozen_case["baseline_commit"], work, clone)
+        codex_home = runner.stage_codex_home(scratch)
+        redactor = Redactor((codex_home / "auth.json").read_bytes())
+        cli_version = read_cli_version(runner, bwrap_bin, codex_bin, root, work, redactor)
+        executable, roots = codex_launch(runner, codex_bin, repo_root=root, clone=clone, scratch=scratch)
+        env_vars = sandbox_environment(runner, scratch, codex_home)
+        codex_argv = worker_backends.RUNNER_BACKENDS[SUPPORTED_BACKEND]().command(
+            executable=executable,
+            clone_dir=clone,
+            last_message_path=scratch / "last-message.txt",
+            model=configuration["model"],
+            reasoning=configuration["reasoning_settings"]["effort"],
+            json_events=True,
+        )
+        prompt = build_prompt(root, configuration, frozen_case)
+        bwrap_argv = runner.build_bwrap_command(
+            bwrap_bin=bwrap_bin, clone_dir=clone, scratch_dir=scratch, command=codex_argv,
+            env_vars=env_vars, writable_clone=True, network_enabled=network_enabled, runtime_roots=roots,
+        )
+        result = run_bounded_process(
+            bwrap_argv, env={"PATH": os.environ.get("PATH", runner.DEFAULT_PATH)}, stdin=prompt,
+            timeout_seconds=frozen_case["timeout_seconds"], stdout_limit=EVENTS_CAPTURE_BYTES,
+            stderr_limit=STDERR_CAPTURE_BYTES,
+        )
+        credential_changed = redactor.add_refreshed(scratch)
+        # Every event ends with a newline, so an unterminated tail is a cut
+        # line that could hold the prefix of a secret. Outcome and telemetry
+        # read exactly the events that are retained.
+        events_raw = drop_partial_line(result["stdout"])
+        events, malformed = parse_events(events_raw)
+        if not events and result["stderr"].startswith(b"bwrap: "):
+            # Bubblewrap itself failed before Codex started: a harness fault,
+            # not an outcome of the evaluated configuration.
+            detail = result["stderr"].split(b"\n", 1)[0][:200].decode("utf-8", "replace")
+            raise ExecutionError(f"{run['run_id']} sandbox setup failed before Codex started: {detail}")
+        outcome, reason = classify_outcome(result, events)
+        observed = telemetry(result, events, malformed, cli_version, redactor)
+        patch, patch_reason, patch_redaction = collect_candidate_patch(clone, bare, work, case["files"], redactor)
+        if patch is None:
+            patch = not_collected_patch(str(patch_reason))
+        finished_at = utc_now()
+        events_bytes, events_redaction = redactor.redact_all(events_raw)
+        events_bytes, events_cut = fit_lines(events_bytes, MAX_ARTIFACT_BYTES)
+        cut_short = result["stderr_truncated"] or result["timed_out"] or (result["returncode"] or 0) < 0
+        stderr_raw = drop_partial_line(result["stderr"]) if cut_short else result["stderr"]
+        stderr_bytes, stderr_redaction = redactor.redact_all(stderr_raw)
+        stderr_bytes, stderr_cut = fit_lines(stderr_bytes, STDERR_RETAINED_BYTES)
+        if any(redactor.contains_credential(data) for data in (events_bytes, stderr_bytes, patch)):
+            raise ExecutionError(f"{run['run_id']} redaction left a credential; nothing was kept")
+    except (OSError, runner.RunnerError, definitions.DefinitionError) as exc:
+        raise ExecutionError(f"{run['run_id']} could not be executed: {exc}") from exc
+    finally:
+        # The clone and the scratch holding the staged credential are each
+        # removed before any evidence is written, whatever happens to the run.
+        clone_removed = remove_tree(clone)
+        scratch_removed = remove_tree(scratch)
+        base_removed = remove_tree(base)
+    if not (clone_removed and scratch_removed and base_removed):
+        raise ExecutionError(f"{run['run_id']} could not remove its clone or scratch, so nothing was kept: {base}")
+
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "record_type": "evaluation_run_redaction_report",
+        "run_id": run["run_id"],
+        "marker": REDACTION_MARKER.decode("ascii"),
+        "staged_credential_value_count": redactor.staged_value_count,
+        "refreshed_credential_value_count": redactor.refreshed_value_count,
+        "redacted_values": (
+            "every nonempty string value of the staged auth.json, and each changed token-shaped value "
+            "at a staged key path of the auth file Codex left in the scratch"
+        ),
+        "redacted": {
+            EVENTS_RECORD: events_redaction,
+            STDERR_RECORD: stderr_redaction,
+            PATCH_RECORD: patch_redaction,
+        },
+        "excluded": [
+            "fixture clone and its .git directory",
+            "run scratch, including the staged CODEX_HOME and auth.json copy",
+            "Codex last-message file and session state",
+            "stdout beyond the event bound and stderr beyond the retained bound",
+        ],
+        "credentials_absent_after_redaction": True,
+        "credential_patterns_checked": [name for name, _ in CREDENTIAL_PATTERNS],
+        "redaction_status": "pending_review",
+        "note": "Credential patterns recognize known shapes, not every secret; review before sharing.",
+    }
+    report_bytes = record_bytes(report)
+    execution: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "record_type": "evaluation_run_execution",
+        "experiment_id": context["experiment_id"],
+        "experiment_record_digest": context["record_digest"],
+        "protocol_digest": context["record"]["protocol"]["digest"],
+        "matrix_digest": context["record"]["matrix"]["digest"],
+        "run_id": run["run_id"],
+        "order": run["order"],
+        "repetition": run["repetition"],
+        "case_id": run["case_id"],
+        "suite": run["suite"],
+        "configuration_id": run["configuration_id"],
+        "configuration_digest": run["configuration_digest"],
+        "repository_baseline": run["repository_baseline"],
+        "timeout_seconds": run["timeout_seconds"],
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "outcome": outcome,
+        "outcome_reason": reason,
+        "exit_status": result["returncode"],
+        "timed_out": result["timed_out"],
+        "retried": False,
+        "command": {
+            "backend": SUPPORTED_BACKEND,
+            "argv": codex_argv,
+            "json_events": True,
+            "prompt_digest": definitions.digest_bytes(prompt),
+        },
+        "environment": {
+            "environment_id": environment["environment_id"],
+            "environment_configuration_digest": environment["definition"]["digest"],
+            "sandbox": "bubblewrap",
+            "network": "shared" if network_enabled else "none",
+            "cache_policy": environment["cache_policy"],
+            "cpu_limit": environment["cpu_limit"],
+            "memory_limit": environment["memory_limit"],
+            "mounts": ["fixture_clone_writable", "run_scratch_writable", "runtime_roots_read_only", "system_read_only"],
+            "runtime_roots": [str(item) for item in roots],
+            "variables": sorted(env_vars),
+            "credential": "staged auth.json copy in scratch CODEX_HOME",
+        },
+        "telemetry": observed,
+        "credential_changed": credential_changed,
+        "teardown": {"clone_removed": clone_removed, "scratch_removed": scratch_removed and base_removed},
+    }
+    try:
+        execution["artifacts"] = {
+            "events": write_artifact(run_directory / EVENTS_RECORD, events_bytes)
+            | {"truncated": result["stdout_truncated"] or events_cut},
+            "stderr": write_artifact(run_directory / STDERR_RECORD, stderr_bytes)
+            | {"truncated": result["stderr_truncated"] or stderr_cut},
+            "candidate_patch": write_artifact(run_directory / PATCH_RECORD, patch)
+            | ({"status": "collected"} if patch_reason is None else {"status": "not_collected", "reason": patch_reason}),
+            "redaction_report": write_artifact(run_directory / REDACTION_REPORT, report_bytes),
+        }
+        write_artifact(run_directory / EXECUTION_RECORD, record_bytes(execution))
+    except OSError as exc:
+        raise ExecutionError(f"{run['run_id']} evidence could not be written: {exc}") from exc
+    if credential_changed:
+        raise ExecutionError(
+            f"{run['run_id']} is recorded, but Codex replaced its staged credential during the run; "
+            "later runs would stage a credential it may have invalidated, so the command stops. "
+            "Refresh the host Codex login and resolve a new experiment id."
+        )
+    return execution
+
+
+# ---------------------------------------------------------------------------
+# Experiment
+
+
+def run_experiment(
+    root: Path,
+    experiment_path: str,
+    *,
+    codex_bin: str = "codex",
+    bwrap_bin: str = "bwrap",
+    tool_root: Path | None = None,
+    report: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Execute every frozen run once, in frozen order, and return the records."""
+
+    root = root.resolve()
+    tool_root = (tool_root or Path(__file__).resolve().parents[2]).resolve()
+    context = recheck_resolved(root, experiment_path, tool_root)
+    for configuration in context["configurations"].values():
+        require_supported(configuration)
+    runner = load_runner(tool_root)
+    try:
+        resolved_bwrap = runner.require_executable("bwrap", bwrap_bin)
+        runner.ensure_bwrap_usable(resolved_bwrap)
+        check_codex_launch(runner, codex_bin, root)
+        host_auth = runner.host_codex_home_path() / "auth.json"
+        if not host_auth.is_file():
+            raise ExecutionError(f"run requires a Codex auth file: {host_auth}")
+        probe = Path(tempfile.mkdtemp(prefix="agent-eval-version-check-"))
+        try:
+            version = read_cli_version(runner, resolved_bwrap, codex_bin, root, probe, Redactor(host_auth.read_bytes()))
+        finally:
+            remove_tree(probe)
+        if version is None:
+            raise ExecutionError("Codex does not report its version inside the evaluation sandbox; no run was started")
+    except (runner.RunnerError, OSError) as exc:
+        raise ExecutionError(str(exc)) from exc
+    runs_directory = context["output"] / RUNS_DIRECTORY
+    try:
+        os.mkdir(runs_directory, 0o700)
+    except FileExistsError as exc:
+        raise ExecutionError(
+            f"this experiment has already been run; every run executes once: {runs_directory}"
+        ) from exc
+    records = []
+    for run in context["runs"]:
+        run_directory = runs_directory / run["run_id"]
+        os.mkdir(run_directory, 0o700)
+        record = execute_run(
+            context=context, run=run, runner=runner, root=root,
+            bwrap_bin=resolved_bwrap, codex_bin=codex_bin, run_directory=run_directory,
+        )
+        records.append(record)
+        if report is not None:
+            report(record)
+    return records

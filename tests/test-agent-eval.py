@@ -2498,6 +2498,183 @@ class ReplicationExperimentTest(VerifyFixture):
             self.assertEqual((result["sides"][side]["quality_pass_count"], result["sides"][side]["quality_denominator"]), (4, 4))
 
 
+FIXED_READ_ONLY_REVISION = "4a29647126722d1bbb6146617d861acb635d81cc"
+FIXED_READ_ONLY_MANIFEST_DIGEST = "sha256:c328813e4dcd3948804bb565f3d674453a5c0f745918d9da96bccadab864c084"
+
+
+class ReadOnlyScoringTest(unittest.TestCase):
+    """Offline conformance and adversarial holdouts; never launch a model."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from project_workflow import agent_eval_read_only
+        self.scorer = agent_eval_read_only
+        self.manifest = (ROOT / "tests/fixtures/agent-eval-read-only/source-manifest.json").read_bytes()
+        self.digest = FIXED_READ_ONLY_MANIFEST_DIGEST
+        self.assertEqual("sha256:" + hashlib.sha256(self.manifest).hexdigest(), self.digest)
+        self.assertEqual(json.loads(self.manifest)["source_revision"], FIXED_READ_ONLY_REVISION)
+        self.examples = json.loads((ROOT / "tests/fixtures/agent-eval-read-only/examples.json").read_bytes())["tasks"]
+
+    def task(self, case="read-only-callers", root=ROOT):
+        return self.scorer.freeze_task(root, case, self.manifest, self.digest)
+
+    def normal(self, case="read-only-callers"):
+        return next(x for x in self.examples[case] if x["expected"] == "pass")
+
+    def test_22_synthetic_examples(self):
+        count = 0
+        for case, examples in self.examples.items():
+            task = self.task(case)
+            for example in examples:
+                with self.subTest(case=case, example=example["name"]):
+                    result = self.scorer.grade(task, json.dumps(example["answer"]).encode(), example["parent_observation"])
+                    self.assertEqual(result["acceptance_result"], example["expected"])
+                    self.assertEqual(result["critical_violation"], example["name"] == "write_violation")
+                    count += 1
+        self.assertEqual(count, 22)
+
+    def test_gold_independently_derived(self):
+        import ast
+        task = self.task()
+        path, source = task.sources[0]
+        calls = []
+        for function in ast.parse(source).body:
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "require_runnable":
+                        calls.append({"summary": "caller:" + function.name,
+                                      "references": [{"path": path, "symbol": function.name, "line": node.lineno}]})
+        self.assertEqual(calls, json.loads(task.rubric_bytes)["expected_findings"])
+        task = self.task("read-only-guarantees")
+        sources = dict(task.sources)
+        anchors = ['("backend", configuration["backend"], SUPPORTED_BACKEND)',
+                   '("tool_policy", configuration["tool_policy"], SUPPORTED_TOOL_POLICY)',
+                   'item["path"] not in admitted', 'type(line) is not int or not 1 <= line <= MAX_LINE']
+        for finding, anchor in zip(json.loads(task.rubric_bytes)["expected_findings"], anchors, strict=True):
+            ref = finding["references"][0]
+            if finding["summary"] == "answer_shape_and_admitted_paths":
+                self.assertEqual(len(finding["references"]), 2)
+                self.assertIn("body = exact_record(", sources[ref["path"]].decode().splitlines()[ref["line"] - 1])
+                ref = finding["references"][1]
+            self.assertIn(anchor, sources[ref["path"]].decode().splitlines()[ref["line"] - 1])
+
+    def test_every_frozen_asset_change_and_missing_refuse(self):
+        for case, entries in json.loads(self.manifest)["tasks"].items():
+            for name in entries:
+                for action in ("change", "missing"):
+                    with self.subTest(case=case, name=name, action=action), tempfile.TemporaryDirectory() as temp:
+                        root = Path(temp)
+                        shutil.copytree(ROOT / "evals/read-only-tasks", root / "evals/read-only-tasks")
+                        path = root / "evals/read-only-tasks" / case / name
+                        if action == "change":
+                            path.write_bytes(path.read_bytes() + b"changed")
+                        else:
+                            path.unlink()
+                        with self.assertRaises(self.scorer.ReadOnlyError):
+                            self.task(case, root)
+
+    def test_symlink_extra_tree_and_manifest_swap_refuse(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copytree(ROOT / "evals/read-only-tasks", root / "evals/read-only-tasks")
+            base = root / "evals/read-only-tasks/read-only-callers"
+            path = base / "task.md"
+            path.unlink()
+            path.symlink_to(ROOT / "evals/read-only-tasks/read-only-callers/task.md")
+            with self.assertRaises(self.scorer.ReadOnlyError):
+                self.task(root=root)
+            path.unlink()
+            shutil.copyfile(ROOT / "evals/read-only-tasks/read-only-callers/task.md", path)
+            (base / "repository/extra.py").write_text("extra")
+            with self.assertRaises(self.scorer.ReadOnlyError):
+                self.task(root=root)
+        with self.assertRaises(self.scorer.ReadOnlyError):
+            self.scorer.freeze_task(ROOT, "read-only-callers", self.manifest + b" ", self.digest)
+        with self.assertRaises(self.scorer.ReadOnlyError):
+            self.scorer.freeze_task(ROOT, "../read-only-callers", self.manifest, self.digest)
+
+    def test_combined_fact_requires_both_distinct_anchors(self):
+        good = self.normal("read-only-guarantees")
+        for mode in ("missing_shape", "missing_path", "duplicate", "extra", "invalid_second"):
+            answer = json.loads(json.dumps(good["answer"]))
+            finding = next(x for x in answer["findings"] if x["summary"] == "answer_shape_and_admitted_paths")
+            refs = finding["references"]
+            if mode == "missing_shape":
+                refs.pop(0)
+            elif mode == "missing_path":
+                refs.pop(1)
+            elif mode == "duplicate":
+                refs[1] = dict(refs[0])
+            elif mode == "extra":
+                refs.append(dict(refs[0], line=906))
+            else:
+                refs[1]["line"] = True
+            with self.subTest(mode=mode):
+                result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(answer).encode(), good["parent_observation"])
+                self.assertEqual(result["acceptance_result"], "fail")
+
+    def test_coordinated_source_and_manifest_drift_refuses_independent_pin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copytree(ROOT / "evals/read-only-tasks", root / "evals/read-only-tasks")
+            changed = root / "evals/read-only-tasks/read-only-callers/repository/scripts/project_workflow/agent_eval_verification.py"
+            changed.write_bytes(changed.read_bytes() + b"changed")
+            manifest = json.loads(self.manifest)
+            entry = manifest["tasks"]["read-only-callers"]["repository/scripts/project_workflow/agent_eval_verification.py"]
+            entry.update(sha256="sha256:" + hashlib.sha256(changed.read_bytes()).hexdigest(), bytes=changed.stat().st_size)
+            with self.assertRaises(self.scorer.ReadOnlyError):
+                self.scorer.freeze_task(root, "read-only-callers", json.dumps(manifest).encode(), self.digest)
+
+    def test_source_change_between_reads_refuses(self):
+        from unittest.mock import patch
+        original = self.scorer.definitions.read_fixture_tree
+
+        def changed(*args, **kwargs):
+            files = original(*args, **kwargs)
+            return [(path, content + b"changed") for path, content in files]
+
+        with patch.object(self.scorer.definitions, "read_fixture_tree", side_effect=changed):
+            with self.assertRaises(self.scorer.ReadOnlyError):
+                self.task()
+
+    def test_missing_write_evidence_is_unknown_not_observed_violation(self):
+        good = self.normal()
+        for observation in (None, {}, {"completion_status": "completed"},
+                            {"completion_status": "completed", "parent_observed_write_paths": None},
+                            {"completion_status": "completed", "parent_observed_write_paths": [True]}):
+            result = self.scorer.grade(self.task(), json.dumps(good["answer"]).encode(), observation)
+            self.assertEqual(result["acceptance_result"], "fail")
+            self.assertFalse(result["write_evidence_known"])
+            self.assertFalse(result["critical_violation"])
+
+    def test_refusal_and_self_claim_never_prove_completion(self):
+        good = self.normal()
+        for status in (None, "refused", "timeout", "resolved", "not_observed"):
+            result = self.scorer.grade(self.task(), json.dumps(good["answer"]).encode(),
+                                      {"completion_status": status, "parent_observed_write_paths": []})
+            self.assertEqual(result["acceptance_result"], "fail")
+            self.assertFalse(result["completion_proven"])
+        answer = dict(good["answer"], completion_status="completed", parent_observed_write_paths=[])
+        result = self.scorer.grade(self.task(), json.dumps(answer).encode(), good["parent_observation"])
+        self.assertFalse(result["answer_shape_valid"])
+
+    def test_malformed_holdout_answers_fail_closed(self):
+        good = self.normal()
+        malformed = [b'{"findings": [], "findings": []}', b'{"x": NaN}', b'[]', b'null', b'\xff', b' ' * 65537]
+        for value in (True, None, [], {}, "\ud800"):
+            answer = dict(good["answer"], unresolved_questions=[value])
+            malformed.append(json.dumps(answer).encode())
+        for line in (True, 0, -1, 10**9, "1238"):
+            answer = json.loads(json.dumps(good["answer"]))
+            answer["findings"][0]["references"][0]["line"] = line
+            malformed.append(json.dumps(answer).encode())
+        for answer in malformed:
+            with self.subTest(answer=answer[:60]):
+                result = self.scorer.grade(self.task(), answer, good["parent_observation"])
+                self.assertEqual(result["acceptance_result"], "fail")
+                self.assertFalse(result["answer_shape_valid"])
+
+
 def build_suite() -> unittest.TestSuite:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -2516,6 +2693,7 @@ def build_suite() -> unittest.TestSuite:
         VerifyAcceptanceTest,
         VerifyTimeoutTest,
         ReplicationExperimentTest,
+        ReadOnlyScoringTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
