@@ -1,6 +1,6 @@
 # Add frozen read-only tasks and independent offline scoring
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 primary_invariant: Only independently frozen finite source facts and parent-owned observations determine read-only task acceptance; agent claims never establish completion, source integrity or absence of writes.
 task_types:
@@ -78,11 +78,16 @@ checked_summary_ja: 固定した読取専用2課題と独立したオフライ�
 
 ## Tasks
 
-- [ ] Validate the exact preparation packet digests and retain the fixed source anchors.
-- [ ] Implement strict bounded pure scoring and frozen asset verification without model calls, patch application or agent validator execution.
-- [ ] Add the two offline task assets and 22 synthetic examples; add fail-closed malformed evidence, symlink/path escape, source swap, missing event and refusal coverage.
-- [ ] Obtain exact-target adversarial preflight and independent review; run focused checks and unchanged authoritative validation once; commit and await parent publication authorization.
+- [x] Validate the exact preparation packet digests and retain the fixed source anchors.
+- [x] Implement strict bounded pure scoring and frozen asset verification without model calls, patch application or agent validator execution.
+- [x] Add the two offline task assets and 22 synthetic examples; add fail-closed malformed evidence, symlink/path escape, source swap, missing event and refusal coverage.
+- [x] Obtain exact-target adversarial preflight and independent review; run focused checks and unchanged authoritative validation once; commit and await parent publication authorization.
 
 ## Validation Notes
 
-- This authoring input is an unnumbered preparation candidate. No identifier has been reserved, no active plan has been written and no implementation has started.
+- Focused validation passed 96 tests, including 22 synthetic scoring cases and frozen-input, malformed-evidence and write-observation regressions.
+- The final exact-target independent review returned no findings. Actual attempts 1–3 were not admitted: mixed-session evidence, initial capacity failure and capacity failure after partial review respectively. Owner-authorized actual attempt 4 completed with genuine initial packet, zero inherited turns, hook and transcript evidence; it was admitted as ledger review round 1 without resetting the execution epoch.
+- Authoritative validation ran once in this task worktree through uv run --locked: scripts/lint-project-workflow.sh passed and tests/smoke.sh passed.
+- Product commit a4813b2 contains exactly the reviewed 15-file diff. Parent-owned receipts, ledger and validation logs are retained under /tmp/temp-project-issue15-implementation-20261002; raw runtime evidence remains local and uncommitted.
+- The scorer and task assets remain root-only. Shared case schemas and writable evaluation behavior are unchanged. Runnable resolve/run/verify/compare integration remains outside this completed slice.
+- Local source-branch publication is owner-authorized; no push, PR, deployment or live model comparison was performed.
