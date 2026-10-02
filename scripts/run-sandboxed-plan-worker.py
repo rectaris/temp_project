@@ -28,7 +28,8 @@ from types import ModuleType
 from typing import Any, Sequence
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+LEGACY_MANIFEST_SCHEMA_VERSION = 2
 WORKER_CONTRACT_SCHEMA_VERSION = 2
 WORKER_CONTRACT_MAX_BYTES = 65_536
 WORKER_COMPLETION_RECEIPT_SCHEMA_VERSION = 2
@@ -189,6 +190,9 @@ SANDBOX_SYSTEM_FILES = (
 SANDBOX_SYSTEM_OPTIONAL_DIRECTORIES = ("/etc/ssl", "/etc/alternatives")
 PYVENV_CONFIG_LIMIT_BYTES = 64 * 1024
 ARTIFACT_NAMES = (
+    "worker-dispatch.json",
+    "worker-primary-dispatch.json",
+    "worker-fallback-dispatch.json",
     "worker.stdout",
     "worker.stderr",
     "worker-last-message.txt",
@@ -1118,7 +1122,7 @@ def capability_registry_path() -> Path:
 
 
 def resolve_plan_implementation_backend() -> Any:
-    """Resolve plan_implementation to the backend that builds each Codex attempt.
+    """Resolve plan_implementation to the backend that builds each managed attempt.
 
     Resolution runs before any lifecycle, ledger or attempt effect, so a missing
     or malformed registry refuses the run instead of launching an unresolved
@@ -3826,6 +3830,26 @@ def execute_isolated_attempt(
     )
     if fresh_contract != contract_bytes or contract_path.read_bytes() != contract_bytes:
         raise RunnerError("worker execution contract does not equal a fresh derivation")
+    artifact_prefix = "worker" if label == "custom" else f"worker-{label}"
+    backends = load_worker_backends()
+    # Capture only the parent's validated, non-secret registry before launch.
+    # Historical candidates use this snapshot, never the live next-launch config.
+    backend_registry = None if custom_command is not None else json.loads(
+        backends.read_registry_bytes(capability_registry_path())
+    )
+    dispatch_record = backends.build_dispatch_record(
+        backend_id="custom_command" if custom_command is not None else worker_backend.backend_id,
+        model=model, reasoning=reasoning, attempt_id=attempt_id, attempt_label=label,
+        orchestration_run_id=run_id, plan_execution_attempt_id=plan_execution_attempt_id,
+        source_head=head, plan_path=plan_rel, plan_digest=plan_digest,
+        attempt_lineage=validated_attempt_lineage, command=command,
+        backend_registry=backend_registry,
+    )
+    dispatch_path = reserved_artifacts[f"{artifact_prefix}-dispatch.json"]
+    dispatch_digest = write_bytes(
+        dispatch_path, (json.dumps(dispatch_record, sort_keys=True) + "\n").encode(),
+    )
+    dispatch_path.chmod(0o400)
     attempt_started = time.monotonic()
     result = run_subprocess(
         build_bwrap_command(
@@ -3857,8 +3881,11 @@ def execute_isolated_attempt(
     stdout_digest = write_bytes(stdout_path, result.stdout)
     stderr_digest = write_bytes(stderr_path, result.stderr)
     record: dict[str, Any] = {
+        "dispatch_record_path": str(dispatch_path),
+        "dispatch_record_digest": dispatch_digest,
         "attempt_id": attempt_id,
         "label": label,
+        "command": command,
         "model": model,
         "reasoning_effort": reasoning,
         "returncode": result.returncode,
@@ -4161,7 +4188,7 @@ def run_worker(args: argparse.Namespace) -> int:
             fallback_reasoning_effort = require_reasoning_effort(
                 args.fallback_codex_reasoning_effort, "fallback"
             )
-            worker_kind = "codex"
+            worker_kind = worker_backend.backend_id
             primary: dict[str, Any] | None = None
             known_primary_reason = (
                 availability_state.reason_for(primary_model)
@@ -4359,7 +4386,7 @@ def run_worker(args: argparse.Namespace) -> int:
         process_result_path = selected["process_result_path"]
         process_result_digest = selected["process_result_digest"]
 
-        telemetry_attempts = attempts if worker_kind == "codex" else [selected["record"]]
+        telemetry_attempts = attempts if worker_kind != "custom" else [selected["record"]]
         telemetry = {
             "schema_version": TELEMETRY_SCHEMA_VERSION,
             "attempt_durations_seconds": [
@@ -4367,7 +4394,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 for attempt in telemetry_attempts
             ],
             "runner_duration_seconds": bounded_duration(runner_started, time.monotonic()),
-            "model_starts": len(attempts) if worker_kind == "codex" else 0,
+            "model_starts": len(attempts) if worker_kind != "custom" else 0,
             "availability_failures": availability_failures,
             "skipped_known_unavailable_starts": skipped_known_unavailable_starts,
             "candidate_generations": 1,
@@ -4393,6 +4420,10 @@ def run_worker(args: argparse.Namespace) -> int:
             "worker_process_result_digest": process_result_digest.removeprefix("sha256:"),
             "worker_attempt_label": selected["record"]["label"],
             "worker_attempt_id": selected["attempt_id"],
+            "worker_dispatch_records": [
+                {"path": record["dispatch_record_path"], "digest": record["dispatch_record_digest"]}
+                for record in telemetry_attempts
+            ],
             "allowed_write_scope": normalized_scope,
             "changed_paths": changed_paths,
             "patch_path": str(patch_path),
@@ -4459,6 +4490,99 @@ def read_bounded_regular_file(path: Path, maximum_bytes: int, label: str) -> byt
         os.close(descriptor)
 
 
+def verify_dispatch_records(
+    manifest: dict[str, Any], manifest_path: Path, expected_attempt: dict[str, Any],
+) -> None:
+    """Rebind every launch to parent bytes, including failed fallback predecessors."""
+    if manifest["schema_version"] == LEGACY_MANIFEST_SCHEMA_VERSION:
+        if "worker_dispatch_records" in manifest:
+            raise RunnerError("legacy manifest cannot contain current dispatch records")
+        return
+    bindings = manifest.get("worker_dispatch_records")
+    result = manifest.get("worker_result")
+    if not isinstance(result, dict) or not isinstance(result.get("kind"), str):
+        raise RunnerError("dispatch records require a worker kind")
+    custom = result["kind"] == "custom"
+    if custom:
+        expected_backend_id = "custom_command"
+        attempts = [{"attempt_id": manifest["worker_attempt_id"], "label": "custom",
+                     "model": None, "reasoning_effort": None, "command": result.get("command")}]
+    else:
+        attempts = result.get("attempts")
+    if not isinstance(attempts, list) or not attempts or len(attempts) > 2:
+        raise RunnerError("dispatch records require bounded parent attempts")
+    if not isinstance(bindings, list) or len(bindings) != len(attempts):
+        raise RunnerError("candidate manifest is missing exact dispatch record coverage")
+    labels: set[str] = set()
+    identifiers: set[str] = set()
+    selected = 0
+    backends = load_worker_backends()
+    for attempt, binding in zip(attempts, bindings, strict=True):
+        if not isinstance(attempt, dict) or not isinstance(binding, dict) or set(binding) != {"path", "digest"}:
+            raise RunnerError("dispatch record binding has an invalid shape")
+        label = attempt.get("label")
+        if label not in ({"custom"} if custom else {"primary", "fallback"}) or label in labels:
+            raise RunnerError("dispatch record has a duplicate or unknown attempt label")
+        labels.add(label)
+        identifier = require_receipt_code(attempt.get("attempt_id"), label="dispatch attempt identifier")
+        if identifier in identifiers:
+            raise RunnerError("dispatch record replays an attempt identifier")
+        identifiers.add(identifier)
+        prefix = "worker" if label == "custom" else f"worker-{label}"
+        raw_path = binding["path"]
+        if not isinstance(raw_path, str):
+            raise RunnerError("dispatch record path must be text")
+        path = Path(raw_path)
+        if not path.is_absolute():
+            path = manifest_path.parent / path
+        if path.parent != manifest_path.parent or path.name != f"{prefix}-dispatch.json":
+            raise RunnerError("dispatch record must be its fixed attempt sibling")
+        data = read_bounded_regular_file(path, 65_536, "parent dispatch record")
+        if hashlib.sha256(data).hexdigest() != binding["digest"]:
+            raise RunnerError("parent dispatch record digest no longer matches manifest")
+        record = load_exact_json_object(data, label="parent dispatch record")
+        backend_registry = record.get("backend_registry")
+        if not custom:
+            try:
+                expected_backend_id = backends.dispatch_backend(backend_registry).backend_id
+            except backends.RegistryError as exc:
+                raise RunnerError(f"invalid parent dispatch registry: {exc}") from exc
+            if result["kind"] != expected_backend_id:
+                raise RunnerError("dispatch worker kind differs from resolved parent backend")
+        lineage = {"attempt_kind": expected_attempt["attempt_kind"],
+                   "correction_round": expected_attempt["correction_round"], "attempt_label": label}
+        if expected_attempt["correction_lineage"] is not None:
+            # Receipt lineage is intentionally narrower than the launch contract.
+            # Rebind all parent correction inputs already checked by that contract.
+            correction = manifest.get("correction_lineage")
+            if not isinstance(correction, dict):
+                raise RunnerError("dispatch correction lineage is missing")
+            lineage.update(correction)
+        lineage = validate_contract_lineage(lineage)
+        command = result.get("command") if identifier == manifest["worker_attempt_id"] else attempt.get("command")
+        try:
+            expected = backends.build_dispatch_record(
+                backend_id=expected_backend_id,
+                model=attempt.get("model"), reasoning=attempt.get("reasoning_effort"),
+                attempt_id=identifier, attempt_label=label,
+                orchestration_run_id=manifest["orchestration_run_id"],
+                plan_execution_attempt_id=manifest["plan_execution_attempt_id"],
+                source_head=manifest["source_head"], plan_path=manifest["plan_path"],
+                plan_digest=manifest["plan_digest"], attempt_lineage=lineage, command=command,
+                backend_registry=backend_registry,
+            )
+        except backends.RegistryError as exc:
+            raise RunnerError(f"invalid parent dispatch: {exc}") from exc
+        if record != expected:
+            raise RunnerError("parent dispatch record differs from exact attempt derivation")
+        if identifier == manifest["worker_attempt_id"]:
+            selected += 1
+            if label != manifest["worker_attempt_label"]:
+                raise RunnerError("selected dispatch attempt label mismatch")
+    if selected != 1:
+        raise RunnerError("dispatch records do not bind exactly one selected attempt")
+
+
 def verify_candidate_manifest(
     *,
     repo_root: Path,
@@ -4477,7 +4601,7 @@ def verify_candidate_manifest(
         raise RunnerError("candidate manifest is not valid UTF-8 JSON") from exc
     if not isinstance(manifest, dict):
         raise RunnerError("candidate manifest must contain a JSON object")
-    if manifest.get("schema_version") != SCHEMA_VERSION:
+    if type(manifest.get("schema_version")) is not int or manifest["schema_version"] not in {SCHEMA_VERSION, LEGACY_MANIFEST_SCHEMA_VERSION}:
         raise RunnerError(f"unsupported manifest schema version: {manifest.get('schema_version')}")
     run_id = manifest.get("orchestration_run_id")
     plan_execution_attempt_id = require_receipt_code(
@@ -4644,6 +4768,7 @@ def verify_candidate_manifest(
         or process_result["stderr_digest"] != "sha256:" + str(worker_result.get("stderr_digest"))
     ):
         raise RunnerError("worker completion receipt process status differs from preserved worker diagnostics")
+    verify_dispatch_records(manifest, manifest_path, expected_attempt)
     disallowed = [path for path in changed_paths if not scope_allows_path(normalized_scope, path)]
     if disallowed:
         raise RunnerError(f"candidate patch changes paths outside the current write_scope: {', '.join(disallowed)}")
@@ -5608,7 +5733,7 @@ def correct_worker(args: argparse.Namespace) -> int:
             fallback_reasoning = require_reasoning_effort(
                 args.fallback_codex_reasoning_effort, "fallback"
             )
-            worker_kind = "codex"
+            worker_kind = worker_backend.backend_id
             primary: dict[str, Any] | None = None
             known_primary = availability_state.reason_for(primary_model) if availability_state else None
             if known_primary is not None:
@@ -5750,7 +5875,7 @@ def correct_worker(args: argparse.Namespace) -> int:
         completion_receipt_digest = selected["completion_receipt_digest"]
         process_result_path = selected["process_result_path"]
         process_result_digest = selected["process_result_digest"]
-        telemetry_attempts = attempts if worker_kind == "codex" else [selected["record"]]
+        telemetry_attempts = attempts if worker_kind != "custom" else [selected["record"]]
         manifest = {
             "schema_version": SCHEMA_VERSION,
             "source_head": verified["head"],
@@ -5764,6 +5889,10 @@ def correct_worker(args: argparse.Namespace) -> int:
             "worker_process_result_digest": process_result_digest.removeprefix("sha256:"),
             "worker_attempt_label": selected["record"]["label"],
             "worker_attempt_id": selected["attempt_id"],
+            "worker_dispatch_records": [
+                {"path": record["dispatch_record_path"], "digest": record["dispatch_record_digest"]}
+                for record in telemetry_attempts
+            ],
             "allowed_write_scope": verified["normalized_scope"],
             "changed_paths": changed_paths,
             "patch_path": str(patch_path),
@@ -5780,7 +5909,7 @@ def correct_worker(args: argparse.Namespace) -> int:
                     for attempt in telemetry_attempts
                 ],
                 "runner_duration_seconds": bounded_duration(runner_started, time.monotonic()),
-                "model_starts": len(attempts) if worker_kind == "codex" else 0,
+                "model_starts": len(attempts) if worker_kind != "custom" else 0,
                 "availability_failures": availability_failures,
                 "skipped_known_unavailable_starts": skipped_known_unavailable_starts,
                 "candidate_generations": lineage["correction_round"] + 1,

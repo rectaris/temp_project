@@ -325,6 +325,60 @@ def resolve(registry: dict[str, Capability], capability: str) -> Implementation:
     return entry.implementations[0]
 
 
+def dispatch_backend(registry_snapshot: Any) -> WorkerBackend:
+    """Resolve the parent-captured registry through the installed adapter boundary."""
+    if not isinstance(registry_snapshot, dict):
+        raise RegistryError("managed dispatch requires a parent registry snapshot")
+    raw = json.dumps(registry_snapshot, separators=(",", ":"), ensure_ascii=True).encode()
+    return runner_backend(resolve(parse_registry(raw), PLAN_IMPLEMENTATION))
+
+
+def build_dispatch_record(
+    *, backend_id: str, model: str | None, reasoning: str | None,
+    attempt_id: str, attempt_label: str, orchestration_run_id: str,
+    plan_execution_attempt_id: str, source_head: str, plan_path: str,
+    plan_digest: str, attempt_lineage: Mapping[str, Any], command: Sequence[str],
+    backend_registry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Describe one parent-selected dispatch; never consume worker claims.
+
+    The runner writes this before launch outside every worker mount and binds
+    its bytes to the candidate manifest. The adapter digest names the exact
+    managed command-building code the parent loaded.
+    """
+    if not isinstance(backend_id, str) or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", backend_id) is None:
+        raise RegistryError("dispatch requires a bounded backend identifier")
+    for label, value in (("model", model), ("reasoning", reasoning)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise RegistryError(f"dispatch requested {label} must be nonblank text or unset")
+    if backend_id == "custom_command":
+        if model is not None or reasoning is not None or backend_registry is not None:
+            raise RegistryError("custom dispatch cannot claim model settings or a registry")
+    elif dispatch_backend(backend_registry).backend_id != backend_id:
+        raise RegistryError("dispatch backend differs from the parent registry resolution")
+    if not command or any(not isinstance(item, str) for item in command):
+        raise RegistryError("dispatch requires a command argv")
+    encoded = json.dumps(list(command), separators=(",", ":"), ensure_ascii=True).encode()
+    return {
+        "schema_version": 1,
+        "capability": "plan_implementation",
+        "backend_id": backend_id,
+        "backend_registry": backend_registry,
+        "requested_model": model,
+        "requested_reasoning": reasoning,
+        "adapter_digest": "sha256:" + hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "attempt_id": attempt_id,
+        "attempt_label": attempt_label,
+        "orchestration_run_id": orchestration_run_id,
+        "plan_execution_attempt_id": plan_execution_attempt_id,
+        "source_head": source_head,
+        "plan_path": plan_path,
+        "plan_digest": plan_digest,
+        "attempt_lineage": dict(attempt_lineage),
+        "command_digest": "sha256:" + hashlib.sha256(encoded).hexdigest(),
+    }
+
+
 class WorkerBackend:
     """The common backend identity and sandboxed plan-runner command boundary."""
 

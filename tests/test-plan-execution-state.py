@@ -11523,5 +11523,20 @@ class ParentDirectPreparationTest(unittest.TestCase):
         self.assertEqual(self.state.read_bytes(), first)
 
 
+class DispatchManifestConsumerTest(unittest.TestCase):
+    def test_unchanged_execution_state_loads_current_and_legacy_dispatch_verifier(self) -> None:
+        worker = STATE_MODULE.load_sandboxed_worker_module()
+        self.assertEqual(worker.SCHEMA_VERSION, 3)
+        self.assertEqual(worker.LEGACY_MANIFEST_SCHEMA_VERSION, 2)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "manifest.json"
+            legacy = {"schema_version": 2}
+            worker.verify_dispatch_records(legacy, path, {})
+            current = {"schema_version": 3, "worker_result": {"kind": "custom"},
+                       "worker_attempt_id": "initial-0-custom-test"}
+            with self.assertRaisesRegex(worker.RunnerError, "coverage"):
+                worker.verify_dispatch_records(current, path, {})
+
+
 if __name__ == "__main__":
     unittest.main()

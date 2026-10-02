@@ -2681,6 +2681,10 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         manifest = json.loads(Path(result.stdout.strip()).read_text(encoding="utf-8"))
         worker_result = manifest["worker_result"]
         self.assertEqual(worker_result["selected_attempt"], "primary")
+        self.assertEqual(len(manifest["worker_dispatch_records"]), 1)
+        dispatch = json.loads(Path(manifest["worker_dispatch_records"][0]["path"]).read_text())
+        self.assertEqual(dispatch["requested_model"], "gpt-5.6-terra")
+        self.assertEqual(dispatch["attempt_id"], manifest["worker_attempt_id"])
         self.assertNotIn("fallback_reason", worker_result)
         self.assertEqual(
             [(attempt["model"], attempt["reasoning_effort"], attempt["selected"]) for attempt in worker_result["attempts"]],
@@ -2788,6 +2792,10 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         worker_result = manifest["worker_result"]
         self.assertEqual(worker_result["selected_attempt"], "fallback")
+        self.assertEqual(len(manifest["worker_dispatch_records"]), 2)
+        dispatches = [json.loads(Path(item["path"]).read_text()) for item in manifest["worker_dispatch_records"]]
+        self.assertEqual([item["attempt_label"] for item in dispatches], ["primary", "fallback"])
+        self.assertEqual([item["requested_model"] for item in dispatches], ["gpt-5.6-terra", "gpt-5.6-luna"])
         self.assertEqual(worker_result["fallback_reason"], "usage_limit")
         self.assertEqual(
             [
@@ -9510,6 +9518,180 @@ class CandidatePreflightRunnerIdentityTests(unittest.TestCase):
             SCRIPT.read_bytes(),
             TEMPLATE_SCRIPT.read_bytes(),
         )
+
+
+class DispatchProvenanceTests(unittest.TestCase):
+    """Parent dispatch bytes must match this exact launch, not worker claims."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.folder = Path(self.temporary.name)
+        self.manifest = {
+            "schema_version": RUNNER.SCHEMA_VERSION, "source_head": "a" * 40,
+            "plan_path": "docs/plan/active/001-test.md", "plan_digest": "b" * 64,
+            "orchestration_run_id": "run-test", "plan_execution_attempt_id": "execution-test",
+            "worker_attempt_id": "initial-0-custom-test", "worker_attempt_label": "custom",
+            "worker_result": {"kind": "custom", "command": ["python3", "worker.py"]},
+        }
+        self.expected = {"attempt_kind": "initial", "correction_round": 0, "correction_lineage": None}
+        self.record = WORKER_BACKENDS.build_dispatch_record(
+            backend_id="custom_command", model=None, reasoning=None,
+            attempt_id=self.manifest["worker_attempt_id"], attempt_label="custom",
+            orchestration_run_id="run-test", plan_execution_attempt_id="execution-test",
+            source_head="a" * 40, plan_path=self.manifest["plan_path"], plan_digest="b" * 64,
+            attempt_lineage={"attempt_kind": "initial", "correction_round": 0, "attempt_label": "custom"},
+            command=["python3", "worker.py"],
+        )
+        self.publish_record()
+
+    def publish_record(self) -> None:
+        label = self.record["attempt_label"]
+        prefix = "worker" if label == "custom" else f"worker-{label}"
+        path = self.folder / f"{prefix}-dispatch.json"
+        data = (json.dumps(self.record, sort_keys=True) + "\n").encode()
+        path.write_bytes(data)
+        self.manifest["worker_dispatch_records"] = [{"path": str(path), "digest": hashlib.sha256(data).hexdigest()}]
+
+    def verify(self) -> None:
+        RUNNER.verify_dispatch_records(self.manifest, self.folder / "manifest.json", self.expected)
+
+    def test_non_codex_record_round_trip_uses_parent_resolved_backend(self) -> None:
+        class LocalBackend(WORKER_BACKENDS.WorkerBackend):
+            backend_id = "fixture-local"
+
+            def command(self, **kwargs: Any) -> list[str]:
+                return [kwargs["executable"], "--fixture-model", kwargs["model"]]
+
+        implementation = WORKER_BACKENDS.Implementation("fixture-local", "sandboxed_runner")
+        registry = json.loads((ROOT / "docs/agent/capability-registry.json").read_bytes())
+        next(entry for entry in registry["capabilities"] if entry["id"] == "plan_implementation")[
+            "implementations"] = [implementation.as_record()]
+        # Register a synthetic adapter only in this test. No installed routing changes.
+        with (
+            mock.patch.dict(WORKER_BACKENDS.BACKEND_KINDS, {"fixture-local": frozenset({"sandboxed_runner"})}),
+            mock.patch.dict(WORKER_BACKENDS.SCHEMA_V1_IMPLEMENTATIONS, {"plan_implementation": (implementation,)}),
+            mock.patch.dict(WORKER_BACKENDS.RUNNER_BACKENDS, {"fixture-local": LocalBackend}),
+            mock.patch.object(RUNNER, "load_worker_backends", return_value=WORKER_BACKENDS),
+            mock.patch.object(RUNNER, "capability_registry_path", side_effect=AssertionError("live registry consulted")),
+        ):
+            backend = WORKER_BACKENDS.dispatch_backend(registry)
+            command = backend.command(executable="fixture-worker", model="fixture-model")
+            identifier = "initial-0-primary-local"
+            self.manifest.update(worker_attempt_id=identifier, worker_attempt_label="primary")
+            self.manifest["worker_result"] = {
+                "kind": backend.backend_id, "command": command,
+                "attempts": [{"attempt_id": identifier, "label": "primary", "model": "fixture-model",
+                              "reasoning_effort": None, "command": command}],
+            }
+            self.record = WORKER_BACKENDS.build_dispatch_record(
+                backend_id=backend.backend_id, model="fixture-model", reasoning=None,
+                attempt_id=identifier, attempt_label="primary", orchestration_run_id="run-test",
+                plan_execution_attempt_id="execution-test", source_head="a" * 40,
+                plan_path=self.manifest["plan_path"], plan_digest="b" * 64,
+                attempt_lineage={"attempt_kind": "initial", "correction_round": 0, "attempt_label": "primary"},
+                command=command, backend_registry=registry,
+            )
+            self.publish_record()
+            self.verify()
+            self.record["backend_id"] = "codex"
+            self.publish_record()
+            with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+                self.verify()
+            self.record["backend_id"] = backend.backend_id
+            self.publish_record()
+            with mock.patch.dict(WORKER_BACKENDS.RUNNER_BACKENDS, {"fixture-local": WORKER_BACKENDS.CodexBackend}):
+                with self.assertRaisesRegex(RUNNER.RunnerError, "resolved parent backend"):
+                    self.verify()
+            self.record["backend_registry"] = None
+            self.publish_record()
+            with self.assertRaisesRegex(RUNNER.RunnerError, "parent registry snapshot"):
+                self.verify()
+
+    def test_custom_record_never_uses_the_managed_registry_to_select_identity(self) -> None:
+        with mock.patch.object(RUNNER, "resolve_plan_implementation_backend") as resolve:
+            self.verify()
+            resolve.assert_not_called()
+        self.record["backend_id"] = "fixture-local"
+        self.publish_record()
+        with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+            self.verify()
+
+    def test_current_and_legacy_records(self) -> None:
+        self.verify()
+        self.assertEqual(self.record["capability"], "plan_implementation")
+        self.assertIsNone(self.record["requested_model"])
+        self.manifest["schema_version"] = RUNNER.LEGACY_MANIFEST_SCHEMA_VERSION
+        with self.assertRaisesRegex(RUNNER.RunnerError, "legacy manifest"):
+            self.verify()
+        del self.manifest["worker_dispatch_records"]
+        self.verify()
+
+    def test_missing_record_and_worker_claim_do_not_supply_provenance(self) -> None:
+        del self.manifest["worker_dispatch_records"]
+        self.manifest["worker_result"]["dispatch_record"] = self.record
+        with self.assertRaisesRegex(RUNNER.RunnerError, "coverage"):
+            self.verify()
+
+    def test_swapped_stale_or_forged_record_rejected_even_with_updated_digest(self) -> None:
+        original = dict(self.record)
+        for key, value in {
+            "attempt_id": "initial-0-custom-other", "source_head": "c" * 40,
+            "orchestration_run_id": "other-run", "plan_execution_attempt_id": "other-execution",
+            "plan_path": "docs/plan/active/002-other.md", "plan_digest": "c" * 64,
+            "capability": "deep_review", "backend_id": "codex", "requested_model": "gpt-5.6-sol",
+            "requested_reasoning": "high", "adapter_digest": "sha256:" + "0" * 64,
+            "unknown_worker_claim": True,
+        }.items():
+            with self.subTest(field=key):
+                self.record = {**original, key: value}
+                self.publish_record()
+                with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+                    self.verify()
+
+    def test_wrong_command_path_digest_and_symlink_are_rejected(self) -> None:
+        self.manifest["worker_result"]["command"].append("changed")
+        with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+            self.verify()
+        self.manifest["worker_result"]["command"].pop()
+        binding = self.manifest["worker_dispatch_records"][0]
+        binding["digest"] = "0" * 64
+        with self.assertRaisesRegex(RUNNER.RunnerError, "digest"):
+            self.verify()
+        self.publish_record()
+        binding = self.manifest["worker_dispatch_records"][0]
+        binding["path"] = str(self.folder / "other.json")
+        with self.assertRaisesRegex(RUNNER.RunnerError, "fixed attempt sibling"):
+            self.verify()
+        self.publish_record()
+        path = self.folder / "worker-dispatch.json"
+        other = self.folder / "other.json"
+        other.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(other)
+        with self.assertRaises(RUNNER.RunnerError):
+            self.verify()
+
+    def test_correction_binds_prior_manifest_and_cannot_replay_initial(self) -> None:
+        self.expected = {"attempt_kind": "correction", "correction_round": 1,
+                         "correction_lineage": {"prior_manifest_digest": "sha256:" + "d" * 64}}
+        self.manifest["correction_lineage"] = {
+            "correction_round": 1, "prior_manifest_digest": "d" * 64,
+            "prior_patch_digest": "e" * 64, "correction_brief_digest": "f" * 64,
+        }
+        with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+            self.verify()
+        self.record["attempt_lineage"] = {"attempt_kind": "correction", "attempt_label": "custom",
+                                         **self.manifest["correction_lineage"]}
+        self.publish_record()
+        self.verify()
+        original = dict(self.record["attempt_lineage"])
+        for field in ("prior_manifest_digest", "prior_patch_digest", "correction_brief_digest"):
+            with self.subTest(field=field):
+                self.record["attempt_lineage"] = {**original, field: "0" * 64}
+                self.publish_record()
+                with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+                    self.verify()
 
 
 class WorkerBackendRegistryTests(unittest.TestCase):
