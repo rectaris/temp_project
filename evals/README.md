@@ -265,8 +265,38 @@ Retain the immutable freeze while scoring; re-freeze to check filesystem integri
 These are conformance inputs, not runtime receipts or provider measurements.
 The existing `tests/test-agent-eval.py` suite covers the offline scorer and existing writable behavior without model calls.
 
-These bundles are not schema-1 runnable cases and are intentionally outside `evals/cases/`.
-Resolve/run/verify/compare integration, independent live completion/write collection and comparison-input revalidation remain follow-up work.
+The bundles remain outside `evals/cases/`; the two schema-2 case definitions under
+`evals/cases/read-only/` reference them using `task_kind: read_only`, their fixed
+manifest digest and task identity. Schema-1 writable cases still require nonempty
+allowed write paths and validation commands with their existing meaning.
+
+Resolve pins task, acceptance, source bytes and the external gold rubric, which
+never enters the evaluated clone or prompt. Run mounts the entire fixture clone,
+including `.git`, read-only with no writable shadows. Isolated scratch remains
+writable for CLI state and answer transport. It collects at most 64 KiB of UTF-8
+final answer into `answer.json`, recording its digest, size and collection status
+before teardown. Missing, unsafe, over-limit or redacted answers never pass.
+Completion comes from the parent process/event classifier, never answer text.
+The parent also records the source mount enforcement and checks final source
+bytes. Unknown integrity fails; observed mutation is critical. This guarantees
+source immutability under the existing sandbox boundary, not complete detection
+of denied write attempts, scratch activity or host operational effects.
+
+Verify runs the pure scorer using the freshly checked pinned bundle and bound
+answer/process/source evidence, applying no patch and executing no candidate
+validation command. Its schema-2 validation extension binds the scorer digest
+and every score field. Compare regrades independently, rechecks all artifact
+links and requires the exact derived schema-2 observation before passing the
+unchanged comparison command its evidence, including the answer. As with the
+existing harness, content links establish record consistency, not authentication
+of arbitrary operator-authored records.
+
+Offline fake-CLI fixtures test this flow and actual sandbox write refusal. They
+are static conformance evidence. Future provider runs would supply dynamic answer
+observations, but these fixed tasks remain synthetic; they cannot establish an
+operational adoption result. Ordering evidence remains absent, and unobserved
+model identity, reasoning, billed cost and other metrics remain unknown. No new
+provider run, billing estimate or adoption rule is introduced by this integration.
 Requested model identifiers, fixture tests and source facts never establish the actual provider model, billing cost or operational adoption effect.
 Existing comparison/adoption rules and shared answer validation remain unchanged.
 

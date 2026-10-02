@@ -3,7 +3,8 @@
 The parent pins the manifest digest and supplies observations independently of
 answer bytes. Synthetic observations establish test behavior only. This API
 cannot itself prove the origin of caller-supplied evidence, provider identity,
-billing or operational effects. Runnable harness integration remains separate.
+billing or operational effects. The runtime integration supplies bound parent
+evidence; arbitrary callers of this pure API remain unauthenticated.
 """
 from __future__ import annotations
 

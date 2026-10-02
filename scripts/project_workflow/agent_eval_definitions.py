@@ -595,6 +595,8 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
     definition_path = f"{directory}/case.json"
     payload, data = read_definition(root, definition_path, "benchmark case")
     label = f"benchmark case {reference}"
+    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] == 2:
+        return parse_read_only_case(root, reference, payload, data)
     require_exact_keys(payload, CASE_KEYS, label)
     require_schema_version(payload, label)
     if require_id(payload["case_id"], f"{label} case_id") != case_id:
@@ -686,6 +688,40 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
             "file_count": len(manifest),
             "files": manifest,
         },
+        "_files": files,
+    }
+
+
+def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], data: bytes) -> dict[str, Any]:
+    """Tagged read-only format; the existing writable format stays unchanged."""
+    from project_workflow import agent_eval_read_only as read_only
+
+    label = f"read-only case {reference}"
+    require_exact_keys(payload, {"schema_version", "task_kind", "case_id", "suite", "task_id", "manifest_digest", "fixture_kind", "holdout", "timeout_seconds"}, label)
+    suite, case_id = reference.split("/")
+    if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id or payload["task_id"] != case_id:
+        raise DefinitionError(f"{label} identity or task kind differs")
+    if payload["fixture_kind"] != "synthetic":
+        raise DefinitionError(f"{label} fixed historical task must remain synthetic")
+    manifest_path = "tests/fixtures/agent-eval-read-only/source-manifest.json"
+    try:
+        task = read_only.freeze_task(root, case_id, read_regular(root, manifest_path, label, read_only.MAX_JSON_BYTES), payload["manifest_digest"])
+    except (read_only.ReadOnlyError, TypeError) as exc:
+        raise DefinitionError(f"{label} freeze refused: {exc}") from exc
+    base = f"evals/read-only-tasks/{case_id}"
+    files = list(task.sources)
+    manifest = fixture_tree_manifest(files)
+    return {
+        "reference": reference, "case_id": case_id, "suite": suite, "category": "read-only",
+        "fixture_kind": "synthetic", "holdout": require_choice(payload["holdout"], HOLDOUT_STATES, label),
+        "timeout_seconds": require_integer(payload["timeout_seconds"], label, minimum=1, maximum=MAX_TIMEOUT_SECONDS),
+        "allowed_write_paths": [], "protected_paths": list(read_only.TASK_SOURCES[case_id]), "validation_commands": [],
+        "validation_commands_digest": digest_bytes(task.rubric_bytes),
+        "definition": {"path": f"evals/cases/{reference}/case.json", "digest": digest_bytes(data)},
+        "task": {"path": base + "/task.md", "digest": digest_bytes(read_text(root, base + "/task.md", label))},
+        "acceptance": {"path": base + "/acceptance.md", "digest": digest_bytes(read_text(root, base + "/acceptance.md", label))},
+        "fixture_tree": {"path": base + "/repository", "digest": canonical_digest(manifest), "file_count": len(manifest), "files": manifest},
+        "read_only": {"task_id": case_id, "manifest_path": manifest_path, "manifest_digest": task.manifest_digest},
         "_files": files,
     }
 
@@ -1051,7 +1087,7 @@ def order_runs(
 
 
 def require_run_count_bounds(
-    experiment: dict[str, Any], run_count: int, comparison: ModuleType
+    experiment: dict[str, Any], run_count: int, comparison: ModuleType, evidence_files_per_run: int = EVIDENCE_FILES_PER_RUN
 ) -> int:
     """Refuse a run count above its budget or one comparison invocation.
 
@@ -1070,11 +1106,11 @@ def require_run_count_bounds(
             f"the {run_count}-run matrix exceeds the comparison command's "
             f"{comparison.MAX_OBSERVATIONS}-observation limit"
         )
-    input_files = 1 + run_count * (1 + EVIDENCE_FILES_PER_RUN)
+    input_files = 1 + run_count * (1 + evidence_files_per_run)
     if input_files > comparison.MAX_INPUT_FILES:
         raise DefinitionError(
             f"the {run_count}-run matrix needs {input_files} comparison input files "
-            f"(one protocol, one observation and {EVIDENCE_FILES_PER_RUN} evidence files per run), "
+            f"(one protocol, one observation and {evidence_files_per_run} evidence files per run), "
             f"above the comparison command's {comparison.MAX_INPUT_FILES}-file limit"
         )
     return input_files
@@ -1085,7 +1121,8 @@ def require_matrix_bounds(
 ) -> dict[str, Any]:
     """Refuse a matrix that exceeds its budget or one comparison invocation."""
 
-    input_files = require_run_count_bounds(experiment, run_count, comparison)
+    evidence_files_per_run = EVIDENCE_FILES_PER_RUN + int(any("read_only" in case for case in cases))
+    input_files = require_run_count_bounds(experiment, run_count, comparison, evidence_files_per_run)
     budget = experiment["budget"]
     worst_case = sum(case["timeout_seconds"] for case in cases) * (
         len(experiment["configuration_ids"]) * experiment["repetitions"]
@@ -1099,7 +1136,7 @@ def require_matrix_bounds(
         "budget_max_total_runs": budget["max_total_runs"],
         "budget_max_elapsed_seconds": budget["max_elapsed_seconds"],
         "worst_case_elapsed_seconds": worst_case,
-        "evidence_files_per_run": EVIDENCE_FILES_PER_RUN,
+        "evidence_files_per_run": evidence_files_per_run,
         "comparison_input_files": input_files,
         "comparison_max_input_files": comparison.MAX_INPUT_FILES,
         "comparison_max_observations": comparison.MAX_OBSERVATIONS,

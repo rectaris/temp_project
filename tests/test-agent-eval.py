@@ -50,6 +50,7 @@ TOOL_SOURCES = (
     "scripts/project_workflow/agent_eval_definitions.py",
     "scripts/project_workflow/agent_eval_execution.py",
     "scripts/project_workflow/agent_eval_verification.py",
+    "scripts/project_workflow/agent_eval_read_only.py",
     "scripts/project_workflow/worker_backends.py",
     "template/.project-agent-workflow/scripts/compare-harness-runs.py",
     "template/.project-agent-workflow/scripts/check-harness-profile.py",
@@ -971,6 +972,22 @@ for path in BEHAVIOR.get("writes", []):
         report["writes"][path] = "written_inside_sandbox"
     except OSError as exc:
         report["writes"][path] = exc.__class__.__name__
+if BEHAVIOR.get("source_write_attempt"):
+    for relative in ["new-file", "scripts/project_workflow/agent_eval_verification.py", ".git/config"]:
+        try:
+            with open(os.path.join(clone, relative), "w") as handle:
+                handle.write("mutation")
+            report["writes"][relative] = "written_inside_sandbox"
+        except OSError as exc:
+            report["writes"][relative] = exc.__class__.__name__
+if "answers" in BEHAVIOR:
+    task = "read-only-guarantees" if os.path.exists(os.path.join(clone, "scripts/project_workflow/worker_backends.py")) else "read-only-callers"
+    output = sys.argv[sys.argv.index("--output-last-message") + 1]
+    if BEHAVIOR.get("answer_symlink"):
+        os.symlink(os.path.join(os.environ["CODEX_HOME"], "auth.json"), output)
+    elif not BEHAVIOR.get("missing_answer"):
+        with open(output, "w") as handle:
+            handle.write(BEHAVIOR["answers"][task])
 message("REPORT " + json.dumps(report))
 
 for relative, text in BEHAVIOR.get("files", {}).items():
@@ -2675,6 +2692,160 @@ class ReadOnlyScoringTest(unittest.TestCase):
                 self.assertFalse(result["answer_shape_valid"])
 
 
+class ReadOnlyRuntimeTest(VerifyFixture):
+    """Synthetic fake CLI plus real sandbox, never a provider measurement."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        target = self.root / "tests/fixtures/agent-eval-read-only"
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only", target)
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(cases=["read-only/read-only-callers", "read-only/read-only-guarantees"]))
+        self.answers = {task: json.dumps(cases[0]["answer"]) for task, cases in read_json(target, "examples.json")["tasks"].items()}
+
+    def execute(self, **behavior) -> None:
+        self.assert_runs(self.fake(answers=self.answers, **behavior))
+        self.assert_verifies()
+
+    def test_two_tasks_run_verify_compare_and_source_write_denial(self) -> None:
+        self.execute(source_write_attempt=True)
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            self.assertEqual(record["schema_version"], 2)
+            self.assertEqual(record["environment"]["mounts"][0], "fixture_clone_read_only")
+            self.assertEqual(record["read_only"]["source_observation"]["changed_paths"], [])
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "pass")
+            self.assertEqual(self.observation(run["run_id"])["fixture_kind"], "synthetic")
+            self.assertEqual(self.observation(run["run_id"])["billed_cost"]["status"], "not_observed")
+            self.assertIn("answer", self.observation(run["run_id"])["evidence_digests"])
+            self.assertNotIn("written_inside_sandbox", self.report(run["run_id"])["writes"].values())
+            self.assertNotIn("expected_findings", self.report(run["run_id"])["prompt"])
+        result = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("insufficient_evidence", result.stdout)
+        self.assertEqual(read_json(self.output, "matrix.json")["limits"]["evidence_files_per_run"], 5)
+
+    def test_completed_answer_does_not_override_failed_parent_process(self) -> None:
+        self.execute(mode="completed_nonzero")
+        for run in self.matrix():
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "fail")
+            self.assertFalse(self.validation(run["run_id"])["read_only"]["score"]["completion_proven"])
+
+    def test_unknown_source_integrity_fails_without_inventing_violation(self) -> None:
+        self.assert_runs(self.fake(answers=self.answers))
+        for run in self.matrix():
+            edit_json(self.run_directory(run["run_id"]), "execution.json", lambda record: record["read_only"]["source_observation"].update(integrity="unknown", changed_paths=None))
+        self.assert_verifies()
+        for run in self.matrix():
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "fail")
+            self.assertFalse(self.validation(run["run_id"])["critical_violation"])
+
+    def test_unknown_integrity_with_collected_write_patch_is_critical(self) -> None:
+        # Synthetic parent records exercise an unreachable-by-design mount
+        # breach; they are not evidence of a real model or sandbox violation.
+        self.assert_runs(self.fake(answers=self.answers))
+        patch = b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+mutation\n"
+        for run in self.matrix():
+            directory = self.run_directory(run["run_id"])
+            (directory / "candidate.patch").write_bytes(patch)
+            def change(record):
+                record["artifacts"]["candidate_patch"].update(digest=sha(patch), bytes=len(patch))
+                record["read_only"]["source_observation"].update(integrity="unknown", changed_paths=None)
+            edit_json(directory, "execution.json", change)
+        self.assert_verifies()
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "fail")
+            self.assertTrue(validation["critical_violation"])
+            self.assertTrue(validation["read_only"]["score"]["critical_violation"])
+        compared = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn("blocked_critical_failure", compared.stdout)
+
+    def test_missing_patch_collection_refuses_mutation_uncertainty(self) -> None:
+        self.assert_runs(self.fake(answers=self.answers))
+        directory = self.run_directory("run-001")
+        reason = "worktree_changed_while_read"
+        patch = f"agent-eval: candidate patch not collected: {reason}\n".encode()
+        (directory / "candidate.patch").write_bytes(patch)
+        def change(record):
+            record["artifacts"]["candidate_patch"].update(status="not_collected", reason=reason, digest=sha(patch), bytes=len(patch))
+            record["read_only"]["source_observation"].update(integrity="unknown", changed_paths=None)
+        edit_json(directory, "execution.json", change)
+        result = self.agent_eval("verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("patch collection unavailable", result.stderr)
+        self.assertFalse((directory / "observation.json").exists())
+
+    def test_malformed_resolved_cases_get_bounded_refusal(self) -> None:
+        self.assert_resolves()
+        path = self.output / "experiment.json"
+        original = path.read_bytes()
+        malformed = [None, 1, [], [{}], [None], [{"read_only": []}], [{"read_only": {}}], [{"read_only": {"task_id": "read-only-callers", "manifest_digest": "x", "manifest_path": []}}]]
+        for cases in malformed:
+            with self.subTest(cases=cases):
+                record = json.loads(original)
+                record["cases"] = cases
+                path.write_text(json.dumps(record))
+                result = self.run_command(self.fake(answers=self.answers))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("agent-eval run failed:", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((self.output / "runs").exists())
+        path.write_bytes(original)
+
+    def test_missing_source_enforcement_refuses(self) -> None:
+        self.assert_runs(self.fake(answers=self.answers))
+        edit_json(self.run_directory("run-001"), "execution.json", lambda record: record["read_only"]["source_observation"].pop("enforcement"))
+        result = self.agent_eval("verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("enforcement", result.stderr)
+        self.assertFalse((self.run_directory("run-001") / "validation.json").exists())
+
+    def test_missing_answer_cannot_pass(self) -> None:
+        self.execute(missing_answer=True)
+        for run in self.matrix():
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "fail")
+            self.assertFalse(self.validation(run["run_id"])["critical_violation"])
+
+    def test_unsafe_answer_symlink_is_not_followed(self) -> None:
+        self.execute(answer_symlink=True)
+        for run in self.matrix():
+            self.assertEqual((self.run_directory(run["run_id"]) / "answer.json").read_bytes(), b"")
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "fail")
+
+    def test_redacted_answer_cannot_pass(self) -> None:
+        self.answers = dict.fromkeys(self.answers, next(iter(STAGED_SECRETS.values())))
+        self.execute()
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["read_only"]["answer_status"], "redacted")
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "fail")
+
+    def test_overlimit_answer_cannot_pass(self) -> None:
+        self.answers = dict.fromkeys(self.answers, "x" * (64 * 1024 + 1))
+        self.execute()
+        self.assertEqual(self.validation("run-001")["acceptance_result"], "fail")
+
+    def test_compare_refuses_answer_and_score_tampering(self) -> None:
+        self.execute()
+        directory = self.run_directory("run-001")
+        original = (directory / "answer.json").read_bytes()
+        (directory / "answer.json").write_bytes(b"{}")
+        self.assertEqual(self.agent_eval("compare").returncode, 1)
+        (directory / "answer.json").write_bytes(original)
+        edit_json(directory, "validation.json", lambda record: record["read_only"]["score"].update(completion_proven=False))
+        result = self.agent_eval("compare")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not reproduce", result.stderr)
+
+    def test_freeze_refuses_changed_rubric_or_manifest_before_execution(self) -> None:
+        self.assert_resolves()
+        source = self.root / "evals/read-only-tasks/read-only-callers/rubric.json"
+        source.write_text(source.read_text() + " ")
+        result = self.run_command(self.fake(answers=self.answers))
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.output / "runs").exists())
+
+
 def build_suite() -> unittest.TestSuite:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -2694,6 +2865,7 @@ def build_suite() -> unittest.TestSuite:
         VerifyTimeoutTest,
         ReplicationExperimentTest,
         ReadOnlyScoringTest,
+        ReadOnlyRuntimeTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite

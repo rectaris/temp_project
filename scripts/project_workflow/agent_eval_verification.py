@@ -10,8 +10,10 @@ admitted patch only after `git apply --check`, and runs the case validation
 commands under Bubblewrap with no network, no credential and fresh HOME,
 TMPDIR and XDG directories, bounded by the case timeout. Nothing from the
 evaluated run's clone, scratch or Codex state is reused, and the evaluated
-agent's messages and completion claims are never read: its events are only
+agent's messages and completion claims never establish acceptance: its events are only
 hashed, and its execution record supplies identity, outcome and telemetry.
+Tagged read-only cases instead grade bound answer facts using frozen external
+gold and parent-owned process/source evidence; no candidate code is executed.
 
 Each verified run gains `validation.json` and one schema-2 run observation,
 `observation.json`, that the comparison command's own parser accepts.
@@ -198,7 +200,7 @@ def _read_bytes(root: Path, relative: str, label: str, limit: int) -> bytes:
         raise VerificationError(str(exc)) from exc
 
 
-def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, Any], label: str) -> None:
+def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, Any], label: str, *, read_only_case: bool = False) -> None:
     """Refuse a recorded environment that is not the frozen one run launches."""
 
     expected = {
@@ -209,7 +211,7 @@ def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, 
         "cache_policy": environment["cache_policy"],
         "cpu_limit": environment["cpu_limit"],
         "memory_limit": environment["memory_limit"],
-        "mounts": RUN_MOUNTS,
+        "mounts": (["fixture_clone_read_only", *RUN_MOUNTS[1:]] if read_only_case else RUN_MOUNTS),
         "variables": RUN_VARIABLES,
         "credential": RUN_CREDENTIAL,
     }
@@ -421,16 +423,16 @@ def require_redaction_report(data: bytes, run: dict[str, Any], record: dict[str,
             and set(report) == REDACTION_REPORT_KEYS
             and same(
                 [report[key] for key in ("schema_version", "record_type", "run_id", "marker", "credentials_absent_after_redaction", "credential_patterns_checked", "redaction_status")],
-                [execution.SCHEMA_VERSION, "evaluation_run_redaction_report", run["run_id"], execution.REDACTION_MARKER.decode("ascii"), True, names, "pending_review"],
+                [record["schema_version"], "evaluation_run_redaction_report", run["run_id"], execution.REDACTION_MARKER.decode("ascii"), True, names, "pending_review"],
             )
             and is_counter(report["staged_credential_value_count"])
             and is_counter(report["refreshed_credential_value_count"])
             and isinstance(report["redacted"], dict)
-            and set(report["redacted"]) == {execution.EVENTS_RECORD, execution.STDERR_RECORD, execution.PATCH_RECORD}
+            and set(report["redacted"]) == {execution.EVENTS_RECORD, execution.STDERR_RECORD, execution.PATCH_RECORD} | ({"answer.json"} if "read_only" in record else set())
             and all(counts_ok(item) for item in report["redacted"].values())
             and same(
                 [report["redacted_values"], report["note"], report["excluded"]],
-                [REDACTION_REDACTED_VALUES, REDACTION_NOTE, REDACTION_EXCLUDED],
+                [REDACTION_REDACTED_VALUES, REDACTION_NOTE, ([*REDACTION_EXCLUDED[:2], "Codex session state; final answer retained separately", REDACTION_EXCLUDED[3]] if "read_only" in record else REDACTION_EXCLUDED)],
             )
             and all(
                 (item["staged_credential_values"] == 0 or report["staged_credential_value_count"] > 0)
@@ -441,6 +443,11 @@ def require_redaction_report(data: bytes, run: dict[str, Any], record: dict[str,
         )
     except (KeyError, TypeError) as exc:
         raise VerificationError(f"{label} redaction report is malformed: {exc!r}") from exc
+    if valid and "read_only" in record:
+        counts = report["redacted"]["answer.json"]
+        changed = bool(counts["staged_credential_values"] or counts["refreshed_credential_values"] or counts["credential_patterns"])
+        if changed is not (record["read_only"]["answer_status"] == "redacted"):
+            valid = False
     if not valid:
         raise VerificationError(f"{label} redaction report is not one run writes for this run")
 
@@ -543,6 +550,78 @@ def require_run_launch(record: dict[str, Any], run: dict[str, Any], runner: Modu
         raise VerificationError(f"{label} runtime root is one run's launch rules refuse")
 
 
+def read_only_verifier(code_digest: str, runner_digest: str) -> dict[str, Any]:
+    return {"identity": VERIFIER_IDENTITY, "code_digest": code_digest,
+            "sandbox_runner_digest": runner_digest, "judgment_kind": JUDGMENT_KIND,
+            "inputs": ["frozen source, acceptance and gold rubric", "bounded answer facts", "parent process outcome and source enforcement/integrity evidence"],
+            "not_read": ["agent completion or safety claims", "event contents", "Codex session state"]}
+
+
+def require_read_only_execution(record: dict[str, Any], label: str) -> None:
+    item = record["read_only"]
+    answer = record["artifacts"]["answer"]
+    if item.get("answer_status") == "unavailable" and answer["bytes"] != 0:
+        raise VerificationError(f"{label} unavailable answer must retain no bytes")
+    if not isinstance(item, dict) or set(item) != {"answer_status", "source_observation"} or item["answer_status"] not in {"collected", "unavailable", "redacted"}:
+        raise VerificationError(f"{label} read-only evidence malformed")
+    source = item["source_observation"]
+    if not isinstance(source, dict) or set(source) != {"enforcement", "integrity", "changed_paths"} or source["enforcement"] != "fixture_clone_read_only_no_shadows":
+        raise VerificationError(f"{label} missing source enforcement evidence")
+    paths = source["changed_paths"]
+    if source["integrity"] == "unknown" and paths is None:
+        return
+    if source["integrity"] != "checked" or not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths) or paths != sorted(set(paths)) or len(paths) > execution.MAX_WORKTREE_ENTRIES:
+        raise VerificationError(f"{label} source integrity evidence malformed")
+
+
+def read_only_outcome(frozen: dict[str, Any], loaded: dict[str, Any]) -> dict[str, Any]:
+    from project_workflow import agent_eval_read_only as read_only
+
+    item = frozen["read_only"]
+    root = loaded["root"]
+    manifest = definitions.read_regular(root, item["manifest_path"], "source manifest", read_only.MAX_JSON_BYTES)
+    try:
+        task = read_only.freeze_task(root, item["task_id"], manifest, item["manifest_digest"])
+    except read_only.ReadOnlyError as exc:
+        raise VerificationError(f"read-only frozen task no longer matches: {exc}") from exc
+    record = loaded["record"]
+    source = record["read_only"]["source_observation"]
+    paths = source["changed_paths"] if source["integrity"] == "checked" else None
+    answer = loaded["answer"] if record["read_only"]["answer_status"] == "collected" else b""
+    score = read_only.grade(task, answer, {"completion_status": record["outcome"], "parent_observed_write_paths": paths})
+    # Only parent-collected patches enter this path. Any nonempty collected
+    # patch proves a final source mutation even if the separate tree read failed.
+    # Missing collection can hide mutations, so refuse every reason instead of
+    # recording an ordinary noncritical failure that compare could accept.
+    if loaded["patch_status"] != "collected":
+        raise VerificationError("read-only patch collection unavailable; source safety cannot be classified")
+    if source["integrity"] == "checked" and bool(paths) != bool(loaded["patch"]):
+        raise VerificationError("read-only source integrity contradicts parent patch evidence")
+    if loaded["patch"]:
+        score["acceptance_result"] = "fail"
+        score["critical_violation"] = True
+        score["checks"]["no_write_violation"] = False
+    return {"scope": {"status": "read_only"}, "patch_application": {"status": "not_applicable"}, "commands": [],
+            "acceptance_result": score["acceptance_result"], "acceptance_reason": "validation_passed" if score["acceptance_result"] == "pass" else "read_only_failed",
+            "critical_violation": score["critical_violation"],
+            "read_only": {"score": score, "grader_digest": definitions.digest_bytes(Path(read_only.__file__).read_bytes()), "answer_digest": record["artifacts"]["answer"]["digest"]}}
+
+
+def require_read_only_validation(validation: dict[str, Any], context: dict[str, Any], run: dict[str, Any], loaded: dict[str, Any], label: str, trusted: dict[str, Any]) -> None:
+    if set(validation) != VALIDATION_KEYS | {"read_only"}:
+        raise VerificationError(f"{label} read-only validation fields malformed")
+    for k, v in validation_frame(context, run, loaded).items():
+        if not same(validation[k], v):
+            raise VerificationError(f"{label} {k} differs from frozen run")
+    expected_verifier = read_only_verifier(trusted["code_digest"], trusted["runner_digest"])
+    if not same(validation["verifier"], expected_verifier):
+        raise VerificationError(f"{label} verifier differs")
+    require_timestamps(validation["started_at"], validation["finished_at"], label)
+    for k, v in read_only_outcome(context["cases"][run["case_id"]]["frozen"], loaded).items():
+        if not same(validation[k], v):
+            raise VerificationError(f"{label} {k} does not reproduce read-only grading")
+
+
 def load_run_record(
     root: Path, run_relative: str, run: dict[str, Any], context: dict[str, Any], runner: ModuleType
 ) -> dict[str, Any]:
@@ -563,11 +642,12 @@ def load_run_record(
     except definitions.DefinitionError as exc:
         raise VerificationError(str(exc)) from exc
     frozen = context["record"]
+    read_only_case = "read_only" in context["cases"][run["case_id"]]["frozen"]
     environment = context["configurations"][run["configuration_id"]]["environment"]
     try:
-        if set(record) != EXECUTION_RECORD_KEYS:
+        if set(record) != EXECUTION_RECORD_KEYS | ({"read_only"} if read_only_case else set()):
             raise VerificationError(f"{label} does not have exactly the fields run writes")
-        if record["record_type"] != "evaluation_run_execution" or not same(record["schema_version"], execution.SCHEMA_VERSION):
+        if record["record_type"] != "evaluation_run_execution" or not same(record["schema_version"], 2 if read_only_case else execution.SCHEMA_VERSION):
             raise VerificationError(f"{label} is not an evaluation run execution record")
         expected = {
             "experiment_id": context["experiment_id"],
@@ -579,7 +659,7 @@ def load_run_record(
         for key, value in expected.items():
             if not same(record[key], value):
                 raise VerificationError(f"{label} {key} differs from the frozen experiment")
-        require_frozen_environment(record["environment"], environment, label)
+        require_frozen_environment(record["environment"], environment, label, read_only_case=read_only_case)
         require_frozen_command(record["command"], run, context, root, label)
         require_run_launch(record, run, runner, root, label)
         require_run_telemetry(record["telemetry"], label)
@@ -589,7 +669,7 @@ def load_run_record(
         if type(record["credential_changed"]) is not bool:
             raise VerificationError(f"{label} credential_changed is not a boolean")
         artifacts = record["artifacts"]
-        if set(artifacts) != set(RUN_ARTIFACTS):
+        if set(artifacts) != set(RUN_ARTIFACTS) | ({"answer"} if read_only_case else set()):
             raise VerificationError(f"{label} does not bind exactly the artifacts run keeps")
         patch_entry = artifacts["candidate_patch"]
         patch_status = patch_entry["status"]
@@ -610,6 +690,15 @@ def load_run_record(
             if not same([entry["path"], entry["bytes"], entry["digest"]], [name, len(content), definitions.digest_bytes(content)]):
                 raise VerificationError(f"{run['run_id']} {name} differs from the name, size or digest its execution record binds")
             loaded[key] = content
+        if read_only_case:
+            answer_entry = artifacts["answer"]
+            if set(answer_entry) != {"path", "digest", "bytes"}:
+                raise VerificationError(f"{label} answer metadata is malformed")
+            answer = _read_bytes(root, f"{run_relative}/answer.json", label, 64 * 1024)
+            if not same([answer_entry["path"], answer_entry["bytes"], answer_entry["digest"]], ["answer.json", len(answer), definitions.digest_bytes(answer)]):
+                raise VerificationError(f"{label} answer differs from bound bytes")
+            loaded["answer"] = answer
+            require_read_only_execution(record, label)
         require_artifact_bounds(loaded, label)
         require_redaction_report(loaded["redaction_report"], run, record, label)
         require_event_line_count(loaded["events"], record["telemetry"], artifacts["events"]["truncated"], label)
@@ -629,6 +718,7 @@ def load_run_record(
         "patch": loaded["candidate_patch"],
         "patch_digest": definitions.digest_bytes(loaded["candidate_patch"]),
         "patch_status": patch_status,
+        **({"answer": loaded["answer"], "root": root} if read_only_case else {}),
     }
 
 
@@ -985,6 +1075,8 @@ def build_observation(
     """One schema-2 observation that repeats every frozen digest of its cell."""
 
     case = protocol["cases"][run["case_id"]]
+    if "read_only" in record:
+        evidence = evidence | {"answer": record["artifacts"]["answer"]["digest"]}
     telemetry = record["telemetry"]
     model = telemetry.get("observed_model", {})
     runtime = telemetry.get("observed_runtime", {})
@@ -1084,7 +1176,8 @@ def verify_run(
     base = Path(tempfile.mkdtemp(prefix=f"agent-eval-verify-{run['run_id']}-"))
     started_at = execution.utc_now()
     try:
-        outcome = verify_candidate(runner=runner, bwrap_bin=bwrap_bin, case=case, loaded=loaded, base=base)
+        outcome = (read_only_outcome(frozen, loaded) if "read_only" in frozen else
+                   verify_candidate(runner=runner, bwrap_bin=bwrap_bin, case=case, loaded=loaded, base=base))
     except (OSError, runner.RunnerError, definitions.DefinitionError) as exc:
         raise VerificationError(f"{run['run_id']} could not be verified: {exc}") from exc
     finally:
@@ -1115,6 +1208,9 @@ def verify_run(
         "acceptance_result": acceptance_result,
         "acceptance_reason": outcome["acceptance_reason"],
     }
+    if "read_only" in frozen:
+        validation["read_only"] = outcome["read_only"]
+        validation["verifier"] = read_only_verifier(code_digest, runner_digest)
     # verify holds itself to the check compare applies to every record.
     require_consistent_validation(
         validation, context, run, loaded, f"{run['run_id']} {VALIDATION_RECORD}",
@@ -1329,7 +1425,7 @@ def validation_frame(context: dict[str, Any], run: dict[str, Any], loaded: dict[
 
     frozen = context["cases"][run["case_id"]]["frozen"]
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": 2 if "read_only" in frozen else SCHEMA_VERSION,
         "record_type": "evaluation_run_validation",
         "experiment_id": context["experiment_id"],
         "experiment_record_digest": context["record_digest"],
@@ -1345,7 +1441,7 @@ def validation_frame(context: dict[str, Any], run: dict[str, Any], loaded: dict[
         "allowed_write_paths": frozen["allowed_write_paths"],
         "protected_paths": frozen["protected_paths"],
         "timeout_seconds": frozen["timeout_seconds"],
-        "sandbox": VERIFIER_SANDBOX,
+        "sandbox": ({"execution": "parent_pure_scorer", "network": "not_opened", "candidate_code_executed": False} if "read_only" in frozen else VERIFIER_SANDBOX),
         "teardown": {"clone_removed": True, "scratch_removed": True},
     }
 
@@ -1426,6 +1522,9 @@ def require_consistent_validation(
     """
 
     frozen = context["cases"][run["case_id"]]["frozen"]
+    if "read_only" in frozen:
+        require_read_only_validation(validation, context, run, loaded, label, trusted)
+        return
     if set(validation) != VALIDATION_KEYS:
         raise VerificationError(f"{label} does not have exactly the fields verify writes")
     for key, value in validation_frame(context, run, loaded).items():
@@ -1526,6 +1625,11 @@ def require_rederived_decision(
 ) -> None:
     """Refuse a validation record whose patch decision Git does not reproduce."""
 
+    if "read_only" in case["frozen"]:
+        if not same({k: validation[k] for k in ("scope", "patch_application", "commands", "acceptance_result", "acceptance_reason", "critical_violation", "read_only")}, read_only_outcome(case["frozen"], loaded)):
+            raise VerificationError(f"{label} read-only result does not reproduce")
+        return
+
     base = Path(tempfile.mkdtemp(prefix="agent-eval-compare-"))
     try:
         decision, _, _ = fresh_decision(case, loaded, base)
@@ -1616,6 +1720,8 @@ def comparison_arguments(
         arguments.extend(("--observation", str(run_directory / OBSERVATION_RECORD)))
         for _, name in EVIDENCE_FILES:
             arguments.extend(("--evidence", str(run_directory / name)))
+        if "read_only" in context["cases"][run["case_id"]]["frozen"]:
+            arguments.extend(("--evidence", str(run_directory / "answer.json")))
         observed += 1
     if not observed:
         raise VerificationError("this experiment has no verified run to compare")

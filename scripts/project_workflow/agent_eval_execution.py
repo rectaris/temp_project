@@ -610,6 +610,19 @@ MIRRORED_DIRECTORIES = ("evals", "docs/agent")
 
 def _mirror_inputs(root: Path, mirror: Path, record: dict[str, Any]) -> None:
     extra = set()
+    cases = record.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ExecutionError("resolved cases must be a nonempty list to recheck")
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ExecutionError("resolved case must be an object to recheck")
+        if "read_only" in case:
+            item = case["read_only"]
+            if (not isinstance(item, dict)
+                    or set(item) != {"task_id", "manifest_path", "manifest_digest"}
+                    or item["manifest_path"] != "tests/fixtures/agent-eval-read-only/source-manifest.json"):
+                raise ExecutionError("resolved read-only manifest reference is malformed")
+            extra.add(item["manifest_path"])
     for configuration in record.get("configurations", []):
         selection = configuration.get("harness_profile_selection") if isinstance(configuration, dict) else None
         if isinstance(selection, dict):
@@ -1196,6 +1209,35 @@ def record_bytes(value: Any) -> bytes:
 # One run
 
 
+def collect_read_only_answer(scratch: Path, redactor: Redactor) -> tuple[bytes, str, dict[str, Any]]:
+    """Read only the bounded regular answer file; keep no unsafe partial bytes."""
+    from project_workflow import agent_eval_read_only as read_only
+
+    try:
+        raw = definitions.read_regular(scratch, "last-message.txt", "final answer", read_only.MAX_JSON_BYTES)
+        raw.decode("utf-8")
+        status = "collected"
+    except (definitions.DefinitionError, OSError, UnicodeError):
+        raw, status = b"", "unavailable"
+    data, counts = redactor.redact_all(raw)
+    if data != raw:
+        status = "redacted"
+    return data, status, counts
+
+
+def read_only_source_observation(clone: Path, files: list[tuple[str, bytes]]) -> dict[str, Any]:
+    """Parent checks final source bytes; mount enforcement blocks transient writes."""
+    try:
+        actual = read_worktree(clone)
+        expected = [(p.encode("utf-8"), "100644", b) for p, b in files]
+        old = {p: (m, b) for p, m, b in expected}
+        new = {p: (m, b) for p, m, b in actual}
+        changed = sorted(p.decode("utf-8", "backslashreplace") for p in old.keys() | new.keys() if old.get(p) != new.get(p))
+        return {"enforcement": "fixture_clone_read_only_no_shadows", "integrity": "checked", "changed_paths": changed}
+    except (Unrepresentable, OSError):
+        return {"enforcement": "fixture_clone_read_only_no_shadows", "integrity": "unknown", "changed_paths": None}
+
+
 def execute_run(
     *,
     context: dict[str, Any],
@@ -1216,6 +1258,10 @@ def execute_run(
     scratch = base / "scratch"
     work = base / "work"
     started_at = utc_now()
+    read_only_case = "read_only" in frozen_case
+    answer = b""
+    answer_status = "missing"
+    source_observation = None
     try:
         work.mkdir(mode=0o700)
         scratch.mkdir(mode=0o700)
@@ -1236,7 +1282,7 @@ def execute_run(
         prompt = build_prompt(root, configuration, frozen_case)
         bwrap_argv = runner.build_bwrap_command(
             bwrap_bin=bwrap_bin, clone_dir=clone, scratch_dir=scratch, command=codex_argv,
-            env_vars=env_vars, writable_clone=True, network_enabled=network_enabled, runtime_roots=roots,
+            env_vars=env_vars, writable_clone=not read_only_case, network_enabled=network_enabled, runtime_roots=roots,
         )
         result = run_bounded_process(
             bwrap_argv, env={"PATH": os.environ.get("PATH", runner.DEFAULT_PATH)}, stdin=prompt,
@@ -1259,6 +1305,9 @@ def execute_run(
         patch, patch_reason, patch_redaction = collect_candidate_patch(clone, bare, work, case["files"], redactor)
         if patch is None:
             patch = not_collected_patch(str(patch_reason))
+        if read_only_case:
+            answer, answer_status, answer_redaction = collect_read_only_answer(scratch, redactor)
+            source_observation = read_only_source_observation(clone, case["files"])
         finished_at = utc_now()
         events_bytes, events_redaction = redactor.redact_all(events_raw)
         events_bytes, events_cut = fit_lines(events_bytes, MAX_ARTIFACT_BYTES)
@@ -1266,7 +1315,7 @@ def execute_run(
         stderr_raw = drop_partial_line(result["stderr"]) if cut_short else result["stderr"]
         stderr_bytes, stderr_redaction = redactor.redact_all(stderr_raw)
         stderr_bytes, stderr_cut = fit_lines(stderr_bytes, STDERR_RETAINED_BYTES)
-        if any(redactor.contains_credential(data) for data in (events_bytes, stderr_bytes, patch)):
+        if any(redactor.contains_credential(data) for data in (events_bytes, stderr_bytes, patch, answer)):
             raise ExecutionError(f"{run['run_id']} redaction left a credential; nothing was kept")
     except (OSError, runner.RunnerError, definitions.DefinitionError) as exc:
         raise ExecutionError(f"{run['run_id']} could not be executed: {exc}") from exc
@@ -1306,6 +1355,10 @@ def execute_run(
         "redaction_status": "pending_review",
         "note": "Credential patterns recognize known shapes, not every secret; review before sharing.",
     }
+    if read_only_case:
+        report["schema_version"] = 2
+        report["redacted"]["answer.json"] = answer_redaction
+        report["excluded"][2] = "Codex session state; final answer retained separately"
     report_bytes = record_bytes(report)
     execution: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -1353,6 +1406,10 @@ def execute_run(
         "credential_changed": credential_changed,
         "teardown": {"clone_removed": clone_removed, "scratch_removed": scratch_removed and base_removed},
     }
+    if read_only_case:
+        execution["schema_version"] = 2
+        execution["environment"]["mounts"][0] = "fixture_clone_read_only"
+        execution["read_only"] = {"source_observation": source_observation, "answer_status": answer_status}
     try:
         execution["artifacts"] = {
             "events": write_artifact(run_directory / EVENTS_RECORD, events_bytes)
@@ -1363,6 +1420,8 @@ def execute_run(
             | ({"status": "collected"} if patch_reason is None else {"status": "not_collected", "reason": patch_reason}),
             "redaction_report": write_artifact(run_directory / REDACTION_REPORT, report_bytes),
         }
+        if read_only_case:
+            execution["artifacts"]["answer"] = write_artifact(run_directory / "answer.json", answer)
         write_artifact(run_directory / EXECUTION_RECORD, record_bytes(execution))
     except OSError as exc:
         raise ExecutionError(f"{run['run_id']} evidence could not be written: {exc}") from exc

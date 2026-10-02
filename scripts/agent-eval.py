@@ -15,6 +15,10 @@ fixture repository, keeping bounded, redacted evidence under `runs/<run-id>/`.
 `verify` decides each recorded run's acceptance itself by applying its
 candidate patch to the frozen baseline in a fresh network-less,
 credential-free sandbox, and writes one schema-2 run observation per run.
+For tagged read-only cases, run mounts sources immutable and retains a bounded
+answer; verify grades facts from frozen gold and parent process/source evidence
+without applying a patch or executing candidate validation commands. Compare
+rederives that grading before accepting its observation.
 `compare` passes the protocol, every observation and every evidence file to the
 existing comparison command and prints its report unchanged.
 This command is root-only and never ships in the template.
