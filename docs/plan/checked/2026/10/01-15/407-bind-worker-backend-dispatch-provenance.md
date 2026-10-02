@@ -1,6 +1,6 @@
 # Bind parent-authored WorkerBackend dispatch provenance to every candidate attempt
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 primary_invariant: Every attempt the runner dispatches through a WorkerBackend carries a parent-authored dispatch record bound to its exact attempt, and no worker claim can supply, replace or satisfy that record on any admission path.
 replan_sources:
@@ -89,11 +89,11 @@ checked_summary_ja: WorkerBackend を通じた試行ごとに、親が記録し�
 
 ## Tasks
 
-- [ ] Before product edits, resolve every predecessor and integration gate to its checked archive or recorded evidence, prepare the parent-direct execution ledger with the reviewer registry, continuation registry, review-route check and adversarial preflight, and record the unchanged baseline behavior this plan must keep.
-- [ ] Define the dispatch record in worker_backends.py and bind it to the attempt id, candidate manifest and correction lineage in both runner copies.
-- [ ] Verify the record on the run, correction, candidate read, preflight, validation and apply paths, and refuse missing, swapped, stale or inconsistent records.
-- [ ] Add fake-worker cases for accepted, legacy, forged, replayed and swapped records, the unchanged default Codex path, a failed attempt with partial changes, one correction and a refused second correction, and rerun the execution-state suite.
-- [ ] Obtain independent review of the exact in-scope patch and its security cases through a fresh read-only reviewer whose first prompt carries the ReviewPacket marker, resolve findings within the existing budget, run the focused checks, then the unchanged authoritative suites once, and publish through manage-plan-worktrees.py without pushing.
+- [x] Before product edits, resolve every predecessor and integration gate to its checked archive or recorded evidence, prepare the parent-direct execution ledger with the reviewer registry, continuation registry, review-route check and adversarial preflight, and record the unchanged baseline behavior this plan must keep.
+- [x] Define the dispatch record in worker_backends.py and bind it to the attempt id, candidate manifest and correction lineage in both runner copies.
+- [x] Verify the record on the run, correction, candidate read, preflight, validation and apply paths, and refuse missing, swapped, stale or inconsistent records.
+- [x] Add fake-worker cases for accepted, legacy, forged, replayed and swapped records, the unchanged default Codex path, a failed attempt with partial changes, one correction and a refused second correction, and rerun the execution-state suite.
+- [x] Obtain independent review of the exact in-scope patch and its security cases through a fresh read-only reviewer whose first prompt carries the ReviewPacket marker, resolve findings within the existing budget, run the focused checks, then the unchanged authoritative suites once, and publish through manage-plan-worktrees.py without pushing.
 
 ## Validation Notes
 
@@ -102,3 +102,10 @@ checked_summary_ja: WorkerBackend を通じた試行ごとに、親が記録し�
 - Activated on 2026-10-02 from the owner instruction 「提案してきた進め方で作業を進めよ。」 quoted in source thread 01a0f22a-9feb-70df-bb3e-a64d900f302c. The immediate accepted scope is plan 407 and Issue #15 read-only evaluation; real comparison awaits run-count and cost confirmation. No standing continuation or remote publication authority is inferred.
 - The source baseline f19f663d14acdf3b485c36e93e9d58d305936d7a includes checked foundation 410. A read-only remote query returned dev a8cb807b296c140896554dfc4b2825c4d07fd259; local dev is 32 commits ahead without divergence.
 - Before publication, independent read-only diagnosis confirmed that the initial direct promotion lacked canonical deferred activation. Preserved the failed draft, exit-1 check results and advisory diagnostic records; no product execution or accepted validation was recorded. Corrected the provisional promotion through the existing schema-3 activation operation, preserving the original acceptance and authority.
+
+- Implemented on 2026-10-02 in the task-bound worktree. The parent records immutable per-attempt dispatch provenance before launch, including a captured Capability Registry snapshot for managed backends; admission resolves that captured snapshot through the installed adapter factory, preserves complete correction lineage, and rejects missing, stale, forged, swapped or inconsistent records. Custom-command identity remains separate, manifest schema 2 stays readable, and root/template copies are byte-identical. No installed backend or model configuration changed.
+- Baseline and integration-gate evidence, registries and the read-only route check preceded product edits. Exact-target adversarial preflight followed candidate generation and preceded formal review, as required by the governing workflow; it cannot bind a patch before that patch exists.
+- Actual local read-only formal attempts: attempt 1 timed out without a verdict; attempt 2 found one Medium backend-specific verification defect. The owner explicitly authorized one additional review with 「そちらの判断で継続して進めて良い。」 after the exact request to add one repair-confirmation review. The stopped epoch-0 ledger remains unchanged. Epoch 1 contains the repaired target and fresh attempt 3, which completed with REVIEW-VERDICT: none using gpt-5.6-sol/high and genuine hook/transcript evidence. No further formal review credit is inferred.
+- Focused validation in this task worktree through uv run --locked passed: python3 tests/test-sandboxed-plan-worker.py (329 tests), python3 tests/test-plan-execution-state.py (283 tests), and the bounded backend-neutral preflight (19 tests). The unchanged authoritative scripts/lint-project-workflow.sh and tests/smoke.sh both passed once through the same locked environment. Full logs, exact digests, review receipt and parent ledger remain local under /tmp/temp-project-407-implementation-20261002/epoch1 and the task runtime logs.
+- Review completed and focused results were available before authoritative validation began. Receipt registration initially refused a raw packet-file digest; the parent corrected it to the runtime-observed canonical packet digest and registered the completed review and focused evidence while lint was running. The actual append-only event order and registration-order-note.json are retained; no result or timestamp was synthesized and the authoritative suite was not repeated.
+- The accepted product commit 76c1bff6b584640ffa7b99c2c80cd1a643fb6f93 contains exactly the reviewed six-file in-scope patch. Plan lifecycle changes are committed separately. Local publication uses manage-plan-worktrees.py without a remote push; plans 408 and 409 and real Issue #15 model comparison remain separate work.

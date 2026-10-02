@@ -310,3 +310,4 @@ id	path
 405	docs/plan/checked/2026/10/01-15/405-seed-disabled-opencode-go-backend-configuration.md
 401	docs/plan/checked/2026/10/01-15/401-adopt-pre-review-stopped-standing-quotation.md
 411	docs/plan/checked/2026/10/01-15/411-discover-read-only-capabilities-through-registry.md
+407	docs/plan/checked/2026/10/01-15/407-bind-worker-backend-dispatch-provenance.md
