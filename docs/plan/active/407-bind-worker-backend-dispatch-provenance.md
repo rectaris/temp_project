@@ -1,6 +1,6 @@
 # Bind parent-authored WorkerBackend dispatch provenance to every candidate attempt
 
-status: backlog
+status: in_progress
 implementation_mode: parent_direct
 primary_invariant: Every attempt the runner dispatches through a WorkerBackend carries a parent-authored dispatch record bound to its exact attempt, and no worker claim can supply, replace or satisfy that record on any admission path.
 replan_sources:
@@ -98,3 +98,7 @@ checked_summary_ja: WorkerBackend を通じた試行ごとに、親が記録し�
 ## Validation Notes
 
 - Reconstructed on 2026-09-26 from plans 394 to 396 on the owner's instruction under Issue #14: the source plans added an OpenCode-specific runner selector and routing rule, while the owner now requires writable delegation to resolve a capability through the Capability Registry and the WorkerBackend boundary, with OpenCode Go as the first non-Codex backend.
+
+- Activated on 2026-10-02 from the owner instruction 「提案してきた進め方で作業を進めよ。」 quoted in source thread 01a0f22a-9feb-70df-bb3e-a64d900f302c. The immediate accepted scope is plan 407 and Issue #15 read-only evaluation; real comparison awaits run-count and cost confirmation. No standing continuation or remote publication authority is inferred.
+- The source baseline f19f663d14acdf3b485c36e93e9d58d305936d7a includes checked foundation 410. A read-only remote query returned dev a8cb807b296c140896554dfc4b2825c4d07fd259; local dev is 32 commits ahead without divergence.
+- Before publication, independent read-only diagnosis confirmed that the initial direct promotion lacked canonical deferred activation. Preserved the failed draft, exit-1 check results and advisory diagnostic records; no product execution or accepted validation was recorded. Corrected the provisional promotion through the existing schema-3 activation operation, preserving the original acceptance and authority.
