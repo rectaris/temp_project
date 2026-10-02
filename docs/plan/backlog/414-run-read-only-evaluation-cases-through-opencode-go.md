@@ -77,7 +77,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:fedf7ab54eb527428ea62d22d6c3f460926847773711fcf83a7d2d024975575b","stage":"focused","witness":"python3 tests/test-agent-eval.py"}
   - {"acceptance_sha256":"sha256:133375e4710403f629e48c4cfb488b1a17d22a6ccabdb93e238ea4a7f9d47f06","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
 integration_gates:
-  - docs/plan/active/413-connect-read-only-evaluation-runtime.md must reach a checked archive before this plan starts, because this plan reuses its read-only definitions, execution and grading.
+  - docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md must reach a checked archive before this plan starts, because this plan reuses its read-only definitions, execution and grading.
 checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を持ち、承認済みの実行ファイルに固定した OpenCode Go の実装で実行する。
 
 ## Decisions

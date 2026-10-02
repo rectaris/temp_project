@@ -46,7 +46,7 @@ context_files:
   - scripts/project_workflow/opencode_go_transport.py
   - docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md
   - scripts/check-external-service-policy.py
-  - docs/plan/active/413-connect-read-only-evaluation-runtime.md
+  - docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md
 required_specs:
   - docs/agent/SPEC_HARNESS_EVALUATION.md
   - docs/agent/SPEC_EXTERNAL_SERVICES.md
@@ -71,7 +71,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:878171d22d49c3800d00832afb85a58157f8a8017fa73554f9e8872049d1b8ac","stage":"focused","witness":"python3 tests/test-agent-eval.py"}
   - {"acceptance_sha256":"sha256:ff86782a4d81df47ad05943281dea48738b3bc9232b03582efb3583b64f4b95f","stage":"focused","witness":"python3 scripts/check-copier-template.py"}
 integration_gates:
-  - docs/plan/active/413-connect-read-only-evaluation-runtime.md must reach a checked archive before this plan starts, because both plans change scripts/agent-eval.py and tests/test-agent-eval.py.
+  - docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md must reach a checked archive before this plan starts, because both plans change scripts/agent-eval.py and tests/test-agent-eval.py.
 checked_summary_ja: OpenCode Go の公開のモデル一覧を取得してこの機械だけの一覧に保存し、前回からの追加と削除を報告する。
 
 ## Decisions
