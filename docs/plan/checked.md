@@ -313,3 +313,4 @@ id	path
 407	docs/plan/checked/2026/10/01-15/407-bind-worker-backend-dispatch-provenance.md
 412	docs/plan/checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md
 413	docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md
+414	docs/plan/checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md

@@ -86,7 +86,7 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
    元の399の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
 6. [407：WorkerBackendを通じた試行ごとの起動情報](../checked/2026/10/01-15/407-bind-worker-backend-dispatch-provenance.md)（完了）
    前提は基盤だけで、OpenCodeを名指ししない。
-7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md)（完了）、[414：OpenCode Goでの実行](../active/414-run-read-only-evaluation-cases-through-opencode-go.md)で比べられるようにする。
+7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md)（完了）、[414：OpenCode Goでの実行](../checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md)（完了）で比べられるようにした。
 8. [408：Codex以外で最初の書き込みの実装](408-add-opencode-go-writable-backend.md)
 9. [409：書き込みの能力の発見とCopierの配布](409-discover-plan-implementation-backends-through-registry.md)
    元の396の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
@@ -113,11 +113,12 @@ OpenCode Goで使えるモデルを毎日調べ、新しいモデルだけを読
 OpenCode Goの実行箱はネットワークを持たないため、Codexの比較で使ったDockerのコンテナは要らない。
 
 413は完了した。
-まず414のOpenCode Go評価の接続を実装し、承認されたモデルと送信可能なソースで最小の比較を行う。
+414のOpenCode Go評価の接続も完了した。
+実際の最小の比較は、モデルと送信可能なソースについて別途承認を得てから行う。
 425のモデル一覧は単一モデルの比較の前提ではなく、未測定モデルを列挙する拡張である。
 共有ファイルを変更するため、次の実装は一件ずつ行う。
 
-1. [414：OpenCode Goでの読み取り専用の評価の実行](../active/414-run-read-only-evaluation-cases-through-opencode-go.md)
+1. [414：OpenCode Goでの読み取り専用の評価の実行](../checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md)
 2. [425：公開のモデル一覧の取得](425-discover-opencode-go-models-into-a-local-catalog.md)
 3. [426：未測定のモデルの採点と台帳](426-score-unmeasured-opencode-go-models-into-a-reviewed-ledger.md)
 4. [427：確認済みの台帳からの選択](427-select-the-read-only-opencode-go-model-from-the-reviewed-ledger.md)
@@ -186,13 +187,13 @@ context_files と integration_gates が実在するプランを指すことは�
 
 ## Issue と実装の現在の対応
 
-2026-10-03の整合性確認では、未完了の番号付きプランは16件で、すべてbacklogにある。
+2026-10-03の整合性確認では、未完了の番号付きプランは15件で、すべてbacklogにある。
 この一覧の更新と、各機能の実装と実際の改善効果は別の成果である。
 
 | Issue | 実装済みの部分 | 残っている確認と実装 |
 | --- | --- | --- |
-| [14](https://github.com/rectaris/temp_project/issues/14) | 410の汎用の能力境界、389/405/411の読み取り専用OpenCode、407の親が記録する起動情報 | 414で比較可能にし、実比較が支持する場合に408/409の書き込み実装へ進む。元の394から399は正規の後継を辿る。OMP等の後段は未実装 |
-| [15](https://github.com/rectaris/temp_project/issues/15) | 凍結したCodex評価、独立検証と比較、412の2課題と採点、413の回答保存と親観測 | 414のOpenCode実行、両構成の比較、品質と実作業負担の観測。既存の記録が要求される親所有の根拠を満たすか具体的に照合する |
+| [14](https://github.com/rectaris/temp_project/issues/14) | 410の汎用の能力境界、389/405/411の読み取り専用OpenCode、407の親が記録する起動情報 | 414で比較可能になった。実比較が支持する場合に408/409の書き込み実装へ進む。元の394から399は正規の後継を辿る。OMP等の後段は未実装 |
+| [15](https://github.com/rectaris/temp_project/issues/15) | 凍結したCodex評価、独立検証と比較、412の2課題と採点、413の回答保存と親観測、414のOpenCode実行 | 両構成の実比較、品質と実作業負担の観測。既存の記録が要求される親所有の根拠を満たすか具体的に照合する |
 | [16](https://github.com/rectaris/temp_project/issues/16) | registry/backend/transportと評価の定義・実行・検証は責務を分けている | 読む範囲と依存を必要な変更で改善し、root/templateの整合を維持する。長さだけを理由に全面分割を先行させない |
 | [17](https://github.com/rectaris/temp_project/issues/17) | 静的検証、停止と診断、完了記録など既存の施策がある | 施策が未使用、保証範囲外、入口不足、不具合、前提不成立だった事実を時系列で区別する。実作業への適用と負担軽減を確認し、新管理や調査番号の追加を成果にしない |
 

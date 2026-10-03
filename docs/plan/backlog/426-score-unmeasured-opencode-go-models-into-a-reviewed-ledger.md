@@ -45,7 +45,7 @@ context_files:
   - scripts/project_workflow/opencode_go_backend.py
   - scripts/project_workflow/opencode_go_transport.py
   - docs/plan/checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md
-  - docs/plan/active/414-run-read-only-evaluation-cases-through-opencode-go.md
+  - docs/plan/checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md
   - docs/plan/backlog/425-discover-opencode-go-models-into-a-local-catalog.md
 required_specs:
   - docs/agent/SPEC_HARNESS_EVALUATION.md
@@ -71,7 +71,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:44693bd65a602d7caa1927b0ec4f3242d41baf823cc3858db21c58b9f2b87190","stage":"focused","witness":"python3 tests/test-agent-eval.py"}
 integration_gates:
   - docs/plan/backlog/425-discover-opencode-go-models-into-a-local-catalog.md must reach a checked archive before this plan starts, because score reads its catalog.
-  - docs/plan/active/414-run-read-only-evaluation-cases-through-opencode-go.md must reach a checked archive before this plan starts, because score runs OpenCode Go read-only cells.
+  - docs/plan/checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md must reach a checked archive before this plan starts, because score runs OpenCode Go read-only cells.
 checked_summary_ja: 現在の読み取り専用の課題群で未測定のモデルだけを採点し、台帳の変更を手元の確認用ブランチに残す。
 
 ## Decisions

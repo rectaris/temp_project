@@ -1,6 +1,6 @@
 # Run read-only evaluation cases through the checked OpenCode Go backend with a parent-held credential and a pinned approved runtime
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 standing_continuation_authorization: 作業を進めて良い
 primary_invariant: An OpenCode Go evaluation run executes only a read-only case through the checked OpenCode Go backend with a parent-held credential, a pinned approved runtime digest and a run-private backend configuration, and its records keep the frozen, bounded and not_observed semantics of Codex runs.
@@ -99,13 +99,13 @@ checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を
 
 ## Tasks
 
-- [ ] Before product edits, resolve every predecessor to its checked archive, prepare the parent-direct execution ledger with the reviewer and continuation registries, and record the review-route check.
-- [ ] Add the opencode-go configuration kind and its resolve-time refusals.
-- [ ] Execute OpenCode Go cells through the backend with the run-private configuration, credential source, approved binary and per-request authorization, and record observed evidence.
-- [ ] Add backend-native verification and comparison cases for strict record shape, raw-answer size and digest, source observation, nonempty write patch, unknown integrity, malformed or tampered evidence and mixed runtime digests.
-- [ ] Add raw-answer tests for whitespace, fence, invalid UTF-8, exactly 64 KiB and 64 KiB plus one; preserve legacy backend default behavior and mirror parity.
-- [ ] Add fake-runtime cases for success, refusal of writable cases, credential echo, each upstream failure status, deadline and digest mismatch; ship the example configuration and experiment and document the route.
-- [ ] Record a passing exact-target adversarial preflight, obtain independent review of the exact in-scope patch through a fresh read-only reviewer, run the focused checks and the unchanged authoritative suites once, then commit and publish through manage-plan-worktrees.py without pushing.
+- [x] Before product edits, resolve every predecessor to its checked archive, prepare the parent-direct execution ledger with the reviewer and continuation registries, and record the review-route check.
+- [x] Add the opencode-go configuration kind and its resolve-time refusals.
+- [x] Execute OpenCode Go cells through the backend with the run-private configuration, credential source, approved binary and per-request authorization, and record observed evidence.
+- [x] Add backend-native verification and comparison cases for strict record shape, raw-answer size and digest, source observation, nonempty write patch, unknown integrity, malformed or tampered evidence and mixed runtime digests.
+- [x] Add raw-answer tests for whitespace, fence, invalid UTF-8, exactly 64 KiB and 64 KiB plus one; preserve legacy backend default behavior and mirror parity.
+- [x] Add fake-runtime cases for success, refusal of writable cases, credential echo, each upstream failure status, deadline and digest mismatch; ship the example configuration and experiment and document the route.
+- [x] Record a passing exact-target adversarial preflight, obtain independent review of the exact in-scope patch through a fresh read-only reviewer, run the focused checks and the unchanged authoritative suites once, then commit and publish through manage-plan-worktrees.py without pushing.
 
 ## Validation Notes
 
@@ -117,3 +117,9 @@ checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を
 
 - On 2026-10-03 the owner answered 「作業を進めて良い」 to the plan-414-specific start proposal (owner message Sentinel_3d4820b5910c8191afb73fc9d7d7295e, relayed by the parent). This verbatim quotation is the standing authorization at plan start, bounded by that proposal: the fixed eleven write paths and three acceptance items, at most two formal reviews cumulatively, one eligible ordinary continue, one initial route check and at most one necessary child route check, four model starts in total, each at most 1200 seconds. No continue-final, continue-fourth-review, budget reset or safety change is authorized.
 - Local review uses only the existing change_reviewer Sol/high/read-only settings and existing authentication, with distinct genuine runtime logs, exact initial packet, zero inherited turns, observed tools and transcript. Missing evidence, congestion, timeout, access failure or unresolved High/Medium after the second formal review stops execution; no repeated probe or backend fallback is authorized. Real OpenCode inference, paid comparison, external push and persistent permission changes remain excluded.
+
+- Offline product validation completed on 2026-10-03 against source 226f2adaaa41f200570d1d0518bf37074a15eedd: python3 tests/test-agent-eval.py passed 136 tests, python3 tests/test-sandboxed-plan-worker.py passed 330 tests, and python3 scripts/check-copier-template.py passed. The unchanged authoritative commands scripts/lint-project-workflow.sh and tests/smoke.sh each passed once for the final owner correction, in 596.938 and 141.991 seconds. Reports and raw review evidence remain outside the repository under /tmp/temp-project-414-implementation-20261003.
+- Four genuine Sol/high/read-only formal reviews used four distinct sessions. The initial credential redaction defect and subsequent authorization, deadline and raw-answer observations were corrected within the recorded epochs. The fourth review retained one Medium finding: a collected raw answer could disagree with the completed backend projection. Every stopped epoch-0 through epoch-3 ledger was preserved byte for byte, and no fifth review or extra model start was used.
+- The separately authorized owner-resolution run plan414-owner-resolution-20261003 corrected only scripts/project_workflow/agent_eval_verification.py and tests/test-agent-eval.py. It compares findings, unresolved_questions, confidence and escalation_reason parsed from the retained raw bytes with completed backend evidence, and refuses sandbox start failures claiming child or upstream activity. Red tests reproduced the original false acceptance; unchanged expectations and the corrected implementation passed.
+- After the parent presented the exact correction and all successful validation results, the owner instructed: 「一度temp_projectをすべて完了させる方向で進める。なるべく処理は早めに終わらせたいので並列して開発できる部分は並列して開発を進めること。」 This separate acceptance was recorded with owner-accept against resolution identity sha256:d992f5c797c0a770c74ee33e9b12f87a6569287667af4e15ce107ae5afe8d769 and the exact focused and authoritative validation events. Completion and archive gates passed before the accepted product commit 7ef9ec35d30bdc07f78d0c79517ff149fa706ad0.
+- The product commit contains exactly the accepted eleven-file patch sha256:f4ef0e2b1e8758600e7021bcbfa0d7266de6364e52a1dfc16f3a22d03ef1131a. Projection equality checks semantic correlation, not authentication of original bytes or protection against coherent host-side replacement of all evidence. No real provider comparison, spending, persistent authentication change, remote push or release was performed; those remain separately authorized operations.
