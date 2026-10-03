@@ -86,7 +86,7 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
    元の399の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
 6. [407：WorkerBackendを通じた試行ごとの起動情報](../checked/2026/10/01-15/407-bind-worker-backend-dispatch-provenance.md)（完了）
    前提は基盤だけで、OpenCodeを名指ししない。
-7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md)（完了）、[414：OpenCode Goでの実行](414-run-read-only-evaluation-cases-through-opencode-go.md)で比べられるようにする。
+7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md)（完了）、[414：OpenCode Goでの実行](../active/414-run-read-only-evaluation-cases-through-opencode-go.md)で比べられるようにする。
 8. [408：Codex以外で最初の書き込みの実装](408-add-opencode-go-writable-backend.md)
 9. [409：書き込みの能力の発見とCopierの配布](409-discover-plan-implementation-backends-through-registry.md)
    元の396の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
@@ -117,7 +117,7 @@ OpenCode Goの実行箱はネットワークを持たないため、Codexの比�
 425のモデル一覧は単一モデルの比較の前提ではなく、未測定モデルを列挙する拡張である。
 共有ファイルを変更するため、次の実装は一件ずつ行う。
 
-1. [414：OpenCode Goでの読み取り専用の評価の実行](414-run-read-only-evaluation-cases-through-opencode-go.md)
+1. [414：OpenCode Goでの読み取り専用の評価の実行](../active/414-run-read-only-evaluation-cases-through-opencode-go.md)
 2. [425：公開のモデル一覧の取得](425-discover-opencode-go-models-into-a-local-catalog.md)
 3. [426：未測定のモデルの採点と台帳](426-score-unmeasured-opencode-go-models-into-a-reviewed-ledger.md)
 4. [427：確認済みの台帳からの選択](427-select-the-read-only-opencode-go-model-from-the-reviewed-ledger.md)

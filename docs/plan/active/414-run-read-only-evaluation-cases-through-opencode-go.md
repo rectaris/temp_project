@@ -1,6 +1,8 @@
 # Run read-only evaluation cases through the checked OpenCode Go backend with a parent-held credential and a pinned approved runtime
 
-status: backlog
+status: in_progress
+implementation_mode: parent_direct
+standing_continuation_authorization: 作業を進めて良い
 primary_invariant: An OpenCode Go evaluation run executes only a read-only case through the checked OpenCode Go backend with a parent-held credential, a pinned approved runtime digest and a run-private backend configuration, and its records keep the frozen, bounded and not_observed semantics of Codex runs.
 task_types:
   - harness_evaluation
@@ -112,3 +114,6 @@ checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を
 
 - Owner-directed issue and plan reconciliation on 2026-10-03 adds the verifier and mirrored opt-in backend boundary to the implementation scope while preserving the three acceptance items and both authoritative commands. The 413 raw-answer contract is not weakened. Product implementation waits for the parent to confirm local-plan and GitHub-issue consistency.
 - Review transport and any process exception must be admitted specifically for this plan; prior 407, 412 or 413 exceptions grant no authority here. Real inference, spending, credential changes and external publication remain separate from offline completion.
+
+- On 2026-10-03 the owner answered 「作業を進めて良い」 to the plan-414-specific start proposal (owner message Sentinel_3d4820b5910c8191afb73fc9d7d7295e, relayed by the parent). This verbatim quotation is the standing authorization at plan start, bounded by that proposal: the fixed eleven write paths and three acceptance items, at most two formal reviews cumulatively, one eligible ordinary continue, one initial route check and at most one necessary child route check, four model starts in total, each at most 1200 seconds. No continue-final, continue-fourth-review, budget reset or safety change is authorized.
+- Local review uses only the existing change_reviewer Sol/high/read-only settings and existing authentication, with distinct genuine runtime logs, exact initial packet, zero inherited turns, observed tools and transcript. Missing evidence, congestion, timeout, access failure or unresolved High/Medium after the second formal review stops execution; no repeated probe or backend fallback is authorized. Real OpenCode inference, paid comparison, external push and persistent permission changes remain excluded.
