@@ -723,6 +723,10 @@ def require_supported(configuration: dict[str, Any]) -> None:
     """Refuse a configuration whose declared policy this runner does not implement."""
 
     label = f"run configuration {configuration['configuration_id']}"
+    if configuration["backend"] == "opencode-go":
+        if configuration["context_policy"] != SUPPORTED_CONTEXT_POLICY or configuration["tool_policy"] != "opencode_read_only" or configuration["subagent_topology"] != SUPPORTED_SUBAGENT_TOPOLOGY or configuration["reasoning_settings"]["supported"] or configuration["environment"]["network"] != "none":
+            raise ExecutionError("unsupported OpenCode evaluation configuration")
+        return
     checks = (
         ("backend", configuration["backend"], SUPPORTED_BACKEND),
         ("context_policy", configuration["context_policy"], SUPPORTED_CONTEXT_POLICY),
@@ -1438,6 +1442,89 @@ def execute_run(
 # Experiment
 
 
+def opencode_configuration(model: str, timeout: int) -> Any:
+    from project_workflow import opencode_go_backend as go
+    return go.parse_configuration(json.dumps({"schema_version": 1, "backend": "opencode-go", "enabled_capabilities": ["repository_exploration"], "protocol": "chat_completions", "models": {model: model}, "limits": {"wall_deadline_seconds": timeout, "max_upstream_requests": 32, "max_request_bytes": 2097152, "max_response_bytes": 8388608}}).encode())
+
+
+def opencode_outcome(evidence: dict[str, Any]) -> tuple[str, str]:
+    if evidence["status"] == "completed":
+        return "completed", "backend_completed"
+    code = evidence["failure"]["code"]
+    if code == "timeout":
+        return "timed_out", code
+    if code == "model_unavailable":
+        return "model_unavailable", code
+    return "failed", code
+
+
+def opencode_telemetry(elapsed: float, runtime: str) -> dict[str, Any]:
+    return {"elapsed_seconds": {"status": "observed", "value": elapsed, "boundary": "backend_call_start_to_return"}, "tokens": {key: NOT_OBSERVED for key in TOKEN_FIELDS}, "agent_message_count": NOT_OBSERVED, "command_count": NOT_OBSERVED, "event_count": 1, "malformed_event_lines": 0, "observed_model": NOT_OBSERVED, "observed_runtime": {"status": "observed", "value": runtime, "source": "approved runtime probe"}, **{key: NOT_OBSERVED for key in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions")}}
+
+
+def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner: ModuleType, root: Path, backend: Any, run_directory: Path, redactor: Redactor) -> dict[str, Any]:
+    from project_workflow import opencode_go_backend as go
+    case = context["cases"][run["case_id"]]
+    configuration = context["configurations"][run["configuration_id"]]
+    environment = configuration["environment"]
+    base = Path(tempfile.mkdtemp(prefix="agent-eval-opencode-"))
+    clone, work, snapshot_path = base / "repository", base / "work", base / "source"
+    work.mkdir(mode=0o700)
+    snapshot_path.mkdir(mode=0o700)
+    observed: list[dict[str, Any]] = []
+    started_at = utc_now()
+    try:
+        bare = create_fixture_clone(case["files"], case["frozen"]["baseline_commit"], work, clone)
+        snapshot = go.BACKENDS.build_snapshot(clone, [path for path, _ in case["files"]], snapshot_path)
+        prompt = build_prompt(root, configuration, case["frozen"])
+        backend.configuration = opencode_configuration(configuration["model"], run["timeout_seconds"])
+        backend.evaluation_observer = observed.append
+        start = time.monotonic()
+        evidence = backend.run(go.BACKENDS.ReadOnlyRequest("repository_exploration", prompt.decode("utf-8"), configuration["model"]), snapshot)
+        elapsed = time.monotonic() - start
+        source = read_only_source_observation(snapshot_path, case["files"])
+        # Construct the parent-collected Git diff from the actual bounded source
+        # tree; the model never receives this writable evidence clone.
+        try:
+            actual = read_worktree(snapshot_path)
+            actual_paths = {path.decode("utf-8") for path, _mode, _data in actual}
+            for path, _data in case["files"]:
+                if path not in actual_paths:
+                    (clone / path).unlink(missing_ok=True)
+            for path, mode, data in actual:
+                destination = clone / path.decode("utf-8")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+                destination.chmod(0o755 if mode == "100755" else 0o644)
+            patch, patch_reason, _counts = collect_candidate_patch(clone, bare, work, case["files"], redactor)
+        except (Unrepresentable, OSError, UnicodeError):
+            patch, patch_reason = None, "worktree_unreadable"
+        if patch is None:
+            patch = not_collected_patch(str(patch_reason))
+        receipt = observed[0] if len(observed) == 1 else {"process_outcome": "not_started", "exit_status": None, "answer_status": "unavailable", "answer": b""}
+        raw = receipt["answer"]
+        answer, counts = redactor.redact_all(raw)
+        answer_status = "redacted" if answer != raw else receipt["answer_status"]
+        if answer_status == "redacted":
+            answer = b""  # redaction never substitutes a different answer for scoring
+        events, _event_counts = redactor.redact_all(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+        patch, _patch_counts = redactor.redact_all(patch)
+        if any(redactor.contains_credential(item) for item in (events, patch, answer)):
+            raise ExecutionError("OpenCode evidence retains a credential")
+        outcome, reason = opencode_outcome(evidence)
+        native = {"runtime_sha256": backend.binary_sha256, "runtime_version": backend.probe().version, "forwarded_model": evidence["observed"]["forwarded_model"], "provider_model": "not_observed", "process_outcome": receipt["process_outcome"], "exit_status": receipt["exit_status"], "protocol": "chat_completions", "answer_limit_bytes": 65536}
+        report = {"schema_version": 1, "record_type": "opencode_evaluation_redaction", "run_id": run["run_id"], "answer_status": answer_status, "answer_redaction": counts, "credentials_absent_after_redaction": True, "redaction_status": "pending_review"}
+    except (OSError, go.BACKENDS.ReadOnlyInputError, go.ConfigurationError, go.BackendUnavailable) as exc:
+        raise ExecutionError("OpenCode evaluation refused before retaining evidence") from exc
+    finally:
+        removed = remove_tree(base)
+    if not removed:
+        raise ExecutionError("OpenCode evaluation scratch teardown failed")
+    record = {"schema_version": 2, "record_type": "evaluation_run_execution", "experiment_id": context["experiment_id"], "experiment_record_digest": context["record_digest"], "protocol_digest": context["record"]["protocol"]["digest"], "matrix_digest": context["record"]["matrix"]["digest"], **{key: run[key] for key in ("run_id", "order", "repetition", "case_id", "suite", "configuration_id", "configuration_digest", "repository_baseline", "timeout_seconds")}, "started_at": started_at, "finished_at": utc_now(), "outcome": outcome, "outcome_reason": reason, "exit_status": receipt["exit_status"], "timed_out": outcome == "timed_out", "retried": False, "command": {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(prompt)}, "environment": {"environment_id": environment["environment_id"], "environment_configuration_digest": environment["definition"]["digest"], "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}, "telemetry": opencode_telemetry(elapsed, native["runtime_version"]), "credential_changed": False, "teardown": {"clone_removed": True, "scratch_removed": True}, "read_only": {"source_observation": source, "answer_status": answer_status}, "opencode_go": native}
+    record["artifacts"] = {"events": write_artifact(run_directory / EVENTS_RECORD, events) | {"truncated": False}, "stderr": write_artifact(run_directory / STDERR_RECORD, b"") | {"truncated": False}, "candidate_patch": write_artifact(run_directory / PATCH_RECORD, patch) | ({"status": "collected"} if patch_reason is None else {"status": "not_collected", "reason": patch_reason}), "redaction_report": write_artifact(run_directory / REDACTION_REPORT, record_bytes(report)), "answer": write_artifact(run_directory / "answer.json", answer)}
+    write_artifact(run_directory / EXECUTION_RECORD, record_bytes(record))
+    return record
+
 def run_experiment(
     root: Path,
     experiment_path: str,
@@ -1446,6 +1533,11 @@ def run_experiment(
     bwrap_bin: str = "bwrap",
     tool_root: Path | None = None,
     report: Callable[[dict[str, Any]], None] | None = None,
+    opencode_bin: Path | None = None,
+    opencode_sha256: str | None = None,
+    credential_env: str = "OPENCODE_API_KEY",
+    provider_configured: bool = False,
+    task_authorized: bool = False,
 ) -> list[dict[str, Any]]:
     """Execute every frozen run once, in frozen order, and return the records."""
 
@@ -1454,39 +1546,94 @@ def run_experiment(
     context = recheck_resolved(root, experiment_path, tool_root)
     for configuration in context["configurations"].values():
         require_supported(configuration)
+    if any(item["backend"] == "opencode-go" for item in context["configurations"].values()) and (provider_configured is not True or task_authorized is not True):
+        raise ExecutionError("OpenCode evaluation requires parent-confirmed provider authentication and current-task authorization")
+    # Validate every frozen cell before acquiring credentials/runtime or making
+    # the single-run directory. The common case timeout supports other backends.
+    try:
+        for model, timeout in {
+            (context["configurations"][run["configuration_id"]]["model"], run["timeout_seconds"])
+            for run in context["runs"]
+            if context["configurations"][run["configuration_id"]]["backend"] == "opencode-go"
+        }:
+            opencode_configuration(model, timeout)
+    except ValueError as exc:
+        raise ExecutionError("OpenCode evaluation cell configuration is unsupported") from exc
     runner = load_runner(tool_root)
+    go_backend = None
     try:
         resolved_bwrap = runner.require_executable("bwrap", bwrap_bin)
         runner.ensure_bwrap_usable(resolved_bwrap)
-        check_codex_launch(runner, codex_bin, root)
-        host_auth = runner.host_codex_home_path() / "auth.json"
-        if not host_auth.is_file():
-            raise ExecutionError(f"run requires a Codex auth file: {host_auth}")
-        probe = Path(tempfile.mkdtemp(prefix="agent-eval-version-check-"))
-        try:
-            version = read_cli_version(runner, resolved_bwrap, codex_bin, root, probe, Redactor(host_auth.read_bytes()))
-        finally:
-            remove_tree(probe)
-        if version is None:
-            raise ExecutionError("Codex does not report its version inside the evaluation sandbox; no run was started")
-    except (runner.RunnerError, OSError) as exc:
+        if any(item["backend"] == "opencode-go" for item in context["configurations"].values()):
+            from project_workflow import opencode_go_backend as go
+            if opencode_bin is None or opencode_sha256 is None:
+                raise ExecutionError("OpenCode evaluation requires an approved executable and SHA-256")
+            credential = go.credential_source(environment_name=credential_env, file_path=None)
+            # Use the relay's credential parser, including its whitespace and
+            # HTTP-header validation, before cells become non-rerunnable. The
+            # parent process environment is unchanged throughout this run.
+            try:
+                value = credential.load().reveal()
+            except go.TRANSPORT.TransportError as exc:
+                raise ExecutionError("OpenCode evaluation credential is unavailable or invalid") from exc
+            if len(value.encode()) < MIN_REDACTABLE_VALUE_BYTES:
+                raise ExecutionError("OpenCode evaluation requires a parent-held redactable credential")
+            go_redactor = Redactor(json.dumps({"key": value}).encode())
+            invocation = definitions.load_tool_module(tool_root, "scripts/run-read-only-worker.py", "agent_eval_go_invocation")
+            first = next(item for item in context["configurations"].values() if item["backend"] == "opencode-go")
+            try:
+                go_backend = go.OpenCodeGoBackend(configuration=opencode_configuration(first["model"], 300), binary=opencode_bin, expected_binary_sha256=opencode_sha256, bwrap=resolved_bwrap, credential_source=credential, authorize=invocation.policy_authorizer(tool_root / "scripts/check-external-service-policy.py"), evaluation_observer=lambda item: None, max_answer_bytes=65536)
+            except go.BackendUnavailable as exc:
+                raise ExecutionError("OpenCode evaluation approved runtime is unavailable") from exc
+            try:
+                go_backend.probe()
+            except go.BackendUnavailable as exc:
+                go_backend.close()
+                raise ExecutionError("OpenCode evaluation approved runtime is unavailable") from exc
+            except BaseException:
+                go_backend.close()
+                raise
+        if any(item["backend"] == SUPPORTED_BACKEND for item in context["configurations"].values()):
+            check_codex_launch(runner, codex_bin, root)
+            host_auth = runner.host_codex_home_path() / "auth.json"
+            if not host_auth.is_file():
+                raise ExecutionError(f"run requires a Codex auth file: {host_auth}")
+            probe = Path(tempfile.mkdtemp(prefix="agent-eval-version-check-"))
+            try:
+                version = read_cli_version(runner, resolved_bwrap, codex_bin, root, probe, Redactor(host_auth.read_bytes()))
+            finally:
+                remove_tree(probe)
+            if version is None:
+                raise ExecutionError("Codex does not report its version inside the evaluation sandbox; no run was started")
+    except (runner.RunnerError, OSError, ValueError) as exc:
+        if go_backend is not None:
+            go_backend.close()
+        if isinstance(exc, ExecutionError):
+            raise
         raise ExecutionError(str(exc)) from exc
-    runs_directory = context["output"] / RUNS_DIRECTORY
     try:
-        os.mkdir(runs_directory, 0o700)
-    except FileExistsError as exc:
-        raise ExecutionError(
-            f"this experiment has already been run; every run executes once: {runs_directory}"
-        ) from exc
-    records = []
-    for run in context["runs"]:
-        run_directory = runs_directory / run["run_id"]
-        os.mkdir(run_directory, 0o700)
-        record = execute_run(
-            context=context, run=run, runner=runner, root=root,
-            bwrap_bin=resolved_bwrap, codex_bin=codex_bin, run_directory=run_directory,
-        )
-        records.append(record)
-        if report is not None:
-            report(record)
-    return records
+        runs_directory = context["output"] / RUNS_DIRECTORY
+        try:
+            os.mkdir(runs_directory, 0o700)
+        except FileExistsError as exc:
+            raise ExecutionError(
+                f"this experiment has already been run; every run executes once: {runs_directory}"
+            ) from exc
+        records = []
+        for run in context["runs"]:
+            run_directory = runs_directory / run["run_id"]
+            os.mkdir(run_directory, 0o700)
+            if context["configurations"][run["configuration_id"]]["backend"] == "opencode-go":
+                record = execute_opencode_run(context=context, run=run, runner=runner, root=root, backend=go_backend, run_directory=run_directory, redactor=go_redactor)
+            else:
+                record = execute_run(
+                    context=context, run=run, runner=runner, root=root,
+                    bwrap_bin=resolved_bwrap, codex_bin=codex_bin, run_directory=run_directory,
+                )
+            records.append(record)
+            if report is not None:
+                report(record)
+        return records
+    finally:
+        if go_backend is not None:
+            go_backend.close()

@@ -799,7 +799,7 @@ def parse_configuration(
     definition_path = f"evals/configurations/{configuration_id}.json"
     payload, data = read_definition(root, definition_path, "run configuration")
     label = f"run configuration {configuration_id}"
-    require_exact_keys(payload, CONFIGURATION_KEYS, label)
+    require_exact_keys(payload, CONFIGURATION_KEYS | ({"environment"} if payload.get("backend") == "opencode-go" and "environment" in payload else set()), label)
     require_schema_version(payload, label)
     if require_id(payload["configuration_id"], f"{label} configuration_id") != configuration_id:
         raise DefinitionError(f"{label} configuration_id differs from its file name")
@@ -877,7 +877,18 @@ def parse_configuration(
             payload["subagent_topology"], f"{label} subagent_topology"
         ),
         "environment_id": require_id(payload["environment_id"], f"{label} environment_id"),
+        **({"inline_environment": parse_inline_environment(root, payload, definition_path, data)} if "environment" in payload else {}),
     }
+
+
+def parse_inline_environment(root: Path, configuration: dict[str, Any], path: str, data: bytes) -> dict[str, Any]:
+    """Bind a Go-only environment to its configuration without shadowing files."""
+    payload = require_exact_keys(configuration["environment"], ENVIRONMENT_KEYS, "OpenCode inline environment")
+    require_schema_version(payload, "OpenCode inline environment")
+    identifier = require_id(payload["environment_id"], "OpenCode inline environment id")
+    if identifier != configuration["environment_id"] or os.path.lexists(root / f"evals/environments/{identifier}.json"):
+        raise DefinitionError("OpenCode inline environment cannot shadow an existing environment or change its id")
+    return {"environment_id": identifier, "definition": {"path": path, "digest": digest_bytes(data)}, "sandbox": require_choice(payload["sandbox"], SANDBOXES, "inline sandbox"), "network": require_choice(payload["network"], ("none",), "inline network"), "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, "inline cache policy"), "cpu_limit": require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, "inline cpu limit"), "memory_limit": require_choice(payload["memory_limit"], RESOURCE_CONTROLS, "inline memory limit")}
 
 
 def require_experiment_path(value: Any) -> tuple[str, str]:
@@ -1215,8 +1226,25 @@ def resolve_experiment(
     environments: dict[str, dict[str, Any]] = {}
     for configuration in configurations:
         environment_id = configuration["environment_id"]
-        if environment_id not in environments:
-            environments[environment_id] = parse_environment(root, environment_id)
+        selected = configuration.get("inline_environment")
+        if selected is None:
+            selected = parse_environment(root, environment_id)
+        if environment_id in environments and environments[environment_id] != selected:
+            raise DefinitionError("configuration environments disagree for one id")
+        environments[environment_id] = selected
+    for configuration in configurations:
+        if configuration["backend"] == "opencode-go":
+            from project_workflow import opencode_go_backend as go
+            try:
+                go.TRANSPORT.validate_model(configuration["model"])
+            except go.TRANSPORT.TransportError as exc:
+                raise DefinitionError(f"OpenCode Go requires an exact model id: {exc}") from exc
+            if any("read_only" not in case for case in cases):
+                raise DefinitionError("OpenCode Go evaluation admits only read-only cases")
+            if environments[configuration["environment_id"]]["network"] != "none":
+                raise DefinitionError("OpenCode Go evaluation refuses a shared-network environment")
+            if configuration["tool_policy"] != "opencode_read_only" or configuration["reasoning_settings"]["supported"]:
+                raise DefinitionError("OpenCode Go requires opencode_read_only tools and unobserved reasoning")
     registry_data = read_regular(
         root, CAPABILITY_REGISTRY_PATH, "capability registry", MAX_REGISTRY_BYTES
     )

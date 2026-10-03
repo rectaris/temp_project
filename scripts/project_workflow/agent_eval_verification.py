@@ -622,6 +622,155 @@ def require_read_only_validation(validation: dict[str, Any], context: dict[str, 
             raise VerificationError(f"{label} {k} does not reproduce read-only grading")
 
 
+def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context: dict[str, Any], root: Path, label: str) -> None:
+    from project_workflow import opencode_go_backend as go
+    configuration = context["configurations"][run["configuration_id"]]
+    frozen = context["cases"][run["case_id"]]["frozen"]
+    environment = configuration["environment"]
+    expected_environment = {"environment_id": environment["environment_id"], "environment_configuration_digest": environment["definition"]["digest"], "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}
+    expected_command = {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(execution.build_prompt(root, configuration, frozen))}
+    if not same(record["environment"], expected_environment) or not same(record["command"], expected_command):
+        raise VerificationError(f"{label} differs from the backend-native read-only launch")
+    native = record["opencode_go"]
+    if not isinstance(native, dict) or set(native) != {"runtime_sha256", "runtime_version", "forwarded_model", "provider_model", "process_outcome", "exit_status", "protocol", "answer_limit_bytes"}:
+        raise VerificationError(f"{label} native provenance malformed")
+    if not isinstance(native["runtime_sha256"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", native["runtime_sha256"]) or not isinstance(native["runtime_version"], str) or not re.fullmatch(r"2\.[0-9]+\.[0-9]+", native["runtime_version"]):
+        raise VerificationError(f"{label} has no approved runtime digest and version")
+    if native["provider_model"] != "not_observed" or native["protocol"] != "chat_completions" or not same(native["answer_limit_bytes"], 65536) or native["forwarded_model"] not in (None, configuration["model"]) or (native["process_outcome"] is not None and not isinstance(native["process_outcome"], str)) or native["process_outcome"] not in ({None, "not_started", "cancelled", "transport"} | go.API_FAILURE_CODES):
+        raise VerificationError(f"{label} native process provenance differs")
+    if not same(native["exit_status"], record["exit_status"]) or (native["exit_status"] is not None and (type(native["exit_status"]) is not int or not -255 <= native["exit_status"] <= 255)):
+        raise VerificationError(f"{label} native exit status differs")
+    previous = context.setdefault("_opencode_runtime_digest", native["runtime_sha256"])
+    if previous != native["runtime_sha256"]:
+        raise VerificationError("OpenCode evaluation records carry mixed runtime digests")
+    telemetry = record["telemetry"]
+    elapsed_record = telemetry.get("elapsed_seconds") if isinstance(telemetry, dict) else None
+    elapsed = elapsed_record.get("value") if isinstance(elapsed_record, dict) else None
+    if not is_duration(elapsed) or not same(telemetry, execution.opencode_telemetry(elapsed, native["runtime_version"])):
+        raise VerificationError(f"{label} claims telemetry OpenCode evaluation never observes")
+    require_timestamps(record["started_at"], record["finished_at"], label)
+    if record["retried"] is not False or record["credential_changed"] is not False or record["timed_out"] is not (record["outcome"] == "timed_out"):
+        raise VerificationError(f"{label} retry, timeout or credential flags differ")
+
+
+def require_opencode_process_relay(evidence: dict[str, Any], native: dict[str, Any], configuration: dict[str, Any], run: dict[str, Any], label: str) -> None:
+    """Check observable native constraints without inferring unretained events."""
+    from project_workflow import opencode_go_backend as go
+    observed = evidence["observed"]
+    status = observed["transport_status"]
+    count = observed["upstream_request_count"]
+    limit = execution.opencode_configuration(configuration["model"], run["timeout_seconds"]).limits.max_upstream_requests
+    if status not in ({None, go.TRANSPORT.STATUS_OK, go.TRANSPORT.STATUS_NOT_STARTED} | go.TRANSPORT.TERMINAL_STATUSES) or count > limit:
+        raise VerificationError(f"{label} relay status or request count is impossible")
+    if status == go.TRANSPORT.STATUS_OK and count < 1:
+        raise VerificationError(f"{label} successful relay has no upstream request")
+    outcome, exit_status = native["process_outcome"], native["exit_status"]
+    if outcome == "not_started" and (exit_status is not None or status is not None):
+        raise VerificationError(f"{label} unstarted process claims an exit or initialized relay")
+    if exit_status is None and outcome not in {"not_started", "sandbox_failed", "cancelled"}:
+        raise VerificationError(f"{label} started process has no observed exit")
+    if outcome == "transport" and status not in go.TRANSPORT.TERMINAL_STATUSES:
+        raise VerificationError(f"{label} transport stop has no terminal relay status")
+    if evidence["status"] == "completed":
+        if status != go.TRANSPORT.STATUS_OK or count < 1 or observed["forwarded_model"] is None or outcome is not None or exit_status != 0:
+            raise VerificationError(f"{label} completion lacks successful process and relay evidence")
+        return
+    code = evidence["failure"]["code"]
+    failures = go.API_FAILURE_CODES | set(go.TRANSPORT_FAILURES.values()) | {"relay_refused", "cancelled", "no_provider_response", "invalid_answer"}
+    if code not in failures:
+        raise VerificationError(f"{label} failure is not produced by the native backend")
+    if status is None:
+        if code not in {"relay_refused", "cancelled"} or outcome != "not_started" or exit_status is not None or count != 0 or observed["forwarded_model"] is not None:
+            raise VerificationError(f"{label} relay initialization refusal is inconsistent")
+        return
+    if outcome == "not_started":
+        raise VerificationError(f"{label} initialized relay claims an unstarted receipt")
+    # Relay failures outside these four statuses precede every driver outcome
+    # in OpenCodeGoBackend._classify. Cancellation/truncation permit driver
+    # error precedence; a nonzero exit is not required for all failed answers.
+    ordinary = {go.TRANSPORT.STATUS_OK, go.TRANSPORT.STATUS_NOT_STARTED, go.TRANSPORT.STATUS_CANCELLED, go.TRANSPORT.STATUS_UPSTREAM_STREAM_TRUNCATED}
+    if status not in ordinary and code != go.TRANSPORT_FAILURES.get(status, "relay_refused"):
+        raise VerificationError(f"{label} failure contradicts terminal relay classification")
+    if status in ordinary:
+        if code not in go.API_FAILURE_CODES | {"cancelled", "no_provider_response", "invalid_answer"}:
+            raise VerificationError(f"{label} relay failure has no terminal relay provenance")
+        # These codes require either a supervisor observation or a driver error.
+        # The driver exits nonzero for its own error records. Parser/answer
+        # failures can instead arise from zero-exit output and remain admissible.
+        supervised = {"timeout", "sandbox_failed", "oversized_stream"}
+        driver_only = {"error_event", "tool_error", "model_drift"}
+        if ((code in supervised and outcome != code) or code in driver_only) and (exit_status is None or exit_status == 0):
+            raise VerificationError(f"{label} native failure lacks supervisor or driver provenance")
+        if code == "nonzero_exit" and (exit_status is None or exit_status == 0):
+            raise VerificationError(f"{label} nonzero exit failure claims no nonzero exit")
+        if code == "cancelled" and outcome != "cancelled" and status != go.TRANSPORT.STATUS_CANCELLED:
+            raise VerificationError(f"{label} cancellation has no parent or relay observation")
+    if code == "sandbox_failed" and (
+        outcome != "sandbox_failed" or exit_status is not None or count != 0
+        or observed["forwarded_model"] is not None
+        or status not in {go.TRANSPORT.STATUS_NOT_STARTED, go.TRANSPORT.STATUS_CANCELLED}
+    ):
+        raise VerificationError(f"{label} sandbox start failure claims child or upstream activity")
+    if code == "invalid_answer" and (status != go.TRANSPORT.STATUS_OK or count < 1 or outcome is not None or exit_status != 0):
+        raise VerificationError(f"{label} invalid answer lacks its completed process provenance")
+    if code == "no_provider_response" and (status != go.TRANSPORT.STATUS_NOT_STARTED or count != 0 or observed["forwarded_model"] is not None or outcome is not None or exit_status != 0):
+        raise VerificationError(f"{label} absent provider response contradicts process or relay")
+
+
+def require_opencode_artifacts(loaded: dict[str, bytes], record: dict[str, Any], run: dict[str, Any], context: dict[str, Any], label: str) -> None:
+    from project_workflow import opencode_go_backend as go
+    try:
+        evidence = json.loads(loaded["events"])
+        go.BACKENDS.validate_evidence(evidence)
+    except (ValueError, go.BACKENDS.EvidenceError) as exc:
+        raise VerificationError(f"{label} backend evidence malformed") from exc
+    configuration = context["configurations"][run["configuration_id"]]
+    sources = [{"path": path, "sha256": definitions.digest_bytes(data)} for path, data in context["cases"][run["case_id"]]["files"]]
+    if evidence["requested"] != {"backend": "opencode-go", "model": configuration["model"]} or evidence["capability"] != "repository_exploration" or not same(evidence["source_digests"], sorted(sources, key=lambda item: item["path"])):
+        raise VerificationError(f"{label} backend evidence does not bind the frozen sources and model")
+    native = record["opencode_go"]
+    observed = evidence["observed"]
+    if observed["runtime_name"] != "opencode" or observed["runtime_version"] != native["runtime_version"] or observed["forwarded_model"] != native["forwarded_model"] or observed["provider_model"] != "not_observed":
+        raise VerificationError(f"{label} backend identity differs")
+    require_opencode_process_relay(evidence, native, configuration, run, label)
+    if (record["outcome"], record["outcome_reason"]) != execution.opencode_outcome(evidence):
+        raise VerificationError(f"{label} outcome differs from backend evidence")
+    if evidence["status"] == "completed" and (native["exit_status"] != 0 or native["process_outcome"] is not None or not observed["forwarded_model"]):
+        raise VerificationError(f"{label} completion has no successful parent process and relay evidence")
+    if record["timed_out"] and record["telemetry"]["elapsed_seconds"]["value"] < record["timeout_seconds"] - TIMING_TOLERANCE_SECONDS:
+        raise VerificationError(f"{label} timeout occurred before its bound")
+    report = definitions.parse_json_object(loaded["redaction_report"], label)
+    if set(report) != {"schema_version", "record_type", "run_id", "answer_status", "answer_redaction", "credentials_absent_after_redaction", "redaction_status"} or not same([report[k] for k in ("schema_version", "record_type", "run_id", "answer_status", "credentials_absent_after_redaction", "redaction_status")], [1, "opencode_evaluation_redaction", run["run_id"], record["read_only"]["answer_status"], True, "pending_review"]):
+        raise VerificationError(f"{label} redaction report differs")
+    counts = report["answer_redaction"]
+    if not isinstance(counts, dict) or set(counts) != {"staged_credential_values", "refreshed_credential_values", "credential_patterns"} or not is_counter(counts["staged_credential_values"]) or counts["refreshed_credential_values"] != 0 or not isinstance(counts["credential_patterns"], dict) or any(name not in dict(execution.CREDENTIAL_PATTERNS) or not is_counter(count) or count < 1 for name, count in counts["credential_patterns"].items()):
+        raise VerificationError(f"{label} redaction counts malformed")
+    changed = bool(counts["staged_credential_values"] or counts["credential_patterns"])
+    if changed is not (report["answer_status"] == "redacted") or (report["answer_status"] != "collected" and loaded["answer"]) or loaded["stderr"] or any(record["artifacts"][k]["truncated"] for k in ("events", "stderr")):
+        raise VerificationError(f"{label} retained artifacts contradict collection or redaction")
+    try:
+        loaded["answer"].decode("utf-8")
+    except UnicodeError as exc:
+        raise VerificationError(f"{label} raw answer is not UTF-8") from exc
+    if any(pattern.search(data) for _, pattern in execution.CREDENTIAL_PATTERNS for data in loaded.values()):
+        raise VerificationError(f"{label} retained artifacts contain a credential shape")
+    if evidence["status"] == "completed" and record["read_only"]["answer_status"] == "collected":
+        # The shared parser needs only the frozen admitted path metadata. This
+        # checks the backend's parsed projection without replacing the raw bytes
+        # that the strict read-only grader consumes or claiming byte authenticity.
+        snapshot = worker_backends.ReadOnlySnapshot(
+            root=Path("."),  # Metadata-only parser input; no filesystem access.
+            files=tuple(worker_backends.SnapshotFile(path, definitions.digest_bytes(data), len(data))
+                        for path, data in context["cases"][run["case_id"]]["files"]),
+        )
+        try:
+            answer = worker_backends.parse_answer(loaded["answer"].decode("utf-8"), snapshot)
+        except worker_backends.AnswerError as exc:
+            raise VerificationError(f"{label} collected raw answer cannot reproduce backend completion") from exc
+        fields = ("findings", "unresolved_questions", "confidence", "escalation_reason")
+        if not same(answer, {field: evidence[field] for field in fields}):
+            raise VerificationError(f"{label} collected raw answer differs from backend completion")
+
 def load_run_record(
     root: Path, run_relative: str, run: dict[str, Any], context: dict[str, Any], runner: ModuleType
 ) -> dict[str, Any]:
@@ -644,8 +793,9 @@ def load_run_record(
     frozen = context["record"]
     read_only_case = "read_only" in context["cases"][run["case_id"]]["frozen"]
     environment = context["configurations"][run["configuration_id"]]["environment"]
+    native_go = context["configurations"][run["configuration_id"]]["backend"] == "opencode-go"
     try:
-        if set(record) != EXECUTION_RECORD_KEYS | ({"read_only"} if read_only_case else set()):
+        if set(record) != EXECUTION_RECORD_KEYS | ({"read_only"} if read_only_case else set()) | ({"opencode_go"} if native_go and read_only_case else set()):
             raise VerificationError(f"{label} does not have exactly the fields run writes")
         if record["record_type"] != "evaluation_run_execution" or not same(record["schema_version"], 2 if read_only_case else execution.SCHEMA_VERSION):
             raise VerificationError(f"{label} is not an evaluation run execution record")
@@ -659,11 +809,14 @@ def load_run_record(
         for key, value in expected.items():
             if not same(record[key], value):
                 raise VerificationError(f"{label} {key} differs from the frozen experiment")
-        require_frozen_environment(record["environment"], environment, label, read_only_case=read_only_case)
-        require_frozen_command(record["command"], run, context, root, label)
-        require_run_launch(record, run, runner, root, label)
-        require_run_telemetry(record["telemetry"], label)
-        require_consistent_outcome(record, label)
+        if native_go:
+            require_opencode_record(record, run, context, root, label)
+        else:
+            require_frozen_environment(record["environment"], environment, label, read_only_case=read_only_case)
+            require_frozen_command(record["command"], run, context, root, label)
+            require_run_launch(record, run, runner, root, label)
+            require_run_telemetry(record["telemetry"], label)
+            require_consistent_outcome(record, label)
         if not same(record["teardown"], {"clone_removed": True, "scratch_removed": True}):
             raise VerificationError(f"{label} does not record a completed teardown")
         if type(record["credential_changed"]) is not bool:
@@ -700,8 +853,11 @@ def load_run_record(
             loaded["answer"] = answer
             require_read_only_execution(record, label)
         require_artifact_bounds(loaded, label)
-        require_redaction_report(loaded["redaction_report"], run, record, label)
-        require_event_line_count(loaded["events"], record["telemetry"], artifacts["events"]["truncated"], label)
+        if native_go:
+            require_opencode_artifacts(loaded, record, run, context, label)
+        else:
+            require_redaction_report(loaded["redaction_report"], run, record, label)
+            require_event_line_count(loaded["events"], record["telemetry"], artifacts["events"]["truncated"], label)
         patch = loaded["candidate_patch"]
         if patch_status == "not_collected":
             reason = patch_entry["reason"]

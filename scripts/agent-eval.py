@@ -66,6 +66,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="repository root that holds evals/ and the resolved experiment (default: this repository)",
     )
     run.add_argument("--codex-bin", default="codex", help="Codex CLI executable (default: codex on PATH)")
+    run.add_argument("--opencode-bin", type=Path, help="independently approved OpenCode 2 executable")
+    run.add_argument("--opencode-sha256", help="sha256:<digest> of the approved executable")
+    run.add_argument("--credential-env", default="OPENCODE_API_KEY", help="parent-held credential environment variable name")
+    run.add_argument("--provider-configured", action="store_true", help="parent confirmed authentication in this exact Go call context")
+    run.add_argument("--task-authorized", action="store_true", help="current user request authorizes every frozen Go operation and payload")
     run.add_argument("--bwrap-bin", default="bwrap", help="Bubblewrap executable (default: bwrap on PATH)")
     verify = commands.add_parser(
         "verify",
@@ -106,7 +111,7 @@ def report_run(record: dict) -> None:
 def run_command(args: argparse.Namespace) -> int:
     try:
         records = execution.run_experiment(
-            args.root, args.experiment, codex_bin=args.codex_bin, bwrap_bin=args.bwrap_bin, report=report_run
+            args.root, args.experiment, codex_bin=args.codex_bin, bwrap_bin=args.bwrap_bin, opencode_bin=args.opencode_bin, opencode_sha256=args.opencode_sha256, credential_env=args.credential_env, provider_configured=args.provider_configured, task_authorized=args.task_authorized, report=report_run
         )
     except (execution.ExecutionError, definitions.DefinitionError) as exc:
         print(f"agent-eval run failed: {exc}", file=sys.stderr)

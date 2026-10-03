@@ -344,7 +344,9 @@ def generate(item):
     elif BEHAVIOR != "no_provider":
         post(model="another-model" if BEHAVIOR == "drift" else None)
     if not FINAL_TEXT:
-        FINAL_TEXT = answer()
+        choices = SETTINGS.get("answers", {})
+        selected = next((value for key, value in choices.items() if '"case_id": "' + key + '"' in item["text"]), None)
+        FINAL_TEXT = selected if selected is not None else SETTINGS.get("final_answer", answer())
     if BEHAVIOR in ("error_event", "error_then_wait"):
         event("session.step.failed", error={"type": "provider.transport", "message": "untrusted " + "".join(SETTINGS["needle"][:1])})
         if BEHAVIOR == "error_then_wait":
@@ -1031,6 +1033,23 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         self.assertEqual(WB.validate_evidence(evidence), evidence)
         self.assertNotIn(SENTINEL, json.dumps(evidence))
         return evidence
+
+    def test_evaluation_observer_preserves_exact_bytes_and_enforces_bound(self) -> None:
+        backend = self.backend("answer")
+        backend.evaluation_observer = lambda value: None
+        backend.max_answer_bytes = 65536
+        for text, expected in ((" \n", "collected"), ("", "collected"), (" " * 65536, "collected"), (" " * 65537, "unavailable"), (" " * 65534 + "{}", "collected"), (" " * 65535 + "{}", "unavailable"), ("```json\n{}\n```", "collected"), ("\ud800", "unavailable")):
+            with self.subTest(status=expected, size=len(text)):
+                data = json.dumps({"type": "completed", "text": text}).encode() + b"\n"
+                receipt = backend.evaluation_process_record(None, 0, data)
+                self.assertEqual(receipt["answer_status"], expected)
+                self.assertEqual(receipt["answer"], text.encode() if expected == "collected" else b"")
+                self.assertEqual(receipt["exit_status"], 0)
+        for events in ([{"type": "completed", "text": "x"}, {"type": "completed", "text": "y"}], [{"type": "error", "code": "timeout"}, {"type": "completed", "text": "x"}], [{"type": "completed", "text": None}]):
+            receipt = backend.evaluation_process_record(None, 0, b"".join(json.dumps(event).encode() + b"\n" for event in events))
+            self.assertEqual((receipt["answer_status"], receipt["answer"]), ("unavailable", b""))
+        backend.evaluation_observer = None
+        self.assertEqual(WB.parse_answer(" " * 70000 + json.dumps({"findings": [], "unresolved_questions": [], "confidence": "low", "escalation_reason": None}), self.snapshot("docs/guide.md"))["confidence"], "low")
 
     def test_an_ordinary_answer_returns_completed_evidence_through_the_relay(self) -> None:
         evidence = self.run_backend("answer")

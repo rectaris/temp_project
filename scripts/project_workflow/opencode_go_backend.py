@@ -314,7 +314,10 @@ def _audit_v2_history(
     final = interval[-2]
     _require_native(final["finish"] == "stop", "truncated_stream")
     answer = "".join(part["text"] for part in final["content"] if part["type"] == "text")
-    _require_native(bool(answer.strip()), "missing_answer")
+    # Evaluation observes a structurally audited completion before its semantic
+    # answer check. Ordinary workers retain the existing missing-answer refusal.
+    if metadata.get("observe_raw_answer") is not True:
+        _require_native(bool(answer.strip()), "missing_answer")
     return answer
 
 
@@ -1162,7 +1165,15 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         authorize: Callable[[Any], bool],
         target: Any = None,
         cancel: threading.Event | None = None,
+        evaluation_observer: Callable[[dict[str, Any]], None] | None = None,
+        max_answer_bytes: int = BACKENDS.MAX_ANSWER_BYTES,
     ) -> None:
+        if type(max_answer_bytes) is not int or not 1 <= max_answer_bytes <= BACKENDS.MAX_ANSWER_BYTES:
+            raise ConfigurationError("answer bound must be a positive bounded integer")
+        if evaluation_observer is None and max_answer_bytes != BACKENDS.MAX_ANSWER_BYTES:
+            raise ConfigurationError("a stricter answer bound requires a parent observer")
+        self.evaluation_observer = evaluation_observer
+        self.max_answer_bytes = max_answer_bytes
         self.configuration = configuration if configuration is not None else read_configuration()
         module_directory = Path(__file__).resolve().parent
         registry_root = (
@@ -1285,6 +1296,7 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
                 "prompt": request_prompt(request.task, snapshot.paths),
                 "user_id": "msg_" + uuid.uuid4().hex,
                 "deadline_seconds": limits.wall_deadline_seconds,
+                **({"observe_raw_answer": True} if self.evaluation_observer is not None else {}),
             })]
             argv = sandbox_argv(
                 bwrap=self.bwrap,
@@ -1332,6 +1344,8 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
             forwarded_model=result.model if result.upstream_response_bytes > 0 else None,
             upstream_request_count=result.upstream_request_count,
         )
+        if self.evaluation_observer is not None:
+            self.evaluation_observer(self.evaluation_process_record(outcome, returncode, stdout))
         code, detail, answer = self._classify(outcome, returncode, stdout, result, snapshot)
         return BACKENDS.evidence_record(
             request=request,
@@ -1342,6 +1356,25 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
             failure_code=code,
             failure_detail=detail,
         )
+
+    def evaluation_process_record(self, outcome: str | None, returncode: int | None, stdout: bytes) -> dict[str, Any]:
+        """Observe trusted driver output before the generic answer parser changes it."""
+        events, failure = parse_events(stdout)
+        text = None
+        if failure is None and len(events) == 1 and events[0]["type"] == "completed":
+            value = events[0].get("text")
+            if isinstance(value, str):
+                text = value
+        raw = b""
+        status = "unavailable"
+        if text is not None:
+            try:
+                encoded = text.encode("utf-8")
+            except UnicodeError:
+                encoded = None
+            if encoded is not None and len(encoded) <= self.max_answer_bytes:
+                raw, status = encoded, "collected"
+        return {"process_outcome": outcome, "exit_status": returncode, "answer_status": status, "answer": raw}
 
     def _supervise(
         self,
@@ -1455,6 +1488,13 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         if result.upstream_request_count == 0:
             return "no_provider_response", "the answer did not come through the relay", None
         assert final_text is not None
+        if self.evaluation_observer is not None:
+            try:
+                size = len(final_text.encode("utf-8"))
+            except UnicodeError:
+                return "invalid_answer", "the final answer is not UTF-8", None
+            if size > self.max_answer_bytes:
+                return "invalid_answer", "the final answer exceeds the evaluation byte bound", None
         try:
             answer = BACKENDS.parse_answer(final_text, snapshot)
         except BACKENDS.AnswerError as exc:

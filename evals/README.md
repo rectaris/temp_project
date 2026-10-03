@@ -302,3 +302,49 @@ Existing comparison/adoption rules and shared answer validation remain unchanged
 
 The combined structure/path guarantee requires two distinct decisive anchors.
 The regression suite pins the historical source revision and manifest digest independently of the manifest it checks.
+
+
+## OpenCode Go read-only execution
+
+`opencode-go-read-only-dev` freezes the two synthetic read-only tasks with
+`codex-current` and the exact `glm-5.3` OpenCode Go configuration. It is an offline
+conformance example; its eight cells and absent ordering evidence do not support
+an adoption recommendation. Running it against providers requires separate owner
+approval and spends provider tokens.
+
+The Go configuration includes an inline `environment` with the environment schema
+above, bound by the entire configuration file digest. Inline environments are
+Go-only, must use `network: none`, and cannot shadow an existing environment file.
+Use a distinct environment id for each inline definition. Existing Codex
+configuration and environment records retain their format.
+
+A Go run requires `--opencode-bin <approved-executable>` and
+`--opencode-sha256 <approved-sha256>`. `--credential-env <variable-name>` selects
+an existing parent credential (default `OPENCODE_API_KEY`); no credential value
+belongs in an experiment or command argument. Go additionally requires
+`--provider-configured` and `--task-authorized`, matching the existing read-only
+worker contract. Only the trusted parent may assert these: it must have confirmed
+authentication in this exact provider/credential/command context and current-user
+authorization for every frozen operation, model, payload and effect. Credential
+syntax and the binary probe establish neither fact. Missing or stale evidence
+must refuse before cells; these flags never initiate authentication or authorize
+a provider identity read. No new evidence registry or persisted permission is
+created. Offline tests assert these facts only for their fake provider context. Preflight verifies the executable
+and credential before creating any cells. The model receives only the bounded
+read-only source snapshot, isolated scratch and private relay socket. The parent
+alone holds the provider credential and forwards the exact model through the
+existing private API backend. Project Go configuration is neither loaded nor
+changed. A Go-only experiment requires no Codex login.
+
+The parent retains the original strict UTF-8 final answer, before generic answer
+normalization, up to 64 KiB. Oversized, unavailable or credential-bearing answers
+produce no partial answer and cannot pass. Process status, backend evidence,
+source observations and the parent-collected Git patch are independently bound;
+provider model identity, token use and billed cost remain unknown. Native Go
+records identify the approved runtime digest and forwarded model separately from
+provider identity. Verify and compare reject inconsistent native evidence and
+mixed runtime digests within an experiment, then use the same pure scorer and
+comparison rules as Codex. Existing read-only worker defaults remain unchanged.
+
+Regression tests use a local fake executable and loopback fake relay only. They
+exercise actual sandbox enforcement without contacting an external provider.

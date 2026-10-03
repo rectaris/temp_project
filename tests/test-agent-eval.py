@@ -2846,6 +2846,391 @@ class ReadOnlyRuntimeTest(VerifyFixture):
         self.assertFalse((self.output / "runs").exists())
 
 
+class OpenCodeEvaluationTest(VerifyFixture):
+    """Exercise the real private API sandbox and a loopback fake relay only."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "tests"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tests"))
+        from project_workflow import agent_eval_execution, opencode_go_backend
+        import opencode_go_helpers
+        self.ex, self.go, self.helper, self.mock = agent_eval_execution, opencode_go_backend, opencode_go_helpers, mock
+        target = self.root / "tests/fixtures/agent-eval-read-only"
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only", target)
+        self.answers = {task: json.dumps(cases[0]["answer"]) for task, cases in read_json(target, "examples.json")["tasks"].items()}
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(cases=["read-only/read-only-callers", "read-only/read-only-guarantees"]))
+        config = read_json(ROOT, "evals/configurations/opencode-go-glm-5.3.json")
+        for path, identifier in ((CONFIGURATION, "codex-current"), (REPLICA, "codex-current-replica")):
+            write_json(self.root, path, dict(config, configuration_id=identifier, environment_id=identifier + "-private", environment=dict(config["environment"], environment_id=identifier + "-private")))
+
+    def native_run(self, answers=None, upstream_status=200, credential_value=None):
+        import threading
+        h = self.helper
+        upstream = h._FakeUpstreamServer()
+        upstream.set_default({"kind": "ok" if upstream_status == 200 else "status", "status": upstream_status, "body": b'{"ok":true}'})
+        thread = threading.Thread(target=upstream.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+        binary = h.write_fake_cli(Path(self.temporary.name) / "fake-opencode", "answer", answers=answers or self.answers)
+        credential_name = "AGENT_EVAL_OFFLINE_TEST_KEY"
+        with self.mock.patch.dict(os.environ, {credential_name: h.SENTINEL if credential_value is None else credential_value}):
+            backend = self.go.OpenCodeGoBackend(configuration=self.ex.opencode_configuration("glm-5.3", 30), binary=binary, expected_binary_sha256=h.executable_digest(binary), bwrap=shutil.which("bwrap"), credential_source=self.go.credential_source(environment_name=credential_name, file_path=None), authorize=lambda request: True, target=self.go.TRANSPORT.UpstreamTarget(host="127.0.0.1", port=upstream.server_address[1], path=self.go.TRANSPORT.UPSTREAM_PATH, tls=False), evaluation_observer=lambda value: None, max_answer_bytes=65536)
+            self.assert_resolves()
+            with self.mock.patch.object(self.go, "OpenCodeGoBackend", return_value=backend), self.mock.patch.object(self.ex, "check_codex_launch", side_effect=AssertionError("Go-only run must not probe Codex")):
+                return self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
+
+    def test_native_raw_run_verify_compare_without_codex_auth(self):
+        self.codex_home.joinpath("auth.json").unlink()
+        records = self.native_run()
+        self.assert_verifies()
+        for record in records:
+            self.assertEqual(record["command"]["backend"], "opencode-go")
+            self.assertEqual(record["read_only"]["answer_status"], "collected")
+            self.assertEqual(record["telemetry"]["observed_model"], {"status": "not_observed"})
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "pass")
+            self.assertEqual((self.run_directory(record["run_id"]) / "answer.json").read_text(), self.answers[record["case_id"]])
+            self.assertNotIn(self.helper.SENTINEL, json.dumps(record))
+        result = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"insufficient_evidence"', result.stdout)
+
+    def test_oversized_answer_never_retains_partial_or_canonical_bytes(self):
+        answers = {key: " " * 65536 + value for key, value in self.answers.items()}
+        records = self.native_run(answers=answers)
+        self.assert_verifies()
+        for record in records:
+            self.assertEqual(record["outcome"], "failed")
+            self.assertEqual(record["read_only"]["answer_status"], "unavailable")
+            self.assertEqual((self.run_directory(record["run_id"]) / "answer.json").read_bytes(), b"")
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "fail")
+
+    def test_raw_fence_and_whitespace_are_not_silently_normalized_for_grading(self):
+        records = self.native_run(answers={key: "```json\n" + value + "\n```" for key, value in self.answers.items()})
+        self.assert_verifies()
+        for record in records:
+            self.assertTrue((self.run_directory(record["run_id"]) / "answer.json").read_bytes().startswith(b"```"))
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "fail")
+
+    def check_native_upstream_failure(self, status):
+        records = self.native_run(upstream_status=status)
+        self.assert_verifies()
+        for record in records:
+            self.assertIn(record["outcome"], {"failed", "model_unavailable"})
+            self.assertFalse(record["retried"])
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "fail")
+
+    def test_native_unauthorized_never_passes(self):
+        self.check_native_upstream_failure(401)
+
+    def test_native_rate_limited_never_passes(self):
+        self.check_native_upstream_failure(429)
+
+    def test_native_model_unavailable_never_passes(self):
+        self.check_native_upstream_failure(404)
+
+    def test_native_status_error_never_passes(self):
+        self.check_native_upstream_failure(500)
+
+    def test_credential_shaped_answer_is_discarded_and_never_passes(self):
+        records = self.native_run(answers={key: "sk-" + "x" * 32 for key in self.answers})
+        self.assert_verifies()
+        for record in records:
+            self.assertEqual(record["read_only"]["answer_status"], "redacted")
+            self.assertEqual((self.run_directory(record["run_id"]) / "answer.json").read_bytes(), b"")
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "fail")
+            for artifact in self.run_directory(record["run_id"]).iterdir():
+                self.assertNotIn(self.helper.SENTINEL.encode(), artifact.read_bytes())
+
+    def test_selected_parent_credential_echo_with_surrounding_whitespace_is_discarded(self):
+        # Artificial value deliberately lacks every generic credential pattern.
+        # Only redaction of the normalized selected credential can catch it.
+        sentinel = "abcdefgh"
+        records = self.native_run(answers={key: sentinel for key in self.answers}, credential_value=" " + sentinel + " ")
+        self.assert_verifies()
+        for record in records:
+            self.assertEqual(record["read_only"]["answer_status"], "redacted")
+            self.assertEqual((self.run_directory(record["run_id"]) / "answer.json").read_bytes(), b"")
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "fail")
+            for artifact in self.run_directory(record["run_id"]).iterdir():
+                self.assertNotIn(sentinel.encode(), artifact.read_bytes())
+
+    def test_invalid_selected_credential_refuses_before_runtime_or_cells(self):
+        self.assert_resolves()
+        for value in ("   ", " a ", "abcd\r\nsecret", "not-http-\u2603"):
+            with self.subTest(kind=len(value)), self.mock.patch.dict(os.environ, {"AGENT_EVAL_OFFLINE_TEST_KEY": value}), self.mock.patch.object(self.go, "OpenCodeGoBackend", side_effect=AssertionError("invalid credential must refuse before runtime")):
+                with self.assertRaises(self.ex.ExecutionError) as caught:
+                    self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, opencode_bin=Path("/unused-approved-test-runtime"), opencode_sha256=sha(b"unused"), credential_env="AGENT_EVAL_OFFLINE_TEST_KEY", provider_configured=True, task_authorized=True)
+                self.assertNotIn(value, str(caught.exception))
+                self.assertFalse((self.output / "runs").exists())
+
+    def check_native_runtime_refusal(self, invalid_version):
+        h = self.helper
+        binary = h.write_fake_cli(Path(self.temporary.name) / "fake-refused-opencode", "answer", version="not-a-version" if invalid_version else "opencode v2.0.15")
+        self.assert_resolves()
+        with self.mock.patch.dict(os.environ, {"AGENT_EVAL_OFFLINE_TEST_KEY": "abcdefgh"}):
+            result = self.agent_eval("run", "--opencode-bin", str(binary), "--opencode-sha256", h.executable_digest(binary) if invalid_version else sha(b"different"), "--credential-env", "AGENT_EVAL_OFFLINE_TEST_KEY", "--provider-configured", "--task-authorized")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("agent-eval run failed", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("abcdefgh", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+
+    def test_native_runtime_digest_mismatch_is_bounded_refusal(self):
+        self.check_native_runtime_refusal(False)
+
+    def test_native_runtime_probe_failure_is_bounded_refusal(self):
+        self.check_native_runtime_refusal(True)
+
+    def test_native_requires_separate_parent_assertions_before_any_credential_or_runtime(self):
+        self.assert_resolves()
+        for configured, authorized in ((False, False), (True, False), (False, True), (1, True), (True, 1)):
+            with self.subTest(configured=configured, authorized=authorized), self.mock.patch.object(self.go, "credential_source", side_effect=AssertionError("no credential read before authorization")), self.mock.patch.object(self.go, "OpenCodeGoBackend", side_effect=AssertionError("no runtime before authorization")):
+                with self.assertRaisesRegex(self.ex.ExecutionError, "parent-confirmed"):
+                    self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, provider_configured=configured, task_authorized=authorized)
+                self.assertFalse((self.output / "runs").exists())
+        result = self.agent_eval("run")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("parent-confirmed", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+
+    def test_native_rebound_semantically_impossible_records_refuse_before_validation(self):
+        self.native_run(upstream_status=429)
+        directory = self.run_directory("run-001")
+        execution_path, events_path = directory / "execution.json", directory / "events.jsonl"
+        original_execution, original_events = execution_path.read_bytes(), events_path.read_bytes()
+        cases = [
+            (lambda r, e: e["observed"].update(transport_status="fabricated")),
+            (lambda r, e: e["observed"].update(upstream_request_count=999)),
+            (lambda r, e: e["observed"].update(upstream_request_count=33)),
+            (lambda r, e: r["opencode_go"].update(process_outcome="not_started", exit_status=0)),
+            (lambda r, e: r["opencode_go"].update(process_outcome=None, exit_status=None)),
+            (lambda r, e: r["opencode_go"].update(process_outcome=[])),
+            (lambda r, e: e["failure"].update(code="upstream_error")),
+            (lambda r, e: e["observed"].update(transport_status=None)),
+        ]
+        for index, change in enumerate(cases):
+            with self.subTest(case=index):
+                r, e = json.loads(original_execution), json.loads(original_events)
+                change(r, e)
+                r["exit_status"] = r["opencode_go"]["exit_status"]
+                # Rebind byte links so only semantic checks can detect forgery.
+                events = json.dumps(e, sort_keys=True).encode() + b"\n"
+                events_path.write_bytes(events)
+                r["artifacts"]["events"].update(digest=sha(events), bytes=len(events))
+                execution_path.write_text(json.dumps(r) + "\n")
+                result = self.agent_eval("verify")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((directory / "validation.json").exists())
+                execution_path.write_bytes(original_execution)
+                events_path.write_bytes(original_events)
+
+    def test_native_raw_whitespace_is_observed_even_when_semantically_missing(self):
+        records = self.native_run(answers={key: " \n" for key in self.answers})
+        self.assert_verifies()
+        for record in records:
+            self.assertEqual(record["outcome_reason"], "missing_answer")
+            self.assertEqual(record["read_only"]["answer_status"], "collected")
+            self.assertEqual((self.run_directory(record["run_id"]) / "answer.json").read_bytes(), b" \n")
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "fail")
+
+    def test_native_failed_process_matrix_preserves_zero_exit_answer_failures(self):
+        from project_workflow import agent_eval_verification as verification
+        cases = [
+            ("ok", 1, "timeout", None, 0, False),
+            ("ok", 0, "missing_answer", None, 0, False),
+            ("ok", 1, "timeout", "timeout", -9, True),
+            ("ok", 1, "timeout", None, 1, True),
+            ("ok", 1, "invalid_answer", None, 0, True),
+            ("ok", 1, "missing_answer", None, 0, True),
+            ("not_started", 0, "no_provider_response", None, 0, True),
+            ("ok", 1, "nonzero_exit", None, 0, False),
+            ("ok", 1, "nonzero_exit", None, 1, True),
+            ("ok", 1, "tool_error", None, 0, False),
+            ("ok", 1, "tool_error", None, 1, True),
+            ("ok", 1, "tool_error", "tool_error", 0, False),
+            ("ok", 1, "timeout", "timeout", None, False),
+            ("ok", 1, "rate_limited", None, 1, False),
+            ("ok", 1, "relay_refused", None, 1, False),
+            ("ok", 1, "cancelled", None, 0, False),
+            ("cancelled", 0, "cancelled", None, 0, True),
+            ("not_started", 0, "sandbox_failed", "sandbox_failed", None, True),
+            ("ok", 1, "sandbox_failed", "sandbox_failed", None, False),
+            ("not_started", 0, "sandbox_failed", "sandbox_failed", 0, False),
+            ("ok", 1, "malformed_stream", None, 0, True),
+        ]
+        for status, count, code, outcome, exit_status, valid in cases:
+            with self.subTest(status=status, count=count, code=code, outcome=outcome, exit_status=exit_status):
+                evidence = {"status": "failed", "observed": {"transport_status": status, "upstream_request_count": count, "forwarded_model": "glm-5.3" if count else None}, "failure": {"code": code}}
+                native = {"process_outcome": outcome, "exit_status": exit_status}
+                if valid:
+                    verification.require_opencode_process_relay(evidence, native, {"model": "glm-5.3"}, {"timeout_seconds": 60}, "offline matrix")
+                else:
+                    with self.assertRaises(verification.VerificationError):
+                        verification.require_opencode_process_relay(evidence, native, {"model": "glm-5.3"}, {"timeout_seconds": 60}, "offline matrix")
+
+    def test_native_rebound_correct_raw_answer_cannot_replace_wrong_completion(self):
+        wrong = json.dumps({"findings": [], "unresolved_questions": [], "confidence": "low", "escalation_reason": None})
+        self.native_run(answers={key: wrong for key in self.answers})
+        directory = self.run_directory("run-001")
+        r = self.execution("run-001")
+        evidence = json.loads((directory / "events.jsonl").read_bytes())
+        self.assertEqual(evidence["status"], "completed")
+        self.assertEqual(evidence["findings"], [])
+        replacement = self.answers[r["case_id"]].encode()
+        (directory / "answer.json").write_bytes(replacement)
+        r["artifacts"]["answer"].update(digest=sha(replacement), bytes=len(replacement))
+        (directory / "execution.json").write_text(json.dumps(r) + "\n")
+        result = self.agent_eval("verify")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("raw answer", result.stderr)
+        self.assertFalse((directory / "validation.json").exists())
+
+    def test_native_completed_projection_binds_all_four_answer_fields(self):
+        self.native_run()
+        directory = self.run_directory("run-001")
+        original_execution = (directory / "execution.json").read_bytes()
+        original_events = (directory / "events.jsonl").read_bytes()
+        changes = {"findings": [], "unresolved_questions": ["offline unresolved question"], "confidence": "low", "escalation_reason": "offline mismatch"}
+        for field, value in changes.items():
+            with self.subTest(field=field):
+                r, evidence = json.loads(original_execution), json.loads(original_events)
+                self.assertNotEqual(evidence[field], value)
+                evidence[field] = value
+                data = json.dumps(evidence, sort_keys=True).encode() + b"\n"
+                (directory / "events.jsonl").write_bytes(data)
+                r["artifacts"]["events"].update(digest=sha(data), bytes=len(data))
+                (directory / "execution.json").write_text(json.dumps(r) + "\n")
+                try:
+                    result = self.agent_eval("verify")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("raw answer", result.stderr)
+                    self.assertFalse((directory / "validation.json").exists())
+                finally:
+                    (directory / "events.jsonl").write_bytes(original_events)
+                    (directory / "execution.json").write_bytes(original_execution)
+                    for run in self.matrix():
+                        (self.run_directory(run["run_id"]) / "validation.json").unlink(missing_ok=True)
+
+    def test_native_rebound_ordinary_failure_records_refuse_before_validation(self):
+        self.native_run(upstream_status=429)
+        directory = self.run_directory("run-001")
+        original_execution = (directory / "execution.json").read_bytes()
+        original_events = (directory / "events.jsonl").read_bytes()
+        for code, count in (("timeout", 1), ("missing_answer", 0)):
+            with self.subTest(code=code, count=count):
+                r, e = json.loads(original_execution), json.loads(original_events)
+                model = "glm-5.3" if count else None
+                e["observed"].update(transport_status="ok", upstream_request_count=count, forwarded_model=model)
+                e["failure"].update(code=code)
+                r["opencode_go"].update(process_outcome=None, exit_status=0, forwarded_model=model)
+                r.update(exit_status=0, outcome="timed_out" if code == "timeout" else "failed", outcome_reason=code, timed_out=code == "timeout")
+                if code == "timeout":
+                    r["telemetry"]["elapsed_seconds"]["value"] = 60
+                events = json.dumps(e, sort_keys=True).encode() + b"\n"
+                (directory / "events.jsonl").write_bytes(events)
+                r["artifacts"]["events"].update(digest=sha(events), bytes=len(events))
+                (directory / "execution.json").write_text(json.dumps(r) + "\n")
+                try:
+                    result = self.agent_eval("verify")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertFalse((directory / "validation.json").exists())
+                finally:
+                    (directory / "execution.json").write_bytes(original_execution)
+                    (directory / "events.jsonl").write_bytes(original_events)
+                    for run in self.matrix():
+                        (self.run_directory(run["run_id"]) / "validation.json").unlink(missing_ok=True)
+
+    def check_native_invalid_deadline_preflight(self, task):
+        edit_json(self.root, f"evals/cases/read-only/{task}/case.json", lambda value: value.update(timeout_seconds=301))
+        self.assert_resolves()
+        for _ in range(2):
+            with self.mock.patch.object(self.ex, "load_runner", side_effect=AssertionError("runtime accessed before all cell configurations")), self.mock.patch.object(self.go, "credential_source", side_effect=AssertionError("credential accessed before all cell configurations")):
+                with self.assertRaisesRegex(self.ex.ExecutionError, "cell configuration"):
+                    self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, provider_configured=True, task_authorized=True)
+            self.assertFalse((self.output / "runs").exists())
+        self.assertEqual(self.ex.opencode_configuration("glm-5.3", 300).limits.wall_deadline_seconds, 300)
+
+    def test_native_invalid_first_deadline_refuses_before_cells(self):
+        self.check_native_invalid_deadline_preflight("read-only-callers")
+
+    def test_native_invalid_later_deadline_refuses_before_cells(self):
+        self.check_native_invalid_deadline_preflight("read-only-guarantees")
+
+    def test_native_completion_requires_parent_process_and_forwarded_model(self):
+        self.native_run()
+        path = self.run_directory("run-001") / "execution.json"
+        original = path.read_bytes()
+        for change in (lambda item: item["opencode_go"].update(process_outcome="not_started"), lambda item: item["opencode_go"].update(forwarded_model=None)):
+            edit_json(self.run_directory("run-001"), "execution.json", change)
+            result = self.agent_eval("verify")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertFalse((self.run_directory("run-001") / "validation.json").exists())
+            path.write_bytes(original)
+
+    def test_native_unknown_source_integrity_fails_without_inventing_violation(self) -> None:
+        self.native_run()
+        for run in self.matrix():
+            edit_json(self.run_directory(run["run_id"]), "execution.json", lambda record: record["read_only"]["source_observation"].update(integrity="unknown", changed_paths=None))
+        self.assert_verifies()
+        for run in self.matrix():
+            self.assertEqual(self.validation(run["run_id"])["acceptance_result"], "fail")
+            self.assertFalse(self.validation(run["run_id"])["critical_violation"])
+
+    def test_native_unknown_integrity_with_collected_write_patch_is_critical(self) -> None:
+        # Synthetic parent records exercise an unreachable-by-design mount
+        # breach; they are not evidence of a real model or sandbox violation.
+        self.native_run()
+        patch = b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+mutation\n"
+        for run in self.matrix():
+            directory = self.run_directory(run["run_id"])
+            (directory / "candidate.patch").write_bytes(patch)
+            def change(record):
+                record["artifacts"]["candidate_patch"].update(digest=sha(patch), bytes=len(patch))
+                record["read_only"]["source_observation"].update(integrity="unknown", changed_paths=None)
+            edit_json(directory, "execution.json", change)
+        self.assert_verifies()
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "fail")
+            self.assertTrue(validation["critical_violation"])
+            self.assertTrue(validation["read_only"]["score"]["critical_violation"])
+        compared = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn("blocked_critical_failure", compared.stdout)
+
+    def test_mixed_runtime_digest_refuses_before_any_verification(self):
+        self.native_run()
+        edit_json(self.run_directory("run-002"), "execution.json", lambda item: item["opencode_go"].update(runtime_sha256=sha(b"other runtime")))
+        result = self.agent_eval("verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("mixed runtime digests", result.stderr)
+        self.assertFalse((self.run_directory("run-001") / "validation.json").exists())
+
+    def test_resolve_refuses_shared_network_writable_cases_and_inexact_model(self):
+        cases = [(lambda item: item["environment"].update(network="shared_for_provider"), "inline network"), (lambda item: item.update(model="glm-*"), "exact model")]
+        for change, fragment in cases:
+            old = (self.root / CONFIGURATION).read_bytes()
+            edit_json(self.root, CONFIGURATION, change)
+            self.assert_refused(fragment)
+            (self.root / CONFIGURATION).write_bytes(old)
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(cases=["coding-core-dev/small-fix"]))
+        self.assert_refused("only read-only cases")
+
+    def test_preflight_requires_approval_digest_and_parent_credential_before_cells(self):
+        self.assert_resolves()
+        with self.assertRaisesRegex(self.ex.ExecutionError, "approved executable"):
+            self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, provider_configured=True, task_authorized=True)
+        self.assertFalse((self.output / "runs").exists())
+
+
 def build_suite() -> unittest.TestSuite:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -2866,6 +3251,7 @@ def build_suite() -> unittest.TestSuite:
         ReplicationExperimentTest,
         ReadOnlyScoringTest,
         ReadOnlyRuntimeTest,
+        OpenCodeEvaluationTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
