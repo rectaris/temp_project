@@ -18,14 +18,14 @@ feasibility_evidence:
   - {"evidence":"Experiment definitions must live under evals/ of the repository that resolves them, so scoring generates them inside a dedicated scoring clone instead of the owner's checkout.","kind":"existing_mechanism"}
   - {"evidence":"The OpenCode Go transport admits only the chat_completions protocol, while the provider documentation routes some models through responses or messages, so a model can be listed but not measurable through this route.","kind":"existing_mechanism"}
 completion_conditions:
-  - agent-eval.py models score keys each measurement by model id, read-only suite digest and OpenCode Go configuration-template digest, and selects only catalog models with no ledger entry for that key and not listed in excluded_models, oldest first-seen first.
-  - evals/model-scoring.json fixes repetitions, models per invocation, and models and runs per day; machine-local state counts the day's use, and an invocation at a limit measures nothing more and reports budget_exhausted.
+  - agent-eval.py models score keys each measurement by exact model id, read-only suite digest, OpenCode Go configuration-template digest, approved runtime digest, evaluation runner and grader digests, and protocol digest, and selects only catalog models with no ledger entry for that key and not listed in excluded_models, oldest first-seen first.
+  - Request-count limits remain enforced with budget_exhausted. Before any provider request, score requires a current owner-approved spending bound with an enforceable stop condition and approval of the exact model and sendable source under its data-use terms; missing evidence denies inference.
   - For each selected model, score generates the configuration and experiment only inside a dedicated scoring clone, runs resolve, run and verify in order, and records not_measurable with the observed status when every run ends model_unavailable or failed upstream, without retrying.
   - evals/scores/opencode-go.json schema 1 holds one sorted entry per key with per-task pass, fail, timeout and unavailable counts, median elapsed seconds, observed tokens or not_observed, verify record digests, the date and data_use unreviewed, and never holds answers, prompts or credentials.
   - score commits only the ledger change to a local branch scores/opencode-go/<date> in the scoring clone, never to dev and never pushed; a later invocation the same day extends that branch, and an unchanged ledger makes no commit.
 completion_witness_map:
-  - {"condition_sha256":"sha256:5bf084ad7c48c50ffa44d707a6de93b7b72677f056c5870a4f1212d96b0769e7","witness":"python3 tests/test-agent-eval.py"}
-  - {"condition_sha256":"sha256:894d5bfc358c116c3aaf6e3bf713dcd966a4b7de8c6ed0f2fa7b721cedd20aa5","witness":"python3 tests/test-agent-eval.py"}
+  - {"condition_sha256":"sha256:77ceb48307aecd66b99a5eecf929da5cfe4caf89528954de0253d86478c1d5d7","witness":"python3 tests/test-agent-eval.py"}
+  - {"condition_sha256":"sha256:2fc9178f488e70f7da3fc290be6c5f6bb237c74f48b1aef17703a030714ad9e3","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:596540c837780cafae6674c8ccda6f8c1849a5229ac82b4dafa7ab24072ffa24","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:437d18c634eaf61dc26890f688f9fb0a3a7d7d6c4a5fba18e892a5c7e586e4e9","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:1c99e8b899c96d17891cecbceba82e2b3c2afeb14087059b7b8e5c03bf3360fd","witness":"python3 tests/test-agent-eval.py"}
@@ -79,12 +79,16 @@ checked_summary_ja: 現在の読み取り専用の課題群で未測定のモデ
 - Ship evals/model-scoring.json with repetitions 2, models_per_invocation 2, models_per_day 2, runs_per_day 8 and an empty excluded_models list, and ship an empty schema-1 ledger.
 - Keep the scoring clone at ~/.local/state/project-agent-workflow/model-scoring/clone, cloned from the local source repository's dev, and keep all evaluation artifacts inside it.
 - Record not_measurable instead of parsing the provider documentation to predict the protocol; a later catalog change or an owner edit of the entry permits remeasurement.
+- Treat the committed request-count defaults as request limits, not an approved monetary budget. A live invocation must bind an explicit owner spending bound, its enforceable measurement or reservation method, exact model and approved payload/data-use evidence before dispatch; unknown prices or unobservable spend do not silently satisfy the bound. Fake tests use inert sentinels and make no provider request.
+- Keep sending approval separate from ledger data_use review. A model cannot be measured while its sendable payload and data-use terms remain unapproved; the resulting ledger still starts unreviewed and selection retains its separate owner-merge rule.
+- Bind measurement freshness to runtime, runner, grader, protocol and source/configuration digests. An unchanged model id alone never proves an unchanged provider implementation; leave provider revision unknown and require an explicit owner or catalog revision for remeasurement after a suspected change.
 - State in the ledger README section that the score is in-sample on the read-only suite and is not a held-out improvement claim.
 
 ## Tasks
 
 - [ ] Before product edits, resolve every predecessor to its checked archive, prepare the parent-direct execution ledger with the reviewer and continuation registries, and record the review-route check.
 - [ ] Add the committed settings and the empty ledger, and implement the measurement key and unmeasured selection with the daily budget.
+- [ ] Add fake cases refusing inference before missing spending, data-use or payload approval; test exhausted counts and bounds, and invalidating stale measurement keys after each pinned implementation digest changes.
 - [ ] Generate per-model definitions in the scoring clone and run resolve, run and verify, recording measured or not_measurable entries.
 - [ ] Commit ledger changes to the dated local review branch only, add fake-run cases for every rule above, and document score.
 - [ ] Record a passing exact-target adversarial preflight, obtain independent review of the exact in-scope patch through a fresh read-only reviewer, run the focused checks and the unchanged authoritative suites once, then commit and publish through manage-plan-worktrees.py without pushing.

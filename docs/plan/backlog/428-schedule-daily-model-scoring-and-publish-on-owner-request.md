@@ -18,13 +18,13 @@ feasibility_evidence:
   - {"evidence":"SPEC_EXTERNAL_SERVICES.md requires exact current-user confirmation for pull_request.publish as public_communication, and the policy's task_scope_rule is current_user_request, so an unattended job needs a recorded owner authorization and cannot open a pull request itself.","kind":"existing_mechanism"}
   - {"evidence":"check-external-service-policy.py authorize accepts --confirmed-target and --confirmed-effect for confirmed effects, and gh is authenticated for rectaris/temp_project.","kind":"existing_mechanism"}
 completion_conditions:
-  - schedule install writes one systemd user service and one daily timer for the scoring clone and a mode-0600 record of the owner's verbatim authorization, budget digest and time; schedule remove deletes all three; neither enables lingering or starts a provider call.
+  - schedule install writes one systemd user service and one daily timer for the scoring clone and a mode-0600 record of the owner's verbatim authorization, budget digest, approval of each exact model and sendable source under its data-use terms, enforceable spending-stop evidence and time; schedule remove deletes all three; neither enables lingering or starts a provider call.
   - schedule run-once refuses without a valid record, holds an exclusive lock, refreshes the scoring clone from the local source dev, runs discover, score and propose-selection in order, stops at the first failure, and writes a bounded summary naming the review branch and remaining budget.
   - Inside a job each relayed inference request is authorized under the recorded authorization only for a model that job's score step selected; a missing, removed or budget-exhausted record denies the request.
   - scores publish <branch> refuses a branch changing anything but the ledger and model map, authorizes git.push and pull_request.publish with exact targets and the owner's confirmation, pushes it and opens one pull request against dev, and never merges.
   - Root SPEC_EXTERNAL_SERVICES.md documents the recorded scheduled authorization and the owner-run publication, evals/README.md documents install, remove, run-once and publish, the module is registered, and no template file changes.
 completion_witness_map:
-  - {"condition_sha256":"sha256:d378cc3f522868ff1a30c2487c40e576e99b1b0cd6184dd63b2dbf91ad80e97b","witness":"python3 tests/test-agent-eval.py"}
+  - {"condition_sha256":"sha256:50ce1aa09b82a24939097af05272732ada085f35b9bfe855a7cc5a4ce671e90a","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:c47543bc6788b8b53f5e860821c5de7de7b7f4ea856194e9b61751a808128696","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:c5c3310512b19b246e57db84233cf9a26c79fcb83a31cb7febc18c035f42b354","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:0e6cdaa5a1e56f17adf3ddee74bffc893cf4af400c6c0ced026b3d619da31fb0","witness":"python3 tests/test-agent-eval.py"}
@@ -80,6 +80,8 @@ checked_summary_ja: モデルの発見、採点、選択の提案をこの機械
 
 - Use a systemd user timer with OnCalendar=daily and Persistent=true; do not use cron or GitHub Actions, and do not enable lingering.
 - Read OPENCODE_API_KEY from a mode-0600 EnvironmentFile the owner creates outside the repository; install refuses when it is missing or readable by others, and never writes the key itself.
+- Require recorded authorization to cover the exact provider effect, model eligibility, sendable payload, data-use terms and an owner-set spending bound with an enforceable stop condition before any unattended inference. Request-count defaults alone are not spending consent. Missing or stale evidence stops the job before the first request; install and remove never start a provider call.
+- Refuse unattended inference for an unreviewed new model until its sending/data-use eligibility and cost boundary are explicitly approved; discovering an id is not permission to transmit source to it. This preserves the daily discovery job while making measurement conditional on prior approval.
 - Require the authorization quotation as an install argument and keep it only in machine-local state.
 - Publish with gh after the policy checker confirms both effects; the pull-request body lists measured models, data_use fields to review and the provider privacy table link.
 
@@ -88,6 +90,7 @@ checked_summary_ja: モデルの発見、採点、選択の提案をこの機械
 - [ ] Before product edits, resolve every predecessor to its checked archive, prepare the parent-direct execution ledger with the reviewer and continuation registries, and record the review-route check.
 - [ ] Document the recorded scheduled authorization and owner-run publication in root SPEC_EXTERNAL_SERVICES.md.
 - [ ] Implement install, remove and run-once with the lock, clone refresh, step order and summary.
+- [ ] Test missing, stale or mismatched model/payload/data-use/spending authorization and ensure no provider request occurs; preserve the request-count limits, lock, cancellation and removal stop behavior.
 - [ ] Implement publish with the branch-content guard, policy confirmation, push and pull request, and add cases with an injected unit directory, fake steps and fake gh.
 - [ ] Record a passing exact-target adversarial preflight, obtain independent review of the exact in-scope patch through a fresh read-only reviewer, run the focused checks and the unchanged authoritative suites once, then commit and publish through manage-plan-worktrees.py without pushing.
 

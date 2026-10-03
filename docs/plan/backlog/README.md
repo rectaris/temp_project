@@ -80,13 +80,13 @@ OpenCode固有の起動方法と資格情報の中継は、OpenCodeGoBackendの�
 
 1. [410：Issue #14の基盤](../checked/2026/09/16-31/410-resolve-codex-runner-through-capability-registry.md)（完了）
 2. Issue #15の最小の評価実行（完了。前の節を参照）
-3. [404：読み取り専用の能力を処理するOpenCode Goの実装](404-run-read-only-capabilities-through-opencode-go-backend.md)
+3. [389：読み取り専用の能力を処理するOpenCode Goの実装](../checked/2026/09/16-31/389-run-read-only-capabilities-through-opencode-v2-api.md)（完了。404から388を経て正規に再構成）
 4. [405：どの能力も有効にしない実装の設定](../checked/2026/10/01-15/405-seed-disabled-opencode-go-backend-configuration.md)（完了）
-5. [406：能力による発見とCopierの配布](406-discover-read-only-capabilities-through-registry.md)
+5. [411：能力による発見とCopierの配布](../checked/2026/10/01-15/411-discover-read-only-capabilities-through-registry.md)（完了。406の正規後継）
    元の399の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
-6. [407：WorkerBackendを通じた試行ごとの起動情報](407-bind-worker-backend-dispatch-provenance.md)
+6. [407：WorkerBackendを通じた試行ごとの起動情報](../checked/2026/10/01-15/407-bind-worker-backend-dispatch-provenance.md)（完了）
    前提は基盤だけで、OpenCodeを名指ししない。
-7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../active/413-connect-read-only-evaluation-runtime.md)（実装中）、[414：OpenCode Goでの実行](414-run-read-only-evaluation-cases-through-opencode-go.md)で比べられるようにする。
+7. Issue #15による読み取り専用の動作の比較。[412：読み取り専用の課題と採点](../checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md)（完了）、[413：評価の流れへの接続](../checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md)（完了）、[414：OpenCode Goでの実行](414-run-read-only-evaluation-cases-through-opencode-go.md)で比べられるようにする。
 8. [408：Codex以外で最初の書き込みの実装](408-add-opencode-go-writable-backend.md)
 9. [409：書き込みの能力の発見とCopierの配布](409-discover-plan-implementation-backends-through-registry.md)
    元の396の受け入れ条件をすべて引き継ぎ、3件をまとめて検証する。
@@ -112,13 +112,20 @@ OpenCode Goで使えるモデルを毎日調べ、新しいモデルだけを読
 学習への利用の有無は、オーナーが台帳の`data_use`を`no_training`にしたものだけを選択の対象にする。
 OpenCode Goの実行箱はネットワークを持たないため、Codexの比較で使ったDockerのコンテナは要らない。
 
-413の完了後、次の順に一件ずつ実装する。
+413は完了した。
+まず414のOpenCode Go評価の接続を実装し、承認されたモデルと送信可能なソースで最小の比較を行う。
+425のモデル一覧は単一モデルの比較の前提ではなく、未測定モデルを列挙する拡張である。
+共有ファイルを変更するため、次の実装は一件ずつ行う。
 
-1. [425：公開のモデル一覧の取得](425-discover-opencode-go-models-into-a-local-catalog.md)
-2. [414：OpenCode Goでの読み取り専用の評価の実行](414-run-read-only-evaluation-cases-through-opencode-go.md)
+1. [414：OpenCode Goでの読み取り専用の評価の実行](414-run-read-only-evaluation-cases-through-opencode-go.md)
+2. [425：公開のモデル一覧の取得](425-discover-opencode-go-models-into-a-local-catalog.md)
 3. [426：未測定のモデルの採点と台帳](426-score-unmeasured-opencode-go-models-into-a-reviewed-ledger.md)
 4. [427：確認済みの台帳からの選択](427-select-the-read-only-opencode-go-model-from-the-reviewed-ledger.md)
 5. [428：毎日の実行とオーナーによる公開](428-schedule-daily-model-scoring-and-publish-on-owner-request.md)
+
+回数の既定値は金銭予算やデータ送信の承認ではない。
+測定と日次送信の前に、正確なモデル、送信するソース、学習利用の条件、オーナーの費用枠とその停止方法を確認する。
+新しいモデルが一覧に現れても、確認前にはソースを送信しない。
 
 台帳の点数は同じ課題群で測った値であり、別の課題で確かめない限り、性能が向上した根拠にはならない。
 
@@ -176,3 +183,23 @@ context_files と integration_gates が実在するプランを指すことは�
 - プラン参照の解決は377と376で、レビュー証拠の経路は333、335、344で完了した。
 
 個別の完了、再構成、棚上げの履歴は[checkedの一覧](../checked.md)、[replannedの一覧](../replanned.md)、[棚上げしたプランのディレクトリ](../shelved/)で確認できる。
+
+## Issue と実装の現在の対応
+
+2026-10-03の整合性確認では、未完了の番号付きプランは16件で、すべてbacklogにある。
+この一覧の更新と、各機能の実装と実際の改善効果は別の成果である。
+
+| Issue | 実装済みの部分 | 残っている確認と実装 |
+| --- | --- | --- |
+| [14](https://github.com/rectaris/temp_project/issues/14) | 410の汎用の能力境界、389/405/411の読み取り専用OpenCode、407の親が記録する起動情報 | 414で比較可能にし、実比較が支持する場合に408/409の書き込み実装へ進む。元の394から399は正規の後継を辿る。OMP等の後段は未実装 |
+| [15](https://github.com/rectaris/temp_project/issues/15) | 凍結したCodex評価、独立検証と比較、412の2課題と採点、413の回答保存と親観測 | 414のOpenCode実行、両構成の比較、品質と実作業負担の観測。既存の記録が要求される親所有の根拠を満たすか具体的に照合する |
+| [16](https://github.com/rectaris/temp_project/issues/16) | registry/backend/transportと評価の定義・実行・検証は責務を分けている | 読む範囲と依存を必要な変更で改善し、root/templateの整合を維持する。長さだけを理由に全面分割を先行させない |
+| [17](https://github.com/rectaris/temp_project/issues/17) | 静的検証、停止と診断、完了記録など既存の施策がある | 施策が未使用、保証範囲外、入口不足、不具合、前提不成立だった事実を時系列で区別する。実作業への適用と負担軽減を確認し、新管理や調査番号の追加を成果にしない |
+
+408と409は再構成契約に束縛された未着手の後継であり、古い実装方法を本文だけ書き換えない。
+現行runtimeと421のモデル方針との差は各プランのValidation Notesに記録した。
+比較後の実装に必要な方法変更は正規の再構成で行い、元の受け入れ条件と安全条件を引き継ぐ。
+
+開発を始める前に、親がローカルの計画とGitHub issueの整合を確認する。
+各プラン固有の独立レビュー経路は別途成立させ、過去のプランの限定例外を流用しない。
+計画更新は実モデル比較、資格情報やホスト権限の変更、タイマー設置、pushやPRを許可しない。

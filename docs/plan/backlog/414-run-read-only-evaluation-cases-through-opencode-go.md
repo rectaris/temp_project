@@ -17,21 +17,21 @@ feasibility_evidence:
   - {"evidence":"OpenCodeGoBackend in opencode_go_backend.py accepts an injected BackendConfiguration, an approved binary with its expected SHA-256, a credential source, a per-request authorize callback and a read-only snapshot, so evaluation can enable one model without editing docs/agent/opencode-go.json.","kind":"existing_mechanism"}
   - {"evidence":"The backend sandbox has no network and receives only the relay socket, while the parent relay holds the credential, so OpenCode Go runs need no shared host network namespace and no Docker container.","kind":"existing_mechanism"}
   - {"evidence":"run-read-only-worker.py policy_authorizer calls check-external-service-policy.py authorize for each relayed request, and opencode_go_backend.credential_source reads the key from a named environment variable.","kind":"existing_mechanism"}
-  - {"evidence":"Active plan 413 adds tagged read-only case definitions, immutable fixture runs, answer retention and pure grading to agent-eval, which this plan reuses for a second backend after 413 is checked.","kind":"existing_mechanism"}
+  - {"evidence":"Checked plan 413 adds tagged read-only case definitions, immutable fixture runs, answer retention and pure grading to agent-eval, which this plan reuses for a second backend after 413 is checked.","kind":"existing_mechanism"}
 completion_conditions:
   - A run configuration with backend opencode-go names one exact model id; resolve accepts it only with read-only cases and refuses a writable case, a shared-network environment and an inexact id, and Codex configurations resolve to the same frozen bytes as before.
   - run executes each OpenCode Go cell through OpenCodeGoBackend with a run-private configuration enabling only repository_exploration for that model, the fixture snapshot, the key from --credential-env, the binary checked against --opencode-sha256, and per-request policy authorization; docs/agent/opencode-go.json is never read for the model.
   - Unauthorized, rate-limited, unavailable, status-error and deadline outcomes map to failed, model_unavailable or timed_out without retry, and verify and compare grade OpenCode Go read-only runs exactly as Codex ones.
-  - Each record keeps answer bytes, backend status, elapsed seconds, the runtime digest and the forwarded model as observed, marks every unreported value not_observed, and a fake runtime that prints its environment or prompt leaves no credential in any retained artifact.
-  - The read-only worker, the OpenCode Go backend and the plan runner behave exactly as before.
-  - Nothing under template/ changes and the root inventory still matches.
+  - Each record retains the exact bounded UTF-8 final-answer bytes before backend parsing, at most 64 KiB, with parent-collected digest, size and collection status; it keeps backend status, measured elapsed boundary, approved runtime digest and forwarded model separate from unobserved provider identity, rejects missing, oversized or redacted answers, and retains no credential.
+  - The existing read-only worker, default OpenCode Go backend calls and plan runner retain their behavior; only evaluation opts into a parent-owned raw-answer collector and the stricter 64 KiB limit, and backend-native verify and compare rederive the same pure grading and critical-write decision without fabricating Codex launch or telemetry provenance.
+  - The evaluation controller, configurations and examples stay root-only; the established root and generated OpenCode Go backend pair receives only the identical backward-compatible opt-in raw-answer boundary, and the existing inventory and alignment checks pass.
 completion_witness_map:
   - {"condition_sha256":"sha256:76d95dc99d1b6f50cd24f6d48f5bf25b070be46cc126aec2e0e8a648ee80839c","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:c953f7c0da7175f05dc311e665735860cbfc2cfd844c0cf548a16dca9092f438","witness":"python3 tests/test-agent-eval.py"}
   - {"condition_sha256":"sha256:591e2f0fdc627786ec72b1d3a9932755abc7d810582eca2add77efb7af968e30","witness":"python3 tests/test-agent-eval.py"}
-  - {"condition_sha256":"sha256:b67c8036b34c891a9f17ee3dbb534b190a0d4a582535ce86bb8fe64d2b9142d6","witness":"python3 tests/test-agent-eval.py"}
-  - {"condition_sha256":"sha256:fbe8ed06a90b8d61aa84fc8d80536c8874261d5f6e682e59628bdee34a2ae268","witness":"python3 tests/test-sandboxed-plan-worker.py"}
-  - {"condition_sha256":"sha256:508e776c0b1a47208a1ce71ab9f7935463251acacbb80cd3a0c52e95f2ae8995","witness":"python3 scripts/check-copier-template.py"}
+  - {"condition_sha256":"sha256:f01ae0668c62fc494943296dbfe5f7f9a753d74672fd0a2e00a4353fcb717916","witness":"python3 tests/test-agent-eval.py"}
+  - {"condition_sha256":"sha256:11fb2f310f6d9acc34518f8feb1a40eb1c2a3f53d498ccd1f82146e64c3e05fe","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+  - {"condition_sha256":"sha256:c526ea3ec3143103777f5d2f8e36b94e028e131830a0a71b61616e7bf69b7275","witness":"python3 scripts/check-copier-template.py"}
 write_scope:
   - scripts/agent-eval.py
   - scripts/project_workflow/agent_eval_definitions.py
@@ -40,6 +40,10 @@ write_scope:
   - evals/README.md
   - evals/configurations/opencode-go-glm-5.3.json
   - evals/experiments/opencode-go-read-only-dev.json
+  - scripts/project_workflow/agent_eval_verification.py
+  - scripts/project_workflow/opencode_go_backend.py
+  - template/.project-agent-workflow/scripts/opencode_go_backend.py
+  - tests/opencode_go_helpers.py
 preservation_scope:
   - none
 context_files:
@@ -86,6 +90,9 @@ checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を
 - Require --opencode-bin and --opencode-sha256 at run time and record the digest in every execution record; verify refuses an experiment whose runs carry different digests.
 - Build the BackendConfiguration in memory per run from the frozen configuration and the repository limits; enable only repository_exploration.
 - Run on the host without Docker: the OpenCode sandbox has no network, and only the parent relay reaches https://opencode.ai.
+- Add a backward-compatible opt-in parent-owned raw-answer collector and byte limit to the established root and generated OpenCode Go backend pair. Capture exact UTF-8 bytes before whitespace trimming, fence removal or JSON parsing; evaluation selects 64 KiB and never substitutes canonical serialization for raw-answer evidence. Existing callers keep their current default limit and evidence shape.
+- Extend agent_eval_verification.py with a strictly tagged OpenCode read-only branch for backend-native command, mount, runtime and relay provenance; keep the Codex branch unchanged. Never call a forwarded model id an observed provider model.
+- Preflight each backend independently before starting cells. OpenCode-only experiments must not stage Codex auth or read the project OpenCode model configuration. Preserve pure grading, parent source observation and critical-write refusal on verify and compare.
 - Keep validation offline with a fake runtime and fake relay; one real run against glm-5.3 is an optional owner-run check documented in evals/README.md, not a completion witness.
 
 ## Tasks
@@ -93,6 +100,8 @@ checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を
 - [ ] Before product edits, resolve every predecessor to its checked archive, prepare the parent-direct execution ledger with the reviewer and continuation registries, and record the review-route check.
 - [ ] Add the opencode-go configuration kind and its resolve-time refusals.
 - [ ] Execute OpenCode Go cells through the backend with the run-private configuration, credential source, approved binary and per-request authorization, and record observed evidence.
+- [ ] Add backend-native verification and comparison cases for strict record shape, raw-answer size and digest, source observation, nonempty write patch, unknown integrity, malformed or tampered evidence and mixed runtime digests.
+- [ ] Add raw-answer tests for whitespace, fence, invalid UTF-8, exactly 64 KiB and 64 KiB plus one; preserve legacy backend default behavior and mirror parity.
 - [ ] Add fake-runtime cases for success, refusal of writable cases, credential echo, each upstream failure status, deadline and digest mismatch; ship the example configuration and experiment and document the route.
 - [ ] Record a passing exact-target adversarial preflight, obtain independent review of the exact in-scope patch through a fresh read-only reviewer, run the focused checks and the unchanged authoritative suites once, then commit and publish through manage-plan-worktrees.py without pushing.
 
@@ -100,3 +109,6 @@ checked_summary_ja: 読み取り専用の評価課題を、親が資格情報を
 
 - Owner instruction on 2026-10-02, 「提案の方針でプランを作成せよ。」, adopted the proposed design: detect new OpenCode Go model ids on a daily schedule on this machine, measure only unmeasured model and suite combinations within a budget, record scores as a repository ledger that reaches dev only through a pull request the owner merges, and auto-select only for the read-only repository_exploration capability.
 - The owner did not set a budget. This plan series uses the conservative committed defaults of two repetitions, two new models and eight runs per day, which the owner changes in evals/model-scoring.json.
+
+- Owner-directed issue and plan reconciliation on 2026-10-03 adds the verifier and mirrored opt-in backend boundary to the implementation scope while preserving the three acceptance items and both authoritative commands. The 413 raw-answer contract is not weakened. Product implementation waits for the parent to confirm local-plan and GitHub-issue consistency.
+- Review transport and any process exception must be admitted specifically for this plan; prior 407, 412 or 413 exceptions grant no authority here. Real inference, spending, credential changes and external publication remain separate from offline completion.
