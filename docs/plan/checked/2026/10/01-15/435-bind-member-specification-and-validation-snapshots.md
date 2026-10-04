@@ -1,6 +1,6 @@
 # Bind member specification and validation snapshots
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 primary_invariant: An editable member product never changes the frozen specifications or validation inputs used to govern that member or any other member.
 review_class: C
@@ -82,11 +82,17 @@ The bound context approves parent-held fixed execution plus per-member spec/vali
 
 ## Tasks
 
-- [ ] Snapshot role resolution preserves the original 366/368/425 plan acceptance, required_specs, write_scope and validation command bytes while separating frozen governing specifications, candidate specification outputs and per-member validation views.
-- [ ] The frozen test/reference-input view reads exact per-member blobs and the exact candidate under examination; shared mutable paths in other members are never read and own-spec product edits never change governing acceptance.
-- [ ] Snapshot identity and exact cleanup/recovery are bound to repository, member, source, plan digest and existing ledger genesis; missing snapshots or retained retired identity cannot allocate replacement ownership or budget.
-- [ ] Offline exact-plan fixtures reproduce 366/368/425 required-spec and validation intersections and prove snapshot admission without running models, external APIs or weakening accepted safety conditions.
+- [x] Snapshot role resolution preserves the original 366/368/425 plan acceptance, required_specs, write_scope and validation command bytes while separating frozen governing specifications, candidate specification outputs and per-member validation views.
+- [x] The frozen test/reference-input view reads exact per-member blobs and the exact candidate under examination; shared mutable paths in other members are never read and own-spec product edits never change governing acceptance.
+- [x] Snapshot identity and exact cleanup/recovery are bound to repository, member, source, plan digest and existing ledger genesis; missing snapshots or retained retired identity cannot allocate replacement ownership or budget.
+- [x] Offline exact-plan fixtures reproduce 366/368/425 required-spec and validation intersections and prove snapshot admission without running models, external APIs or weakening accepted safety conditions.
 
 ## Validation Notes
 
 - Plan authoring only. The command-reviewed non-LLM fixed-entry fixture passed four bounded cases; native Codex registration and actual tool-provider evidence remain unverified. No product execution, model launch or review budget is granted. Preserve the stopped 430 chain with eight actual launches and four actual formal executions.
+
+- Implementation completed in the task-bound plan435 worktree. Governing and validation roles use frozen admission blobs; candidate roles use an exact immutable Git tree restricted to the member write scope. Both authority flags remain false. Original 366/368/425 plan bytes and digests are pinned in offline fixtures; no model/API comparison was run.
+- Focused validation: python3 tests/test-validation-tools.py passed 495 tests, including 14 snapshot-domain tests; python3 scripts/check-copier-template.py passed. Source and generated module/wrapper bytes match.
+- Independent review: initial formal review found one Medium and one Low in fixture evidence; both were corrected in one existing test file through standing-authorized normal continue. The stopped epoch0, all manifests, registries and findings are retained. Final formal review cleared High, Medium and Low, with exact initial packet/genuine hook/native model-high-read-only evidence accepted by the installed review gate. Actual plan435 totals: four model launches, two route checks and two formal reviews, within its own eight-launch/four-review/four-route allowance; no budget transfer.
+- Authoritative validation: scripts/lint-project-workflow.sh passed in 555.573 seconds; tests/smoke.sh passed in 121.425 seconds, each run once in this task worktree activated locked environment. Completion and archive execution gates passed before lifecycle edits; the clean product commit 77519087a887a3741d5eb117c260c76ea54a2e52 contains exactly the reviewed in-scope patch sha256:59f190de4b15068efbee0c0063814888dc44293b0ec88242f42018eeed5c46f0.
+- Native executor/tool-provider admission and execution wiring remain plan436 gates; snapshots grant neither member ownership nor execution or review budget. Filesystem ownership/modes are identity checks, not a same-user isolation proof. A hook-precheck operating lesson was drafted locally only; no feedback record was persisted. No helper agents, push, auth/permission change or host-setting change was used.

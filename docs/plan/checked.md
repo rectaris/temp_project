@@ -315,3 +315,4 @@ id	path
 413	docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md
 414	docs/plan/checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md
 434	docs/plan/checked/2026/10/01-15/434-materialize-parent-held-control-authority.md
+435	docs/plan/checked/2026/10/01-15/435-bind-member-specification-and-validation-snapshots.md
