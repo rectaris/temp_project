@@ -46,6 +46,7 @@ write_scope:
 preservation_scope:
   - none
 context_files:
+  - docs/plan/active/436-integrate-fixed-authority-parent-managed-worktrees.md
   - docs/agent/SPEC_SECURITY.md
   - docs/agent/SPEC_EXTERNAL_SERVICES.md
   - docs/agent/SPEC_DECISION_AUDIT.md
@@ -83,7 +84,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:6078a433f5f15e66e5bbe8015197f5fcc5b18388b25943b7386aa9da88b5503b","stage":"focused","witness":"python3 scripts/check-copier-template.py"}
   - {"acceptance_sha256":"sha256:d82ebce0594745c079daf58e7ec260316615c239c3c677dddac61060476f6072","stage":"focused","witness":"bash tests/root-plan-lifecycle.sh"}
 integration_gates:
-  - Plan430 reconstruction is published at cf5c1d7b590a86b05bd7238c7eed00e28857d0ca. Keep this plan in backlog and implement serially only after plan430 is checked and its policy/tooling overlap is reconciled.
+  - Plan430 reconstruction was published at cf5c1d7b590a86b05bd7238c7eed00e28857d0ca and its stopped source is replaced by the fixed-authority/snapshot series. Keep this plan in backlog until docs/plan/active/436-integrate-fixed-authority-parent-managed-worktrees.md is checked and published. At activation resolve its unique checked archive and accepted commit, reconcile the accepted authority/snapshot APIs, and preserve the 431 then 432 then 433 order; checked prerequisites 434 or 435 alone do not authorize this plan.
   - Promote and implement only in an exclusive bound task worktree with a fresh parent-direct epoch-zero ledger and a verified independent review route before the first product write.
   - Do not use this newly implemented policy to admit, continue, accept or publish this implementing task; follow the previously installed approval and execution controls.
   - This slice is foundation only; full owner-authorized functionality is accepted only by the final series slice after cross-plan budgets and governed scope/strategy/migration routes are implemented.
