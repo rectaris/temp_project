@@ -1,4 +1,6 @@
 # Active Plan
 
 id	path	status
-430	docs/plan/active/430-preserve-parent-managed-scope-and-interruption-recovery.md	in_progress
+436	docs/plan/active/436-integrate-fixed-authority-parent-managed-worktrees.md	deferred
+434	docs/plan/active/434-materialize-parent-held-control-authority.md	deferred
+435	docs/plan/active/435-bind-member-specification-and-validation-snapshots.md	deferred

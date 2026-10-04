@@ -1,20 +1,7 @@
 # Preserve exact member scope and recover interrupted parent-managed transitions
 
-status: in_progress
+status: replanned
 implementation_mode: parent_direct
-replan_sources:
-  - docs/plan/active/429-admit-parent-managed-parallel-worktrees.md
-replan_contract: docs/plan/replanned/contracts/429-parent-managed-scope-reconstruction.json
-successor_plans:
-  - docs/plan/active/430-preserve-parent-managed-scope-and-interruption-recovery.md
-inherited_acceptance_digests:
-  - sha256:654813da37bf5814bc1d62453db2373cb55cc84ee11917e2310bd7f46f61523e
-  - sha256:1c6222525720274047e1d14c1c157478e2a7f3697e750264c9c39b8c1be1c024
-  - sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020
-  - sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224
-integration_source_ids:
-  - 429
-primary_invariant: Each parent-managed parallel task publishes only its exact scoped final-base patch after fresh review and unchanged validation, without resetting execution history or budgets.
 task_types:
   - planning_docs
   - template_workflow
@@ -97,12 +84,19 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:1c6222525720274047e1d14c1c157478e2a7f3697e750264c9c39b8c1be1c024","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
   - {"acceptance_sha256":"sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"acceptance_sha256":"sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224","stage":"focused","witness":"python3 scripts/check-copier-template.py"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/430-preserve-parent-managed-scope-and-interruption-recovery.md
+replan_contract: docs/plan/replanned/contracts/430-fixed-authority-snapshot-reconstruction.json
 integration_gates:
-  - Publish the canonical reconstruction transition before any successor product implementation. This design approval grants no new local model launch exception.
-  - The source reconstruction binds substantive hook/target scope drift, every original acceptance digest and the retained stopped source history; never use a successor only to replenish review budget.
-  - Preserve the dirty 429 worktree, stopped epoch0/epoch1 records, 406 worktree and separate unpublished 366 draft.
-  - Until these controls are accepted and published, other product tasks remain preparation-only.
-  - Resolve any future model route and review exception separately for its actual authorized plan; inherit no prior plan429 or plan414 launch exception.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/436-integrate-fixed-authority-parent-managed-worktrees.md
+inherited_acceptance_digests:
+  - sha256:654813da37bf5814bc1d62453db2373cb55cc84ee11917e2310bd7f46f61523e
+  - sha256:1c6222525720274047e1d14c1c157478e2a7f3697e750264c9c39b8c1be1c024
+  - sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020
+  - sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224
 checked_summary_ja: 親管理の並行編集で対象範囲と検証根拠を固定し、中断した同一処理だけを復旧する。
 
 ## Decisions

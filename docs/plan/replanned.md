@@ -86,3 +86,4 @@ id	path	contract
 388	docs/plan/replanned/2026/09/16-31/388-run-read-only-capabilities-with-approved-opencode-runtime.md	docs/plan/replanned/contracts/388-run-read-only-capabilities-through-opencode-v2-api.json
 406	docs/plan/replanned/2026/10/01-15/406-discover-read-only-capabilities-through-registry.md	docs/plan/replanned/contracts/406-discover-read-only-capability-registry-copier-preservation.json
 429	docs/plan/replanned/2026/10/01-15/429-admit-parent-managed-parallel-worktrees.md	docs/plan/replanned/contracts/429-parent-managed-scope-reconstruction.json
+430	docs/plan/replanned/2026/10/01-15/430-preserve-parent-managed-scope-and-interruption-recovery.md	docs/plan/replanned/contracts/430-fixed-authority-snapshot-reconstruction.json
