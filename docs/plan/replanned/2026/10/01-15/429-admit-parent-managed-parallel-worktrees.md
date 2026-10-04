@@ -1,7 +1,6 @@
 # Admit parent-managed parallel worktrees with serial exact-target acceptance
 
-status: in_progress
-primary_invariant: Each parent-managed parallel task publishes only its exact scoped final-base patch after fresh review and unchanged validation, without resetting execution history or budgets.
+status: replanned
 task_types:
   - planning_docs
   - template_workflow
@@ -76,11 +75,19 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:1c6222525720274047e1d14c1c157478e2a7f3697e750264c9c39b8c1be1c024","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
   - {"acceptance_sha256":"sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"acceptance_sha256":"sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224","stage":"focused","witness":"python3 scripts/check-copier-template.py"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/429-admit-parent-managed-parallel-worktrees.md
+replan_contract: docs/plan/replanned/contracts/429-parent-managed-scope-reconstruction.json
 integration_gates:
-  - Publish this authoring task before plan implementation begins; preserve the separate unpublished 366 draft and the 406 worktree.
-  - Resolve the ordinary independent-review route before formal model launch. A missing native profile/hook or initial packet evidence stops that route; report a plan-specific bounded exception request without retry or backend switching.
-  - Until this control change is accepted and published, other product tasks remain preparation-only.
-  - For plan429 only, permit at most two formal reviews cumulatively, one initial route probe and one required continuation probe, each at most 1200 seconds, and at most one ordinary continuation. Never use continue-final or continue-fourth-review under this authorization.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/430-preserve-parent-managed-scope-and-interruption-recovery.md
+inherited_acceptance_digests:
+  - sha256:654813da37bf5814bc1d62453db2373cb55cc84ee11917e2310bd7f46f61523e
+  - sha256:1c6222525720274047e1d14c1c157478e2a7f3697e750264c9c39b8c1be1c024
+  - sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020
+  - sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224
 checked_summary_ja: 親管理で複数worktreeの並行実装を認め、最新の統合対象だけを直列に受け入れる。
 
 ## Decisions
@@ -108,3 +115,6 @@ checked_summary_ja: 親管理で複数worktreeの並行実装を認め、最新�
 
 - Design approved by parent instruction to implement the minimum N-member controls through the existing serial path. No product code, ledger or model launch has occurred at authoring time.
 - Owner standing words were supplied verbatim on 2026-10-03 by parent thread 01a0f22a-9feb-70df-bb3e-a64d900f302c with transcript evidence, in response to the exact plan429-only two-formal-review / initial-and-continuation-probe / one-continuation proposal. The preceding bounded proposal limits the quotation.
+
+- On 2026-10-04 the owner approved the minimal redesign and exact scope addition: "提案の方針で進めて良い。" The managed edit hook discards extracted file targets before calling the guard; propagating all edit targets requires .project-agent-workflow/hooks/pre_tool_hardening_gate.py, template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py and tests/hooks/gates.py outside the source write_scope. This is substantive scope and boundary-method drift, independently of review-budget exhaustion. Preserve every original acceptance item and unchanged authoritative commands.
+- Review1 confirmed three Medium findings; their corrections passed worker349 and additional19 diagnostic cases. Review2 confirmed those corrections but reported six new Medium findings against target sha256:5c975c24ade012a8c17f281478139f17e08e2d90b21b19a16d8ec0dc97f85bc0. Two actual formal reviews and the consumed ordinary continuation remain historical evidence; stopped epoch0/epoch1 and both registries are retained unchanged outside the repository. No product acceptance or authoritative validation has occurred.
