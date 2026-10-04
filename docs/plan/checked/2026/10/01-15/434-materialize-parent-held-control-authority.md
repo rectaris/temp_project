@@ -1,6 +1,6 @@
 # Materialize parent held control authority
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 primary_invariant: Only verified accepted-baseline control bytes may be selected as supported-entrypoint authority, and no candidate or missing bundle grants member editing.
 review_class: C
@@ -79,11 +79,19 @@ The bound context approves parent-held fixed execution plus per-member spec/vali
 
 ## Tasks
 
-- [ ] Materialize one explicit accepted-commit inventory with owned nofollow single-link manifest and atomic same-operation intent; verify every blob, path, schema, repository binding and manifest digest before use and recovery.
-- [ ] Launchers and Python import resolution use the bundle and sanitized interpreter environment; no member file, hook registration, sys.path candidate, policy selector or current-working-directory module may replace a running authority input.
-- [ ] No host permission or credential change occurs implicitly; a missing immutable member-excluded hook/gateway capability blocks write admission, and command-approved namespace and fixed-hook fixture evidence is retained without treating it as proof of native-agent hook precedence or unattended permission.
-- [ ] Bundle updates use the old installed serial acceptance path and preserve old-run bundle identity, stopped records and rollback/recovery inputs; candidate bundles cannot authorize their own implementation.
+- [x] Materialize one explicit accepted-commit inventory with owned nofollow single-link manifest and atomic same-operation intent; verify every blob, path, schema, repository binding and manifest digest before use and recovery.
+- [x] Launchers and Python import resolution use the bundle and sanitized interpreter environment; no member file, hook registration, sys.path candidate, policy selector or current-working-directory module may replace a running authority input.
+- [x] No host permission or credential change occurs implicitly; a missing immutable member-excluded hook/gateway capability blocks write admission, and command-approved namespace and fixed-hook fixture evidence is retained without treating it as proof of native-agent hook precedence or unattended permission.
+- [x] Bundle updates use the old installed serial acceptance path and preserve old-run bundle identity, stopped records and rollback/recovery inputs; candidate bundles cannot authorize their own implementation.
 
 ## Validation Notes
 
 - Plan authoring only. The command-reviewed non-LLM fixed-entry fixture passed four bounded cases; native Codex registration and actual tool-provider evidence remain unverified. No product execution, model launch or review budget is granted. Preserve the stopped 430 chain with eight actual launches and four actual formal executions.
+
+- Final implementation accepted under the explicitly approved E1-E4 manual procedural exception. This record does not reopen, replace, or admit the three historical canonical reviews, their stopped ledgers, or either reviewer registry. All previous failed and unadmitted review evidence remains preserved.
+- Product commit: f08ce53babc58afd0ed7bf6f1d013e70b0b05d17. The full seven-file Git patch exactly matches reviewed digest sha256:ea84243b41f7d6aa3bb65781096daf21158e17734cfd9f0f1cfb9cb6a3a9b4b6. Repair stayed in the three admitted implementation/template/domain-test paths.
+- Focused witnesses: python3 tests/test-validation-tools.py passed 481 tests; python3 scripts/check-copier-template.py passed. The 43-case authority domain and the repository-configured limited Ruff check passed. An initial sandbox-only full-suite failure is retained; the unchanged target passed through ordinary escalated approval. All three focused repair cycles are spent.
+- Final independent review: existing Codex/gpt-5.6-sol high, read-only, existing authentication, one fresh session, 855.132 seconds; REVIEW-VERDICT: none, with no High, Medium, or Low. Runtime model/sandbox, exact first packet, zero inherited turns, genuine hook source and external-transcript verdict were verified. Actual cumulative usage is 12 model starts and nine formal processes; no remaining model or formal slot is inferred.
+- Authoritative witnesses: scripts/lint-project-workflow.sh passed; tests/smoke.sh passed, each run once for this reviewed target through the task worktree's locked environment. Existing shared authority evidence was unchanged; only fixture lock files were added.
+- Current accepted evidence: /tmp/plan434-manual-recovery3-20261004/cycle3/manual-product-acceptance.json, manual-review-evidence.json, focused-escalated-results.json, authoritative-results.json and review9-findings.txt. Raw task review logs were copied byte-for-byte to preserved-task-agent-logs; preserved-log-map.json records the original-to-retained mapping before ordinary worktree cleanup.
+- Native member-excluded execution and standard-library closure remain unproven; member_write_admitted and execution_authorized remain false. No host permission, credentials, backend, model comparison, push or deployment change was made. Plans 435/436 and held 437 are not started by this completion; 406 and the old 430 worktree are preserved.
