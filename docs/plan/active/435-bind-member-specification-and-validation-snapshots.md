@@ -1,7 +1,6 @@
 # Bind member specification and validation snapshots
 
-status: deferred
-completion_deferred_reason: The authority materialization prerequisite must be checked and product start separately admitted.
+status: in_progress
 implementation_mode: parent_direct
 primary_invariant: An editable member product never changes the frozen specifications or validation inputs used to govern that member or any other member.
 review_class: C
@@ -62,7 +61,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:76fbba2c1218addc86f484523a04282ade033fad266d82a39c110e7e6111d41b","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:75ecbf0784bc04ea32bf48bd8c28d102fed819ea90bf7505c6d6128d49775ff1","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
 predecessor_plans:
-  - docs/plan/active/434-materialize-parent-held-control-authority.md
+  - docs/plan/checked/2026/10/01-15/434-materialize-parent-held-control-authority.md
 integration_gates:
   - This is design/implementation planning only; do not start any model or formal review until the main owner admits a specific allowed future execution route and finite totals; preserve all historical spent slots.
   - Use old installed serial authority for this implementation; none of the new bundle, snapshot or delegation code authorizes its own acceptance.
