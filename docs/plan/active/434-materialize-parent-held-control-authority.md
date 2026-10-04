@@ -1,7 +1,6 @@
 # Materialize parent held control authority
 
-status: deferred
-completion_deferred_reason: Product start and its ordinary parent-owned execution/review route require separate admission; current authorization is plan reconstruction only.
+status: in_progress
 implementation_mode: parent_direct
 primary_invariant: Only verified accepted-baseline control bytes may be selected as supported-entrypoint authority, and no candidate or missing bundle grants member editing.
 review_class: C
