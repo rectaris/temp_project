@@ -111,21 +111,21 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
 predecessor_plans:
-  - docs/plan/active/435-bind-member-specification-and-validation-snapshots.md
+  - docs/plan/checked/2026/10/01-15/435-bind-member-specification-and-validation-snapshots.md
 replan_sources:
-  - docs/plan/active/430-preserve-parent-managed-scope-and-interruption-recovery.md
-replan_contract: docs/plan/replanned/contracts/430-fixed-authority-snapshot-reconstruction.json
-successor_plans:
   - docs/plan/active/436-integrate-fixed-authority-parent-managed-worktrees.md
+replan_contract: docs/plan/replanned/contracts/436-native-response-gate-reconstruction.json
+successor_plans:
+  - docs/plan/active/438-integrate-fixed-authority-native-evidence-gate.md
 inherited_acceptance_digests:
   - sha256:654813da37bf5814bc1d62453db2373cb55cc84ee11917e2310bd7f46f61523e
   - sha256:1c6222525720274047e1d14c1c157478e2a7f3697e750264c9c39b8c1be1c024
   - sha256:062d0e089f56b2ad806ead38eb10e5a3c664bfc6d4841484df063e1a4799b020
   - sha256:24a292c6f664b01fd7f42b170d8ce949ea77d36d18b8f78d646f2fe4160d2224
 integration_source_ids:
-  - 430
+  - 436
 integration_gates:
-  - Before this slice makes its first product edit, verify the native Codex registration precedence and supported edit/command/tool-provider connection to fixed authority; keep implementation and member admission closed until separately authorized native evidence succeeds. Non-LLM fixtures never discharge this gate.
+  - Before this slice makes its first product edit, verify the native Codex registration precedence and supported edit/command/tool-provider connection to fixed authority; keep implementation and member admission closed until separately authorized native evidence succeeds. Only model responses may be synthetic; unmodified Codex native dispatch, real command and apply_patch handlers, managed hooks and actual OS execution must remain genuine and correlated by the same call_id. Before the first product edit, separately authorized evidence must prove pre-effect fail-closed rejection on faults and every source/destination outside scope, plus credential-read isolation. Synthetic tool handlers, mocked hooks or simulated OS effects never discharge this gate; synthetic model responses prove neither model quality nor real-account connectivity.
   - This is design/implementation planning only; do not start any model or formal review until the main owner admits a specific allowed future execution route and finite totals; preserve all historical spent slots.
   - Use old installed serial authority for this implementation; none of the new bundle, snapshot or delegation code authorizes its own acceptance.
   - The outer-sandbox bwrap refusal, command-approved successful probes and still-unverified native hook precedence are distinguished; no native-agent admission or host/credential/config change is inferred from the non-LLM fixture.
@@ -156,3 +156,7 @@ The bound context approves parent-held fixed execution plus per-member spec/vali
 ## Validation Notes
 
 - Plan authoring only. The command-reviewed non-LLM fixed-entry fixture passed four bounded cases; native Codex registration and actual tool-provider evidence remain unverified. No product execution, model launch or review budget is granted. Preserve the stopped 430 chain with eight actual launches and four actual formal executions.
+
+- Owner-approved gate correction on 2026-10-05: 「提案の方針で更新し進めて良い。」 Model responses alone may be predefined; real native dispatch/handlers/hooks/OS execution, whole-operation pre-effect fault refusal and credential-read isolation remain required. Native registration A/B observations alone do not satisfy the actual-tool, fault or auth gates. Preserve /tmp/plan436-frame-trust-evidence-tnmu7daq and all rejected/failed diagnostic artifacts unchanged.
+- This successor remains deferred and has no product edits or model/formal execution in this reconstruction. The original 436 product model/formal counts are zero in this task history; no external-ledger absence is inferred from repository state. Original per-plan approval and all consumed or pending budgets remain historical obligations, not fresh successor slots: no automatic transfer of route approvals, model totals or continuation authorization occurs. Before any future model or formal review, the owner must explicitly bind the actual successor identity, route and finite remaining totals. Do not reuse 430 eight starts/four formal executions, 434 twelve starts/nine formal processes, or the separate 435 allowance.
+- This planning-only publication authorizes no new VM, provider, network/profile/security permission, authentication or model execution. Loopback-parent connection with tool network denial, nested sandbox support, fault refusal and auth-read isolation remain unresolved start conditions; obtain separately scoped authorization and genuine evidence before activation. Product acceptance, four acceptance items, seven completion conditions, 42 exact write paths, all safety conditions and focused/authoritative witnesses are unchanged.

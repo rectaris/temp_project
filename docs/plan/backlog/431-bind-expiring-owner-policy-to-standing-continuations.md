@@ -46,7 +46,7 @@ write_scope:
 preservation_scope:
   - none
 context_files:
-  - docs/plan/active/436-integrate-fixed-authority-parent-managed-worktrees.md
+  - docs/plan/replanned/2026/10/01-15/436-integrate-fixed-authority-parent-managed-worktrees.md
   - docs/agent/SPEC_SECURITY.md
   - docs/agent/SPEC_EXTERNAL_SERVICES.md
   - docs/agent/SPEC_DECISION_AUDIT.md

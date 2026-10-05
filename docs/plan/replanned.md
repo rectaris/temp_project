@@ -87,3 +87,4 @@ id	path	contract
 406	docs/plan/replanned/2026/10/01-15/406-discover-read-only-capabilities-through-registry.md	docs/plan/replanned/contracts/406-discover-read-only-capability-registry-copier-preservation.json
 429	docs/plan/replanned/2026/10/01-15/429-admit-parent-managed-parallel-worktrees.md	docs/plan/replanned/contracts/429-parent-managed-scope-reconstruction.json
 430	docs/plan/replanned/2026/10/01-15/430-preserve-parent-managed-scope-and-interruption-recovery.md	docs/plan/replanned/contracts/430-fixed-authority-snapshot-reconstruction.json
+436	docs/plan/replanned/2026/10/01-15/436-integrate-fixed-authority-parent-managed-worktrees.md	docs/plan/replanned/contracts/436-native-response-gate-reconstruction.json
