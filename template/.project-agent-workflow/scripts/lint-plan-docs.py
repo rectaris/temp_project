@@ -345,17 +345,20 @@ def lint_replan_fields(
 ) -> None:
     primary_invariant = planlib.manifest_scalar(values, "primary_invariant").strip()
     replan_source = planlib.manifest_scalar(values, "replan_source").strip()
+    replan_sources = values["replan_sources"]
     replan_contract = planlib.manifest_scalar(values, "replan_contract").strip()
     integration_gates = values["integration_gates"]
     successor_plans = values["successor_plans"]
     inherited_digests = values["inherited_acceptance_digests"]
     reason_codes = values["replan_reason_codes"]
+    assert isinstance(replan_sources, list)
     assert isinstance(integration_gates, list)
     assert isinstance(successor_plans, list)
     assert isinstance(inherited_digests, list)
     assert isinstance(reason_codes, list)
 
     list_fields = {
+        "replan_sources": replan_sources,
         "integration_gates": integration_gates,
         "successor_plans": successor_plans,
         "inherited_acceptance_digests": inherited_digests,
@@ -376,8 +379,8 @@ def lint_replan_fields(
         fail(f"{path} status: replan_required requires replan_reason_codes")
 
     lineage_present = bool(
-        primary_invariant
-        or replan_source
+        replan_source
+        or replan_sources
         or replan_contract
         or integration_gates
         or successor_plans
@@ -389,8 +392,12 @@ def lint_replan_fields(
         return
     if not primary_invariant or len(primary_invariant) > 200:
         fail(f"{path} replan lineage requires primary_invariant of at most 200 characters")
-    if not REPLAN_SOURCE_RE.fullmatch(replan_source):
+    if bool(replan_source) == bool(replan_sources):
+        fail(f"{path} replan lineage requires exactly one of replan_source or replan_sources")
+    if replan_source and not REPLAN_SOURCE_RE.fullmatch(replan_source):
         fail(f"{path} replan_source must identify a normalized active or replanned plan path")
+    if any(not REPLAN_SOURCE_RE.fullmatch(item) for item in replan_sources):
+        fail(f"{path} replan_sources must contain normalized active or replanned plan paths")
     if not REPLAN_CONTRACT_RE.fullmatch(replan_contract):
         fail(f"{path} replan_contract must identify a normalized replanned contract path")
     if not integration_gates:

@@ -4250,6 +4250,90 @@ class PlanRestructureTest(unittest.TestCase):
         self.assertIn(f"006\t{successor_path}\tdeferred", active)
         self.assertEqual(self.run_verify().returncode, 0)
 
+    def test_coupled_successor_completes_and_archives_with_plural_lineage(
+        self,
+    ) -> None:
+        coupled, _, _, successor_path = self.prepare_coupled_spec()
+        successor = coupled["successors"][0]  # type: ignore[index]
+        successor["content"] = str(successor["content"]).replace(
+            "## Tasks\n\n- [ ] integrate\n",
+            "## Tasks\n\n- [x] integrate\n\n"
+            "## Validation Notes\n\n"
+            "- Focused reconstruction validation passed.\n",
+        )
+        result = self.run_spec_data(coupled, "coupled-completion.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "publish coupled reconstruction")
+
+        managed_scripts = self.repo / ".project-agent-workflow/scripts"
+        managed_scripts.mkdir(parents=True)
+        source_scripts = ROOT / "template/.project-agent-workflow/scripts"
+        for name in (
+            "complete-plan.sh",
+            "finalize-active-plan.sh",
+            "lint-plan-docs.py",
+            "parallel-plan-state.py",
+            "plan_validation_commands.py",
+            "planlib.py",
+        ):
+            shutil.copy2(source_scripts / name, managed_scripts / name)
+        managed_docs = self.repo / ".project-agent-workflow/docs/agent"
+        managed_docs.mkdir(parents=True)
+        (managed_docs / "spec-index.yaml").write_text(
+            "version: 1\n"
+            "default_reads:\n"
+            "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
+            "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
+            "task_types:\n"
+            "  planning_docs:\n"
+            "    required:\n"
+            "      - docs/agent/SPEC_PLAN_WORKFLOW.md\n",
+            encoding="utf-8",
+        )
+        for name in (
+            "SPEC_JAPANESE_TECH_WRITING.md",
+            "SPEC_PLAN_WORKFLOW.md",
+            "SPEC_USER_COMMUNICATION.md",
+        ):
+            shutil.copy2(ROOT / "docs/agent" / name, self.repo / "docs/agent" / name)
+
+        completed = subprocess.run(
+            [
+                "sh",
+                ".project-agent-workflow/scripts/complete-plan.sh",
+                successor_path,
+            ],
+            cwd=self.repo,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        finalized = subprocess.run(
+            [
+                "sh",
+                ".project-agent-workflow/scripts/finalize-active-plan.sh",
+                successor_path,
+            ],
+            cwd=self.repo,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stderr)
+
+        archive_path = finalized.stdout.strip()
+        self.assertFalse((self.repo / successor_path).exists())
+        self.assertTrue((self.repo / archive_path).is_file())
+        self.assertIn(
+            f"005\t{archive_path}",
+            (self.repo / "docs/plan/checked.md").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(self.run_verify().returncode, 0)
+
     def check_successor(
         self,
         successor_path: str,

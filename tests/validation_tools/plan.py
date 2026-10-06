@@ -2700,6 +2700,74 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             module.lint_manifest(shelved)
 
+    def test_generated_lint_accepts_exactly_one_replan_source_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(
+                root,
+                "# Active Plan\n\nid\tpath\tstatus\n"
+                "281\tdocs/plan/active/281-example.md\tin_progress\n",
+            )
+            module = self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", "replan_source_shape_lint"
+            )
+            values = {
+                "primary_invariant": "preserve the contracted lineage",
+                "replan_source": "",
+                "replan_sources": ["docs/plan/active/280-source.md"],
+                "replan_contract": "docs/plan/replanned/contracts/280-source.json",
+                "integration_gates": ["verify the inherited acceptance"],
+                "successor_plans": ["docs/plan/active/281-example.md"],
+                "inherited_acceptance_digests": ["sha256:" + "1" * 64],
+                "replan_reason_codes": [],
+            }
+            module.lint_replan_fields(
+                Path("docs/plan/active/281-example.md"), values, "in_progress"
+            )
+
+            legacy = dict(
+                values,
+                replan_source="docs/plan/replanned/2026/10/01-15/280-source.md",
+                replan_sources=[],
+            )
+            module.lint_replan_fields(
+                Path("docs/plan/replanned/2026/10/01-15/281-example.md"),
+                legacy,
+                "replanned",
+            )
+
+            ordinary = dict(
+                values,
+                primary_invariant="an ordinary plan invariant",
+                replan_source="",
+                replan_sources=[],
+                replan_contract="",
+                integration_gates=[],
+                successor_plans=[],
+                inherited_acceptance_digests=[],
+            )
+            module.lint_replan_fields(
+                Path("docs/plan/active/281-example.md"), ordinary, "in_progress"
+            )
+
+            rejected = (
+                dict(
+                    values,
+                    replan_source="docs/plan/active/280-source.md",
+                ),
+                dict(values, replan_sources=[]),
+                dict(values, replan_sources=["docs/plan/checked/280-source.md"]),
+            )
+            for candidate in rejected:
+                with self.subTest(candidate=candidate):
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit):
+                            module.lint_replan_fields(
+                                Path("docs/plan/active/281-example.md"),
+                                candidate,
+                                "in_progress",
+                            )
+
     LINT_MANIFEST_READERS = {
         "manifest_scalar": "scalar",
         "manifest_joined": "scalar",
