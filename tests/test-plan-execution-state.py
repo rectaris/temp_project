@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import shutil
+import select
 import stat
 import subprocess
 import sys
@@ -11536,6 +11537,1732 @@ class DispatchManifestConsumerTest(unittest.TestCase):
                        "worker_attempt_id": "initial-0-custom-test"}
             with self.assertRaisesRegex(worker.RunnerError, "coverage"):
                 worker.verify_dispatch_records(current, path, {})
+
+
+class DelegatedCloudReviewTest(unittest.TestCase):
+    """Synthetic public captures test consistency, never real service provenance."""
+
+    def setUp(self) -> None:
+        self.f = PlanExecutionStateTest()
+        self.f.setUp()
+        self.addCleanup(self.f.tearDown)
+        subprocess.run(
+            [
+                "git",
+                "config",
+                "remote.origin.url",
+                "https://example.invalid/cloud/fixture.git",
+            ],
+            cwd=self.f.repo,
+            check=True,
+        )
+        self.f.plan.write_text(
+            self.f.plan.read_text() + "focused_validation:\n  - true\n"
+        )
+        subprocess.run(["git", "add", "."], cwd=self.f.repo, check=True)
+        subprocess.run(
+            ["git", "commit", "-qm", "cloud fixture plan"], cwd=self.f.repo, check=True
+        )
+        self.head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.f.repo, text=True
+        ).strip()
+        self.state = self.f.base / "cloud-state.json"
+        self.lifecycle = self.f.base / "cloud-lifecycle.json"
+        with chdir(self.f.repo):
+            repository_digest = STATE_MODULE.cloud_repository_digest()
+        self.owner = {
+            "schema_version": 1,
+            "record_type": "parent_owner_review_selection",
+            "review_mode": "delegated_cloud",
+            "trust_boundary": "parent_acquisition",
+            "owner_quotation": "Use the bounded separate cloud review mode for this fixture.",
+            "approval_source": "synthetic owner fixture",
+            "repository_digest": repository_digest,
+            "plan_digest": digest(self.f.plan.read_bytes()),
+            "primary_invariant_digest": digest("one invariant"),
+            "source_head": self.head,
+            "scope_digest": canonical_digest(["allowed.txt"]),
+            "specification_digests": [digest((self.f.repo / "AGENTS.md").read_bytes())],
+            "parent_task_id": "implementation-task",
+            "connector": "synthetic-cloud",
+            "create_tool": "public-create",
+            "read_tool": "public-read",
+            "requested_model": "Sol",
+            "requested_effort": "high",
+            "budget": {
+                "task_creations": 3,
+                "formal_reviews": 2,
+                "deadline_unix_s": int(time.time()) + 1800,
+                "monetary_hardcap_required": False,
+            },
+        }
+        self.owner_path = self.file("owner.json", self.owner)
+        self.init_cloud()
+
+    def file(self, name: str, value: object) -> Path:
+        path = self.f.base / name
+        path.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+        path.chmod(0o600)
+        return path
+
+    def cli(
+        self, *arguments: str, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            [sys.executable, str(STATE_SCRIPT), *map(str, arguments)],
+            cwd=self.f.repo,
+            capture_output=True,
+            text=True,
+        )
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def init_cloud(
+        self, *, path: Path | None = None, owner: Path | None = None, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        return self.cli(
+            "init",
+            path or self.state,
+            "--run-id",
+            "cloud-run",
+            "--plan",
+            "docs/plan/active/001-test.md",
+            "--plan-digest",
+            self.owner["plan_digest"],
+            "--source-head",
+            self.head,
+            "--primary-invariant-digest",
+            digest("one invariant"),
+            "--lifecycle-state",
+            self.lifecycle,
+            "--implementation-mode",
+            "parent_direct",
+            "--require-adversarial-preflight",
+            "--continuation-registry",
+            self.f.continuation_registry,
+            "--review-mode",
+            "delegated_cloud",
+            "--cloud-owner-selection",
+            owner or self.owner_path,
+            "--reviewer-registry",
+            self.f.registry,
+            check=check,
+        )
+
+    def payload(self) -> dict[str, Any]:
+        return json.loads(self.state.read_text())
+
+    def reserve(self, identifier: str, purpose: str = "route", *, check: bool = True):
+        result = self.cli(
+            "cloud-reserve",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            identifier,
+            "--request-id",
+            identifier,
+            "--purpose",
+            purpose,
+            "--lifecycle-state",
+            self.lifecycle,
+            check=check,
+        )
+        if check:
+            return json.loads(
+                result.stdout.removeprefix(STATE_MODULE.CLOUD_REQUEST_PREFIX)
+            )
+        return result
+
+    def capture(
+        self, request: dict[str, Any], *, findings: list[str] | None = None
+    ) -> dict[str, Any]:
+        identifier = request["request_id"]
+        selection = {
+            "thread_id": f"review-task-{identifier}",
+            "turn_id": f"turn-{identifier}",
+            "result_id": f"result-{identifier}",
+        }
+        result = {
+            "schema_version": 1,
+            **{
+                key: request[key]
+                for key in (
+                    "request_id",
+                    "review_mode",
+                    "owner_selection_digest",
+                    "packet_digest",
+                    "review_target_digest",
+                    "preflight_digest",
+                )
+            },
+            "verdict": "REVIEW-VERDICT: " + (",".join(findings or []) or "none"),
+            "findings": [
+                {
+                    "severity": s,
+                    "reason_code": "acceptance_unmet",
+                    "text": "Synthetic bounded finding.",
+                    "evidence_digest": digest("synthetic finding"),
+                }
+                for s in findings or []
+            ],
+        }
+        text = STATE_MODULE.CLOUD_PREFIX + json.dumps(result, sort_keys=True)
+        stamp = time.time_ns()
+        created = {
+            "structuredContent": {
+                "threadId": selection["thread_id"],
+                "turnId": selection["turn_id"],
+                "admissionOutcome": "started",
+                "attachmentMessageId": "public-attachment",
+            }
+        }
+        body = {
+            "threadId": selection["thread_id"],
+            "parentThreadId": None,
+            "latestTurn": {
+                "id": selection["turn_id"],
+                "status": "completed",
+                "error": None,
+            },
+            "items": [
+                {
+                    "id": selection["result_id"],
+                    "turnId": selection["turn_id"],
+                    "role": "assistant",
+                    "text": text,
+                    "truncated": False,
+                }
+            ],
+            "nextCursor": None,
+        }
+
+        def page(offset: int):
+            return {
+                "tool": self.owner["read_tool"],
+                "input": {"threadId": selection["thread_id"]},
+                "response_json": json.dumps(
+                    {"structuredContent": body, "isError": False}
+                ),
+                "observed_unix_ns": stamp + offset,
+            }
+
+        return {
+            "schema_version": 1,
+            "record_type": "parent_cloud_capture",
+            "review_mode": "delegated_cloud",
+            "owner_selection_digest": request["owner_selection_digest"],
+            "request": request,
+            "selection": selection,
+            "create": {
+                "tool": self.owner["create_tool"],
+                "input": {
+                    "title": "Synthetic read-only review",
+                    "fork_turns": "none",
+                    "prompt": STATE_MODULE.CLOUD_REQUEST_PREFIX
+                    + json.dumps(request, sort_keys=True, separators=(",", ":"))
+                    + "\nRead-only review.\nReturn the fixed structured result.",
+                },
+                "response_json": json.dumps(created),
+                "observed_unix_ns": stamp,
+            },
+            "read": [page(1)],
+            "reread": [page(2)],
+        }
+
+    def accept(
+        self,
+        request: dict[str, Any],
+        capture: dict[str, Any] | None = None,
+        *,
+        check: bool = True,
+    ):
+        path = self.file(
+            request["request_id"] + "-capture.json", capture or self.capture(request)
+        )
+        output = self.f.base / (request["request_id"] + "-receipt.json")
+        result = self.cli(
+            "cloud-result",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            request["request_id"] + "-result",
+            "--request-id",
+            request["request_id"],
+            "--capture",
+            path,
+            "--output-receipt",
+            output,
+            "--reviewer-registry",
+            self.f.registry,
+            "--lifecycle-state",
+            self.lifecycle,
+            check=check,
+        )
+        return output if check else result
+
+    def route(self):
+        return self.accept(self.reserve("route"))
+
+    def ready_target(self):
+        self.route()
+        (self.f.repo / "allowed.txt").write_text("cloud review target\n")
+        with chdir(self.f.repo):
+            target, identity, _ = STATE_MODULE.parent_direct_review_identity(
+                self.payload()
+            )
+        preflight = self.file(
+            "cloud-preflight.json",
+            {
+                "schema_version": 1,
+                "plan_digest": self.owner["plan_digest"],
+                "review_target_digest": target,
+                "review_identity_digest": identity,
+                "applicable_specification_digests": self.owner["specification_digests"],
+                "cases": [
+                    {
+                        "id": "synthetic-counterexample",
+                        "result": "passed",
+                        "evidence_digest": digest("synthetic preflight"),
+                    }
+                ],
+            },
+        )
+        self.cli(
+            "preflight",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "preflight",
+            "--implementation-mode",
+            "parent_direct",
+            "--lifecycle-state",
+            self.lifecycle,
+            "--preflight-evidence",
+            preflight,
+        )
+        self.validation(target, "focused_validation")
+        return target
+
+    def validation(
+        self, target: str, stage: str, *, check: bool = True, exit_status: int = 0
+    ):
+        commands = (
+            ["true"] if stage == "focused_validation" else ["true", "git diff --check"]
+        )
+        if exit_status != 0:
+            commands = commands[:1]
+        stamp = time.time_ns()
+        evidence = self.file(
+            stage + "-evidence.json",
+            {
+                "review_mode": "delegated_cloud",
+                "owner_selection_digest": canonical_digest(self.owner),
+                "stage": stage,
+                "review_target_digest": target,
+                "started_unix_ns": stamp,
+                "finished_unix_ns": stamp,
+                "commands": [
+                    {
+                        "command": cmd,
+                        "exit_status": exit_status,
+                        "output_digest": digest("synthetic output"),
+                    }
+                    for cmd in commands
+                ],
+            },
+        )
+        return self.cli(
+            "cloud-validation",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            stage,
+            "--lifecycle-state",
+            self.lifecycle,
+            "--evidence",
+            evidence,
+            check=check,
+        )
+
+    def test_native_defaults_and_new_owner_selected_genesis(self):
+        self.assertEqual(json.loads(self.f.state.read_text())["schema_version"], 6)
+        self.assertEqual(self.payload()["schema_version"], 7)
+        self.assertEqual(
+            self.payload()["cloud_owner_digest"], canonical_digest(self.owner)
+        )
+        unchanged = self.state.read_bytes()
+        self.assertNotEqual(self.init_cloud(check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), unchanged)
+
+    def test_actual_route_has_separate_tagged_identity_and_unknown_guarantees(self):
+        receipt = json.loads(self.route().read_text())
+        self.assertNotIn("reviewer_session_digest", receipt)
+        self.assertEqual(receipt["guarantees"], STATE_MODULE.CLOUD_GUARANTEES)
+        registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
+        self.assertEqual(len(registry["cloud_tasks"]), 1)
+        self.assertEqual(len(registry["reviewers"]), 0)
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 0)
+
+    def test_clear_exact_target_review_and_actual_validation_complete(self):
+        target = self.ready_target()
+        self.accept(self.reserve("review", "review"))
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 1)
+        self.validation(target, "authoritative_validation")
+        self.cli(
+            "check",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--operation",
+            "completion",
+            "--lifecycle-state",
+            self.lifecycle,
+        )
+
+    def test_duplicate_keys_bounds_and_self_asserted_sources_are_refused(self):
+        for raw in (
+            '{"x":1,"x":2}',
+            '{"x":1,"\\u0078":2}',
+            '{"x":NaN}',
+            b"\xff",
+            '{"x":' + "[" * 34 + "0" + "]" * 34 + "}",
+        ):
+            with (
+                self.subTest(raw=repr(raw)[:40]),
+                self.assertRaises(STATE_MODULE.StateError),
+            ):
+                STATE_MODULE.cloud_json(raw)
+        for key in ("source_verified", "signature", "role"):
+            owner = dict(self.owner, **{key: True})
+            path = self.f.base / (key + "-state.json")
+            rejected = self.init_cloud(
+                path=path, owner=self.file(key + "-owner.json", owner), check=False
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertFalse(path.exists())
+
+    def test_public_capture_counterexamples_refuse_before_source_admission(self):
+        request = self.reserve("counterexamples")
+        baseline = self.payload()
+        original = self.capture(request)
+
+        def body(cap, field="read"):
+            return json.loads(cap[field][0]["response_json"])
+
+        def replace_body(cap, value, field="read"):
+            cap[field][0]["response_json"] = json.dumps(value)
+
+        for case in (
+            "wrong_task",
+            "wrong_turn",
+            "newer_turn",
+            "wrong_target",
+            "truncated",
+            "missing",
+            "duplicate",
+            "multiple",
+            "conflicting",
+            "pagination",
+            "reread_changed",
+            "reread_missing",
+            "self_claim",
+            "tool",
+            "fork",
+            "is_error",
+            "before_reservation",
+        ):
+            with self.subTest(case=case):
+                cap = json.loads(json.dumps(original))
+                value = body(cap)
+                page = value["structuredContent"]
+                if case == "wrong_task":
+                    cap["selection"]["thread_id"] = "other-task"
+                elif case == "wrong_turn":
+                    cap["selection"]["turn_id"] = "other-turn"
+                elif case == "newer_turn":
+                    page["latestTurn"]["id"] = "newer-turn"
+                elif case == "wrong_target":
+                    result = json.loads(
+                        page["items"][0]["text"][len(STATE_MODULE.CLOUD_PREFIX) :]
+                    )
+                    result["review_target_digest"] = digest("other target")
+                    page["items"][0]["text"] = STATE_MODULE.CLOUD_PREFIX + json.dumps(
+                        result
+                    )
+                    replace_body(cap, value, "reread")
+                elif case == "truncated":
+                    page["items"][0]["truncated"] = True
+                elif case == "missing":
+                    page["items"] = []
+                elif case == "duplicate":
+                    page["items"].append(dict(page["items"][0]))
+                elif case == "multiple":
+                    page["items"].append(dict(page["items"][0], id="other-result"))
+                elif case == "conflicting":
+                    page["items"].append(
+                        dict(
+                            page["items"][0],
+                            id="other-result",
+                            text="REVIEW-VERDICT: High",
+                        )
+                    )
+                elif case == "pagination":
+                    page["nextCursor"] = "missing-page"
+                elif case == "reread_changed":
+                    second = body(cap, "reread")
+                    second["structuredContent"]["items"][0]["text"] += " "
+                    replace_body(cap, second, "reread")
+                elif case == "reread_missing":
+                    cap["reread"] = []
+                elif case == "self_claim":
+                    cap["source_verified"] = True
+                elif case == "tool":
+                    cap["create"]["tool"] = "unselected-tool"
+                elif case == "fork":
+                    cap["create"]["input"]["fork_turns"] = "all"
+                elif case == "is_error":
+                    value["isError"] = True
+                elif case == "before_reservation":
+                    cap["create"]["observed_unix_ns"] = 1
+                replace_body(cap, value)
+                before = self.state.read_bytes(), self.f.registry.read_bytes()
+                rejected = self.accept(request, cap, check=False)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertEqual(
+                    (self.state.read_bytes(), self.f.registry.read_bytes()), before
+                )
+                self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 0)
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload())["task_creations"], 1)
+        self.assertEqual(
+            self.payload()["event_chain_digest"], baseline["event_chain_digest"]
+        )
+
+    def test_pagination_is_complete_ordered_and_result_is_fixed(self):
+        request = self.reserve("pages")
+        cap = self.capture(request)
+        for key in ("read", "reread"):
+            first = json.loads(cap[key][0]["response_json"])
+            first["structuredContent"]["nextCursor"] = "page-two"
+            cap[key][0]["response_json"] = json.dumps(first)
+            second = json.loads(json.dumps(cap[key][0]))
+            second["input"]["cursor"] = "page-two"
+            second["observed_unix_ns"] += 1
+            body = json.loads(second["response_json"])
+            body["structuredContent"]["items"] = [
+                {
+                    "id": "older-public-user",
+                    "turnId": "older-turn",
+                    "role": "user",
+                    "text": "Synthetic older input.",
+                    "truncated": False,
+                }
+            ]
+            body["structuredContent"]["nextCursor"] = None
+            second["response_json"] = json.dumps(body)
+            cap[key].append(second)
+        self.accept(request, cap)
+        self.assertEqual(
+            len(STATE_MODULE.read_reviewer_registry(self.f.registry)["cloud_tasks"]), 1
+        )
+
+    def test_failed_route_creation_retains_capacity_and_bounded_retry(self):
+        self.reserve("failed-route")
+        self.cli(
+            "cloud-failure",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "failed",
+            "--request-id",
+            "failed-route",
+            "--reason",
+            "timeout",
+        )
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload())["task_creations"], 1)
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 0)
+        self.accept(self.reserve("retry-route"))
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload())["task_creations"], 2)
+
+    def test_create_failure_timeout_crash_and_invalid_source_keep_review_reservations(
+        self,
+    ):
+        self.ready_target()
+        for identifier, reason in (
+            ("failed-review", "create_failed"),
+            ("crashed-review", "crash"),
+        ):
+            self.reserve(identifier, "review")
+            self.cli(
+                "cloud-failure",
+                self.state,
+                "--run-id",
+                "cloud-run",
+                "--event-id",
+                identifier + "-failed",
+                "--request-id",
+                identifier,
+                "--reason",
+                reason,
+            )
+        before = self.state.read_bytes()
+        self.assertNotEqual(
+            self.reserve("over-budget", "review", check=False).returncode, 0
+        )
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(
+            STATE_MODULE.cloud_usage(self.payload()),
+            {"task_creations": 3, "formal_reviews": 2},
+        )
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 0)
+        rejected = self.cli(
+            "check",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--operation",
+            "completion",
+            "--lifecycle-state",
+            self.lifecycle,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+
+    def test_high_medium_review_consumes_formal_slot_and_blocks_acceptance(self):
+        self.ready_target()
+        request = self.reserve("blocking", "review")
+        self.accept(request, self.capture(request, findings=["High", "Medium"]))
+        state = self.payload()
+        self.assertEqual(STATE_MODULE.formal_review_count(state), 1)
+        self.assertEqual(
+            STATE_MODULE.latest_formal_review(state)["finding_severities"],
+            ["High", "Medium"],
+        )
+        self.assertEqual(STATE_MODULE.cloud_usage(state)["formal_reviews"], 1)
+        rejected = self.cli(
+            "check",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--operation",
+            "completion",
+            "--lifecycle-state",
+            self.lifecycle,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+
+    def test_duplicate_result_accept_and_implementation_task_are_refused(self):
+        request = self.reserve("once")
+        cap = self.capture(request)
+        self.accept(request, cap)
+        before = self.state.read_bytes(), self.f.registry.read_bytes()
+        rejected = self.accept(request, cap, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(
+            (self.state.read_bytes(), self.f.registry.read_bytes()), before
+        )
+        cap["selection"]["thread_id"] = self.owner["parent_task_id"]
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "review itself"):
+            STATE_MODULE.validate_cloud_capture(
+                cap,
+                self.payload(),
+                STATE_MODULE.cloud_reservation(self.payload(), request["request_id"]),
+            )
+
+    def test_registry_refuses_task_reuse_even_with_another_turn_or_result(self):
+        receipt = json.loads(self.route().read_text())
+        altered = json.loads(json.dumps(receipt))
+        altered["source_identity"]["turn_id"] = "another-turn"
+        altered["source_identity"]["result_id"] = "another-result"
+        before = self.f.registry.read_bytes()
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "reused"):
+            STATE_MODULE.admit_cloud_source(
+                self.f.registry,
+                self.payload(),
+                "different-event",
+                altered,
+                digest("another receipt"),
+                "review",
+            )
+        self.assertEqual(self.f.registry.read_bytes(), before)
+
+    def test_target_change_and_failed_actual_validation_refuse(self):
+        target = self.ready_target()
+        before = self.state.read_bytes()
+        rejected = self.validation(
+            target, "authoritative_validation", check=False, exit_status=1
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+        request = self.reserve("stale", "review")
+        (self.f.repo / "allowed.txt").write_text("another target\n")
+        rejected = self.accept(request, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 0)
+
+    def test_native_receipt_or_route_and_in_place_mode_changes_refuse(self):
+        native = self.cli(
+            "review-route-check",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "native",
+            "--probe-manifest",
+            "/nonexistent/native-manifest",
+            "--inheritance-evidence-digest",
+            digest("native"),
+            check=False,
+        )
+        self.assertNotEqual(native.returncode, 0)
+        self.assertIn("cloud route", native.stderr)
+        route = self.route()
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.require_receipt_mode(
+                json.loads(route.read_text()), json.loads(self.f.state.read_text())
+            )
+        forged = self.payload()
+        forged["review_mode"] = "native"
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_state(forged)
+        forged = json.loads(self.f.state.read_text())
+        forged["review_mode"] = "delegated_cloud"
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_state(forged)
+
+    def test_newer_pending_review_cannot_be_ignored_at_completion(self):
+        target = self.ready_target()
+        self.accept(self.reserve("clear", "review"))
+        self.validation(target, "authoritative_validation")
+        self.reserve("later", "review")
+        rejected = self.cli(
+            "check",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--operation",
+            "completion",
+            "--lifecycle-state",
+            self.lifecycle,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("newer reserved review", rejected.stderr)
+
+    def test_expired_deadline_monetary_cap_and_stopped_state_refuse(self):
+        for key, value in (("deadline_unix_s", 1), ("monetary_hardcap_required", True)):
+            owner = json.loads(json.dumps(self.owner))
+            owner["budget"][key] = value
+            path = self.f.base / (key + "-state.json")
+            self.assertNotEqual(
+                self.init_cloud(
+                    path=path, owner=self.file(key + ".json", owner), check=False
+                ).returncode,
+                0,
+            )
+            self.assertFalse(path.exists())
+        self.ready_target()
+        request = self.reserve("stop", "review")
+        self.accept(request, self.capture(request, findings=["Medium"]))
+        before = self.state.read_bytes()
+        self.assertNotEqual(
+            self.reserve("stopped-retry", "review", check=False).returncode, 0
+        )
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_root_and_installed_capture_parsers_have_same_behavior(self):
+        request = self.reserve("mirrored")
+        cap = self.capture(request)
+        spec = importlib.util.spec_from_file_location(
+            "installed_cloud_state",
+            ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        state = self.payload()
+        reservation = STATE_MODULE.cloud_reservation(state, request["request_id"])
+        self.assertEqual(
+            module.validate_cloud_capture(cap, state, reservation),
+            STATE_MODULE.validate_cloud_capture(cap, state, reservation),
+        )
+        cap["read"][0]["response_json"] = (
+            '{"structuredContent": {}, "structuredContent": {}}'
+        )
+        for implementation in (module, STATE_MODULE):
+            with (
+                self.subTest(implementation=implementation.__name__),
+                self.assertRaises(implementation.StateError),
+            ):
+                implementation.validate_cloud_capture(cap, state, reservation)
+
+    def test_checked_checkpoint_binds_cloud_source_and_successor_selection(self):
+        target = self.ready_target()
+        receipt = self.accept(self.reserve("checkpoint-review", "review"))
+        self.validation(target, "authoritative_validation")
+        subprocess.run(["git", "add", "allowed.txt"], cwd=self.f.repo, check=True)
+        subprocess.run(
+            ["git", "commit", "-qm", "reviewed fixture target"],
+            cwd=self.f.repo,
+            check=True,
+        )
+        checkpoint = self.f.base / "cloud-checkpoint.json"
+        self.cli(
+            "checkpoint",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--output",
+            checkpoint,
+            "--boundary",
+            "checked",
+            "--review-receipt",
+            receipt,
+            "--reviewer-registry",
+            self.f.registry,
+        )
+        payload = STATE_MODULE.read_session_checkpoint(checkpoint)
+        self.assertEqual(payload["review_mode"], "delegated_cloud")
+        self.assertEqual(
+            payload["owner_selection_digest"], canonical_digest(self.owner)
+        )
+        self.assertEqual(payload["root_session_identity"]["status"], "not_observed")
+        self.cli("verify-checkpoint", checkpoint, "--state", self.state)
+        child_owner = json.loads(json.dumps(self.owner))
+        child_owner["plan_digest"] = digest(self.f.child_plan.read_bytes())
+        child_owner["primary_invariant_digest"] = digest("child invariant")
+        child_owner["source_head"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.f.repo, text=True
+        ).strip()
+        child_owner["parent_task_id"] = "child-implementation-task"
+        owner = self.file("child-owner.json", child_owner)
+        child = self.f.base / "child-cloud-state.json"
+        arguments = [
+            "init",
+            child,
+            "--run-id",
+            "cloud-child",
+            "--plan",
+            "docs/plan/active/002-child.md",
+            "--plan-digest",
+            child_owner["plan_digest"],
+            "--source-head",
+            child_owner["source_head"],
+            "--primary-invariant-digest",
+            child_owner["primary_invariant_digest"],
+            "--lifecycle-state",
+            self.f.base / "child-cloud-lifecycle.json",
+            "--implementation-mode",
+            "parent_direct",
+            "--require-adversarial-preflight",
+            "--continuation-registry",
+            self.f.continuation_registry,
+            "--review-mode",
+            "delegated_cloud",
+            "--cloud-owner-selection",
+            owner,
+            "--predecessor-state",
+            self.state,
+            "--predecessor-checkpoint",
+            checkpoint,
+            "--reviewer-registry",
+            self.f.registry,
+        ]
+        self.cli(*arguments)
+        self.assertEqual(
+            json.loads(child.read_text())["cloud_owner_digest"],
+            canonical_digest(child_owner),
+        )
+        before = self.state.read_bytes()
+        arguments[1] = self.f.base / "duplicate-child.json"
+        arguments[arguments.index("--run-id") + 1] = "another-child"
+        self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertFalse(Path(arguments[1]).exists())
+
+    def test_two_concurrent_result_claims_record_once(self):
+        request = self.reserve("race")
+        capture = self.file("race-capture.json", self.capture(request))
+        output = self.f.base / "race-receipt.json"
+        command = [
+            sys.executable,
+            str(STATE_SCRIPT),
+            "cloud-result",
+            str(self.state),
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "race-result",
+            "--request-id",
+            "race",
+            "--capture",
+            str(capture),
+            "--output-receipt",
+            str(output),
+            "--reviewer-registry",
+            str(self.f.registry),
+            "--lifecycle-state",
+            str(self.lifecycle),
+        ]
+        a = subprocess.Popen(
+            command, cwd=self.f.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        b = subprocess.Popen(
+            command, cwd=self.f.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        a.communicate(timeout=20)
+        b.communicate(timeout=20)
+        self.assertEqual(sorted((a.returncode, b.returncode)), [0, 1])
+        self.assertEqual(
+            sum(
+                e["event_type"] == "review_route_checked"
+                for e in self.payload()["events"]
+            ),
+            1,
+        )
+        self.assertEqual(
+            len(STATE_MODULE.read_reviewer_registry(self.f.registry)["cloud_tasks"]), 1
+        )
+
+    def test_wrong_lifecycle_path_refuses_before_any_receipt_or_registry_effect(self):
+        self.ready_target()
+        request = self.reserve("wrong-lifecycle", "review")
+        cap = self.file("wrong-life-capture.json", self.capture(request))
+        output = self.f.base / "wrong-life-receipt.json"
+        other = self.f.base / "foreign-lifecycle.json"
+        other.write_bytes(b"preserve me")
+        before = (
+            self.state.read_bytes(),
+            self.f.registry.read_bytes(),
+            other.read_bytes(),
+        )
+        rejected = self.cli(
+            "cloud-result",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "wrong-life",
+            "--request-id",
+            request["request_id"],
+            "--capture",
+            cap,
+            "--output-receipt",
+            output,
+            "--reviewer-registry",
+            self.f.registry,
+            "--lifecycle-state",
+            other,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(output.exists())
+        self.assertEqual(
+            (self.state.read_bytes(), self.f.registry.read_bytes(), other.read_bytes()),
+            before,
+        )
+
+    def test_failed_authoritative_capture_records_attempt_and_diagnosis_atomically(
+        self,
+    ):
+        target = self.ready_target()
+        receipt = self.accept(self.reserve("failed-authoritative-review", "review"))
+        self.validation(target, "authoritative_validation", exit_status=1)
+        state = self.payload()
+        self.assertEqual(state["state"], "diagnosis_required")
+        self.assertEqual(state["authoritative_validation_events"], 1)
+        failure = STATE_MODULE.authoritative_failure_event(state)
+        self.assertEqual(failure["failure_evidence"]["observed_exit_status"], 1)
+        self.assertEqual(
+            failure["failure_evidence"]["failed_operation_digest"],
+            STATE_MODULE.validation_operation_digest(
+                suite="authoritative", kind="command", command_index=0, argv=["true"]
+            ),
+        )
+        failed_capture = self.f.base / "authoritative_validation-evidence.json"
+        self.assertEqual(
+            failure["failure_evidence"]["validation_report_digest"],
+            digest(failed_capture.read_bytes()),
+        )
+        attempt = next(
+            e for e in state["events"] if e["event_type"] == "authoritative_validation"
+        )
+        self.assertEqual(attempt["cloud_evidence"]["commands"][0]["exit_status"], 1)
+        before = self.state.read_bytes()
+        self.assertNotEqual(
+            self.validation(target, "authoritative_validation", check=False).returncode,
+            0,
+        )
+        self.assertNotEqual(
+            self.reserve("after-failure", "review", check=False).returncode, 0
+        )
+        self.assertNotEqual(
+            self.cli(
+                "check",
+                self.state,
+                "--run-id",
+                "cloud-run",
+                "--operation",
+                "completion",
+                "--lifecycle-state",
+                self.lifecycle,
+                check=False,
+            ).returncode,
+            0,
+        )
+        self.assertEqual(self.state.read_bytes(), before)
+        # Failure checkpoints use the existing diagnosis boundary rather than a
+        # passing validation witness or a synthetic native manifest.
+        checkpoint = self.f.base / "failed-cloud-checkpoint.json"
+        self.cli(
+            "checkpoint",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--output",
+            checkpoint,
+            "--boundary",
+            "authoritative_failure",
+            "--review-receipt",
+            receipt,
+            "--reviewer-registry",
+            self.f.registry,
+        )
+        self.assertEqual(
+            STATE_MODULE.read_session_checkpoint(checkpoint)["execution_state"],
+            "diagnosis_required",
+        )
+
+    def test_failed_focused_capture_is_retained_and_blocks_review_retry(self):
+        target = self.ready_target()
+        evidence = json.loads(
+            (self.f.base / "focused_validation-evidence.json").read_text()
+        )
+        evidence["commands"][0]["exit_status"] = -9
+        path = self.file("focused-failure.json", evidence)
+        self.cli(
+            "cloud-validation",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "focused-failure",
+            "--lifecycle-state",
+            self.lifecycle,
+            "--evidence",
+            path,
+        )
+        state = self.payload()
+        self.assertEqual(state["state"], "rejected")
+        self.assertEqual(state["focused_validation_events"], 2)
+        self.assertEqual(
+            state["events"][-1]["cloud_evidence"]["commands"][0]["exit_status"], -9
+        )
+        before = self.state.read_bytes()
+        self.assertNotEqual(
+            self.reserve("after-focused-failure", "review", check=False).returncode, 0
+        )
+        self.assertNotEqual(
+            self.validation(target, "focused_validation", check=False).returncode, 0
+        )
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_validation_failure_capture_rejects_wrong_prefix_and_post_failure_commands(
+        self,
+    ):
+        target = self.ready_target()
+        self.accept(self.reserve("failure-shape-review", "review"))
+        stamp = time.time_ns()
+        evidence = {
+            "review_mode": "delegated_cloud",
+            "owner_selection_digest": canonical_digest(self.owner),
+            "stage": "authoritative_validation",
+            "review_target_digest": target,
+            "started_unix_ns": stamp,
+            "finished_unix_ns": stamp,
+            "commands": [
+                {
+                    "command": "true",
+                    "exit_status": 1,
+                    "output_digest": digest("failed output"),
+                }
+            ],
+        }
+        for case in ("wrong-command", "after-failure", "status-bool", "status-range"):
+            with self.subTest(case=case):
+                value = json.loads(json.dumps(evidence))
+                if case == "wrong-command":
+                    value["commands"][0]["command"] = "not-the-plan-command"
+                elif case == "after-failure":
+                    value["commands"].append(
+                        {
+                            "command": "git diff --check",
+                            "exit_status": 0,
+                            "output_digest": digest("extra output"),
+                        }
+                    )
+                elif case == "status-bool":
+                    value["commands"][0]["exit_status"] = True
+                else:
+                    value["commands"][0]["exit_status"] = 256
+                before = self.state.read_bytes(), self.lifecycle.read_bytes()
+                result = self.cli(
+                    "cloud-validation",
+                    self.state,
+                    "--run-id",
+                    "cloud-run",
+                    "--event-id",
+                    case,
+                    "--lifecycle-state",
+                    self.lifecycle,
+                    "--evidence",
+                    self.file(case + ".json", value),
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(
+                    (self.state.read_bytes(), self.lifecycle.read_bytes()), before
+                )
+
+    def test_genesis_registry_swap_and_local_admission_truncation_refuse_before_effects(
+        self,
+    ):
+        self.ready_target()
+        request = self.reserve("registry-binding-review", "review")
+        capture = self.file("registry-binding-capture.json", self.capture(request))
+        output = self.f.base / "registry-binding-receipt.json"
+        replacement = self.f.base / "replacement-registry.jsonl"
+        self.cli("registry-init", "--output", replacement)
+        before = (
+            self.state.read_bytes(),
+            self.lifecycle.read_bytes(),
+            replacement.read_bytes(),
+        )
+        rejected = self.cli(
+            "cloud-result",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--event-id",
+            "registry-binding-result",
+            "--request-id",
+            request["request_id"],
+            "--capture",
+            capture,
+            "--output-receipt",
+            output,
+            "--reviewer-registry",
+            replacement,
+            "--lifecycle-state",
+            self.lifecycle,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("registry identity", rejected.stderr)
+        self.assertFalse(output.exists())
+        self.assertEqual(
+            (
+                self.state.read_bytes(),
+                self.lifecycle.read_bytes(),
+                replacement.read_bytes(),
+            ),
+            before,
+        )
+        # Keeping the original valid header does not permit dropping its already
+        # admitted route. Restore the fixture bytes after checking the refusal.
+        original = self.f.registry.read_bytes()
+        self.f.registry.write_bytes(original.splitlines(keepends=True)[0])
+        try:
+            rejected = self.accept(request, check=False)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("retained admission", rejected.stderr)
+            self.assertFalse(
+                (self.f.base / "registry-binding-review-receipt.json").exists()
+            )
+            self.assertEqual(self.state.read_bytes(), before[0])
+        finally:
+            self.f.registry.write_bytes(original)
+        self.accept(request)
+
+    def test_checkpoint_child_cannot_replace_bound_registry_or_reuse_source_task(self):
+        self.test_checked_checkpoint_binds_cloud_source_and_successor_selection()
+        child = self.f.base / "child-cloud-state.json"
+        life = self.f.base / "child-cloud-lifecycle.json"
+        state = json.loads(child.read_text())
+        self.owner = state["cloud_owner"]
+        replacement = self.f.base / "child-replacement-registry.jsonl"
+        self.cli("registry-init", "--output", replacement)
+        result = self.cli(
+            "cloud-reserve",
+            child,
+            "--run-id",
+            "cloud-child",
+            "--event-id",
+            "route",
+            "--request-id",
+            "route",
+            "--purpose",
+            "route",
+            "--lifecycle-state",
+            life,
+        )
+        request = json.loads(
+            result.stdout.removeprefix(STATE_MODULE.CLOUD_REQUEST_PREFIX)
+        )
+        capture = self.file("child-source-reuse.json", self.capture(request))
+        output = self.f.base / "child-source-reuse-receipt.json"
+        before = (
+            child.read_bytes(),
+            replacement.read_bytes(),
+            self.f.registry.read_bytes(),
+        )
+        for registry, error in (
+            (replacement, "registry identity"),
+            (self.f.registry, "reused"),
+        ):
+            rejected = self.cli(
+                "cloud-result",
+                child,
+                "--run-id",
+                "cloud-child",
+                "--event-id",
+                "child-route-result",
+                "--request-id",
+                "route",
+                "--capture",
+                capture,
+                "--output-receipt",
+                output,
+                "--reviewer-registry",
+                registry,
+                "--lifecycle-state",
+                life,
+                check=False,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(error, rejected.stderr)
+            self.assertFalse(output.exists())
+            self.assertEqual(
+                (
+                    child.read_bytes(),
+                    replacement.read_bytes(),
+                    self.f.registry.read_bytes(),
+                ),
+                before,
+            )
+
+    def test_cloud_continuation_keeps_registry_prefix_usage_and_stopped_parent(self):
+        self.owner["budget"].update(task_creations=5, formal_reviews=4)
+        self.owner_path = self.file("epoch-owner.json", self.owner)
+        self.state = self.f.base / "epoch-zero-cloud.json"
+        self.lifecycle = self.f.base / "epoch-zero-life.json"
+        self.init_cloud()
+        self.ready_target()
+        request = self.reserve("epoch-zero-review", "review")
+        self.accept(request, self.capture(request, findings=["Medium"]))
+        parent = self.state
+        original = parent.read_bytes()
+        child = self.f.base / "epoch-one-cloud.json"
+        life = self.f.base / "epoch-one-life.json"
+        authorization = self.f.continuation_authorization_fixture(
+            parent, child, "cloud-epoch-one"
+        )
+        replacement = self.f.base / "epoch-replacement-registry.jsonl"
+        self.cli("registry-init", "--output", replacement)
+        arguments = [
+            "continue",
+            child,
+            "--predecessor-state",
+            parent,
+            "--continuation-registry",
+            self.f.continuation_registry,
+            "--authorization",
+            authorization,
+            "--run-id",
+            "cloud-epoch-one",
+            "--plan",
+            "docs/plan/active/001-test.md",
+            "--lifecycle-state",
+            life,
+            "--implementation-mode",
+            "parent_direct",
+        ]
+        self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+        self.assertNotEqual(
+            self.cli(
+                *arguments, "--reviewer-registry", replacement, check=False
+            ).returncode,
+            0,
+        )
+        self.assertFalse(child.exists())
+        self.assertEqual(parent.read_bytes(), original)
+        self.cli(*arguments, "--reviewer-registry", self.f.registry)
+        state = json.loads(child.read_text())
+        self.assertEqual(state["review_mode"], "delegated_cloud")
+        self.assertEqual(state["cloud_owner_digest"], canonical_digest(self.owner))
+        self.assertEqual(
+            state["cloud_prior_usage"], {"task_creations": 2, "formal_reviews": 1}
+        )
+        self.assertEqual(
+            state["cloud_reviewer_registry"],
+            STATE_MODULE.reviewer_registry_reference(
+                STATE_MODULE.read_reviewer_registry(self.f.registry)
+            ),
+        )
+        self.assertEqual(parent.read_bytes(), original)
+
+    def test_older_result_cannot_hide_newer_pending_reservation_before_authoritative(
+        self,
+    ):
+        target = self.ready_target()
+        older = self.reserve("older-result", "review")
+        newer = self.reserve("newer-pending", "review")
+        self.assertEqual((older["review_round"], newer["review_round"]), (1, 2))
+        self.accept(older)
+        before = self.state.read_bytes()
+        self.assertNotEqual(
+            self.validation(target, "authoritative_validation", check=False).returncode,
+            0,
+        )
+        self.assertNotEqual(
+            self.cli(
+                "check",
+                self.state,
+                "--run-id",
+                "cloud-run",
+                "--operation",
+                "completion",
+                "--lifecycle-state",
+                self.lifecycle,
+                check=False,
+            ).returncode,
+            0,
+        )
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload())["formal_reviews"], 2)
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 1)
+        self.accept(newer)
+        self.validation(target, "authoritative_validation")
+        self.cli(
+            "check",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--operation",
+            "completion",
+            "--lifecycle-state",
+            self.lifecycle,
+        )
+
+    def test_reverse_result_arrival_and_older_open_reservation_do_not_bypass_latest_request(
+        self,
+    ):
+        target = self.ready_target()
+        older = self.reserve("older-open", "review")
+        newer = self.reserve("newer-first", "review")
+        self.accept(newer)
+        before = self.state.read_bytes()
+        self.assertNotEqual(
+            self.validation(target, "authoritative_validation", check=False).returncode,
+            0,
+        )
+        self.assertEqual(self.state.read_bytes(), before)
+        self.accept(older)
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 2)
+        before = self.state.read_bytes()
+        result = self.validation(target, "authoritative_validation", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("latest reserved review", result.stderr)
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_plan_standing_guard_precedes_formal_reservation_and_result_effects(self):
+        self.f.plan.write_text(
+            self.f.plan.read_text()
+            + "standing_continuation_authorization: "
+            + PLAN_STANDING_WORDS
+            + "\n"
+        )
+        subprocess.run(
+            ["git", "add", "docs/plan/active/001-test.md"], cwd=self.f.repo, check=True
+        )
+        subprocess.run(
+            ["git", "commit", "-qm", "fixture standing declaration"],
+            cwd=self.f.repo,
+            check=True,
+        )
+        self.head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.f.repo, text=True
+        ).strip()
+        self.owner.update(
+            plan_digest=digest(self.f.plan.read_bytes()), source_head=self.head
+        )
+        self.owner_path = self.file("standing-owner.json", self.owner)
+        self.state = self.f.base / "standing-cloud.json"
+        self.lifecycle = self.f.base / "standing-cloud-life.json"
+        self.init_cloud()
+        self.ready_target()
+        before = (
+            self.state.read_bytes(),
+            self.f.registry.read_bytes(),
+            self.lifecycle.read_bytes(),
+        )
+        rejected = self.reserve("unregistered-formal", "review", check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("standing-authorization", rejected.stderr)
+        self.assertEqual(
+            (
+                self.state.read_bytes(),
+                self.f.registry.read_bytes(),
+                self.lifecycle.read_bytes(),
+            ),
+            before,
+        )
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload())["formal_reviews"], 0)
+        # Reproduce an already-reserved pre-correction input to verify the result
+        # entrypoint independently of the newly guarded reservation command.
+        state = self.payload()
+        with chdir(self.f.repo):
+            args = SimpleNamespace(
+                purpose="review", lifecycle_state=str(self.lifecycle)
+            )
+            packet, preflight = STATE_MODULE.cloud_target_packet(state, args)
+        request = {
+            "review_mode": "delegated_cloud",
+            "owner_selection_digest": state["cloud_owner_digest"],
+            "execution_genesis_digest": state["genesis_digest"],
+            "request_id": "preexisting-reservation",
+            "purpose": "review",
+            "plan_digest": state["plan_digest"],
+            "source_head": state["source_head"],
+            "scope_digest": self.owner["scope_digest"],
+            "review_target_digest": packet["review_target_digest"],
+            "packet_digest": canonical_digest(packet),
+            "preflight_digest": preflight,
+            "review_round": 1,
+            "worker_receipt_digests": [],
+            "applicable_specification_digests": self.owner["specification_digests"],
+        }
+        event = STATE_MODULE.empty_execution_event(
+            state, event_id="preexisting-reservation", event_type="cloud_reserved"
+        )
+        event["cloud_evidence"] = {
+            "schema_version": 1,
+            "request_id": request["request_id"],
+            "purpose": "review",
+            "reserved_unix_ns": time.time_ns(),
+            "request": request,
+        }
+        STATE_MODULE.cloud_append(state, event)
+        STATE_MODULE.atomic_write(self.state, state)
+        before_result = (
+            self.state.read_bytes(),
+            self.f.registry.read_bytes(),
+            self.lifecycle.read_bytes(),
+        )
+        rejected = self.accept(request, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("standing-authorization", rejected.stderr)
+        self.assertFalse(
+            (self.f.base / "preexisting-reservation-receipt.json").exists()
+        )
+        self.assertEqual(
+            (
+                self.state.read_bytes(),
+                self.f.registry.read_bytes(),
+                self.lifecycle.read_bytes(),
+            ),
+            before_result,
+        )
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 0)
+        self.cli(
+            "standing-authorization",
+            self.state,
+            "--run-id",
+            "cloud-run",
+            "--plan",
+            "docs/plan/active/001-test.md",
+            "--continuation-registry",
+            self.f.continuation_registry,
+            "--output",
+            self.f.base / "standing-record.json",
+        )
+        self.accept(request)
+        self.assertEqual(STATE_MODULE.formal_review_count(self.payload()), 1)
+        self.assertEqual(
+            sum(
+                e["event_type"] == "standing_authorization_recorded"
+                for e in self.payload()["events"]
+            ),
+            1,
+        )
+
+    def publication_command(self, request, capture=None, output=None):
+        path = self.file("publication-capture.json", capture or self.capture(request))
+        return ["cloud-result", self.state, "--run-id", "cloud-run",
+                "--event-id", request["request_id"] + "-result",
+                "--request-id", request["request_id"], "--capture", path,
+                "--output-receipt", output or self.f.base / "publication-receipt.json",
+                "--reviewer-registry", self.f.registry, "--lifecycle-state", self.lifecycle]
+
+    def assert_unpublished_result_stops(self, target, request, severities):
+        state = self.payload()
+        STATE_MODULE.validate_state(state)  # Evidence remains inspectable.
+        observations = [e["cloud_evidence"] for e in state["events"]
+                        if e["event_type"] == "cloud_result_observed"
+                        and e["cloud_evidence"]["request_id"] == request["request_id"]]
+        self.assertEqual(len(observations), 1)
+        receipt = observations[0]
+        self.assertEqual(receipt["finding_severities"], severities)
+        self.assertEqual(receipt["review_target_digest"], target)
+        self.assertEqual(receipt["source_identity"]["thread_id"],
+                         "review-task-" + request["request_id"])
+        self.assertEqual({f["severity"] for f in receipt["findings"]}, set(severities))
+        self.assertEqual(STATE_MODULE.formal_review_count(state), 0)
+        usage = STATE_MODULE.cloud_usage(state)
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "unpublished cloud result"):
+            STATE_MODULE.read_state(self.state)
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "unpublished cloud result"):
+            STATE_MODULE.read_state_with_digest(self.state, require_canonical=True)
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "unpublished cloud result"):
+            STATE_MODULE.require_cloud_completion(state)
+        before = (self.state.read_bytes(), self.f.registry.read_bytes(),
+                  self.lifecycle.read_bytes(), self.f.continuation_registry.read_bytes())
+        # Every CLI starts a fresh process; no in-memory marker survives restart.
+        for reason in ("crash", "timeout", "source_invalid", "create_failed"):
+            result = self.cli("cloud-failure", self.state, "--run-id", "cloud-run",
+                              "--event-id", "failed-" + reason, "--request-id",
+                              request["request_id"], "--reason", reason, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unpublished cloud result", result.stderr)
+        self.assertNotEqual(self.reserve("replacement-clear", "review", check=False).returncode, 0)
+        self.assertNotEqual(self.accept(request, check=False).returncode, 0)
+        for stage in ("focused_validation", "authoritative_validation"):
+            result = self.validation(target, stage, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unpublished cloud result", result.stderr)
+        for operation in ("execution", "completion", "archive"):
+            result = self.cli("check", self.state, "--run-id", "cloud-run",
+                              "--operation", operation, "--lifecycle-state",
+                              self.lifecycle, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unpublished cloud result", result.stderr)
+        checkpoint = self.f.base / "unpublished-checkpoint.json"
+        result = self.cli("checkpoint", self.state, "--run-id", "cloud-run",
+                          "--output", checkpoint, "--boundary", "checked",
+                          "--reviewer-registry", self.f.registry, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unpublished cloud result", result.stderr)
+        self.assertFalse(checkpoint.exists())
+        child = self.f.base / "unpublished-child.json"
+        authorization = self.file("unpublished-authorization.json", {})
+        result = self.cli("continue", child, "--predecessor-state", self.state,
+                          "--continuation-registry", self.f.continuation_registry,
+                          "--reviewer-registry", self.f.registry, "--authorization", authorization,
+                          "--run-id", "unpublished-child", "--plan", "docs/plan/active/001-test.md",
+                          "--lifecycle-state", self.f.base / "unpublished-child-lifecycle.json",
+                          "--implementation-mode", "parent_direct", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unpublished cloud result", result.stderr)
+        self.assertFalse(child.exists())
+        self.assertEqual((self.state.read_bytes(), self.f.registry.read_bytes(),
+                          self.lifecycle.read_bytes(), self.f.continuation_registry.read_bytes()), before)
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload()), usage)
+
+    def publication_fault_command(self, request, point):
+        # A child-only audit hook injects an error or scheduling barrier at an
+        # OS call boundary. Runtime functions, validation, clocks and locks are
+        # neither replaced nor mocked; ordinary successful writes really run.
+        wrapper = self.f.base / "publication-fault-child.py"
+        wrapper.write_text(
+            "import importlib.util, os, sys\n"
+            f"spec=importlib.util.spec_from_file_location('publication_runtime', {str(STATE_SCRIPT)!r})\n"
+            "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)\n"
+            f"registry={str(self.f.registry)!r}; state_name={self.state.name!r}; lifecycle_name={self.lifecycle.name!r}\n"
+            f"point={point!r}; state_renames=0\n"
+            "def audit(event, args):\n"
+            "    global state_renames\n"
+            "    if event=='open' and args[0]==registry and isinstance(args[2],int) and args[2]&os.O_APPEND:\n"
+            "        if point=='registry-kill':\n"
+            "            sys.stdout.write('durable-observation-ready\\n'); sys.stdout.flush(); sys.stdin.read(1)\n"
+            "        elif point=='registry': raise OSError(5, 'injected registry append failure')\n"
+            "    if event=='os.rename' and args[1]==lifecycle_name and point=='lifecycle':\n"
+            "        raise OSError(5, 'injected lifecycle publication failure')\n"
+            "    if event=='os.rename' and args[1]==state_name:\n"
+            "        state_renames+=1\n"
+            "        if state_renames==2 and point=='final-ledger': raise OSError(5, 'injected final ledger publication failure')\n"
+            "sys.addaudithook(audit)\n"
+            "sys.argv=[sys.argv[0]]+sys.argv[1:]\n"
+            "raise SystemExit(module.main())\n"
+        )
+        return [sys.executable, str(wrapper), *map(str, self.publication_command(request))]
+
+    def test_receipt_io_failure_retains_high_medium_and_blocks_clear_after_restart(self):
+        target = self.ready_target()
+        request = self.reserve("blocking-publication", "review")
+        blocker = self.f.base / "receipt-parent-is-file"
+        blocker.write_text("real receipt I/O failure\n")
+        result = self.cli(*self.publication_command(
+            request, self.capture(request, findings=["High", "Medium"]), blocker / "receipt.json"), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("File exists", result.stderr)
+        self.assert_unpublished_result_stops(target, request, ["High", "Medium"])
+
+    def test_incomplete_publication_blocks_single_severity_and_clear_results(self):
+        for severities in (["High"], ["Medium"], []):
+            with self.subTest(severities=severities):
+                case = DelegatedCloudReviewTest()
+                case.setUp()
+                try:
+                    target = case.ready_target()
+                    request = case.reserve("severity-publication", "review")
+                    blocker = case.f.base / "receipt-parent-is-file"
+                    blocker.write_text("real receipt I/O failure\n")
+                    result = case.cli(*case.publication_command(
+                        request, case.capture(request, findings=severities), blocker / "receipt.json"), check=False)
+                    case.assertNotEqual(result.returncode, 0)
+                    case.assert_unpublished_result_stops(target, request, severities)
+                finally:
+                    case.doCleanups()
+
+    def test_existing_conflicting_receipt_cannot_discard_a_validated_blocking_result(self):
+        target = self.ready_target()
+        request = self.reserve("conflicting-receipt", "review")
+        output = self.file("conflicting-output.json", {"other": "already present"})
+        before = output.read_bytes()
+        result = self.cli(*self.publication_command(
+            request, self.capture(request, findings=["High"]), output), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output.read_bytes(), before)
+        self.assert_unpublished_result_stops(target, request, ["High"])
+
+    def test_registry_lifecycle_and_final_ledger_faults_keep_known_findings(self):
+        for point in ("registry", "lifecycle", "final-ledger"):
+            with self.subTest(point=point):
+                case = DelegatedCloudReviewTest()
+                case.setUp()
+                try:
+                    target = case.ready_target()
+                    request = case.reserve("fault-publication", "review")
+                    command = case.publication_fault_command(request, point)
+                    case.file("publication-capture.json", case.capture(request, findings=["High", "Medium"]))
+                    result = subprocess.run(command, cwd=case.f.repo, capture_output=True, text=True)
+                    case.assertNotEqual(result.returncode, 0)
+                    case.assertIn("injected", result.stderr)
+                    case.assert_unpublished_result_stops(target, request, ["High", "Medium"])
+                finally:
+                    case.doCleanups()
+
+    def test_real_process_kill_after_observation_does_not_erase_high_medium(self):
+        target = self.ready_target()
+        request = self.reserve("killed-publication", "review")
+        command = self.publication_fault_command(request, "registry-kill")
+        self.file("publication-capture.json", self.capture(request, findings=["High", "Medium"]))
+        process = subprocess.Popen(command, cwd=self.f.repo, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            ready, _, _ = select.select([process.stdout], [], [], 15)
+            self.assertTrue(ready, "child did not reach durable observation barrier")
+            self.assertEqual(process.stdout.readline(), "durable-observation-ready\n")
+            # The child is stopped immediately before the real registry append.
+            process.kill()
+            _, stderr = process.communicate(timeout=15)
+            self.assertLess(process.returncode, 0, stderr)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=15)
+        self.assert_unpublished_result_stops(target, request, ["High", "Medium"])
+
+    def test_preexisting_later_clear_and_reordered_arrivals_cannot_cover_pending_result(self):
+        target = self.ready_target()
+        request = self.reserve("earlier-blocking", "review")
+        later = self.reserve("later-clear", "review")
+        blocker = self.f.base / "receipt-parent-is-file"
+        blocker.write_text("real receipt I/O failure\n")
+        result = self.cli(*self.publication_command(
+            request, self.capture(request, findings=["High", "Medium"]), blocker / "receipt.json"), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        before = self.state.read_bytes()
+        self.assertNotEqual(self.accept(later, check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assert_unpublished_result_stops(target, request, ["High", "Medium"])
+        self.assertEqual(STATE_MODULE.cloud_usage(self.payload())["formal_reviews"], 2)
+
+    def test_pending_history_rejects_failure_and_changed_or_missing_observations(self):
+        target = self.ready_target()
+        request = self.reserve("history-publication", "review")
+        blocker = self.f.base / "receipt-parent-is-file"
+        blocker.write_text("real receipt I/O failure\n")
+        self.assertNotEqual(self.cli(*self.publication_command(
+            request, self.capture(request, findings=["High"]), blocker / "receipt.json"), check=False).returncode, 0)
+        pending = self.payload()
+        for kind in ("cloud_failed", "cloud_reserved"):
+            forged = json.loads(json.dumps(pending))
+            event = STATE_MODULE.empty_execution_event(forged, event_id="forged-" + kind, event_type=kind)
+            if kind == "cloud_failed":
+                event["cloud_evidence"] = {"request_id": request["request_id"], "reason": "crash"}
+            else:
+                # Keep the new reservation complete and within its remaining
+                # budget, so the pending-result guard is the refused predicate.
+                reservation = json.loads(json.dumps(STATE_MODULE.cloud_reservation(
+                    forged, request["request_id"])))
+                reservation["request_id"] = "forged-next"
+                reservation["request"]["request_id"] = "forged-next"
+                reservation["request"]["review_round"] = 2
+                event["cloud_evidence"] = reservation
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "unpublished cloud result"):
+                STATE_MODULE.cloud_append(forged, event)
+        self.assert_unpublished_result_stops(target, request, ["High"])
+
+    def test_completed_results_retain_observation_and_count_formal_review_once(self):
+        target = self.ready_target()
+        self.accept(self.reserve("completed-observation", "review"))
+        state = self.payload()
+        self.assertEqual(STATE_MODULE.formal_review_count(state), 1)
+        self.assertEqual(STATE_MODULE.cloud_usage(state)["formal_reviews"], 1)
+        observed = [e for e in state["events"] if e["event_type"] == "cloud_result_observed"]
+        finalized = [e for e in state["events"] if e["event_type"] in {"parent_review", "review_route_checked"}]
+        self.assertEqual(len(observed), 2)
+        for event in finalized:
+            matches = [o for o in observed if o["cloud_evidence"]["request_id"] == event["cloud_evidence"]["request_id"]]
+            self.assertEqual(matches[0]["cloud_evidence"], event["cloud_evidence"])
+            self.assertLess(matches[0]["sequence"], event["sequence"])
+        # A rehashed history cannot remove the old observation or change its
+        # full receipt to let the exact same finalization assert clear instead.
+        for change in ("remove", "severity"):
+            forged = json.loads(json.dumps(state))
+            index = next(i for i,e in enumerate(forged["events"]) if e["event_type"] == "cloud_result_observed"
+                         and e["cloud_evidence"]["request_id"] == "completed-observation")
+            if change == "remove":
+                forged["events"].pop(index)
+            else:
+                receipt = forged["events"][index]["cloud_evidence"]
+                receipt["finding_severities"] = ["High"]
+                receipt["findings"] = [{"severity":"High", "reason_code":"acceptance_unmet",
+                                        "text":"synthetic retained blocking finding", "evidence_digest":digest("retained high")}]
+            previous = forged["genesis_digest"]
+            for i,event in enumerate(forged["events"],1):
+                event["sequence"] = i
+                event["previous_event_digest"] = previous
+                event["event_digest"] = canonical_digest({k:v for k,v in event.items() if k != "event_digest"})
+                previous = event["event_digest"]
+            forged["event_chain_digest"] = previous
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "retained observation"):
+                STATE_MODULE.validate_state(forged)
+        self.validation(target, "authoritative_validation")
+        self.cli("check", self.state, "--run-id", "cloud-run", "--operation", "completion",
+                 "--lifecycle-state", self.lifecycle)
+
+    def test_native_schema_refuses_cloud_observation_event(self):
+        native = json.loads(self.f.state.read_text())
+        event = STATE_MODULE.empty_execution_event(native, event_id="native-observation", event_type="cloud_result_observed")
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "native run cannot contain cloud events"):
+            STATE_MODULE.cloud_append(native, event)
 
 
 if __name__ == "__main__":

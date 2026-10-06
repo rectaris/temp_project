@@ -140,6 +140,7 @@ EVENT_TYPES = {
     "required_evidence_reserved",
     "owner_acceptance",
     "standing_authorization_recorded",
+    "cloud_reserved", "cloud_failed", "cloud_result_observed",
 }
 RECORD_EVENT_TYPES = EVENT_TYPES - {
     "writable_attempt_started",
@@ -150,6 +151,7 @@ RECORD_EVENT_TYPES = EVENT_TYPES - {
     "required_evidence_reserved",
     "owner_acceptance",
     "standing_authorization_recorded",
+    "cloud_reserved", "cloud_failed", "cloud_result_observed",
 }
 EXACT_KEYS = {
     "schema_version", "run_id", "plan_path", "plan_digest", "source_head",
@@ -383,6 +385,892 @@ class StateError(ValueError):
 _SANDBOXED_WORKER_MODULE: ModuleType | None = None
 _PARALLEL_PLAN_MODULE: ModuleType | None = None
 _WORKTREE_GUARD_MODULE: ModuleType | None = None
+
+
+# Cloud evidence is deliberately a separate, parent-acquisition trust boundary.
+# These checks prove consistency, not service provenance or native execution.
+CLOUD_STATE_KEYS = {"review_mode", "cloud_owner", "cloud_owner_digest", "cloud_prior_usage", "cloud_reviewer_registry"}
+CLOUD_EVENT_KEYS = EVENT_KEYS | {"cloud_evidence"}
+CLOUD_REVIEW_EVENT_KEYS = REVIEW_EVENT_KEYS | {"cloud_evidence"}
+CLOUD_CHECKPOINT_KEYS = SESSION_CHECKPOINT_KEYS | {"review_mode", "owner_selection_digest"}
+CLOUD_RECEIPT_KEYS = {
+    "schema_version", "record_type", "review_mode", "owner_selection_digest",
+    "request_id", "plan_digest", "review_target_digest", "admitted_diff_digest",
+    "worker_receipt_digests", "applicable_specification_digests", "review_round",
+    "packet_digest", "preflight_digest", "source_identity", "capture_digest",
+    "result_digest", "finding_severities", "findings", "guarantees", "model_observations",
+}
+CLOUD_GUARANTEES = {
+    "source_provenance": "trusted_parent_acquisition",
+    "native_inheritance_zero": "unknown", "native_tool_count": "unknown",
+    "provider_execution": "unknown", "monetary_spend": "unknown",
+}
+CLOUD_OWNER_KEYS = {
+    "schema_version", "record_type", "review_mode", "trust_boundary",
+    "owner_quotation", "approval_source", "repository_digest", "plan_digest",
+    "primary_invariant_digest", "source_head", "scope_digest", "specification_digests",
+    "parent_task_id", "connector", "create_tool", "read_tool", "budget", "requested_model", "requested_effort",
+}
+CLOUD_RESERVATION_KEYS = {
+    "schema_version", "request_id", "purpose", "reserved_unix_ns", "request",
+}
+CLOUD_REQUEST_KEYS = {
+    "review_mode", "owner_selection_digest", "execution_genesis_digest",
+    "request_id", "purpose", "plan_digest", "source_head", "scope_digest",
+    "review_target_digest", "packet_digest", "preflight_digest", "review_round",
+    "worker_receipt_digests", "applicable_specification_digests",
+}
+CLOUD_RESULT_KEYS = {
+    "schema_version", "request_id", "review_mode", "owner_selection_digest",
+    "packet_digest", "review_target_digest", "preflight_digest", "verdict", "findings",
+}
+CLOUD_PREFIX = "CLOUD-REVIEW-RESULT: "
+CLOUD_REQUEST_PREFIX = "CLOUD-REVIEW-REQUEST: "
+
+
+def review_mode(value: dict[str, Any]) -> str:
+    return value.get("review_mode", "native")
+
+
+def cloud_exact(value: Any, keys: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise StateError(f"{label} has an invalid exact shape")
+    return value
+
+
+def cloud_text(value: Any, label: str, maximum: int = 400) -> str:
+    if not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum:
+        raise StateError(f"{label} must be bounded nonempty text")
+    if any(ord(c) < 32 for c in value):
+        raise StateError(f"{label} contains control characters")
+    return value
+
+
+def cloud_json(raw: bytes | str) -> Any:
+    def pairs(entries: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, item in entries:
+            if key in result:
+                raise StateError("cloud JSON repeats a decoded key")
+            result[key] = item
+        return result
+
+    if not isinstance(raw, (str, bytes)):
+        raise StateError("cloud JSON must be UTF-8 bytes or text")
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8", "strict")
+        except UnicodeError as exc:
+            raise StateError("cloud JSON must be UTF-8") from exc
+    if len(raw.encode("utf-8")) > MAX_BYTES:
+        raise StateError("cloud JSON exceeds size limit")
+    try:
+        value = json.loads(raw, object_pairs_hook=pairs,
+                           parse_constant=lambda _: (_ for _ in ()).throw(StateError("nonfinite JSON")))
+        pending = [(value, 0)]
+        count = 0
+        while pending:
+            item, depth = pending.pop()
+            count += 1
+            if depth > 32 or count > 8192:
+                raise StateError("cloud JSON exceeds structure limit")
+            if isinstance(item, str):
+                item.encode("utf-8", "strict")
+            elif isinstance(item, dict):
+                pending.extend((entry, depth + 1) for entry in item.values())
+                pending.extend((key, depth + 1) for key in item)
+            elif isinstance(item, list):
+                pending.extend((entry, depth + 1) for entry in item)
+        return value
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise StateError("invalid bounded cloud JSON") from exc
+
+
+def read_cloud_json(path: Path, label: str) -> Any:
+    return cloud_json(read_external_artifact(path, label))
+
+
+def cloud_repository_digest() -> str:
+    return canonical_digest(load_worktree_guard_module().repository_identity(repository_root()))
+
+
+def validate_cloud_owner(value: Any, state: dict[str, Any], *, current: bool = False) -> None:
+    cloud_exact(value, CLOUD_OWNER_KEYS, "cloud owner selection")
+    if (type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or value["record_type"] != "parent_owner_review_selection"
+            or value["review_mode"] != "delegated_cloud"
+            or value["trust_boundary"] != "parent_acquisition"):
+        raise StateError("cloud owner selection must retain the parent acquisition boundary")
+    require_bounded_owner_text(value["owner_quotation"], "cloud owner quotation")
+    for key in ("approval_source", "parent_task_id", "connector", "create_tool", "read_tool", "requested_model", "requested_effort"):
+        cloud_text(value[key], f"cloud owner {key}")
+    for key in ("repository_digest", "plan_digest", "primary_invariant_digest", "scope_digest"):
+        require_digest(value[key], f"cloud owner {key}")
+    if (value["plan_digest"] != state["plan_digest"]
+            or value["primary_invariant_digest"] != state["primary_invariant_digest"]
+            or value["source_head"] != state["source_head"]):
+        raise StateError("cloud owner selection differs from the execution baseline")
+    specs = value["specification_digests"]
+    if not isinstance(specs, list) or len(specs) > 64:
+        raise StateError("cloud owner specifications must be bounded")
+    for item in specs:
+        require_digest(item, "cloud owner specification")
+    budget = cloud_exact(value["budget"], {"task_creations", "formal_reviews", "deadline_unix_s",
+                                          "monetary_hardcap_required"}, "cloud budget")
+    for key, maximum in (("task_creations", MAX_CUMULATIVE_REVIEWS + 1),
+                         ("formal_reviews", MAX_CUMULATIVE_REVIEWS),
+                         ("deadline_unix_s", 2**53 - 1)):
+        if type(budget[key]) is not int or not 1 <= budget[key] <= maximum:
+            raise StateError(f"cloud {key} must be a finite bounded positive integer")
+    if budget["monetary_hardcap_required"] is not False:
+        raise StateError("cloud tool cannot measure or enforce a required monetary hardcap")
+    if current:
+        if (value["repository_digest"] != cloud_repository_digest()
+                or value["scope_digest"] != canonical_digest(plan_write_scope(state))
+                or specs != applicable_specification_digests(state)):
+            raise StateError("cloud owner repo/scope/specification binding mismatch")
+        if budget["deadline_unix_s"] <= time.time():
+            raise StateError("cloud owner deadline expired")
+
+
+def cloud_usage(state: dict[str, Any]) -> dict[str, int]:
+    usage = dict(state["cloud_prior_usage"])
+    for event in state["events"]:
+        if event["event_type"] == "cloud_reserved":
+            usage["task_creations"] += 1
+            usage["formal_reviews"] += event["cloud_evidence"]["purpose"] == "review"
+    return usage
+
+
+def cloud_reservation(state: dict[str, Any], request_id: str) -> dict[str, Any]:
+    matches = [e["cloud_evidence"] for e in state["events"]
+               if e["event_type"] == "cloud_reserved"
+               and e["cloud_evidence"]["request_id"] == request_id]
+    if len(matches) != 1:
+        raise StateError("cloud result requires one precreation reservation")
+    return matches[0]
+
+
+def cloud_append(state: dict[str, Any], event: dict[str, Any]) -> None:
+    event["event_digest"] = canonical_digest({k: v for k, v in event.items() if k != "event_digest"})
+    state["events"].append(event)
+    state["last_monotonic_ns"] = event["monotonic_ns"]
+    state["event_chain_digest"] = event["event_digest"]
+    state.update(derive_summary(state["events"]))
+    validate_state(state)
+
+
+def require_cloud_results_published(state: dict[str, Any]) -> None:
+    if review_mode(state) != "delegated_cloud":
+        return
+    completed = {e["cloud_evidence"]["request_id"] for e in state["events"]
+                 if e["event_type"] in {"parent_review", "review_route_checked"}}
+    for event in state["events"]:
+        if event["event_type"] == "cloud_result_observed":
+            receipt = event["cloud_evidence"]
+            if receipt["request_id"] not in completed:
+                raise StateError("unpublished cloud result retained for request "
+                                 + receipt["request_id"] + "; findings="
+                                 + repr(receipt["finding_severities"]))
+
+
+def cloud_live(state: dict[str, Any], args: argparse.Namespace) -> None:
+    if review_mode(state) != "delegated_cloud" or state["run_id"] != args.run_id:
+        raise StateError("cloud operation mode/run binding mismatch")
+    if state["state"] != "active":
+        raise StateError(stopped_message(state))
+    require_repository_baseline(state)
+    if getattr(args, "lifecycle_state", None):
+        require_lifecycle_identity(state, args.run_id, Path(args.lifecycle_state))
+    require_group_execution_permit(state["plan_path"], "execution", args)
+    if state["cloud_owner"]["budget"]["deadline_unix_s"] <= time.time():
+        raise StateError("cloud deadline expired")
+
+
+def cloud_target_packet(state: dict[str, Any], args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+    if args.purpose == "route":
+        packet = review_route_probe_packet(state)
+        return packet, ""
+    require_review_route(state)
+    if not args.lifecycle_state:
+        raise StateError("cloud review requires the bound lifecycle path")
+    if state["implementation_mode"] == "candidate":
+        target, identity, _, _, workers = candidate_review_identity(
+            state, Path(args.lifecycle_state), Path(args.candidate_manifest))
+    else:
+        target, identity, _ = parent_direct_review_identity(state)
+        workers = []
+    preflights = [e for e in state["events"] if e["event_type"] == "adversarial_preflight"
+                 and e["review_target_digest"] == target
+                 and e["candidate_lifecycle_digest"] == identity]
+    if not preflights:
+        raise StateError("cloud review requires exact-target adversarial preflight")
+    return {
+        "plan_digest": state["plan_digest"], "review_target_digest": target,
+        "admitted_diff_digest": target, "worker_receipt_digests": workers,
+        "applicable_specification_digests": applicable_specification_digests(state),
+    }, preflights[-1]["event_digest"]
+
+
+def reserve_cloud_review(args: argparse.Namespace) -> None:
+    path = Path(args.state)
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state = read_state(path)
+        cloud_live(state, args)
+        if args.purpose == "review":
+            require_plan_standing_registration(state)
+        cloud_text(args.request_id, "cloud request id", 128)
+        if any(e.get("cloud_evidence", {}).get("request_id") == args.request_id for e in state["events"]):
+            raise StateError("cloud request id cannot be reused")
+        usage = cloud_usage(state)
+        budget = state["cloud_owner"]["budget"]
+        if usage["task_creations"] >= budget["task_creations"]:
+            raise StateError("cloud creation budget exhausted")
+        local_reviews = sum(e["event_type"] == "cloud_reserved"
+                            and e["cloud_evidence"]["purpose"] == "review" for e in state["events"])
+        epoch = execution_epoch(state)
+        local_limit = 1 if epoch and epoch["epoch"] >= 2 else INDEPENDENT_REVIEW_LIMIT
+        if args.purpose == "review" and (usage["formal_reviews"] >= budget["formal_reviews"]
+                                         or local_reviews >= local_limit):
+            raise StateError("cloud reserved review budget exhausted")
+        if args.purpose == "route":
+            failed = {e["cloud_evidence"]["request_id"] for e in state["events"] if e["event_type"] == "cloud_failed"}
+            if any(e["event_type"] == "review_route_checked" or (e["event_type"] == "cloud_reserved"
+                   and e["cloud_evidence"]["purpose"] == "route" and e["cloud_evidence"]["request_id"] not in failed)
+                   for e in state["events"]):
+                raise StateError("cloud route creation is already open or checked")
+        packet, preflight = cloud_target_packet(state, args)
+        request = {
+            "review_mode": "delegated_cloud", "owner_selection_digest": state["cloud_owner_digest"],
+            "execution_genesis_digest": state["genesis_digest"], "request_id": args.request_id,
+            "purpose": args.purpose, "plan_digest": state["plan_digest"],
+            "source_head": state["source_head"], "scope_digest": state["cloud_owner"]["scope_digest"],
+            "review_target_digest": packet.get("review_target_digest", canonical_digest(packet)),
+            "packet_digest": canonical_digest(packet), "preflight_digest": preflight,
+            "review_round": local_reviews + 1 if args.purpose == "review" else 1,
+            "worker_receipt_digests": packet.get("worker_receipt_digests", []),
+            "applicable_specification_digests": packet.get("applicable_specification_digests", []),
+        }
+        event = empty_execution_event(state, event_id=args.event_id, event_type="cloud_reserved")
+        event["cloud_evidence"] = {"schema_version": 1, "request_id": args.request_id,
+                                   "purpose": args.purpose, "reserved_unix_ns": time.time_ns(),
+                                   "request": request}
+        cloud_append(state, event)
+        atomic_write(path, state)
+        print(CLOUD_REQUEST_PREFIX + json.dumps(request, sort_keys=True, separators=(",", ":")))
+
+
+def capture_response(value: Any, tool: str, reservation: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    cloud_exact(value, {"tool", "input", "response_json", "observed_unix_ns"}, "parent tool capture")
+    if value["tool"] != tool:
+        raise StateError("cloud capture tool differs from owner-selected tool")
+    timestamp = value["observed_unix_ns"]
+    if (type(timestamp) is not int or timestamp <= reservation["reserved_unix_ns"]
+            or timestamp > time.time_ns() + 5_000_000_000):
+        raise StateError("cloud capture must follow reservation and not be future dated")
+    response = cloud_json(value["response_json"])
+    if not isinstance(response, dict) or response.get("isError", False) is not False:
+        raise StateError("cloud tool failed or returned a malformed public response")
+    body = response.get("structuredContent")
+    if not isinstance(body, dict):
+        raise StateError("cloud tool capture requires its actual structuredContent")
+    return body, timestamp
+
+
+def cloud_read_pages(pages: Any, owner: dict[str, Any], reservation: dict[str, Any],
+                     selection: dict[str, str]) -> tuple[str, int]:
+    if not isinstance(pages, list) or not 1 <= len(pages) <= 16:
+        raise StateError("cloud public read requires a bounded complete page set")
+    cursor = None
+    seen: set[str] = set()
+    results: list[str] = []
+    previous_time = reservation["reserved_unix_ns"]
+    for page in pages:
+        body, stamp = capture_response(page, owner["read_tool"], reservation)
+        cloud_exact(body, {"threadId", "parentThreadId", "latestTurn", "items", "nextCursor"}, "cloud read body")
+        request = page["input"]
+        if (not isinstance(request, dict) or not {"threadId"} <= set(request)
+                or set(request) - {"threadId", "limit", "cursor"}
+                or request["threadId"] != selection["thread_id"]
+                or request.get("cursor") != cursor or stamp < previous_time):
+            raise StateError("cloud page request/cursor/time binding mismatch")
+        turn = body["latestTurn"]
+        if (body["threadId"] != selection["thread_id"] or not isinstance(turn, dict)
+                or turn.get("id") != selection["turn_id"] or turn.get("status") != "completed"
+                or turn.get("error") is not None):
+            raise StateError("selected fixed cloud turn has no public completed status")
+        items = body["items"]
+        if not isinstance(items, list) or len(items) > 128:
+            raise StateError("cloud public items exceed bounds")
+        for item in items:
+            if not isinstance(item, dict):
+                raise StateError("cloud public item must be an object")
+            item_id = cloud_text(item.get("id"), "cloud item id", 200)
+            if item_id in seen:
+                raise StateError("cloud public pages repeat an item")
+            seen.add(item_id)
+            if item.get("turnId") == selection["turn_id"] and item.get("role") == "assistant":
+                if item.get("truncated") is not False or not isinstance(item.get("text"), str):
+                    raise StateError("cloud selected-turn item is truncated or missing text")
+                text = item["text"]
+                if text.startswith(CLOUD_PREFIX):
+                    if item_id != selection["result_id"]:
+                        raise StateError("cloud selected turn contains another structured result")
+                    results.append(text)
+                elif "REVIEW-VERDICT:" in text or CLOUD_PREFIX in text:
+                    raise StateError("cloud selected turn contains ambiguous review results")
+        cursor = body["nextCursor"]
+        if cursor is not None:
+            cloud_text(cursor, "cloud next cursor", 1024)
+        previous_time = stamp
+        if cursor is None and page is not pages[-1]:
+            raise StateError("cloud capture adds pages after pagination ended")
+    if cursor is not None or len(results) != 1:
+        raise StateError("cloud result missing, conflicting or incompletely paginated")
+    return results[0], previous_time
+
+
+def validate_cloud_capture(value: Any, state: dict[str, Any], reservation: dict[str, Any]) -> dict[str, Any]:
+    cloud_exact(value, {"schema_version", "record_type", "review_mode", "owner_selection_digest",
+                        "request", "selection", "create", "read", "reread"}, "cloud acquisition")
+    if (type(value["schema_version"]) is not int or value["schema_version"] != 1 or value["record_type"] != "parent_cloud_capture"
+            or value["review_mode"] != "delegated_cloud"
+            or value["owner_selection_digest"] != state["cloud_owner_digest"]
+            or value["request"] != reservation["request"]):
+        raise StateError("cloud acquisition mode/owner/reserved request mismatch")
+    owner = state["cloud_owner"]
+    selection = cloud_exact(value["selection"], {"thread_id", "turn_id", "result_id"}, "fixed cloud selection")
+    for item in selection.values():
+        cloud_text(item, "fixed cloud identity", 200)
+    if selection["thread_id"] == owner["parent_task_id"]:
+        raise StateError("implementation task cannot review itself")
+    created, create_time = capture_response(value["create"], owner["create_tool"], reservation)
+    if (created.get("threadId") != selection["thread_id"]
+            or created.get("turnId") != selection["turn_id"]
+            or created.get("admissionOutcome") != "started"):
+        raise StateError("cloud selection differs from its fresh create admission")
+    creation_input = value["create"]["input"]
+    prefix = CLOUD_REQUEST_PREFIX + json.dumps(value["request"], sort_keys=True, separators=(",", ":"))
+    if (not isinstance(creation_input, dict) or not isinstance(creation_input.get("prompt"), str)
+            or not creation_input["prompt"].startswith(prefix + "\nRead-only review.\n")
+            or creation_input["prompt"].count(CLOUD_REQUEST_PREFIX) != 1
+            or creation_input.get("fork_turns") != "none"):
+        raise StateError("cloud create must carry the exact fixed read-only request and request no history fork")
+    first, read_time = cloud_read_pages(value["read"], owner, reservation, selection)
+    second, reread_time = cloud_read_pages(value["reread"], owner, reservation, selection)
+    if (first != second or not create_time <= read_time <= reread_time
+            or time.time_ns() - reread_time > 60_000_000_000):
+        raise StateError("cloud result changed or lacks an immediate preaccept reread")
+    result = cloud_json(first[len(CLOUD_PREFIX):])
+    cloud_exact(result, CLOUD_RESULT_KEYS, "structured cloud review result")
+    request = reservation["request"]
+    for key in ("request_id", "review_mode", "owner_selection_digest", "packet_digest",
+                "review_target_digest", "preflight_digest"):
+        if result[key] != request[key]:
+            raise StateError(f"cloud result {key} differs from the reserved exact request")
+    if type(result["schema_version"]) is not int or result["schema_version"] != 1:
+        raise StateError("unsupported cloud result schema")
+    severities = list(parse_review_verdict_line(result["verdict"]))
+    findings = result["findings"]
+    if not isinstance(findings, list) or len(findings) > 16:
+        raise StateError("cloud findings must be bounded")
+    observed = set()
+    for finding in findings:
+        cloud_exact(finding, {"severity", "reason_code", "text", "evidence_digest"}, "cloud finding")
+        if finding["severity"] not in REVIEW_VERDICT_SEVERITIES or finding["reason_code"] not in REVIEW_REASON_CODES:
+            raise StateError("cloud finding severity/reason is invalid")
+        cloud_text(finding["text"], "cloud finding text")
+        require_digest(finding["evidence_digest"], "cloud finding evidence")
+        observed.add(finding["severity"])
+    if set(severities) != observed:
+        raise StateError("cloud verdict contradicts its findings")
+    return {"schema_version": 2, "record_type": "delegated_cloud_review_receipt",
+            "review_mode": "delegated_cloud", "owner_selection_digest": state["cloud_owner_digest"],
+            "request_id": request["request_id"], "plan_digest": state["plan_digest"],
+            "review_target_digest": request["review_target_digest"],
+            "admitted_diff_digest": request["review_target_digest"],
+            "worker_receipt_digests": request["worker_receipt_digests"],
+            "applicable_specification_digests": request["applicable_specification_digests"],
+            "review_round": request["review_round"], "packet_digest": request["packet_digest"],
+            "preflight_digest": request["preflight_digest"],
+            "source_identity": {"connector": owner["connector"], **selection},
+            "capture_digest": canonical_digest(value), "result_digest": digest(first),
+            "finding_severities": severities, "findings": findings, "guarantees": dict(CLOUD_GUARANTEES),
+            "model_observations": {"requested_model": owner["requested_model"], "requested_effort": owner["requested_effort"],
+                                   "reported_model": created.get("model"), "reported_effort": created.get("effort"),
+                                   "provider_execution": "unknown"}}
+
+
+def validate_cloud_receipt(value: Any, expected_plan_digest: str | None = None) -> dict[str, Any]:
+    cloud_exact(value, CLOUD_RECEIPT_KEYS, "cloud review receipt")
+    if (value["schema_version"] != 2 or value["record_type"] != "delegated_cloud_review_receipt"
+            or value["review_mode"] != "delegated_cloud" or value["guarantees"] != CLOUD_GUARANTEES):
+        raise StateError("cloud receipt mode/non-guarantees mismatch")
+    if expected_plan_digest and value["plan_digest"] != expected_plan_digest:
+        raise StateError("cloud receipt plan mismatch")
+    for key in ("owner_selection_digest", "plan_digest", "review_target_digest", "admitted_diff_digest",
+                "packet_digest", "capture_digest", "result_digest"):
+        require_digest(value[key], f"cloud receipt {key}")
+    require_digest(value["preflight_digest"], "cloud receipt preflight", allow_empty=True)
+    if value["review_target_digest"] != value["admitted_diff_digest"] or type(value["review_round"]) is not int or value["review_round"] not in {1, 2}:
+        raise StateError("cloud receipt target/round mismatch")
+    cloud_text(value["request_id"], "cloud receipt request id", 128)
+    source = cloud_exact(value["source_identity"], {"connector", "thread_id", "turn_id", "result_id"}, "cloud source identity")
+    for item in source.values():
+        cloud_text(item, "cloud source identity", 200)
+    for field in ("worker_receipt_digests", "applicable_specification_digests"):
+        entries = value[field]
+        if not isinstance(entries, list) or len(entries) > 64:
+            raise StateError("cloud receipt digest list exceeds bounds")
+        for item in entries:
+            require_digest(item, "cloud receipt list digest")
+    if (not isinstance(value["finding_severities"], list)
+            or any(s not in REVIEW_VERDICT_SEVERITIES for s in value["finding_severities"])
+            or len(value["finding_severities"]) != len(set(value["finding_severities"]))):
+        raise StateError("cloud receipt finding severities invalid")
+    observations = cloud_exact(value["model_observations"], {"requested_model", "requested_effort", "reported_model", "reported_effort", "provider_execution"}, "cloud model observations")
+    if observations["provider_execution"] != "unknown":
+        raise StateError("cloud receipt cannot invent provider execution")
+    for key, item in observations.items():
+        if item is not None:
+            cloud_text(item, f"cloud model {key}")
+    findings = value["findings"]
+    if not isinstance(findings, list) or len(findings) > 16:
+        raise StateError("cloud receipt findings exceed bounds")
+    observed = set()
+    for finding in findings:
+        cloud_exact(finding, {"severity", "reason_code", "text", "evidence_digest"}, "cloud receipt finding")
+        if finding["severity"] not in REVIEW_VERDICT_SEVERITIES or finding["reason_code"] not in REVIEW_REASON_CODES:
+            raise StateError("cloud receipt finding invalid")
+        cloud_text(finding["text"], "cloud receipt finding text")
+        require_digest(finding["evidence_digest"], "cloud receipt finding evidence")
+        observed.add(finding["severity"])
+    if observed != set(value["finding_severities"]):
+        raise StateError("cloud receipt findings contradict verdict")
+    packet = {key: value[key] for key in ("plan_digest", "review_target_digest", "admitted_diff_digest",
+                                        "worker_receipt_digests", "applicable_specification_digests")}
+    if value["preflight_digest"] and canonical_digest(packet) != value["packet_digest"]:
+        raise StateError("cloud receipt packet digest mismatch")
+    return value
+
+
+def receipt_identity(receipt: dict[str, Any]) -> tuple[str, str]:
+    if review_mode(receipt) == "delegated_cloud":
+        return "delegated_cloud", canonical_digest(receipt["source_identity"])
+    return "native", receipt["reviewer_session_digest"]
+
+
+def require_receipt_mode(receipt: dict[str, Any], state: dict[str, Any]) -> None:
+    if review_mode(receipt) != review_mode(state):
+        raise StateError("receipt/checkpoint review mode mismatch")
+    if review_mode(state) == "delegated_cloud" and receipt["owner_selection_digest"] != state["cloud_owner_digest"]:
+        raise StateError("receipt/checkpoint cloud owner mismatch")
+    if review_mode(state) == "delegated_cloud" and "model_observations" in receipt:
+        for field in ("requested_model", "requested_effort"):
+            if receipt["model_observations"][field] != state["cloud_owner"][field]:
+                raise StateError("cloud requested model observations differ from owner selection")
+
+
+def require_checkpoint_mode(checkpoint: dict[str, Any], state: dict[str, Any]) -> None:
+    if review_mode(checkpoint) != review_mode(state):
+        raise StateError("checkpoint review mode mismatch")
+    if checkpoint["plan_digest"] == state["plan_digest"]:
+        require_receipt_mode(checkpoint, state)
+
+
+def cloud_unknown_resources() -> dict[str, Any]:
+    return {"schema_version": 1, "root_session_identity": {"status": "not_observed", "digest": None},
+            "evidence_digests": {key: None for key in RESOURCE_EVIDENCE_SOURCES},
+            "metrics": {key: {"status": "not_observed", "value": None, "provenance": "not_observed"}
+                        for key in RESOURCE_METRICS}}
+
+
+def cloud_receipt_bytes(receipt: dict[str, Any]) -> bytes:
+    return (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode()
+
+
+def validate_cloud_events(state: dict[str, Any]) -> None:
+    validate_cloud_owner(state["cloud_owner"], state)
+    validate_reviewer_registry_reference_shape(state["cloud_reviewer_registry"])
+    if (state["review_mode"] != "delegated_cloud"
+            or state["cloud_owner_digest"] != canonical_digest(state["cloud_owner"])):
+        raise StateError("cloud genesis owner/mode digest mismatch")
+    prior = cloud_exact(state["cloud_prior_usage"], {"task_creations", "formal_reviews"}, "cloud prior usage")
+    for key, count in prior.items():
+        if type(count) is not int or count < 0:
+            raise StateError(f"cloud prior {key} must be nonnegative")
+    usage = cloud_usage(state)
+    if any(usage[key] > state["cloud_owner"]["budget"][key] for key in usage):
+        raise StateError("cloud immutable reservations exceed owner budget")
+    reserved: dict[str, dict[str, Any]] = {}
+    ended: set[str] = set()
+    observed: dict[str, dict[str, Any]] = {}
+    review_reservations = 0
+    for event in state["events"]:
+        kind = event["event_type"]
+        evidence = event.get("cloud_evidence")
+        if observed.keys() - ended and kind not in {"parent_review", "review_route_checked"}:
+            raise StateError("unpublished cloud result cannot be followed by another operation")
+        if kind == "cloud_reserved":
+            cloud_exact(evidence, CLOUD_RESERVATION_KEYS, "cloud reservation")
+            request = cloud_exact(evidence["request"], CLOUD_REQUEST_KEYS, "cloud request")
+            identifier = evidence["request_id"]
+            cloud_text(identifier, "cloud request id", 128)
+            if (identifier in reserved or type(evidence["schema_version"]) is not int or evidence["schema_version"] != 1
+                    or evidence["purpose"] not in {"route", "review"}
+                    or type(evidence["reserved_unix_ns"]) is not int
+                    or evidence["reserved_unix_ns"] <= 0
+                    or request["request_id"] != identifier or request["purpose"] != evidence["purpose"]
+                    or request["review_mode"] != "delegated_cloud"
+                    or request["owner_selection_digest"] != state["cloud_owner_digest"]
+                    or request["execution_genesis_digest"] != state["genesis_digest"]
+                    or request["plan_digest"] != state["plan_digest"]
+                    or request["source_head"] != state["source_head"]
+                    or request["scope_digest"] != state["cloud_owner"]["scope_digest"]):
+                raise StateError("cloud reservation identity/owner binding invalid")
+            for field in ("packet_digest", "review_target_digest"):
+                require_digest(request[field], f"cloud request {field}")
+            require_digest(request["preflight_digest"], "cloud request preflight", allow_empty=True)
+            if evidence["purpose"] == "review":
+                review_reservations += 1
+            if request["review_round"] != (review_reservations if evidence["purpose"] == "review" else 1):
+                raise StateError("cloud review round differs from reservation order")
+            reserved[identifier] = evidence
+        elif kind in {"cloud_failed", "parent_review", "review_route_checked", "cloud_result_observed"}:
+            if evidence is None:
+                raise StateError("cloud run cannot accept native review evidence")
+            identifier = evidence.get("request_id")
+            if identifier not in reserved or identifier in ended:
+                raise StateError("cloud request has no unique open reservation")
+            if kind == "cloud_failed":
+                ended.add(identifier)
+                cloud_exact(evidence, {"request_id", "reason"}, "cloud failed reservation")
+                if evidence["reason"] not in {"create_failed", "timeout", "crash", "source_invalid"}:
+                    raise StateError("invalid cloud failure reason")
+                continue
+            receipt = validate_cloud_receipt(evidence, state["plan_digest"])
+            require_receipt_mode(receipt, state)
+            request = reserved[identifier]["request"]
+            expected_purpose = (request["purpose"] if kind == "cloud_result_observed"
+                                else "route" if kind == "review_route_checked" else "review")
+            if request["purpose"] != expected_purpose:
+                raise StateError("cloud reservation purpose mismatch")
+            for field in ("packet_digest", "preflight_digest", "review_target_digest", "review_round",
+                          "worker_receipt_digests", "applicable_specification_digests"):
+                if receipt[field] != request[field]:
+                    raise StateError("cloud receipt differs from reserved request")
+            if kind == "cloud_result_observed":
+                envelope = {"sequence", "event_id", "event_type", "implementation_mode",
+                            "elapsed_seconds", "monotonic_ns", "previous_event_digest", "event_digest"}
+                if any(event[key] for key in EVENT_KEYS - envelope):
+                    raise StateError("cloud observation carries unrelated formal event evidence")
+                if request["purpose"] == "route" and receipt["finding_severities"]:
+                    raise StateError("cloud route observation cannot have findings")
+                observed[identifier] = receipt
+                continue
+            if observed.get(identifier) != receipt:
+                raise StateError("cloud finalization differs from its retained observation")
+            ended.add(identifier)
+            if kind == "parent_review":
+                if (receipt["finding_severities"] != event["finding_severities"]
+                        or receipt["review_target_digest"] != event["review_target_digest"]
+                        or digest(cloud_receipt_bytes(receipt)) != event["independent_review_receipt_digest"]):
+                    raise StateError("cloud formal review differs from its receipt")
+            elif receipt["finding_severities"]:
+                raise StateError("cloud route probe has findings")
+        elif kind in {"focused_validation", "authoritative_validation"}:
+            validate_cloud_validation(evidence, state)
+            if evidence["stage"] != kind:
+                raise StateError("cloud validation stage differs from event")
+        elif evidence is not None:
+            raise StateError("cloud evidence attached to an unsupported event")
+
+
+def validate_cloud_validation(value: Any, state: dict[str, Any]) -> None:
+    cloud_exact(value, {"review_mode", "owner_selection_digest", "stage", "review_target_digest",
+                        "commands", "started_unix_ns", "finished_unix_ns"}, "parent cloud validation")
+    require_receipt_mode(value, state)
+    require_digest(value["review_target_digest"], "cloud validation target")
+    if value["stage"] not in {"focused_validation", "authoritative_validation"}:
+        raise StateError("invalid cloud validation stage")
+    if (type(value["started_unix_ns"]) is not int or type(value["finished_unix_ns"]) is not int
+            or not 0 < value["started_unix_ns"] <= value["finished_unix_ns"]):
+        raise StateError("invalid cloud validation time interval")
+    commands = value["commands"]
+    if not isinstance(commands, list) or not 1 <= len(commands) <= 32:
+        raise StateError("cloud validation commands must be bounded")
+    for command in commands:
+        cloud_exact(command, {"command", "exit_status", "output_digest"}, "parent validation command")
+        cloud_text(command["command"], "parent validation command", 400)
+        if type(command["exit_status"]) is not int or not -255 <= command["exit_status"] <= 255:
+            raise StateError("parent validation exit status must be a bounded integer")
+        require_digest(command["output_digest"], "parent validation output digest")
+    if any(command["exit_status"] != 0 for command in commands[:-1]):
+        raise StateError("parent validation capture cannot continue after a failed command")
+
+
+def record_cloud_failure(args: argparse.Namespace) -> None:
+    path = Path(args.state)
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state = read_state(path)
+        cloud_live(state, args)
+        cloud_reservation(state, args.request_id)
+        event = empty_execution_event(state, event_id=args.event_id, event_type="cloud_failed")
+        event["cloud_evidence"] = {"request_id": args.request_id, "reason": args.reason}
+        cloud_append(state, event)
+        atomic_write(path, state)
+
+
+def record_cloud_result(args: argparse.Namespace) -> None:
+    path = Path(args.state)
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state = read_state(path)
+        cloud_live(state, args)
+        reservation = cloud_reservation(state, args.request_id)
+        args.purpose = reservation["purpose"]
+        packet, preflight = cloud_target_packet(state, args)
+        if (canonical_digest(packet) != reservation["request"]["packet_digest"]
+                or preflight != reservation["request"]["preflight_digest"]):
+            raise StateError("cloud target/preflight changed after reservation")
+        capture = read_cloud_json(Path(args.capture), "parent cloud acquisition")
+        receipt = validate_cloud_capture(capture, state, reservation)
+        is_route = reservation["purpose"] == "route"
+        if not is_route:
+            require_plan_standing_registration(state)
+        if is_route and receipt["finding_severities"]:
+            raise StateError("cloud route probe cannot have findings")
+        if is_route and any(e["event_type"] == "review_route_checked" for e in state["events"]):
+            raise StateError("cloud route already checked")
+        if not is_route:
+            focused = [e for e in state["events"] if e["event_type"] == "focused_validation"
+                       and e.get("cloud_evidence", {}).get("review_target_digest") == receipt["review_target_digest"]]
+            if not focused:
+                raise StateError("cloud review lacks actual exact-target focused validation capture")
+        output = Path(args.output_receipt)
+        # Retain the validated result before every fallible external publication.
+        # This observation is not an admitted formal review and grants no gate.
+        observed = cloud_json(json.dumps(state))
+        observation = empty_execution_event(
+            observed, event_id="cloud-observed-" + digest(args.event_id).removeprefix("sha256:"),
+            event_type="cloud_result_observed")
+        observation["cloud_evidence"] = receipt
+        cloud_append(observed, observation)
+        lifecycle_bytes = None
+        event = empty_execution_event(observed, event_id=args.event_id,
+                                      event_type="review_route_checked" if is_route else "parent_review")
+        event["cloud_evidence"] = receipt
+        if is_route:
+            event["review_route_evidence"] = receipt
+        else:
+            if state["implementation_mode"] == "candidate":
+                _, identity, attempt, candidate, _ = candidate_review_identity(
+                    state, Path(args.lifecycle_state), Path(args.candidate_manifest))
+                event["attempt_id"] = attempt
+                event["candidate_digest"] = candidate
+            else:
+                _, identity, lifecycle_bytes = parent_direct_review_identity(state)
+            event["invariant_digests"] = [state["primary_invariant_digest"]]
+            event["candidate_lifecycle_digest"] = identity
+            event["review_target_digest"] = receipt["review_target_digest"]
+            event["independent_review_receipt_digest"] = digest(cloud_receipt_bytes(receipt))
+            event["finding_severities"] = receipt["finding_severities"]
+            event["review_specification_digests"] = receipt["applicable_specification_digests"]
+        # Validate both events, including capacity and formal gates, before
+        # publishing the observation or claiming the one-use source.
+        prospective = cloud_json(json.dumps(observed))
+        cloud_append(prospective, event)
+        def observe_result() -> None:
+            atomic_write(path, observed)
+
+        def publish_result() -> None:
+            require_outside_repository(output, "cloud review receipt")
+            if output.exists():
+                if (read_cloud_json(output, "cloud review receipt") != receipt
+                        or file_digest(output) != digest(cloud_receipt_bytes(receipt))):
+                    raise StateError("cloud receipt output already contains other evidence or bytes")
+            else:
+                atomic_write(output, receipt, create_new=True)
+            if lifecycle_bytes is not None:
+                atomic_write_private_bytes(Path(args.lifecycle_state), lifecycle_bytes, create_new=False)
+            atomic_write(path, prospective)
+
+        admit_cloud_source(Path(args.reviewer_registry), state, args.event_id, receipt,
+                           digest(cloud_receipt_bytes(receipt)), "route" if is_route else "review",
+                           observe=observe_result, publish=publish_result)
+
+
+def record_cloud_validation(args: argparse.Namespace) -> None:
+    path = Path(args.state)
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state = read_state(path)
+        cloud_live(state, args)
+        if not args.lifecycle_state:
+            raise StateError("cloud validation requires the bound lifecycle path")
+        capture_bytes = read_external_artifact(Path(args.evidence), "parent actual validation capture")
+        value = cloud_json(capture_bytes)
+        validate_cloud_validation(value, state)
+        candidate_digest = ""
+        if state["implementation_mode"] == "candidate":
+            target, _, _, candidate_digest, _ = candidate_review_identity(state, Path(args.lifecycle_state), Path(args.candidate_manifest))
+            identity = file_digest(Path(args.lifecycle_state))
+            lifecycle_bytes = None
+        else:
+            target, identity, lifecycle_bytes = parent_direct_review_identity(state)
+        if value["review_target_digest"] != target:
+            raise StateError("cloud validation target differs from current diff")
+        stage = value["stage"]
+        expected = plan_list_field(state, "focused_validation" if stage == "focused_validation" else "validation")
+        failed = value["commands"][-1]["exit_status"] != 0
+        observed = [entry["command"] for entry in value["commands"]]
+        if observed != (expected[:len(observed)] if failed else expected) or len(observed) > len(expected):
+            raise StateError("cloud validation command coverage differs from declared plan")
+        if stage == "authoritative_validation":
+            require_cloud_review_reservations_closed(state)
+            latest = latest_formal_review(state)
+            if (latest is None or latest["review_target_digest"] != target
+                    or set(latest["finding_severities"]) & {"High", "Medium"}
+                    or state["authoritative_validation_events"]):
+                raise StateError("cloud authoritative validation requires latest accepted exact review once")
+        event = empty_execution_event(state, event_id=args.event_id, event_type=stage)
+        event["candidate_lifecycle_digest"] = identity
+        event["cloud_evidence"] = value
+        cloud_append(state, event)
+        if failed and stage == "authoritative_validation":
+            # Record the actual attempt and its failure together, never a passing
+            # witness followed by an optional failure-report operation.
+            failure = empty_execution_event(state, event_id=args.event_id, event_type="authoritative_failure")
+            failure["event_id"] = args.event_id + ":failure"
+            if not ID_RE.fullmatch(failure["event_id"]):
+                failure["event_id"] = "cloud-failure-" + digest(args.event_id).removeprefix("sha256:")
+            failure["candidate_lifecycle_digest"] = identity
+            index = len(value["commands"]) - 1
+            failure_evidence = {
+                "schema_version": 1, "plan_path": state["plan_path"], "plan_digest": state["plan_digest"],
+                "source_head": state["source_head"], "implementation_mode": state["implementation_mode"],
+                "candidate_lifecycle_identity_digest": state["candidate_lifecycle_identity_digest"],
+                "candidate_lifecycle_digest": identity, "candidate_manifest_digest": candidate_digest,
+                "validation_report_digest": digest(capture_bytes),
+                "failed_operation_digest": validation_operation_digest(
+                    suite="authoritative", kind="command", command_index=index,
+                    argv=authoritative_plan_commands(repository_root() / state["plan_path"])[index]),
+                "observed_exit_status": value["commands"][-1]["exit_status"],
+            }
+            failure.update({"failure_evidence": failure_evidence,
+                            "failure_evidence_digest": canonical_digest(failure_evidence),
+                            "diagnosis_evidence": {}, "diagnosis_evidence_digest": ""})
+            cloud_append(state, failure)
+        if lifecycle_bytes is not None:
+            atomic_write_private_bytes(Path(args.lifecycle_state), lifecycle_bytes, create_new=False)
+        atomic_write(path, state)
+
+
+def require_cloud_review_reservations_closed(state: dict[str, Any]) -> None:
+    reservations = [event for event in state["events"] if event["event_type"] == "cloud_reserved"
+                    and event["cloud_evidence"]["purpose"] == "review"]
+    ended = {event["cloud_evidence"]["request_id"] for event in state["events"]
+             if event["event_type"] in {"cloud_failed", "parent_review"}}
+    if any(event["cloud_evidence"]["request_id"] not in ended for event in reservations):
+        raise StateError("cloud acceptance cannot ignore an open or newer reserved review")
+    latest = latest_formal_review(state)
+    if (not reservations or latest is None
+            or reservations[-1]["cloud_evidence"]["request_id"] != latest["cloud_evidence"]["request_id"]):
+        raise StateError("cloud acceptance requires the latest reserved review's result")
+
+
+def require_cloud_completion(state: dict[str, Any], target_override: str | None = None) -> None:
+    require_cloud_results_published(state)
+    latest = latest_formal_review(state)
+    target = target_override or (parent_direct_review_identity(state)[0] if state["implementation_mode"] == "parent_direct"
+                                 else latest["review_target_digest"] if latest else "")
+    if (latest is None or latest["review_target_digest"] != target
+            or set(latest["finding_severities"]) & {"High", "Medium"}):
+        raise StateError("cloud completion requires latest clear exact-target formal review")
+    require_cloud_review_reservations_closed(state)
+    for kind in ("focused_validation", "authoritative_validation"):
+        matches = [e for e in state["events"] if e["event_type"] == kind
+                   and e.get("cloud_evidence", {}).get("review_target_digest") == target
+                   and all(command["exit_status"] == 0 for command in e["cloud_evidence"]["commands"])]
+        if not matches or (kind == "authoritative_validation" and len(matches) != 1):
+            raise StateError("cloud completion requires exact-target actual validation captures")
+    if state["authoritative_validation_events"] != 1:
+        raise StateError("cloud completion requires the unchanged authoritative suite once")
+
+
+def cloud_registry_event_valid(event: dict[str, Any]) -> None:
+    keys = REVIEWER_REGISTRY_EVENT_KEYS - {"reviewer_session_digest"} | {
+        "review_mode", "owner_selection_digest", "cloud_source_identity", "purpose"}
+    cloud_exact(event, keys, "cloud registry admission")
+    if (event["schema_version"] != 2 or event["record_type"] != "cloud_source_admission"
+            or event["review_mode"] != "delegated_cloud" or event["purpose"] not in {"route", "review"}):
+        raise StateError("cloud registry admission identity invalid")
+    source = cloud_exact(event["cloud_source_identity"], {"connector", "thread_id", "turn_id", "result_id"}, "cloud registry source")
+    for item in source.values():
+        cloud_text(item, "cloud registry source", 200)
+    require_digest(event["owner_selection_digest"], "cloud registry owner")
+
+
+def cloud_task_key(source: dict[str, str]) -> str:
+    return canonical_digest({"connector": source["connector"], "thread_id": source["thread_id"]})
+
+
+def require_cloud_registry_binding(state: dict[str, Any], registry: dict[str, Any]) -> None:
+    validate_reviewer_registry_reference(state["cloud_reviewer_registry"], registry, exact=False)
+    epoch = execution_epoch(state)
+    if epoch and "reviewer_registry" in epoch:
+        validate_reviewer_registry_reference(epoch["reviewer_registry"], registry, exact=False)
+    for event in state["events"]:
+        if event["event_type"] not in {"review_route_checked", "parent_review"}:
+            continue
+        receipt = event["cloud_evidence"]
+        admitted = registry["cloud_tasks"].get(cloud_task_key(receipt["source_identity"]))
+        expected = {"plan_digest": state["plan_digest"], "run_id": state["run_id"],
+                    "event_id": event["event_id"], "execution_genesis_digest": state["genesis_digest"],
+                    "owner_selection_digest": state["cloud_owner_digest"],
+                    "cloud_source_identity": receipt["source_identity"],
+                    "review_receipt_digest": digest(cloud_receipt_bytes(receipt)),
+                    "purpose": "route" if event["event_type"] == "review_route_checked" else "review"}
+        if admitted is None or any(admitted[key] != value for key, value in expected.items()):
+            raise StateError("cloud reviewer registry lost or changed a retained admission")
+
+
+def admit_cloud_source(path: Path, state: dict[str, Any], event_id: str,
+                       receipt: dict[str, Any], receipt_digest: str, purpose: str, *, observe=None, publish=None) -> None:
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        registry = read_reviewer_registry(path)
+        require_cloud_registry_binding(state, registry)
+        source = receipt["source_identity"]
+        task_key = cloud_task_key(source)
+        identity = {"review_mode": "delegated_cloud", "owner_selection_digest": state["cloud_owner_digest"],
+                    "cloud_source_identity": source, "purpose": purpose,
+                    "plan_digest": state["plan_digest"], "run_id": state["run_id"], "event_id": event_id,
+                    "execution_genesis_digest": state["genesis_digest"], "review_receipt_digest": receipt_digest}
+        prior = registry["cloud_tasks"].get(task_key)
+        if prior is not None:
+            if all(prior[key] == value for key, value in identity.items()):
+                if observe is not None:
+                    observe()
+                if publish is not None:
+                    publish()
+                return
+            raise StateError("cloud review task/result cannot be reused")
+        event = {"record_type": "cloud_source_admission", "schema_version": 2,
+                 "sequence": len(registry["events"]) + 1, "registry_id": registry["header"]["registry_id"],
+                 **identity, "previous_event_digest": registry["event_chain_digest"], "event_digest": ""}
+        event["event_digest"] = canonical_digest({key: item for key, item in event.items() if key != "event_digest"})
+        if observe is not None:
+            observe()
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "ab") as handle:
+            handle.write(canonical_registry_record(event))
+            handle.flush()
+            os.fsync(handle.fileno())
+        if publish is not None:
+            publish()
 
 
 def sanitized_git_environment() -> dict[str, str]:
@@ -1048,6 +1936,8 @@ def validate_resource_observations(value: Any) -> dict[str, Any]:
 
 
 def validate_review_receipt(value: Any, expected_plan_digest: str | None = None) -> dict[str, Any]:
+    if isinstance(value, dict) and value.get("review_mode") == "delegated_cloud":
+        return validate_cloud_receipt(value, expected_plan_digest)
     if not isinstance(value, dict) or set(value) != REVIEW_RECEIPT_KEYS:
         raise StateError("review receipt has an invalid exact field shape")
     if value["schema_version"] != REVIEW_RECEIPT_SCHEMA_VERSION:
@@ -1102,9 +1992,13 @@ def checkpoint_payload_digest(value: dict[str, Any]) -> str:
 
 
 def validate_session_checkpoint(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != SESSION_CHECKPOINT_KEYS:
+    cloud = isinstance(value, dict) and value.get("review_mode") == "delegated_cloud"
+    expected_keys = CLOUD_CHECKPOINT_KEYS if cloud else SESSION_CHECKPOINT_KEYS
+    if not isinstance(value, dict) or set(value) != expected_keys:
         raise StateError("session checkpoint has an invalid exact field shape")
-    if value["schema_version"] != SESSION_CHECKPOINT_SCHEMA_VERSION:
+    if cloud:
+        require_digest(value["owner_selection_digest"], "cloud checkpoint owner selection")
+    if value["schema_version"] != (3 if cloud else SESSION_CHECKPOINT_SCHEMA_VERSION):
         raise StateError("session checkpoint has an unsupported schema version")
     if not PLAN_RE.fullmatch(value["plan_path"]):
         raise StateError("session checkpoint plan path is invalid")
@@ -1168,6 +2062,8 @@ def read_session_checkpoint(path: Path) -> dict[str, Any]:
         parsed = json.loads(data)
     except ValueError as exc:
         raise StateError(f"invalid session checkpoint JSON: {exc}") from exc
+    if isinstance(parsed, dict) and review_mode(parsed) == "delegated_cloud":
+        parsed = cloud_json(data)
     return validate_session_checkpoint(parsed)
 
 
@@ -1243,6 +2139,8 @@ def state_genesis_digest(value: dict[str, Any]) -> str:
         "predecessor_accepted_source_head",
     )
     identity = {key: value[key] for key in identity_keys}
+    if review_mode(value) == "delegated_cloud":
+        identity.update({key: value[key] for key in CLOUD_STATE_KEYS})
     return digest(json.dumps(identity, sort_keys=True, separators=(",", ":")))
 
 
@@ -1308,9 +2206,10 @@ def read_bounded_json(path: Path, label: str, *, outside_repository: bool) -> An
         finally:
             os.close(descriptor)
     try:
-        return json.loads(data)
+        value = json.loads(data)
     except ValueError as exc:
         raise StateError(f"{label} is invalid JSON") from exc
+    return cloud_json(data) if isinstance(value, dict) and review_mode(value) == "delegated_cloud" else value
 
 
 def classify_repair(value: dict[str, Any]) -> str:
@@ -2221,6 +3120,12 @@ def review_route_probe_packet(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_review_route_evidence(value: Any, state: dict[str, Any]) -> None:
+    if review_mode(state) == "delegated_cloud":
+        validate_cloud_receipt(value, state["plan_digest"])
+        require_receipt_mode(value, state)
+        if value["packet_digest"] != canonical_digest(review_route_probe_packet(state)) or value["finding_severities"]:
+            raise StateError("cloud route receipt does not bind the clear probe packet")
+        return
     if not isinstance(value, dict) or set(value) != REVIEW_ROUTE_EVIDENCE_KEYS:
         raise StateError("review-route evidence has an invalid exact shape")
     if type(value["schema_version"]) is not int or value["schema_version"] != 1:
@@ -2248,9 +3153,10 @@ def require_review_route(state: dict[str, Any]) -> None:
 
 
 def validate_state(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != EXACT_KEYS:
+    cloud = isinstance(value, dict) and value.get("review_mode") == "delegated_cloud"
+    if not isinstance(value, dict) or set(value) != (EXACT_KEYS | CLOUD_STATE_KEYS if cloud else EXACT_KEYS):
         raise StateError("execution state has an invalid exact schema")
-    if value["schema_version"] != SCHEMA_VERSION or isinstance(value["schema_version"], bool):
+    if value["schema_version"] != (7 if cloud else SCHEMA_VERSION) or isinstance(value["schema_version"], bool):
         raise StateError("execution state schema version mismatch")
     if not isinstance(value["run_id"], str) or not ID_RE.fullmatch(value["run_id"]):
         raise StateError("invalid run_id")
@@ -2392,6 +3298,15 @@ def validate_state(value: Any) -> dict[str, Any]:
             frozenset(REVIEW_ROUTE_EVENT_KEYS),
             frozenset(OWNER_ACCEPTANCE_EVENT_KEYS),
         }
+        if cloud:
+            allowed_event_keys.update({frozenset(CLOUD_EVENT_KEYS), frozenset(CLOUD_REVIEW_EVENT_KEYS),
+                                       frozenset(REVIEW_ROUTE_EVENT_KEYS | {"cloud_evidence"})})
+        if cloud and isinstance(event, dict):
+            kind = event.get("event_type")
+            if kind in {"cloud_reserved", "cloud_failed", "cloud_result_observed", "focused_validation", "authoritative_validation"} and set(event) != CLOUD_EVENT_KEYS:
+                raise StateError("cloud event requires dedicated exact evidence")
+            if kind == "parent_review" and set(event) != CLOUD_REVIEW_EVENT_KEYS:
+                raise StateError("cloud formal review requires dedicated receipt evidence")
         if not isinstance(event, dict) or frozenset(event) not in allowed_event_keys:
             raise StateError("event has an invalid exact schema")
         successor_genesis_digest = event.get("successor_genesis_digest", "")
@@ -2402,6 +3317,8 @@ def validate_state(value: Any) -> dict[str, Any]:
         if event["event_id"] in seen_ids:
             raise StateError("duplicate event_id")
         seen_ids.add(event["event_id"])
+        if not cloud and event["event_type"] in {"cloud_reserved", "cloud_failed", "cloud_result_observed"}:
+            raise StateError("native run cannot contain cloud events")
         if event["event_type"] not in EVENT_TYPES or event["implementation_mode"] not in MODES:
             raise StateError("invalid event classification")
         event_keys = frozenset(event)
@@ -2412,7 +3329,7 @@ def validate_state(value: Any) -> dict[str, Any]:
             if event_keys != frozenset(PREFLIGHT_EVENT_KEYS):
                 raise StateError("adversarial preflight has an invalid exact schema")
         elif event["event_type"] == "review_route_checked":
-            if event_keys != frozenset(REVIEW_ROUTE_EVENT_KEYS):
+            if event_keys != frozenset(REVIEW_ROUTE_EVENT_KEYS | ({"cloud_evidence"} if cloud else set())):
                 raise StateError("review-route check has an invalid exact schema")
         elif event["event_type"] == "owner_acceptance":
             if event_keys != frozenset(OWNER_ACCEPTANCE_EVENT_KEYS):
@@ -3038,6 +3955,8 @@ def validate_state(value: Any) -> dict[str, Any]:
         raise StateError("last_monotonic_ns mismatch")
     if value["event_chain_digest"] != previous_digest:
         raise StateError("event_chain_digest mismatch")
+    if cloud:
+        validate_cloud_events(value)
     derived = derive_summary(events)
     for key, expected in derived.items():
         if value[key] != expected:
@@ -3104,6 +4023,10 @@ def derive_summary(events: list[dict[str, Any]]) -> dict[str, Any]:
                     add_descope_pending_reason("parent_remediation_budget_exhausted")
         elif event_type == "focused_validation":
             focused_events += 1
+            if event.get("cloud_evidence") and any(
+                command["exit_status"] != 0 for command in event["cloud_evidence"]["commands"]
+            ):
+                terminal_rejection = True
         elif event_type == "authoritative_validation":
             authoritative_events += 1
         elif event_type == "authoritative_failure":
@@ -3250,7 +4173,13 @@ def read_state_with_digest(
         parsed = json.loads(data)
     except ValueError as exc:
         raise StateError(f"invalid execution state JSON: {exc}") from exc
+    if isinstance(parsed, dict) and review_mode(parsed) == "delegated_cloud":
+        parsed = cloud_json(data)
     value = validate_state(parsed)
+    # Pure validate_state remains usable for read-only inspection. Every
+    # operation-facing reader stops on a durable but unpublished result,
+    # including continuation, checkpoint and authorization ingestion.
+    require_cloud_results_published(value)
     if require_canonical and data != (
         json.dumps(value, sort_keys=True, indent=2) + "\n"
     ).encode():
@@ -3843,23 +4772,29 @@ def read_reviewer_registry(path: Path) -> dict[str, Any]:
         raise StateError("reviewer session registry genesis digest mismatch")
     previous_digest = header["genesis_digest"]
     reviewers: dict[str, dict[str, Any]] = {}
+    cloud_tasks: dict[str, dict[str, Any]] = {}
     events: list[dict[str, Any]] = []
     for sequence, event in enumerate(records[1:], start=1):
-        if set(event) != REVIEWER_REGISTRY_EVENT_KEYS:
+        is_cloud = review_mode(event) == "delegated_cloud"
+        if is_cloud:
+            cloud_registry_event_valid(event)
+        elif set(event) != REVIEWER_REGISTRY_EVENT_KEYS:
             raise StateError("reviewer session registry event has an invalid exact shape")
         if (
-            event["record_type"] != "reviewer_session_admission"
-            or event["schema_version"] != REVIEWER_REGISTRY_SCHEMA_VERSION
+            event["record_type"] != ("cloud_source_admission" if is_cloud else "reviewer_session_admission")
+            or event["schema_version"] != (2 if is_cloud else REVIEWER_REGISTRY_SCHEMA_VERSION)
             or event["sequence"] != sequence
             or isinstance(event["sequence"], bool)
             or event["registry_id"] != header["registry_id"]
         ):
             raise StateError("reviewer session registry event identity mismatch")
         for field in (
-            "reviewer_session_digest", "plan_digest", "execution_genesis_digest",
+            "plan_digest", "execution_genesis_digest",
             "review_receipt_digest", "previous_event_digest", "event_digest",
         ):
             require_digest(event[field], field)
+        if not is_cloud:
+            require_digest(event["reviewer_session_digest"], "reviewer_session_digest")
         if not ID_RE.fullmatch(event["run_id"]) or not ID_RE.fullmatch(event["event_id"]):
             raise StateError("reviewer session registry event id is invalid")
         if event["previous_event_digest"] != previous_digest:
@@ -3867,15 +4802,22 @@ def read_reviewer_registry(path: Path) -> dict[str, Any]:
         unsigned = {key: event[key] for key in event if key != "event_digest"}
         if event["event_digest"] != canonical_digest(unsigned):
             raise StateError("reviewer session registry event digest mismatch")
-        if event["reviewer_session_digest"] in reviewers:
-            raise StateError("reviewer session registry contains a replay")
-        reviewers[event["reviewer_session_digest"]] = event
+        if is_cloud:
+            key = cloud_task_key(event["cloud_source_identity"])
+            if key in cloud_tasks:
+                raise StateError("cloud registry contains a replay")
+            cloud_tasks[key] = event
+        else:
+            if event["reviewer_session_digest"] in reviewers:
+                raise StateError("reviewer session registry contains a replay")
+            reviewers[event["reviewer_session_digest"]] = event
         events.append(event)
         previous_digest = event["event_digest"]
     return {
         "header": header,
         "events": events,
         "reviewers": reviewers,
+        "cloud_tasks": cloud_tasks,
         "event_chain_digest": previous_digest,
     }
 
@@ -4073,6 +5015,9 @@ def initial_state(
     lifecycle_path: Path,
     implementation_mode: str,
     predecessor: dict[str, str] | None = None,
+    cloud_owner: dict[str, Any] | None = None,
+    cloud_prior_usage: dict[str, int] | None = None,
+    cloud_reviewer_registry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     predecessor = predecessor or {
         "predecessor_plan_digest": "",
@@ -4115,6 +5060,11 @@ def initial_state(
         "event_chain_digest": "",
         "events": [],
     }
+    if cloud_owner is not None:
+        state.update({"schema_version": 7, "review_mode": "delegated_cloud",
+                      "cloud_owner": cloud_owner, "cloud_owner_digest": canonical_digest(cloud_owner),
+                      "cloud_prior_usage": cloud_prior_usage or {"task_creations": 0, "formal_reviews": 0},
+                      "cloud_reviewer_registry": cloud_reviewer_registry})
     state["genesis_digest"] = state_genesis_digest(state)
     state["event_chain_digest"] = state["genesis_digest"]
     return state
@@ -4171,6 +5121,11 @@ def init_state(args: argparse.Namespace) -> None:
             require_predecessor_ancestry(
                 predecessor["predecessor_accepted_source_head"], args.source_head
             )
+    cloud_registry = None
+    if getattr(args, "review_mode", "native") == "delegated_cloud":
+        if not args.reviewer_registry:
+            raise StateError("new cloud genesis requires its parent-owned reviewer registry")
+        cloud_registry = reviewer_registry_reference(snapshot_reviewer_registry(Path(args.reviewer_registry)))
     state = initial_state(
         run_id=args.run_id,
         plan_path=args.plan,
@@ -4180,7 +5135,16 @@ def init_state(args: argparse.Namespace) -> None:
         lifecycle_path=lifecycle_path,
         implementation_mode=args.implementation_mode,
         predecessor=predecessor,
+        cloud_owner=read_cloud_json(Path(args.cloud_owner_selection), "parent owner selection")
+            if getattr(args, "review_mode", "native") == "delegated_cloud" and args.cloud_owner_selection else None,
+        cloud_reviewer_registry=cloud_registry,
     )
+    if getattr(args, "review_mode", "native") == "delegated_cloud":
+        if not args.cloud_owner_selection or not args.require_adversarial_preflight:
+            raise StateError("new cloud genesis requires owner selection and adversarial preflight")
+        validate_cloud_owner(state["cloud_owner"], state, current=True)
+    elif getattr(args, "cloud_owner_selection", None):
+        raise StateError("native genesis cannot receive cloud owner selection")
     if args.require_adversarial_preflight:
         if not args.continuation_registry:
             raise StateError(
@@ -4207,14 +5171,10 @@ def init_state(args: argparse.Namespace) -> None:
             "a continuation registry is only valid with adversarial preflight"
         )
     validate_state(state)
-    if len([
-        item for item in (
-            args.predecessor_checkpoint,
-            args.root_session_manifest,
-            args.reviewer_registry,
-        )
-        if item
-    ]) not in {0, 3}:
+    checkpoint_inputs = (args.predecessor_checkpoint,) if review_mode(state) == "delegated_cloud" else (args.predecessor_checkpoint, args.root_session_manifest, args.reviewer_registry)
+    if review_mode(state) == "delegated_cloud" and args.root_session_manifest:
+        raise StateError("cloud checkpoint claim does not reinterpret native root manifests")
+    if len([item for item in checkpoint_inputs if item]) not in {0, len(checkpoint_inputs)}:
         raise StateError(
             "predecessor checkpoint, root session manifest, and reviewer registry "
             "must be supplied together"
@@ -4226,9 +5186,8 @@ def init_state(args: argparse.Namespace) -> None:
     if args.predecessor_checkpoint:
         if not args.predecessor_state:
             raise StateError("predecessor checkpoint requires predecessor execution state")
-        successor_resources = resource_observations_from_manifest(
-            Path(args.root_session_manifest)
-        )
+        successor_resources = (cloud_unknown_resources() if review_mode(state) == "delegated_cloud"
+                               else resource_observations_from_manifest(Path(args.root_session_manifest)))
         claim_session_checkpoint(
             Path(args.predecessor_checkpoint),
             Path(args.predecessor_state),
@@ -5488,6 +6447,13 @@ def continue_state(
                 "finding_evidence_digest": evidence_digest,
                 "allowed_paths": allowed_paths,
             }
+        cloud_registry = None
+        if review_mode(predecessor) == "delegated_cloud":
+            if not getattr(args, "reviewer_registry", None):
+                raise StateError("cloud continuation requires its bound reviewer registry")
+            reviewers = snapshot_reviewer_registry(Path(args.reviewer_registry))
+            require_cloud_registry_binding(predecessor, reviewers)
+            cloud_registry = reviewer_registry_reference(reviewers)
         state = initial_state(
             run_id=args.run_id,
             plan_path=args.plan,
@@ -5496,6 +6462,9 @@ def continue_state(
             invariant_digest=predecessor["primary_invariant_digest"],
             lifecycle_path=lifecycle_path,
             implementation_mode=args.implementation_mode,
+            cloud_owner=predecessor.get("cloud_owner"),
+            cloud_prior_usage=cloud_usage(predecessor) if review_mode(predecessor) == "delegated_cloud" else None,
+            cloud_reviewer_registry=cloud_registry,
         )
         append_execution_epoch(
             state,
@@ -5671,6 +6640,7 @@ def bind_checkpoint_to_successor_state(
     state: dict[str, Any],
     checkpoint: dict[str, Any],
 ) -> None:
+    require_checkpoint_mode(checkpoint, state)
     claims = [
         event for event in state["events"]
         if event["event_type"] == "predecessor_checkpoint_bound"
@@ -5732,9 +6702,14 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
         require_repository_baseline(state)
     if not checkpoint_boundary_matches(state, args.boundary):
         raise StateError("execution state does not match the requested checkpoint boundary")
-    if not args.resource_manifest:
-        raise StateError("session checkpoint requires one resource manifest")
-    resources = resource_observations_from_manifest(Path(args.resource_manifest))
+    if review_mode(state) == "delegated_cloud":
+        resources = cloud_unknown_resources()
+        if args.resource_manifest:
+            raise StateError("cloud checkpoint does not reinterpret native resource manifests")
+    else:
+        if not args.resource_manifest:
+            raise StateError("session checkpoint requires one resource manifest")
+        resources = resource_observations_from_manifest(Path(args.resource_manifest))
     checkpoint_identity = resources["root_session_identity"]
     review_events = [
         event for event in state["events"]
@@ -5763,6 +6738,8 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
             plan_write_scope(state),
         )
         required_review_target = digest(final_patch)
+    if review_mode(state) == "delegated_cloud" and args.boundary == "checked":
+        require_cloud_completion(state, required_review_target)
     reviewer_sessions: list[str] = []
     review_receipt_digests: list[str] = []
     checkpoint_review_target = ""
@@ -5781,7 +6758,8 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
         if required_review_target and receipt["review_target_digest"] != required_review_target:
             raise StateError("checkpoint review receipt differs from the checked target")
         checkpoint_review_target = receipt["review_target_digest"]
-        reviewer_sessions.append(receipt["reviewer_session_digest"])
+        require_receipt_mode(receipt, state)
+        reviewer_sessions.append(receipt_identity(receipt))
         review_receipt_digests.append(file_digest(receipt_file))
     if len(reviewer_sessions) != len(set(reviewer_sessions)):
         raise StateError("reviewer session replay is not allowed")
@@ -5801,6 +6779,8 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
     if review_receipt_digests != recorded_review_receipts:
         raise StateError("checkpoint review receipts differ from the execution review history")
     registry = read_reviewer_registry(Path(args.reviewer_registry))
+    if review_mode(state) == "delegated_cloud":
+        require_cloud_registry_binding(state, registry)
     all_review_events = [
         event for event in state["events"]
         if event["event_type"] == "parent_review"
@@ -5811,6 +6791,7 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
         if event["plan_digest"] == state["plan_digest"]
         and event["run_id"] == state["run_id"]
         and event["execution_genesis_digest"] == state["genesis_digest"]
+        and event.get("purpose", "review") == "review"
     ]
     if len(registry_events) != len(all_review_events):
         raise StateError("reviewer registry differs from the execution review history")
@@ -5823,6 +6804,7 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
         )
         if admission is None or admission["event_id"] != review_event["event_id"]:
             raise StateError("reviewer registry admission differs from the bounded review")
+        require_receipt_mode(admission, state)
     for receipt_digest, reviewer_session in zip(
         review_receipt_digests,
         reviewer_sessions,
@@ -5831,7 +6813,8 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
         admission = registry_by_receipt.get(receipt_digest)
         if (
             admission is None
-            or admission["reviewer_session_digest"] != reviewer_session
+            or (("delegated_cloud", canonical_digest(admission["cloud_source_identity"]))
+                if review_mode(admission) == "delegated_cloud" else ("native", admission["reviewer_session_digest"])) != reviewer_session
         ):
             raise StateError("reviewer registry admission differs from the bounded review")
     if args.boundary == "checked" and state["implementation_mode"] == "parent_direct":
@@ -5860,6 +6843,9 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
         "checkpoint_digest": "",
         "successor_claim": None,
     }
+    if review_mode(state) == "delegated_cloud":
+        checkpoint.update({"schema_version": 3, "review_mode": "delegated_cloud",
+                           "owner_selection_digest": state["cloud_owner_digest"]})
     checkpoint["checkpoint_digest"] = checkpoint_payload_digest(checkpoint)
     validate_session_checkpoint(checkpoint)
     output = Path(args.output)
@@ -5893,6 +6879,7 @@ def create_session_checkpoint_locked(args: argparse.Namespace) -> None:
 def verify_session_checkpoint(args: argparse.Namespace) -> None:
     checkpoint = read_session_checkpoint(Path(args.checkpoint))
     state = read_state(Path(args.state))
+    require_receipt_mode(checkpoint, state)
     issued = [
         event for event in state["events"]
         if event["event_type"] in {
@@ -6044,12 +7031,14 @@ def claim_session_checkpoint(
     successor_root_session: dict[str, Any],
     reviewer_registry_path: Path,
 ) -> None:
-    if successor_root_session["status"] != "observed":
+    if review_mode(successor) == "native" and successor_root_session["status"] != "observed":
         raise StateError("successor root-session identity is not observed")
     with with_lock(predecessor_state_path) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         predecessor_state = read_state(predecessor_state_path)
         checkpoint = read_session_checkpoint(path)
+        require_checkpoint_mode(checkpoint, successor)
+        require_receipt_mode(checkpoint, predecessor_state)
         registry = snapshot_reviewer_registry(reviewer_registry_path)
         validate_reviewer_registry_reference(
             checkpoint["reviewer_registry"],
@@ -6062,9 +7051,9 @@ def claim_session_checkpoint(
         ):
             raise StateError("session checkpoint differs from the predecessor execution ledger")
         predecessor_identity = checkpoint["root_session_identity"]
-        if predecessor_identity["status"] != "observed":
+        if review_mode(successor) == "native" and predecessor_identity["status"] != "observed":
             raise StateError("predecessor root-session identity is not observed")
-        if predecessor_identity["digest"] == successor_root_session["digest"]:
+        if review_mode(successor) == "native" and predecessor_identity["digest"] == successor_root_session["digest"]:
             raise StateError("successor plan cannot start in the checkpointed root session")
         if checkpoint["plan_path"] == successor["plan_path"]:
             raise StateError("session checkpoint must cross a numbered-plan boundary")
@@ -6484,6 +7473,8 @@ def record_review_route_check(args: argparse.Namespace) -> None:
             raise StateError("review-route check must be recorded before any writable attempt")
         require_group_execution_permit(state["plan_path"], "execution", args)
         require_repository_baseline(state)
+        if review_mode(state) == "delegated_cloud":
+            raise StateError("cloud route requires cloud-result and parent public captures")
         manifest = Path(args.probe_manifest)
         manifest_digest = review_route_manifest_digest(manifest)
         observations = resource_observations_from_manifest(manifest)
@@ -6655,6 +7646,8 @@ def spend_group_member_review(args: argparse.Namespace) -> None:
 
 
 def record_bounded_review(args: argparse.Namespace) -> None:
+    if review_mode(read_state(Path(args.state))) == "delegated_cloud":
+        raise StateError("cloud run requires cloud-result, never native review manifests")
     if args.implementation_mode == "candidate":
         if not args.candidate_manifest:
             raise StateError("candidate review requires the admitted candidate manifest")
@@ -6811,6 +7804,8 @@ def record_event(args: argparse.Namespace) -> None:
             or args.elapsed_seconds < 0
         ):
             raise StateError("elapsed_seconds must be finite and nonnegative")
+        if review_mode(state) == "delegated_cloud" and args.event_type in {"parent_review", "focused_validation", "authoritative_validation"}:
+            raise StateError("cloud review/validation requires its dedicated parent capture entrypoint")
         if getattr(args, "bounded_review", False):
             receipt_path = Path(args.review_receipt)
             review_receipt = validate_review_receipt(
@@ -7762,6 +8757,8 @@ def check_gate_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
         raise StateError("plan execution attempt is no longer the exact open writable attempt")
     if args.operation == "execution":
         require_review_route(state)
+    if review_mode(state) == "delegated_cloud" and args.operation in {"completion", "archive"}:
+        require_cloud_completion(state)
     resolution_epoch = owner_resolution_epoch(state)
     if resolution_epoch is not None and args.operation in {"completion", "archive"}:
         acceptances = [
@@ -7856,6 +8853,29 @@ def check_gate_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser()
     sub = root.add_subparsers(dest="command", required=True)
+    for name, handler in (("cloud-reserve", reserve_cloud_review), ("cloud-failure", record_cloud_failure),
+                          ("cloud-result", record_cloud_result), ("cloud-validation", record_cloud_validation)):
+        cloud = sub.add_parser(name)
+        cloud.add_argument("state")
+        cloud.add_argument("--run-id", required=True)
+        cloud.add_argument("--event-id", required=True)
+        cloud.add_argument("--group-permit")
+        cloud.add_argument("--group-state")
+        cloud.add_argument("--lifecycle-state")
+        cloud.add_argument("--candidate-manifest")
+        if name != "cloud-validation":
+            cloud.add_argument("--request-id", required=True)
+        if name == "cloud-reserve":
+            cloud.add_argument("--purpose", choices=("route", "review"), required=True)
+        if name == "cloud-failure":
+            cloud.add_argument("--reason", choices=("create_failed", "timeout", "crash", "source_invalid"), required=True)
+        if name == "cloud-result":
+            cloud.add_argument("--capture", required=True)
+            cloud.add_argument("--output-receipt", required=True)
+            cloud.add_argument("--reviewer-registry", required=True)
+        if name == "cloud-validation":
+            cloud.add_argument("--evidence", required=True)
+        cloud.set_defaults(handler=handler)
     registry_init = sub.add_parser("registry-init")
     registry_init.add_argument("--output", required=True)
     registry_init.set_defaults(handler=initialize_reviewer_registry)
@@ -7900,6 +8920,8 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--implementation-mode", choices=sorted(MODES), required=True)
     init.add_argument("--require-adversarial-preflight", action="store_true")
     init.add_argument("--continuation-registry")
+    init.add_argument("--review-mode", choices=("native", "delegated_cloud"), default="native")
+    init.add_argument("--cloud-owner-selection")
     init.set_defaults(handler=init_state)
     standing = sub.add_parser("standing-authorization")
     standing.add_argument("state")
@@ -7930,6 +8952,7 @@ def parser() -> argparse.ArgumentParser:
     continuation.add_argument("state")
     continuation.add_argument("--predecessor-state", required=True)
     continuation.add_argument("--continuation-registry", required=True)
+    continuation.add_argument("--reviewer-registry")
     continuation.add_argument("--authorization", required=True)
     continuation.add_argument("--run-id", required=True)
     continuation.add_argument("--plan", required=True)
@@ -8041,7 +9064,7 @@ def parser() -> argparse.ArgumentParser:
     checkpoint.add_argument("--run-id", required=True)
     checkpoint.add_argument("--output", required=True)
     checkpoint.add_argument("--boundary", choices=sorted(SESSION_BOUNDARIES), required=True)
-    checkpoint.add_argument("--resource-manifest", required=True)
+    checkpoint.add_argument("--resource-manifest")
     checkpoint.add_argument("--review-receipt", action="append")
     checkpoint.add_argument("--reviewer-registry", required=True)
     checkpoint.set_defaults(handler=create_session_checkpoint)
