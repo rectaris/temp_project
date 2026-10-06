@@ -1,6 +1,6 @@
 # Discover the public OpenCode Go model list into a machine-local catalog and report model ids added or removed since the previous discovery
 
-status: backlog
+status: in_progress
 primary_invariant: Discovery reads only the fixed public OpenCode Go model list without any credential after an exact per-call authorization, admits only bounded exact model ids, and changes nothing except one machine-local catalog outside the repository.
 task_types:
   - harness_evaluation
@@ -81,6 +81,10 @@ checked_summary_ja: OpenCode Go の公開のモデル一覧を取得してこの
 - Store the catalog under ~/.local/state/project-agent-workflow/model-catalog/opencode-go.json with a lock, never under the repository, and inject the state root and the fetcher in tests.
 - Treat the fetched body as untrusted: bounded bytes, strict JSON with duplicate-key refusal, exact shape, exact ids; ignore created because it is not a release date.
 
+- Serialize schema-1 catalog rows for currently present ids only; preserve first_seen for continuing ids and start a new observed period after removal and reappearance. Store UTC second-resolution timestamps and exact fetched-body SHA-256 for each row.
+- Refuse corrupt prior state, timestamp regression, symlinked state/catalog/lock paths, unsafe target ownership or permissions, and state inside any Git repository. Acquire the catalog lock before reading prior bytes and retain it through replacement, with a five-second wait bound.
+- Finish parsing, prior-state validation, diff calculation, serialization, temporary-file write and file fsync before atomic replacement. Successful replacement commits discovery; perform no failure-producing directory fsync after it. State only atomic visibility, not power-loss durability, and distinguish later output failure from discovery refusal.
+
 ## Tasks
 
 - [ ] Before product edits, resolve every predecessor to its checked archive, prepare the parent-direct execution ledger with the reviewer and continuation registries, and record the review-route check.
@@ -93,3 +97,7 @@ checked_summary_ja: OpenCode Go の公開のモデル一覧を取得してこの
 
 - Owner instruction on 2026-10-02, 「提案の方針でプランを作成せよ。」, adopted the proposed design: detect new OpenCode Go model ids on a daily schedule on this machine, measure only unmeasured model and suite combinations within a budget, record scores as a repository ledger that reaches dev only through a pull request the owner merges, and auto-select only for the read-only repository_exploration capability.
 - The owner did not set a budget. This plan series uses the conservative committed defaults of two repetitions, two new models and eight runs per day, which the owner changes in evals/model-scoring.json.
+
+- On 2026-10-06 the owner approved the proposed delegated-cloud review trust boundary for plans 425 through 428 with 「提案の方針で進めよ。承認を求めず開発を進めて良い。」; the question and response identifiers are Sentinel_79adcbb16e3c81919e1ef66bdf042053 and Sentinel_6c7bdc0a67f08191b67c36b95f250c65. Select it only through a new parent owner-selection record and the installed plan440 gates. Default native mode, old stopped ledgers and the consumed installation/plan439 exceptions remain unchanged.
+- Previous preparation at /tmp/plan425-start-readiness-20261006-o6y2z4jo contains source hashes, 92 future case recipes and actual offline primitive probes. It ran zero product tests and created no execution ledger, review reservation or product patch. Recheck it against the current task source; its former native-route blocker is historical, not a substitute for the new route check.
+- This plan authorizes offline implementation and synthetic validation. No live provider/list/model call, credential read or copy, authentication or OS reconfiguration, push, PR or release is included in this execution.
