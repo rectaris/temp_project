@@ -1,6 +1,7 @@
 # Discover the public OpenCode Go model list into a machine-local catalog and report model ids added or removed since the previous discovery
 
-status: in_progress
+status: deferred
+completion_deferred_reason: The owner prioritized Plan 306 on 2026-10-06 after the delegated-cloud execution stopped with an unresolved Medium finding and no installed route-budget supplement; preserve the exact patch and execution evidence without reopening or resetting the stopped run.
 primary_invariant: Discovery reads only the fixed public OpenCode Go model list without any credential after an exact per-call authorization, admits only bounded exact model ids, and changes nothing except one machine-local catalog outside the repository.
 task_types:
   - harness_evaluation
@@ -101,3 +102,5 @@ checked_summary_ja: OpenCode Go の公開のモデル一覧を取得してこの
 - On 2026-10-06 the owner approved the proposed delegated-cloud review trust boundary for plans 425 through 428 with 「提案の方針で進めよ。承認を求めず開発を進めて良い。」; the question and response identifiers are Sentinel_79adcbb16e3c81919e1ef66bdf042053 and Sentinel_6c7bdc0a67f08191b67c36b95f250c65. Select it only through a new parent owner-selection record and the installed plan440 gates. Default native mode, old stopped ledgers and the consumed installation/plan439 exceptions remain unchanged.
 - Previous preparation at /tmp/plan425-start-readiness-20261006-o6y2z4jo contains source hashes, 92 future case recipes and actual offline primitive probes. It ran zero product tests and created no execution ledger, review reservation or product patch. Recheck it against the current task source; its former native-route blocker is historical, not a substitute for the new route check.
 - This plan authorizes offline implementation and synthetic validation. No live provider/list/model call, credential read or copy, authentication or OS reconfiguration, push, PR or release is included in this execution.
+
+- On 2026-10-06 the owner selected 「Plan 306 を優先」. The exact unapplied product patch remains preserved at `/tmp/plan425-cloud-execution-20261006-z05z9edz/PATCH-1.diff` with SHA-256 `73245cc5ed10189ea848f702dd8d75b2aea18a02ad7fc6ef3b048392f9bcef5c`; its external ledgers, registries, review evidence, and handoff remain in that directory. The stopped task worktree was retired only after `git diff --full-index --binary` matched that digest. No Plan 425 product byte was published.
