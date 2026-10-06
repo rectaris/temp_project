@@ -4022,6 +4022,30 @@ def require_capability_delegate_skill() -> None:
             fail(f"versioned Copier update source lacks read-only delegation file: {relative}")
 
 
+def require_native_request_frames() -> None:
+    """Enforce plan439 inventory, byte parity and current fixture distribution."""
+    root_path = "scripts/project_workflow/native_request_frames.py"
+    template_path = "template/.project-agent-workflow/scripts/native_request_frames.py"
+    test_path = "tests/validation_tools/native_request_frames.py"
+    generated_path = ".project-agent-workflow/scripts/native_request_frames.py"
+    for relative in (root_path, template_path, test_path):
+        if SOURCE_REQUIRED.count(relative) != 1:
+            fail(f"native request frame source inventory missing/duplicated: {relative}")
+    if GENERATED_REQUIRED.count(generated_path) != 1:
+        fail("native request frame generated inventory missing/duplicated")
+    for relative in (root_path, template_path):
+        if not (ROOT / relative).is_file():
+            fail(f"native request frame module missing: {relative}")
+    if (ROOT / root_path).read_bytes() != (ROOT / template_path).read_bytes():
+        fail("native request frame root/template bytes differ")
+    inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
+    if inventory.count(template_path) != 1:
+        fail("current Copier update fixture lacks native request frame distribution")
+    registration = "from validation_tools.native_request_frames import NativeRequestFramesTest"
+    if read("tests/test-validation-tools.py").splitlines().count(registration) != 1:
+        fail("native request frame test domain must be registered exactly once")
+
+
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--print-source-required":
         print("\n".join(SOURCE_REQUIRED))
@@ -4064,6 +4088,7 @@ def main() -> int:
     require_ci_autofix_root_boundaries()
     require_generated_whitespace_range()
     require_python_lint_alignment()
+    require_native_request_frames()
     require_namespaced_reference_paths()
     require_mcp_execution_context_contract()
     require_browser_automation_contract()

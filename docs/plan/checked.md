@@ -316,3 +316,4 @@ id	path
 414	docs/plan/checked/2026/10/01-15/414-run-read-only-evaluation-cases-through-opencode-go.md
 434	docs/plan/checked/2026/10/01-15/434-materialize-parent-held-control-authority.md
 435	docs/plan/checked/2026/10/01-15/435-bind-member-specification-and-validation-snapshots.md
+439	docs/plan/checked/2026/10/01-15/439-add-effect-free-native-request-frame-checks.md

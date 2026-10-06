@@ -1,6 +1,6 @@
 # Add effect-free native request frame checks
 
-status: in_progress
+status: checked
 primary_invariant: Parsing and matching untrusted native observations never grants or performs an edit; native authenticity and the complete plan438 gate remain separately required.
 task_types:
   - template_workflow
@@ -96,12 +96,12 @@ checked_summary_ja: native要求の解析・照合を行う副作用のないmod
 
 ## Tasks
 
-- [ ] Freeze API-CONTRACT.json and COUNTEREXAMPLES.json content into module docstrings and test literals before implementation; preserve their exact semantic contract and prospective-only/native-unproven labels.
-- [ ] Implement p1 and copy exact accepted bytes to p2. Add no transport startup, configuration access, mutation callback, response sender, parent API capability or operation executor.
-- [ ] Implement p3 with one imported domain. Run the same valid and invalid corpus for each layout, sentinel-check zero effects, validate all receipts and interleaved operations, and retain explicit forged-closure/outer-byte limitations.
-- [ ] Register p3 classes once in p4; add bounded p5/p6/p7 registrations and prove module deletion/mismatch/distribution omission reject without removing existing validations.
-- [ ] Parent-review the exact diff and invariants, run declared focused checks, then run the unchanged authoritative suite once in the task worktree locked environment; follow existing diagnosis/stop rules on failure.
-- [ ] Commit and publish only the accepted scoped change through existing serial authority, preserving deferred plan438 bytes and recording offline-only completion evidence. Leave genuine native and OS connection to separately admitted work.
+- [x] Freeze API-CONTRACT.json and COUNTEREXAMPLES.json content into module docstrings and test literals before implementation; preserve their exact semantic contract and prospective-only/native-unproven labels.
+- [x] Implement p1 and copy exact accepted bytes to p2. Add no transport startup, configuration access, mutation callback, response sender, parent API capability or operation executor.
+- [x] Implement p3 with one imported domain. Run the same valid and invalid corpus for each layout, sentinel-check zero effects, validate all receipts and interleaved operations, and retain explicit forged-closure/outer-byte limitations.
+- [x] Register p3 classes once in p4; add bounded p5/p6/p7 registrations and prove module deletion/mismatch/distribution omission reject without removing existing validations.
+- [x] Parent-review the exact diff and invariants, run declared focused checks, then run the unchanged authoritative suite once in the task worktree locked environment; follow existing diagnosis/stop rules on failure.
+- [x] Commit and publish only the accepted scoped change through existing serial authority, preserving deferred plan438 bytes and recording offline-only completion evidence. Leave genuine native and OS connection to separately admitted work.
 
 ## Validation Notes
 
@@ -111,3 +111,11 @@ checked_summary_ja: native要求の解析・照合を行う副作用のないmod
 - Three shared registration paths overlap plan438. Serial publication and current-source revalidation are required; distinct new module paths do not authorize parallel numbered implementation.
 - The owner has authorized normal task-bound authoring, bounded offline development and local dev publication; push, PR, native/VM execution and safety-authority expansion remain outside this task. The accepted user instruction is retained verbatim as standing_continuation_authorization.
 - The standing quotation records the owner instruction relayed on 2026-10-05 through source thread 01a0f22a-9feb-70df-bb3e-a64d900f302c. It authorizes only eligible existing same-plan continuations, not external model egress or a review-budget reset.
+
+- Offline implementation evidence (2026-10-06): the seven product paths preserve all three acceptance items, eight completion conditions and existing validation authority. The reviewed product target is `b5db4631c9141cf6459be8da5c7bfed04342975894685fe102d36de75c09c822`; its baseline-to-candidate patch SHA-256 is `53efddd9b176cff096d81aa1496ec456df8e980d789baf33186f1dc751c58863`. Root/generated module bytes are identical. No native, provider, hook-body or OS authenticity is established by these fixtures.
+- Focused validation ran in the managed task worktree's locked `.venv`: `python3 tests/test-validation-tools.py` passed 504 methods (the new domain has nine methods, the original 42 case IDs plus regression mutations); `python3 scripts/check-copier-template.py` exited 0. Exact-target process results and stdout/stderr hashes are retained in `/tmp/plan439-one-time-correction-1-20261006/FOCUSED-RESULTS.json`. Limited Ruff also exited 0 with actual output under `STATIC-RESULTS.json`.
+- Independent cloud review first found one Medium and one Low in the original candidate. The bounded same-scope correction added direct envelope-kind rejection and printable operationId space coverage. The independent rereview returned `REVIEW-VERDICT: none`, with no unresolved High/Medium/Low, for this exact target. Its public result SHA-256 is `4e61782bd786420652a98e2aaf9a1b14039456a25718c3e1a42adb1e5eda0d93` at `/tmp/plan439-independent-review-20261006/REVIEW-CORRECTION1.md`. Reviewer thread `01a10f67-51f5-77d0-826b-ab8ab889c0a6` and turn `01a10f74-af77-7530-9cb5-17fd9b1337c7` are parent-reported public task provenance, not a native session proof; the reviewer itself reported runtime identity/model/effort as not_observed.
+- The unchanged authoritative commands `scripts/lint-project-workflow.sh` and `tests/smoke.sh` each ran once for this acceptable product target in the managed task worktree's activated locked `.venv` and exited 0. Their exact command/environment/exit/output evidence is `/tmp/plan439-one-time-correction-1-20261006/authoritative/RESULTS.json`, SHA-256 `9e0a58e955d2781bbcd36ee3b5c4cad398e7ca3a413ec90899af05375d65b1bb`.
+- One-time owner adoption for plan439 only: the owner replied verbatim 「提案の方針で進めよ。」 to the proposal to implement this plan once with independent cloud review, exact diff/target, real tests and owner adoption instead of unavailable native initial packet, inheritance-zero and same-session transcript machine evidence. The public instruction was relayed on 2026-10-06 from source thread `01a0f22a-9feb-70df-bb3e-a64d900f302c`. This specific instruction supersedes this plan's ordinary native review-route procedure for this implementation alone; it records no ordinary review-route success, formal native receipt, native/OS proof or retroactive ledger event. Actual runtime/provider model and effort remain not_observed where public evidence is absent.
+- The one-time adoption record is `/tmp/plan439-one-time-correction-1-20261006/authoritative/ADOPTION.json`, content digest `42227b0b9481d594b8528d9bb2044812a786a659634909ef0284f784d6e9932b`. It binds this product target, independent public result, actual focused/authoritative evidence and owner quotation, and cannot authorize another target/plan or replenish a review budget. Common normative rules, historical ledgers/stops, plan434/435 and the deferred plan438 bytes remain unchanged. Plan438 still requires its complete native/OS gate before any product edit; caller freshness/closure claims and matching_observations grant no write authority.
+- Completion and local integration use only the existing managed direct-task worktree, complete/finalize scripts, staged-tree commit gate and checked fast-forward publication journal. This lifecycle record remains provisional until its accepted same-task commit is actually published to local dev and the task worktree/temporary branch are absent; no push or PR is authorized.

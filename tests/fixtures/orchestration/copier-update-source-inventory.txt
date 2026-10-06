@@ -72,3 +72,4 @@ template/.agents/skills/capability-delegate/SKILL.md
 template/.project-agent-workflow/skills/capability-delegate/SKILL.md
 template/.project-agent-workflow/skills/capability-delegate/agents/openai.yaml
 template/.project-agent-workflow/skills/capability-delegate/references/worker-contract.md
+template/.project-agent-workflow/scripts/native_request_frames.py
