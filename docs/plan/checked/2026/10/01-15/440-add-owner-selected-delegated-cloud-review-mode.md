@@ -1,6 +1,6 @@
 # Add owner-selected delegated cloud review mode
 
-status: in_progress
+status: checked
 primary_invariant: Only an explicitly owner-selected new cloud genesis may accept a complete fixed parent-acquired cloud result for its exact target; it grants no native authenticity, budget reset, stopped-run continuation or external authority.
 task_types:
   - template_workflow
@@ -81,7 +81,7 @@ integration_gates:
   - Bootstrap binds the new owner approval to this exact nine-path source/diff/target, one initial independent review and one bounded rereview, actual focused/authoritative results and parent adoption. Never describe this bootstrap as native gate success or self-authorize installation from fixtures.
   - After focused checks, freeze the exact target and patch hashes and return the review packet to the parent for its separate independent cloud review before authoritative validation, adoption, completion and local dev publication.
   - No paid real API/model inference, auth/OS/host change, VM, push, PR or release is authorized by this implementation. Future mode use still needs the existing owner authority, finite budgets and unchanged stops; 425-428 scopes are not implemented here.
-checked_summary_ja: 親が取得した公開結果を結合する別のレビュー方式を追加する。
+checked_summary_ja: 親が取得した公開結果を結合する、所有者が選べるレビュー方式を追加した。
 
 ## Decisions
 
@@ -95,13 +95,31 @@ checked_summary_ja: 親が取得した公開結果を結合する別のレビュ
 
 ## Tasks
 
-- [ ] Implement new-genesis owner selection and separately tagged bounded public capture/structured-result validation without changing native branches.
-- [ ] Implement precreation reservations, retained failures, observed blocking reviews and mode-bound receipt/registry/checkpoint/completion enforcement.
-- [ ] Add normal chains and the eight accepted adversarial groups to the existing execution-state tests, including actual entrypoint rejection and retained state after failure.
-- [ ] Mirror policies/runtime, run focused witnesses, freeze exact review packet, obtain parent independent review, then perform unchanged authoritative validation and bootstrap adoption before local dev integration.
+- [x] Implement new-genesis owner selection and separately tagged bounded public capture/structured-result validation without changing native branches.
+- [x] Implement precreation reservations, retained failures, observed blocking reviews and mode-bound receipt/registry/checkpoint/completion enforcement.
+- [x] Add normal chains and the eight accepted adversarial groups to the existing execution-state tests, including actual entrypoint rejection and retained state after failure.
+- [x] Mirror policies/runtime, run focused witnesses, freeze exact review packet, obtain parent independent review, then perform unchanged authoritative validation and bootstrap adoption before local dev integration.
 
 ## Validation Notes
 
 - The actual public response shapes were supplied by the parent on 2026-10-06; the 439 example is shape material only and is not this target review evidence. Parent captures cannot independently prove tool origin to a local validator.
 - Decision audit and protocol derivation remain in /tmp; this active plan contains accepted bounded decisions only. The earlier /tmp-wide listing refusal is unrelated and no refused directory is used.
 - Run the additional existing focused compatibility command tests/root-plan-lifecycle.sh before freezing the review target.
+
+- Implemented only the nine declared product paths in accepted product commit e1aca30b3dfe0cd99973008fbeca66c48abeea8e; its full-index binary diff from 5dd830b15cb55204ada46fc07aefe576857a895a is sha256:673ec6a2382d5f5dbc04cd6c2a02dab1b1e13785d7c7d920f4015a96fe7c6b11, exactly the independently reviewed patch.
+- Fixed review target is sha256:5e9edcc1f1456295e4b82a646a4751febba190052a1e4a59fd57f65a7ff7aa07; the frozen source/base, 15 policy/context inputs and bootstrap snapshots remain in /tmp/plan440-delegated-cloud-review-mode-finite-correction-20261006/.
+- Parent focused validation passed: python3 tests/test-plan-execution-state.py (320 tests), python3 scripts/check-copier-template.py, python3 scripts/check-root-agent-policy.py, tests/root-plan-lifecycle.sh and git diff --check, using this task worktree's locked .venv.
+- Preserve the earlier focused cloud fixture failure and nonexistent guessed lifecycle command exit 2 as unsuccessful history; the bounded fixture correction, complete 320-test pass and actual declared compatibility command are recorded separately in FOCUSED-RESULTS.json and TEST-FIXTURE-DIAGNOSIS.json.
+- Initial independent review and bounded rereview found blocking defects; their exact reports and /tmp/plan440-bootstrap-exhaustion-analysis-20261006/STOP.json remain unchanged.
+- The owner explicitly authorized one additional same-scope correction and one independent review through final tests and local dev integration after success; FINITE-EXCEPTION-AUTHORIZATION.json preserves the quoted question/answer, and DIRECT-USER-APPROVAL.json binds the later direct approval that resolved two retained patch approval denials.
+- Third and final bootstrap review returned REVIEW-VERDICT: none, with High/Medium/Low each zero, for this exact target and patch; /tmp/plan440-independent-finite-review-20261006/REPORT.md and EVIDENCE.json retain the independent 37 cloud tests, 9 native tests, mirror checks, real receipt IO failure and three actual SIGKILL persistence-boundary probes.
+- The trusted parent directly acquired the completed, error-free, untruncated review from thread 01a11043-0979-73f9-82c1-e3f1dd51c0b2, fixed turn 01a110b2-26ea-718f-8854-4ca3fce61ffb; local hashes establish byte consistency, not third-party source authentication.
+- Actual unchanged authoritative scripts/lint-project-workflow.sh and tests/smoke.sh each passed once with exit 0 in this task worktree's activated locked .venv; the nine reviewed source hashes matched before and after both commands.
+- /tmp/plan440-bootstrap-adoption-20261006/AUTHORITATIVE-RESULTS.json binds exact commands, exits, source hashes and log digests; lint log is sha256:4c1d61db83e5df0fc0d39f7452ad50deaf0e07a7306fdb80c26ab086fac46341 and smoke log is sha256:b8e83b82453efaf8dc770c109d0ca597009e298d6c5d47ec364d150d2bfb6c23.
+- After those successes, the parent explicitly adopted this installation bootstrap in /tmp/plan440-bootstrap-adoption-20261006/BOOTSTRAP-ADOPTION.json (sha256:4e85f2fd41d4e80d5978d299ebc974f395de92fc60300d3e487f10759cfc5d43); the new validator and synthetic fixtures are not their own independent installation proof.
+- Bootstrap consumed three total reviews under the finite owner exception, with zero remaining; no fourth review, native epoch, native gate success, budget reset, stopped-ledger continuation or old-ledger conversion is claimed.
+- The cloud result is retained before registry admission and external publication; incomplete publication blocks subsequent operations, including crash reclassification and replacement by a later clear result. No automatic recovery endpoint is provided.
+- Live acquisition authenticity, provider model/effort, native inheritance, internal tool completeness/RO/retries/spend, power-loss durability and complete cloud candidate/terminal-continuation execution remain unproven; coherent fabrication by the trusted parent is outside this boundary.
+- Plans425-428 and deferred plan438 remain outside this implementation. The owner must select any future delegated_cloud genesis separately with finite budgets and exact parent acquisition; native remains the default.
+- Prepared one ignored local template-feedback draft under .agent-artifacts/template-feedback/plan440-result-retention-before-publication.json; attribution and released template revision are unknown. No persistent feedback record was written under this product task.
+- Main executor used no helper agent, changed no links, and performed no push, PR, release, real API inference, VM, authentication or OS/host setting change.
