@@ -1,6 +1,7 @@
 # Admit one owner-approved cloud route creation increment while preserving history and the original baseline
 
-status: in_progress
+status: deferred
+completion_deferred_reason: The authoritative entrypoint-size failure has a confirmed independent diagnosis and repair_required classification; preserve the stopped execution and candidate while the owner-approved finite recovery controller is independently installed.
 primary_invariant: One exact owner-approved route-only creation increment preserves original cloud owner, genesis, source baseline, spent history and every review ceiling, and becomes usable only through independently adopted bounded control code.
 task_types:
   - template_workflow
@@ -125,3 +126,5 @@ checked_summary_ja: 履歴と元のbaselineを保持し、特定承認に基づ�
 - Fixtures establish offline behavior only. They do not prove acquisition authenticity, provider execution, internal cloud retries/spend, native inheritance/tool completeness or power-loss durability.
 - After parent diff/invariant acceptance and independent review, run the declared focused and authoritative checks in this task worktree activated locked environment unchanged. Do not use 425 actual ledgers or receipts as writable fixtures.
 - The changed adoption boundary has only main-session advisory design review so far. Independent exact-target review and actual runtime fixtures remain required. The nine product paths and validation commands remain unchanged; no admission or source-state effect for425 is included in authoring.
+
+- On2026-10-07 the parent deferred this plan after the old installed repair_plan gate passed. Preserve source run creation2/formal1, its failed authoritative operation, confirmed diagnosis/classification, exact retained patch and old22:59:18UTC deadline; the23:50UTC owner-approved procedure improvement is a separate controller bootstrap, not reopening this run.
