@@ -13265,5 +13265,637 @@ class DelegatedCloudReviewTest(unittest.TestCase):
             STATE_MODULE.cloud_append(native, event)
 
 
+
+class FiniteCloudAdditionTest(unittest.TestCase):
+    """Offline425 history; public captures are synthetic, never service proof."""
+
+    PLAN = "docs/plan/active/425-finite-fixture.md"
+    RUN = "fixture425-epoch1"
+
+    def setUp(self):
+        self.c = DelegatedCloudReviewTest()
+        self.c.setUp()
+        self.addCleanup(self.c.doCleanups)
+        self.base, self.repository = self.c.f.base, self.c.f.repo
+        self.git("branch", "-m", "dev")
+        with (self.repository / ".git/info/exclude").open("a") as handle:
+            handle.write("__pycache__/\n*.pyc\n.agent-artifacts/\n")
+        self.worktree = self.base / "managed" / "425-finite-fixture"
+        self.worktree.parent.mkdir(mode=0o700)
+        self.owner_id = "finite-fixture-owner"
+        self.source = self.base / "425-old-source.json"
+        self.destination = self.base / "425-working.json"
+        self.life = self.base / "425-working-life.json"
+        self.plan = self.repository / self.PLAN
+        scope = STATE_MODULE.CLOUD_ADDITION_PRODUCT_PATHS
+        self.plan.write_text(
+            "status: in_progress\nprimary_invariant: one invariant\n"
+            "write_scope:\n" + "".join("  - " + p + "\n" for p in scope)
+            + "required_specs:\n  - AGENTS.md\n"
+            "focused_validation:\n  - true\n"
+            "validation:\n  - true\n  - git diff --check\n"
+            "acceptance:\n  - Retain the fixture requirement.\n"
+            "checked_summary_ja: 有限追加の試験\n"
+            "\n## Tasks\n\n- [x] Bounded offline fixture.\n"
+            "\n## Validation Notes\n\n- Original historical note.\n"
+        )
+        (self.repository / "docs/plan/plan.md").write_text("# Active Plan\n\nid\tpath\tstatus\n001\tdocs/plan/active/001-test.md\tin_progress\n425\t" + self.PLAN + "\tin_progress\n")
+        (self.repository / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
+        for path in scope:
+            if path == "scripts/project_workflow/agent_eval_models.py":
+                continue  # The original425 source lacks this product module.
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("original fixture product\n")
+            target.chmod(0o755 if path in {"scripts/agent-eval.py", "scripts/check-copier-template.py"} else 0o644)
+        self.c.f.plan.write_text(self.c.f.plan.read_text().replace(
+            "write_scope:\n  - allowed.txt\n", "write_scope:\n  - allowed.txt\n"
+            "  - scripts/plan-execution-state.py\n"
+            "  - template/.project-agent-workflow/scripts/plan-execution-state.py\n"))
+        self.c.f.plan.write_text(self.c.f.plan.read_text() + "\n## Validation Notes\n\n- Bounded offline control validation.\n")
+        for path in STATE_MODULE.CLOUD_ADDITION_CONTROL_PATHS:
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, target)
+        for path in ("references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md",
+                     "scripts/complete-plan.sh", "scripts/finalize-active-plan.sh"):
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, target)
+        # Synthetic previously accepted code version. The marker makes the
+        # reviewed adoption a real Git delta without requiring source history
+        # in a shallow checkout. This proves ledger geometry and binding,
+        # never provenance of a production b525 controller release.
+        old = STATE_SCRIPT.read_bytes() + b"\n# Synthetic previous offline controller version.\n"
+        (self.repository / "scripts/plan-execution-state.py").write_bytes(old)
+        (self.repository / "template/.project-agent-workflow/scripts/plan-execution-state.py").write_bytes(old)
+        hook = self.repository / ".githooks/pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("#!/bin/sh\nexit 0\n")
+        hook.chmod(0o755)
+        self.git("add", ".")
+        self.git("commit", "-qm", "historical425 and adopted control baseline")
+        self.old_head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.old_plan = self.plan.read_bytes()
+        self.c.head = self.old_head
+        self.c.owner.update(source_head=self.old_head, plan_digest=digest(self.c.f.plan.read_bytes()),
+            scope_digest=canonical_digest(["allowed.txt", "scripts/plan-execution-state.py",
+                "template/.project-agent-workflow/scripts/plan-execution-state.py"]))
+        self.c.owner_path = self.c.file("control-owner.json", self.c.owner)
+        self.c.state = self.base / "accepted-control-state.json"
+        self.c.lifecycle = self.base / "accepted-control-life.json"
+        control_report = json.loads(self.manager("prepare", "docs/plan/active/001-test.md", "--owner-id", self.owner_id,
+            "--allowed-root", self.worktree.parent).stdout)
+        control_worktree = Path(control_report["worktree"])
+        self.addCleanup(self.retire, "docs/plan/active/001-test.md")
+        self.c.f.repo = control_worktree
+        self.c.init_cloud()
+        self.c.route()
+        (control_worktree / "allowed.txt").write_text("independently reviewed control target\n")
+        for path in ("scripts/plan-execution-state.py", "template/.project-agent-workflow/scripts/plan-execution-state.py"):
+            (control_worktree / path).write_bytes(STATE_SCRIPT.read_bytes())
+        self.control_target = self.prepare_target(self.c.state, "cloud-run", self.c.lifecycle, self.c.owner)
+        self.c.accept(self.c.reserve("control-final", "review"))
+        self.c.validation(self.control_target, "authoritative_validation")
+        self.control_snapshot = self.c.file("accepted-control-snapshot.json", self.c.payload())
+        self.c.cli("check", self.c.state, "--run-id", "cloud-run", "--operation", "completion", "--lifecycle-state", self.c.lifecycle)
+        self.lifecycle_scripts("docs/plan/active/001-test.md", control_worktree)
+        self.git("add", ".", cwd=control_worktree)
+        self.git("commit", "-qm", "independently accepted offline control", cwd=control_worktree)
+        self.control_commit = self.git("rev-parse", "HEAD", cwd=control_worktree).stdout.strip()
+        self.manager("publish", "docs/plan/active/001-test.md", "--owner-id", self.owner_id, "--allowed-root", self.worktree.parent,
+                     "--accepted-commit", self.control_commit)
+        self.c.f.repo = self.repository
+        # Build the frozen expired epoch1 input as an offline fixture. Its
+        # geometry is the original epoch, inherited2/1 plus one failed route.
+        source = json.loads(self.control_snapshot.read_text())
+        source.update(plan_path=self.PLAN, plan_digest=digest(self.old_plan), source_head=self.old_head,
+                      candidate_lifecycle_identity_digest=STATE_MODULE.lifecycle_identity_digest(self.RUN, self.base / "missing-old-life.json"),
+                      run_id=self.RUN, cloud_prior_usage={"task_creations": 2, "formal_reviews": 1}, events=[])
+        self.old_owner = {**self.c.owner, "plan_digest": source["plan_digest"], "source_head": self.old_head,
+            "scope_digest": canonical_digest(list(scope)), "budget": {"task_creations": 4, "formal_reviews": 2,
+            "deadline_unix_s": 1, "monetary_hardcap_required": False}}
+        source["cloud_owner"] = self.old_owner
+        source["cloud_owner_digest"] = canonical_digest(self.old_owner)
+        source["cloud_reviewer_registry"] = STATE_MODULE.reviewer_registry_reference(STATE_MODULE.read_reviewer_registry(self.c.f.registry))
+        source.update(STATE_MODULE.derive_summary([]))
+        source["last_monotonic_ns"] = 0
+        source["genesis_digest"] = STATE_MODULE.state_genesis_digest(source)
+        source["event_chain_digest"] = source["genesis_digest"]
+        registry = STATE_MODULE.read_continuation_registry(self.c.f.continuation_registry)
+        predecessor = {"predecessor_run_id": "fixture425-epoch0", "predecessor_state_digest": digest("old425 bytes"),
+                       "predecessor_event_chain_digest": digest("old425 leaf")}
+        claim = STATE_MODULE.consume_continuation_authorization(self.c.f.continuation_registry,
+            plan_digest=source["plan_digest"], predecessor_state_digest=predecessor["predecessor_state_digest"],
+            predecessor_run_id=predecessor["predecessor_run_id"], predecessor_genesis_digest=digest("old425 genesis"),
+            predecessor_event_chain_digest=predecessor["predecessor_event_chain_digest"], authorization_digest=digest("old425 continuation"),
+            child_run_id=self.RUN, child_state_path_digest=STATE_MODULE.continuation_state_path_digest(self.source),
+            child_genesis_digest=source["genesis_digest"], expected_registry_identity_digest=registry["identity_digest"])
+        event = STATE_MODULE.empty_execution_event(source, event_id="old-epoch", event_type="execution_epoch_started")
+        event["execution_epoch"] = {"schema_version": 1, "epoch": 1, "predecessor_review_count": 1,
+            "cumulative_review_limit": 4, "owner_authorization_digest": digest("old425 continuation"),
+            "continuation_registry_identity_digest": registry["identity_digest"], "continuation_registry_event_digest": claim,
+            **predecessor}
+        STATE_MODULE.cloud_append(source, event)
+        packet = STATE_MODULE.review_route_probe_packet(source)
+        request = {"review_mode": "delegated_cloud", "owner_selection_digest": source["cloud_owner_digest"],
+            "execution_genesis_digest": source["genesis_digest"], "request_id": "old-invalid-route", "purpose": "route",
+            "plan_digest": source["plan_digest"], "source_head": source["source_head"], "scope_digest": self.old_owner["scope_digest"],
+            "review_target_digest": canonical_digest(packet), "packet_digest": canonical_digest(packet), "preflight_digest": "",
+            "review_round": 1, "worker_receipt_digests": [], "applicable_specification_digests": []}
+        event = STATE_MODULE.empty_execution_event(source, event_id="old-reserve", event_type="cloud_reserved")
+        event["cloud_evidence"] = {"schema_version": 1, "request_id": "old-invalid-route", "purpose": "route",
+                                   "reserved_unix_ns": 1, "request": request}
+        STATE_MODULE.cloud_append(source, event)
+        event = STATE_MODULE.empty_execution_event(source, event_id="old-source-invalid", event_type="cloud_failed")
+        event["cloud_evidence"] = {"request_id": "old-invalid-route", "reason": "source_invalid"}
+        STATE_MODULE.cloud_append(source, event)
+        self.c.file(self.source.name, source)
+        self.original_source = self.source.read_bytes()
+        self.plan.write_text(self.plan.read_text().replace("status: in_progress", "status: deferred")
+                             + "- Deferred without changing the original requirement.\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "deferred425 lifecycle")
+        # Activation is separately published through the unchanged manager.
+        report = json.loads(self.manager("prepare", "--direct-task", "fixture425-activation", "--purpose", "offline activation",
+            "--owner-id", self.owner_id, "--allowed-root", self.worktree.parent).stdout)
+        activation = Path(report["worktree"])
+        self.addCleanup(self.retire, "--direct-task", "fixture425-activation")
+        active_plan = activation / self.PLAN
+        active_plan.write_text(active_plan.read_text().replace("status: deferred", "status: in_progress")
+                               + "- Explicit offline activation.\n")
+        self.git("add", ".", cwd=activation)
+        self.git("commit", "-qm", "activate offline425", cwd=activation)
+        self.manager("publish", "--direct-task", "fixture425-activation", "--owner-id", self.owner_id,
+                     "--allowed-root", self.worktree.parent)
+        report = json.loads(self.manager("prepare", self.PLAN, "--owner-id", self.owner_id,
+                                        "--allowed-root", self.worktree.parent, "--worktree", self.worktree).stdout)
+        self.addCleanup(self.retire, self.PLAN)
+        self.current_head = self.git("rev-parse", "HEAD", cwd=self.worktree).stdout.strip()
+        self.new_owner = {**self.old_owner, "owner_quotation": "Synthetic owner permits425 creation5/formal2, one route, one correction and two full cycles.",
+            "approval_source": canonical_digest({"source_thread": "offline-owner", "message_id": "one-approval"}),
+            "source_head": self.current_head, "plan_digest": digest((self.worktree / self.PLAN).read_bytes()),
+            "budget": {"task_creations": 5, "formal_reviews": 2, "deadline_unix_s": int(time.time()) + 600,
+                       "monetary_hardcap_required": False}}
+        self.proof = {"schema_version": 1, "record_type": "owner_finite_cloud_addition",
+            "approval_identity": {"source_thread": "offline-owner", "message_id": "one-approval"},
+            "owner_quotation": self.new_owner["owner_quotation"], "source_path": str(self.source),
+            "source_digest": digest(self.original_source), "source_leaf": source["event_chain_digest"],
+            "source_owner_digest": source["cloud_owner_digest"], "source_genesis_digest": source["genesis_digest"],
+            "destination": str(self.destination), "lifecycle_path": str(self.life), "managed_owner": self.owner_id,
+            "continuation_registry": str(self.c.f.continuation_registry), "reviewer_registry": str(self.c.f.registry),
+            "registry_identity": registry["identity_digest"], "reviewer_reference": source["cloud_reviewer_registry"],
+            "accepted_control": {"commit": self.control_commit, "state_path": str(self.control_snapshot),
+                                  "state_digest": digest(self.control_snapshot.read_bytes()), "source_ref": "refs/heads/dev"},
+            "binding": {"source_head": self.current_head, "plan_digest": self.new_owner["plan_digest"],
+                        "candidate_lifecycle_identity_digest": STATE_MODULE.lifecycle_identity_digest(self.RUN, self.life)},
+            "owner_selection": self.new_owner, "ordinary_corrections": 1, "validation_cycles": 2, "event_id": "admit-one", "worktree_path": str(self.worktree),
+            "file_identities": {key: {"device": Path(path).stat().st_dev, "inode": Path(path).stat().st_ino}
+                for key, path in (("source_path", self.source), ("continuation_registry", self.c.f.continuation_registry),
+                                  ("reviewer_registry", self.c.f.registry))}}
+        self.approval = self.c.file("finite-approval.json", self.proof)
+        self.c.f.repo = self.worktree
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *map(str, args)], cwd=cwd or self.repository, check=True, capture_output=True, text=True)
+
+    def manager(self, *args, check=True):
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/manage-plan-worktrees.py"), *map(str, args)],
+                                cwd=self.repository, capture_output=True, text=True)
+        if check:
+            detail = result.stderr
+            if result.returncode and self.c.f.repo.exists():
+                detail += subprocess.run(["git", "status", "--porcelain"], cwd=self.c.f.repo, capture_output=True, text=True).stdout
+            self.assertEqual(result.returncode, 0, detail)
+        return result
+
+    def lifecycle_scripts(self, plan, worktree):
+        for script in ("scripts/complete-plan.sh", "scripts/finalize-active-plan.sh"):
+            result = subprocess.run(["sh", script, plan], cwd=worktree, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def retire(self, *args):
+        self.manager("retire", *args, "--owner-id", self.owner_id, "--allowed-root", self.worktree.parent, "--stopped", check=False)
+
+    def admit(self, check=True):
+        return self.c.cli("cloud-admit-addition", self.destination, "--source-state", self.source,
+            "--approval", self.approval, "--run-id", self.RUN, "--event-id", "admit-one", check=check)
+
+    def prepare_target(self, state, run, life, owner):
+        with chdir(self.c.f.repo):
+            value = STATE_MODULE.read_state(state)
+            target, identity, _ = STATE_MODULE.parent_direct_review_identity(value)
+        evidence = self.c.file("finite-preflight.json", {"schema_version": 1, "plan_digest": owner["plan_digest"],
+            "review_target_digest": target, "review_identity_digest": identity,
+            "applicable_specification_digests": owner["specification_digests"],
+            "cases": [{"id": "offline-refusal-boundaries", "result": "passed", "evidence_digest": digest("offline adversarial cases")}]})
+        self.c.cli("preflight", state, "--run-id", run, "--event-id", "fixture-preflight",
+            "--implementation-mode", "parent_direct", "--lifecycle-state", life, "--preflight-evidence", evidence)
+        self.validation(state, run, life, owner, target, "focused_validation", "fixture-focused")
+        return target
+
+    def validation(self, state, run, life, owner, target, stage, event, status=0):
+        stamp = time.time_ns()
+        evidence = self.c.file("finite-" + event + ".json", {"review_mode": "delegated_cloud", "owner_selection_digest": canonical_digest(owner),
+            "stage": stage, "review_target_digest": target, "started_unix_ns": stamp, "finished_unix_ns": stamp,
+            "commands": [{"command": command, "exit_status": status, "output_digest": digest("offline output")}
+                for command in (["true"] if stage == "focused_validation" or status else ["true", "git diff --check"])]})
+        return self.c.cli("cloud-validation", state, "--run-id", run, "--event-id", event, "--lifecycle-state", life, "--evidence", evidence)
+
+    def reserve(self, identifier, purpose="route", check=True):
+        result = self.c.cli("cloud-reserve", self.destination, "--run-id", self.RUN, "--event-id", identifier,
+            "--request-id", identifier, "--purpose", purpose, "--lifecycle-state", self.life, check=check)
+        return json.loads(result.stdout.removeprefix(STATE_MODULE.CLOUD_REQUEST_PREFIX)) if check else result
+
+    def accept(self, request):
+        self.c.owner = self.new_owner
+        capture = self.c.file(request["request_id"] + "-capture.json", self.c.capture(request))
+        self.c.cli("cloud-result", self.destination, "--run-id", self.RUN, "--event-id", request["request_id"] + "-result",
+            "--request-id", request["request_id"], "--capture", capture, "--output-receipt", self.base / (request["request_id"] + "-receipt.json"),
+            "--reviewer-registry", self.c.f.registry, "--lifecycle-state", self.life)
+
+    def test_real_cli_admits_preserves_and_normally_publishes425(self):
+        self.admit()
+        admitted = json.loads(self.destination.read_text())
+        old = json.loads(self.original_source)
+        self.assertEqual(admitted["events"][:3], old["events"])
+        for key in ("genesis_digest", "cloud_owner", "cloud_owner_digest", "cloud_prior_usage", "source_head", "plan_digest"):
+            self.assertEqual(admitted[key], old[key])
+        self.assertEqual(STATE_MODULE.cloud_usage(admitted), {"task_creations": 3, "formal_reviews": 1})
+        self.assertEqual(self.source.read_bytes(), self.original_source)
+        self.assertFalse((self.base / "missing-old-life.json").exists())
+        self.accept(self.reserve("replacement-route"))
+        (self.worktree / "scripts/agent-eval.py").write_text("corrected offline product\n")
+        target = self.prepare_target(self.destination, self.RUN, self.life, self.new_owner)
+        self.accept(self.reserve("final-formal", "review"))
+        self.validation(self.destination, self.RUN, self.life, self.new_owner, target, "authoritative_validation", "full-validation")
+        self.c.cli("check", self.destination, "--run-id", self.RUN, "--operation", "completion", "--lifecycle-state", self.life)
+        final = json.loads(self.destination.read_text())
+        self.assertEqual(STATE_MODULE.cloud_usage(final), {"task_creations": 5, "formal_reviews": 2})
+        self.assertNotEqual(self.reserve("forbidden-sixth", check=False).returncode, 0)
+        self.assertEqual(self.source.read_bytes(), self.original_source)
+        self.lifecycle_scripts(self.PLAN, self.worktree)
+        self.git("add", ".", cwd=self.worktree)
+        self.git("commit", "-qm", "accepted offline425 product", cwd=self.worktree)
+        commit = self.git("rev-parse", "HEAD", cwd=self.worktree).stdout.strip()
+        self.manager("publish", self.PLAN, "--owner-id", self.owner_id, "--allowed-root", self.worktree.parent, "--accepted-commit", commit)
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), commit)
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+
+    def test_checkpoint_issues_claims_and_consumes_prospective_binding(self):
+        self.admit()
+        self.accept(self.reserve("checkpoint-route"))
+        (self.worktree / "scripts/agent-eval.py").write_text("checkpoint offline product\n")
+        target = self.prepare_target(self.destination, self.RUN, self.life, self.new_owner)
+        self.accept(self.reserve("checkpoint-formal", "review"))
+        self.validation(self.destination, self.RUN, self.life, self.new_owner, target,
+                        "authoritative_validation", "checkpoint-full")
+        self.git("add", "scripts/agent-eval.py", cwd=self.worktree)
+        self.git("commit", "-qm", "offline checkpoint product", cwd=self.worktree)
+        checkpoint = self.base / "finite-checkpoint.json"
+        self.c.cli("checkpoint", self.destination, "--run-id", self.RUN, "--output", checkpoint,
+                   "--boundary", "checked", "--review-receipt", self.base / "checkpoint-formal-receipt.json",
+                   "--reviewer-registry", self.c.f.registry)
+        payload = STATE_MODULE.read_session_checkpoint(checkpoint)
+        old = json.loads(self.original_source)
+        self.assertEqual(payload["plan_digest"], self.new_owner["plan_digest"])
+        self.assertNotEqual(payload["plan_digest"], old["plan_digest"])
+        self.assertEqual(payload["owner_selection_digest"], canonical_digest(self.new_owner))
+        self.assertNotEqual(payload["owner_selection_digest"], old["cloud_owner_digest"])
+        self.c.cli("verify-checkpoint", checkpoint, "--state", self.destination)
+        changed = json.loads(json.dumps(payload))
+        changed["owner_selection_digest"] = old["cloud_owner_digest"]
+        changed["checkpoint_digest"] = STATE_MODULE.checkpoint_payload_digest(changed)
+        wrong = self.c.file("old-owner-checkpoint.json", changed)
+        before = self.destination.read_bytes()
+        self.assertNotEqual(self.c.cli("verify-checkpoint", wrong, "--state", self.destination, check=False).returncode, 0)
+        self.assertEqual(self.destination.read_bytes(), before)
+        child = {"run_id": "finite-child", "plan_path": "docs/plan/active/002-child.md",
+                 "plan_digest": digest("child plan"), "source_head": self.git("rev-parse", "HEAD", cwd=self.worktree).stdout.strip(),
+                 "primary_invariant_digest": digest("child invariant"), "genesis_digest": digest("child genesis"),
+                 "review_mode": "delegated_cloud", "cloud_owner": self.new_owner,
+                 "cloud_owner_digest": canonical_digest(self.new_owner)}
+        with chdir(self.worktree):
+            STATE_MODULE.claim_session_checkpoint(checkpoint, self.destination, child,
+                {"status": "not_observed", "digest": None}, self.c.f.registry)
+            STATE_MODULE.require_claimed_session_checkpoint(payload, self.destination, child)
+            before = self.destination.read_bytes()
+            other = {**child, "run_id": "another-child", "genesis_digest": digest("another genesis")}
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "already claimed"):
+                STATE_MODULE.claim_session_checkpoint(checkpoint, self.destination, other,
+                    {"status": "not_observed", "digest": None}, self.c.f.registry)
+        self.assertEqual(self.destination.read_bytes(), before)
+        self.assertEqual(self.source.read_bytes(), self.original_source)
+
+    def snapshot(self):
+        return (self.source.read_bytes(), self.c.f.continuation_registry.read_bytes(), self.c.f.registry.read_bytes())
+
+    def assert_refusal_preserves(self):
+        before = self.snapshot()
+        result = self.admit(check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(self.life.exists())
+        return result
+
+    def write_approval(self, value=None):
+        self.c.file(self.approval.name, value or self.proof)
+
+    def test_finite_owner_limits_and_bindings_refuse_before_claim(self):
+        variants = [
+            ("creation credit", lambda p: p["owner_selection"]["budget"].update(task_creations=4)),
+            ("creation expansion", lambda p: p["owner_selection"]["budget"].update(task_creations=6)),
+            ("quality expansion", lambda p: p["owner_selection"]["budget"].update(formal_reviews=3)),
+            ("expiry", lambda p: p["owner_selection"]["budget"].update(deadline_unix_s=1)),
+            ("mode", lambda p: p["owner_selection"].update(review_mode="native")),
+            ("scope", lambda p: p["owner_selection"].update(scope_digest=digest("broader scope"))),
+            ("model", lambda p: p["owner_selection"].update(requested_model="different")),
+            ("owner", lambda p: p.update(managed_owner="foreign-owner")),
+            ("genesis", lambda p: p.update(source_genesis_digest=digest("other genesis"))),
+            ("leaf", lambda p: p.update(source_leaf=digest("other leaf"))),
+            ("source bytes", lambda p: p.update(source_digest=digest("other bytes"))),
+            ("correction expansion", lambda p: p.update(ordinary_corrections=2)),
+            ("full cycle expansion", lambda p: p.update(validation_cycles=3)),
+            ("approval substitution", lambda p: p.update(approval_identity={"source_thread": "other", "message_id": "other"})),
+        ]
+        for label, mutate in variants:
+            with self.subTest(label=label):
+                value = json.loads(json.dumps(self.proof))
+                mutate(value)
+                self.write_approval(value)
+                self.assert_refusal_preserves()
+        self.write_approval()
+
+    def test_source_inside_repository_refuses_before_lock_creation(self):
+        source = self.worktree / "scripts/agent-eval.py"
+        value = json.loads(json.dumps(self.proof))
+        value["source_path"] = str(source)
+        self.write_approval(value)
+        args = SimpleNamespace(state=str(self.destination), source_state=str(source),
+                               approval=str(self.approval), run_id=self.RUN, event_id="admit-one")
+        with chdir(self.worktree), mock.patch.object(STATE_MODULE, "with_lock",
+                side_effect=AssertionError("source lock preceded private-source admission")) as lock:
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "outside the repository"):
+                STATE_MODULE.admit_cloud_addition(args)
+            lock.assert_not_called()
+        self.assertFalse(source.with_name(source.name + ".lock").exists())
+        self.assertEqual(self.source.read_bytes(), self.original_source)
+        self.assertFalse(self.destination.exists())
+
+    def test_unsafe_copies_links_replacement_and_truncated_registry(self):
+        original = self.source.with_name("source-retained.json")
+        self.source.rename(original)
+        try:
+            for label in ("copy", "symlink", "hardlink"):
+                with self.subTest(label=label):
+                    if label == "copy":
+                        shutil.copy2(original, self.source)
+                    elif label == "symlink":
+                        self.source.symlink_to(original)
+                    else:
+                        os.link(original, self.source)
+                    result = self.admit(check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(self.destination.exists())
+                    self.source.unlink()
+        finally:
+            original.rename(self.source)
+        for path in (self.source, self.c.f.continuation_registry, self.c.f.registry):
+            with self.subTest(path=str(path), case="unsafe mode"):
+                path.chmod(0o644)
+                self.assert_refusal_preserves()
+                path.chmod(0o600)
+            with self.subTest(path=str(path), case="same-byte inode substitution"):
+                retained = path.with_name(path.name + "-retained")
+                path.rename(retained)
+                shutil.copy2(retained, path)
+                self.assert_refusal_preserves()
+                path.unlink()
+                retained.rename(path)
+        registry = self.c.f.continuation_registry
+        raw = registry.read_bytes()
+        registry.write_bytes(raw[:-1])
+        self.assert_refusal_preserves()
+        registry.write_bytes(raw)
+        with chdir(self.worktree), mock.patch.object(STATE_MODULE.os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "owned"):
+                STATE_MODULE.addition_private_bytes(self.source, "foreign owner")
+
+    def test_current_product_control_and_requirement_drift_refuse(self):
+        target = self.worktree / "scripts/agent-eval.py"
+        original = target.read_bytes()
+        target.write_bytes(original + b"different product\n")
+        self.assert_refusal_preserves()
+        target.write_bytes(original)
+        module = self.worktree / "scripts/project_workflow/agent_eval_models.py"
+        module.write_text("unapproved new product\n")
+        self.assert_refusal_preserves()
+        module.unlink()
+        for path in ("scripts/project_workflow/worktree_guard.py", "scripts/plan-execution-state.py"):
+            file = self.worktree / path
+            raw = file.read_bytes()
+            file.write_bytes(raw + b"\n# unaccepted control change\n")
+            self.assert_refusal_preserves()
+            file.write_bytes(raw)
+        plan = self.worktree / self.PLAN
+        raw = plan.read_bytes()
+        plan.write_bytes(raw.replace(b"Retain the fixture requirement.", b"Drop the fixture requirement."))
+        self.assert_refusal_preserves()
+        plan.write_bytes(raw)
+        self.proof["accepted_control"]["commit"] = self.old_head
+        self.write_approval()
+        self.assert_refusal_preserves()
+
+    def test_single_claim_replay_and_copied_working_ledger(self):
+        self.admit()
+        registry = self.c.f.continuation_registry.read_bytes()
+        state = self.destination.read_bytes()
+        self.admit()  # Exact idempotent observation grants no second increment.
+        self.assertEqual(registry, self.c.f.continuation_registry.read_bytes())
+        self.assertEqual(state, self.destination.read_bytes())
+        altered = json.loads(json.dumps(self.proof))
+        altered["owner_selection"]["budget"]["deadline_unix_s"] += 1
+        self.write_approval(altered)
+        self.assertNotEqual(self.admit(check=False).returncode, 0)
+        self.assertEqual(registry, self.c.f.continuation_registry.read_bytes())
+        copied = self.base / "copied-working.json"
+        shutil.copy2(self.destination, copied)
+        result = self.c.cli("cloud-reserve", copied, "--run-id", self.RUN, "--event-id", "fork-route",
+            "--request-id", "fork-route", "--purpose", "route", "--lifecycle-state", self.life, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state, copied.read_bytes())
+        self.assertEqual(state, self.destination.read_bytes())
+
+    def test_racing_distinct_destinations_have_one_claim_winner(self):
+        alternate = json.loads(json.dumps(self.proof))
+        alternate["destination"] = str(self.base / "alternate-working.json")
+        alternate["lifecycle_path"] = str(self.base / "alternate-life.json")
+        alternate["binding"]["candidate_lifecycle_identity_digest"] = STATE_MODULE.lifecycle_identity_digest(self.RUN, Path(alternate["lifecycle_path"]))
+        alternate_file = self.c.file("alternate-approval.json", alternate)
+        commands = [
+            [sys.executable, str(STATE_SCRIPT), "cloud-admit-addition", dest, "--source-state", str(self.source),
+             "--approval", approval, "--run-id", self.RUN, "--event-id", "admit-one"]
+            for dest, approval in ((str(self.destination), str(self.approval)), (alternate["destination"], str(alternate_file)))]
+        processes = [subprocess.Popen(command, cwd=self.worktree, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for command in commands]
+        results = [process.communicate(timeout=30) for process in processes]
+        self.assertEqual(sorted(process.returncode for process in processes), [0, 1], results)
+        events = STATE_MODULE.read_continuation_registry(self.c.f.continuation_registry)["events"]
+        self.assertEqual(sum(event["record_type"] == "cloud_addition_consumed" for event in events), 1)
+        self.assertEqual(self.source.read_bytes(), self.original_source)
+
+    def test_post_claim_crash_keeps_spent_binding_and_exact_recovery_only(self):
+        append = STATE_MODULE.append_continuation_claim_locked
+        def crash_after_claim(*args):
+            append(*args)
+            raise STATE_MODULE.StateError("injected post-claim crash")
+        arguments = SimpleNamespace(state=str(self.destination), source_state=str(self.source), approval=str(self.approval),
+                                    run_id=self.RUN, event_id="admit-one")
+        with chdir(self.worktree), mock.patch.object(STATE_MODULE, "append_continuation_claim_locked", side_effect=crash_after_claim):
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "post-claim"):
+                STATE_MODULE.admit_cloud_addition(arguments)
+        self.assertFalse(self.destination.exists())
+        claimed = self.c.f.continuation_registry.read_bytes()
+        altered = json.loads(json.dumps(self.proof))
+        altered["owner_selection"]["budget"]["deadline_unix_s"] += 1
+        self.write_approval(altered)
+        self.assert_refusal_preserves()
+        self.assertEqual(claimed, self.c.f.continuation_registry.read_bytes())
+        self.write_approval()
+        self.admit()
+        self.assertEqual(claimed, self.c.f.continuation_registry.read_bytes())
+        self.assertEqual(STATE_MODULE.cloud_usage(json.loads(self.destination.read_text())), {"task_creations": 3, "formal_reviews": 1})
+
+    def correction_proof(self):
+        value = json.loads(self.destination.read_text())
+        failed = [e for e in value["events"] if e["event_type"] in {"focused_validation", "authoritative_validation"}][-1]
+        command = failed["cloud_evidence"]["commands"][-1]
+        return {"admission_digest": STATE_MODULE.cloud_addition(value)["event_digest"],
+            "failed_event_digest": failed["event_digest"], "operation_digest": canonical_digest(command["command"]),
+            "observed_exit_status": command["exit_status"], "output_digest": command["output_digest"],
+            "review_target_digest": failed["cloud_evidence"]["review_target_digest"], "cause": "The bounded offline fixture deliberately failed its declared check.",
+            "invariant_digest": value["primary_invariant_digest"], "boundary_digest": canonical_digest({"binding": STATE_MODULE.execution_binding(value),
+                "scope": list(STATE_MODULE.CLOUD_ADDITION_PRODUCT_PATHS)})}
+
+    def correct(self, value=None, check=True):
+        evidence = self.c.file("ordinary-cause.json", value or self.correction_proof())
+        return self.c.cli("cloud-validation", self.destination, "--run-id", self.RUN, "--event-id", "ordinary-correction",
+            "--lifecycle-state", self.life, "--evidence", evidence, "--ordinary-correction", check=check)
+
+    def test_ordinary_focused_failure_retained_one_correction_and_fresh_review(self):
+        self.admit()
+        self.accept(self.reserve("replacement-route"))
+        (self.worktree / "scripts/agent-eval.py").write_text("offline initial target\n")
+        with chdir(self.worktree):
+            target = STATE_MODULE.parent_direct_review_identity(STATE_MODULE.read_state(self.destination))[0]
+        self.validation(self.destination, self.RUN, self.life, self.new_owner, target, "focused_validation", "failed-focused", status=1)
+        failed = self.destination.read_bytes()
+        cause = self.correction_proof()
+        for key, value in (("cause", "unknown cause"), ("output_digest", digest("different output")),
+                           ("boundary_digest", digest("different boundary")), ("observed_exit_status", 0)):
+            variant = {**cause, key: value}
+            self.assertNotEqual(self.correct(variant, check=False).returncode, 0)
+            self.assertEqual(failed, self.destination.read_bytes())
+        self.correct()
+        (self.worktree / "scripts/agent-eval.py").write_text("offline corrected target\n")
+        target = self.prepare_target(self.destination, self.RUN, self.life, self.new_owner)
+        self.accept(self.reserve("final-formal", "review"))
+        self.validation(self.destination, self.RUN, self.life, self.new_owner, target, "authoritative_validation", "corrected-full")
+        self.c.cli("check", self.destination, "--run-id", self.RUN, "--operation", "completion", "--lifecycle-state", self.life)
+        value = json.loads(self.destination.read_text())
+        self.assertEqual(value["state"], "active")
+        self.assertEqual(sum(e["event_type"] == "cloud_ordinary_correction" for e in value["events"]), 1)
+        retained = [e for e in value["events"] if e["event_id"] == "failed-focused"]
+        self.assertEqual(retained[0]["cloud_evidence"]["commands"][-1]["exit_status"], 1)
+
+    def test_authoritative_failure_requires_one_cause_and_unchanged_full_rerun(self):
+        self.admit()
+        self.accept(self.reserve("replacement-route"))
+        (self.worktree / "scripts/agent-eval.py").write_text("offline reviewed target\n")
+        target = self.prepare_target(self.destination, self.RUN, self.life, self.new_owner)
+        self.accept(self.reserve("final-formal", "review"))
+        self.validation(self.destination, self.RUN, self.life, self.new_owner, target, "authoritative_validation", "failed-full", status=1)
+        self.assertEqual(json.loads(self.destination.read_text())["state"], "diagnosis_required")
+        self.correct()
+        self.validation(self.destination, self.RUN, self.life, self.new_owner, target, "authoritative_validation", "full-rerun")
+        self.c.cli("check", self.destination, "--run-id", self.RUN, "--operation", "completion", "--lifecycle-state", self.life)
+        value = json.loads(self.destination.read_text())
+        self.assertEqual(value["authoritative_validation_events"], 2)
+        self.assertEqual(sum(e["event_type"] == "authoritative_failure" for e in value["events"]), 1)
+        self.assertEqual(self.source.read_bytes(), self.original_source)
+        self.assertNotEqual(self.correct(check=False).returncode, 0)
+
+    def test_pending_review_and_changed_final_target_cannot_complete(self):
+        self.admit()
+        self.accept(self.reserve("replacement-route"))
+        (self.worktree / "scripts/agent-eval.py").write_text("offline reviewed target\n")
+        target = self.prepare_target(self.destination, self.RUN, self.life, self.new_owner)
+        request = self.reserve("final-formal", "review")
+        result = self.c.cli("check", self.destination, "--run-id", self.RUN, "--operation", "completion", "--lifecycle-state", self.life, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.accept(request)
+        (self.worktree / "scripts/agent-eval.py").write_text("changed after the final formal slot\n")
+        self.assertNotEqual(self.reserve("extra-quality", "review", check=False).returncode, 0)
+        result = self.c.cli("check", self.destination, "--run-id", self.RUN, "--operation", "completion", "--lifecycle-state", self.life, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(STATE_MODULE.cloud_usage(json.loads(self.destination.read_text())), {"task_creations": 5, "formal_reviews": 2})
+
+    def test_failed_replacement_route_has_no_second_route_or_refund(self):
+        self.admit()
+        self.reserve("only-replacement")
+        self.c.cli("cloud-failure", self.destination, "--run-id", self.RUN, "--event-id", "replacement-failed",
+            "--request-id", "only-replacement", "--reason", "source_invalid", "--lifecycle-state", self.life)
+        self.assertNotEqual(self.reserve("second-replacement", check=False).returncode, 0)
+        self.assertEqual(STATE_MODULE.cloud_usage(json.loads(self.destination.read_text())), {"task_creations": 4, "formal_reviews": 1})
+
+    def test_expiry_and_foreign_execution_context_stop_live_use(self):
+        self.admit()
+        value = STATE_MODULE.read_state(self.destination)
+        before = self.destination.read_bytes()
+        args = SimpleNamespace(run_id=self.RUN, lifecycle_state=str(self.life), group_state=None, group_permit=None)
+        with chdir(self.worktree), mock.patch.object(STATE_MODULE.time, "time", return_value=self.new_owner["budget"]["deadline_unix_s"] + 1):
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "expired"):
+                STATE_MODULE.cloud_live(value, args)
+        with chdir(self.repository):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.cloud_live(value, args)
+        self.assertEqual(before, self.destination.read_bytes())
+
+    def test_admitted_context_refuses_changed_runtime_controls(self):
+        self.admit()
+        file = self.worktree / "scripts/project_workflow/worktree_guard.py"
+        original = file.read_bytes()
+        file.write_bytes(original + b"\n# changed after admission\n")
+        before = self.destination.read_bytes()
+        self.assertNotEqual(self.reserve("unaccepted-runtime", check=False).returncode, 0)
+        self.assertEqual(before, self.destination.read_bytes())
+        file.write_bytes(original)
+        target = self.worktree / "scripts/agent-eval.py"
+        original_mode = target.stat().st_mode
+        target.chmod(0o644)
+        # Product edits are permitted after admission but are included in its
+        # exact target; this mode change cannot alter the adopted controller.
+        self.accept(self.reserve("replacement-route"))
+        target.chmod(original_mode & 0o777)
+
+    def test_high_result_stays_stopped_and_cannot_be_corrected_as_validation(self):
+        self.admit()
+        self.accept(self.reserve("replacement-route"))
+        (self.worktree / "scripts/agent-eval.py").write_text("offline reviewed target\n")
+        self.prepare_target(self.destination, self.RUN, self.life, self.new_owner)
+        request = self.reserve("final-formal", "review")
+        self.c.owner = self.new_owner
+        capture = self.c.file("high-capture.json", self.c.capture(request, findings=["High"]))
+        self.c.cli("cloud-result", self.destination, "--run-id", self.RUN, "--event-id", "final-high",
+            "--request-id", request["request_id"], "--capture", capture,
+            "--output-receipt", self.base / "high-receipt.json", "--reviewer-registry", self.c.f.registry,
+            "--lifecycle-state", self.life)
+        before = self.destination.read_bytes()
+        self.assertEqual(json.loads(before)["state"], "descope_pending")
+        self.assertNotEqual(self.correct(check=False).returncode, 0)
+        self.assertNotEqual(self.reserve("after-high", "review", check=False).returncode, 0)
+        self.assertEqual(before, self.destination.read_bytes())
+
 if __name__ == "__main__":
     unittest.main()

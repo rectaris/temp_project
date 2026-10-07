@@ -319,3 +319,4 @@ id	path
 439	docs/plan/checked/2026/10/01-15/439-add-effect-free-native-request-frame-checks.md
 440	docs/plan/checked/2026/10/01-15/440-add-owner-selected-delegated-cloud-review-mode.md
 441	docs/plan/checked/2026/10/01-15/441-accept-reconstruction-successor-lineage.md
+444	docs/plan/checked/2026/10/01-15/444-admit-finite-cloud-addition-for-preserved425-history.md
