@@ -1,6 +1,7 @@
 # Recover one explicitly approved stopped cloud execution without resetting history or review consumption
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Owner-directed hold preserves stopped443 descope_pending history, spent creation3/formal2 and unresolved AST-composition High finding; no443 acceptance is discharged.444 is a separately approved finite425-only implementation and does not recover442 or replace443 requirements.
 primary_invariant: One prospectively owner-approved finite cloud recovery preserves every original ledger and spent count, adds no formal quality slot, and binds all new effects to an independently installed controller, exact child and current reviewed candidate.
 task_types:
   - template_workflow
@@ -131,3 +132,5 @@ checked_summary_ja: 停止履歴と消費回数を保持し、特定承認に基
 - Run focused and authoritative commands in this task own locked environment unchanged. A failed authoritative attempt enters diagnosis_required atomically and is never success-rerun in the same ledger.
 - The latest direct trusted user quotation is: このタスクの読み取り専用・計画変更禁止を解除する。442の保留化と、提示済み7ファイルの復旧機能の正式計画・実装・検証を許可する。過去の履歴と消費回数は保持し、442は累計作成4回／正式レビュー2回、425は累計作成5回／正式レビュー2回、期限は本日14:50 JSTとする。 Its local evidence is DIRECT-USER-AUTHORIZATION.json, content digest sha256:73d88e6e165d9387c2f606560089d8e4935c84e143e9bad16379c50907b6debc. The platform did not expose a message id, and no Sentinel id or fresh standing authorization is invented. Earlier forwarded approvals and automatic-review rejections remain historical evidence.
 - After the direct instruction the same exact source442 deferred/index update succeeded under the canonical shared lifecycle lock; source old ledger sha256:90fa265d27966b9961e1893a20f9e1a585bb638a6647d7c7e9b7326cdbc17057 remains unchanged. Bootstrap selection is a separate finite controller record, not a transfer of old442 consumption.
+
+- Owner-directed hold on2026-10-07: preserve all original acceptance, the canonical stopped ledger SHA256d9e6f1a468407426f6d6841c54758be192d75b8cd3f94ab5d7c57c52ab437c4a, usage3/2, unresolved High receipt and retained overlapping candidate. The09:09UTC delegation after the09:07UTC444-only proposal authorizes priority hold while444 proceeds; no old state, budget, candidate or finding is changed.

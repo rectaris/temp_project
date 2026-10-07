@@ -1,6 +1,6 @@
 # Admit one finite cloud addition for preserved425 history
 
-status: backlog
+status: in_progress
 primary_invariant: One prospective, single-use finite addition preserves original owner/genesis/history/spent usage and unchanged quality authority while rebinding only a strictly verified425 baseline to exact-target review, validation and ordinary publication.
 task_types:
   - template_workflow
@@ -8,7 +8,7 @@ task_types:
   - security
 review_class: C
 human_design_required: yes
-human_approval_status: pending
+human_approval_status: approved
 implementation_tier: 2
 implementation_risk: high
 implementation_ambiguity: ordinary
@@ -110,11 +110,11 @@ checked_summary_ja: 425の履歴を保持する有限追加を正規CLIで受け
 
 ## Decisions
 
-- Authoring approval publishes this plan to backlog with implementation approval pending. It permits no runtime implementation, model start, review reservation, actual ledger migration or425 correction. Promote and bind an admissible finite implementation run before any product edit.
+- The09:09UTC owner instruction "委任している。" (Sentinel_701902eb63808191979c5a7292f2ff76), tied to the09:07UTC four-document policy proposal, authorizes444 implementation, exact review, mandatory validation and local integration under one prospective increment. Complete normal policy publication and443 deferral before product edits.
 - The future five-file scope is exact. Parent-direct Tier2 implementation is required because risk is high and the controller/specification paths are protected. Do not start a writable worker or infer independent-review authority from a generic assessment.
 - 425-shaped admission is the sole migration target. Exclude AST integration,442 recovery, overlapping retained/control changes, arbitrary baseline merging and generic rescue. Original442/443 acceptance and High findings remain unmet in their immutable sources; this plan neither supersedes nor completes them.
 - At the authoring cutoff, stopped443 consumed creation3/formal2 under ceiling4/2 and an expired deadline; policy revision consumed2 of3 additional assessments, with one earlier advisory also retained. A new plan number or fresh ledger grants no replenishment. Neither the unused policy assessment nor its deadline transfers to runtime implementation or425.
-- Future implementation starts only after normal plan promotion, a clean bound task worktree, and a supported existing execution/review route with explicit prospective allowance accounting for the related old consumption. Do not reopen443, initialize a zero-spent replacement for the same work, or self-admit with the unreviewed new controller. If no supported admission exists, leave the plan stopped before implementation.
+- Start one clean plan-bound parent-direct run using only the adopted existing controller and its frozen dependencies. The separately adopted one-time policy exception permits one444 increment of at most four task creations and two formal reviews until2026-10-08T06:59:00Z; parent records historical aggregation and approval uniqueness. Never reopen443, transfer unused slots or self-admit with candidate code.
 - Actual425 admission requires its own fresh owner instruction, one-use approval identity, current scoped proposal, live prospective expiry and accepted control commit. The expired14:50JST allowance and historical owner quotations are preserved as history and cannot authorize new effects. This authoring sets no new allowance or deadline.
 - Add one operation to the existing plan-execution-state CLI, provisionally cloud-admit-addition, coupling finite addition with verified current execution binding. Keep original owner, genesis, source/header meanings and source raw bytes unchanged; represent the new owner approval and effective binding as ordered appended evidence in a separate working ledger carrying the full old prefix and usage.
 - Reuse the canonical continuation registry for one locked claim bound to source raw digest/leaf, old genesis/owner, approval identity, exact destination and managed owner. Recheck continuation/reviewer registry identity and prefixes under lock. No second source claim, copied destination fork, credit, guessed missing-file recovery or ambiguous claim rollback is allowed.
@@ -125,6 +125,7 @@ checked_summary_ja: 425の履歴を保持する有限追加を正規CLIで受け
 - Keep source capture freshness, complete pagination, duplicate-key/grammar/size bounds, independent source identity, latest formal/pending checks, atomic failure evidence and reviewer-registry uniqueness. No adapter, validator change, private helper replacement, API/auth/OS modification or push is in scope.
 - The accepted read-only control closure includes the root/template runner, group authority, worktree guard and manager, validation-command parser, template planlib and worker-backend loader listed in context_files. Freeze their Git mode/blob identities at future admission; load them for existing verification only. No edits or broad control-path allowlist are granted.
 - Also freeze required specifications, existing authoring/checkers and named fixture inputs as validation dependencies. The five editable product paths remain explicit. If normal managed publication needs a manager/runner/hook change, refuse the candidate as not satisfying this scope; do not add another adoption layer.
+- Freeze old443 usage3/2 and all related product usage8/4 before the new increment. The existing CLI enforces the new4/2 caps; parent-managed sums are at most7/4 for443 plus444 and12/6 across425/442/443/444. The policy assessment is separate1/1, cumulative4 advisory assessments. Actual installed refusals remain binding; no local backend or425 actual-use authority is implied.
 
 ## Tasks
 
@@ -149,3 +150,5 @@ checked_summary_ja: 425の履歴を保持する有限追加を正規CLIで受け
 - Stopped443 ledger SHA256d9e6f1a468407426f6d6841c54758be192d75b8cd3f94ab5d7c57c52ab437c4a and its rejected overlapping AST candidate remain unchanged. All original442/443 acceptance remains at the immutable75e190d source. No requirement replacement or reconstruction contract is asserted.
 - The structured authoring check proves unique requirement/write/condition/acceptance correspondence and derived digests only. Future runtime fixtures must establish the six behavior claims; root policy/Copier checks prove their named structural and alignment predicates, not runtime admission.
 - Capture future fixture raw records and command status privately outside the repository. Record missing external transcript or hook evidence explicitly. A fixture capture is not a real425 external review; actual425 continuation requires separately admitted owner-bound execution.
+- Implementation approval: owner09:09UTC "委任している。" followed the exact09:07UTC444-only proposal, with parent-managed historical sums and one-time approval expressly stated. See private AUTHORITY-AND-ALLOWANCE.json SHA2568c4d6164174786e13579a9dbce6ab491cb20196c761832e1a6b9dacdf53215c1. Adoption and runtime effects must be recorded only after they occur; all six acceptance texts, eight completion conditions and witness mappings are unchanged.
+- The four-document one-time bootstrap policy was independently assessed with verdict none against patch5ef0b39f, passed uv run --locked sh scripts/lint-project-workflow.sh and uv run --locked sh tests/smoke.sh, and was normally published to local dev as98fdca62adb37f23eea55e0e6e97c14287a8bd57. The policy task worktree and branch are absent. Controller SHA256933501927039b5c6650a284033f95759aad4e7ca81e0df98b9bcdd20b8602289 and all18 historical evidence identities remain unchanged; no444 runtime start or reservation has occurred at promotion.
