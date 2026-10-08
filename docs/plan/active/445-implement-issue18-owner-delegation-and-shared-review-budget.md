@@ -1,6 +1,7 @@
 # Implement Issue18 owner delegation and shared review budget
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Owner-approved separately accepted446 recovery control must precede any resumed445 effect.
 primary_invariant: Every supported effect of an explicitly enrolled owner task and its descendants stays inside one actual finite permission, immutable acceptance and canonical cumulative review budget; no restart, finding, migration or candidate can create authority or erase spend.
 task_types:
   - planning_docs
@@ -165,3 +166,5 @@ checked_summary_ja: 所有者の委任範囲と派生作業共通の有限レビ
 - Initial adopted controller enforces at most creation5/formal4 and existing epoch transitions; Issue-wide6 valid/10 starts/5400 seconds remain explicitly parent-observed during bootstrap. Advisory acquisition is separately counted and is not formal acceptance.
 - Unavailable child Cloud tools are handed to the actual parent create/read capability. Parent returns actual creation and complete fixed-turn page captures plus fresh equal reread; child does not fabricate them.
 - Authoring preparation and fixtures do not demonstrate live service reliability, provider execution, fees or reduction of development overhead.
+
+Owner-approved limited recovery at2026-10-08T11:50:30Z and extra shared start at11:59:14Z require separate controller adoption before resumed445 work. This deferral preserves every acceptance item and saved candidate; old ledgers, late-write violation, source_invalid and all consumption remain unchanged.
