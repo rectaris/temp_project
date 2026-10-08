@@ -6,4 +6,5 @@ id	path	status
 442	docs/plan/active/442-add-one-owner-approved-cloud-route-creation.md	deferred
 443	docs/plan/active/443-recover-stopped-cloud-execution-with-history.md	deferred
 445	docs/plan/active/445-implement-issue18-owner-delegation-and-shared-review-budget.md	deferred
-446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	in_progress
+446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
+448	docs/plan/active/448-implement-issue18-shared-execution-control.md	in_progress

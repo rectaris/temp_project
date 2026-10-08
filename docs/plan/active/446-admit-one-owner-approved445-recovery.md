@@ -1,6 +1,6 @@
 # Admit one owner-approved445 recovery
 
-status: in_progress
+status: deferred
 primary_invariant: One actual specific owner approval permits only retained445 correction through one prospective append, cumulative creation6/formal4 and the original deadline; original owner/genesis/failure/spend and late-write evidence remain immutable and candidate control never approves itself.
 task_types:
   - planning_docs
