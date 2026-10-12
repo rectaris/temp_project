@@ -1,6 +1,7 @@
 # Implement Issue18 shared execution control from the retained445 candidate
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Owner-approved functional ordering now prioritizes independent read-only PR intake; the original expired migration deadline, evidence holds, requirements and cumulative consumption remain unchanged.
 primary_invariant: One actual owner migration contract and cumulative parent allowance govern every supported enrolled effect; preserved history, independent acceptance and mandatory validation cannot be replaced by candidate control.
 task_types:
   - planning_docs
