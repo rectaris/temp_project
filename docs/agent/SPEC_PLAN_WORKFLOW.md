@@ -258,6 +258,19 @@ Preserve cumulative consumption, independent review, every mandatory validation 
 A count-only warning calls for reassessment or a strategy change within admitted authority, not automatic owner escalation or a reset through another plan, session or ledger.
 Any supported migration must preserve the old history and consumption; adoption alone never reopens a stopped or expired execution.
 
+The accepted replacement must not impose a universal fixed repetition maximum on review, correction, diagnosis, plan reconstruction or equivalent implementation attempts.
+Observed counts remain cumulative evidence, not autonomous-stop predicates.
+Internal time and review estimates remain adjustable within admitted authority unless the owner separately and explicitly maintains the specific value as a hard constraint.
+Every stop must identify the actual unmet quality, safety, scope, permission, subscription or external-effect condition and its affected operation; a storage or representation bound must not act as a disguised repetition budget.
+These are replacement acceptance requirements only; the preceding historical, legacy-mode and first-adoption boundaries remain binding before operational adoption.
+
+Keep retained history separate from the effective policy for a newly admitted execution.
+Preserving an old policy, review ceiling or stop explains the historical execution; it does not by itself select that policy or ceiling for execution admitted under the adopted replacement.
+Startup and resume must recover the current requirements, acceptance and safety conditions, delegation, exact adopted policy version, unresolved findings, observed consumption, pending or unknown external effects and next permitted action from maintained state without requiring the prior conversation.
+Read the effective policy and bounded current-work references first, and consult detailed historical evidence only when needed for the proposed operation.
+Missing or contradictory evidence remains explicit and blocks dependent effects; never infer success, unused authority or approval from its absence.
+This separation neither reopens an old run nor supplies migration, merge or operational-adoption authority.
+
 The existing fixed limits do not prohibit a separately owner-authorized replacement-controller implementation through the One owner-approved migration bootstrap below.
 That first implementation uses the frozen adopted controller and unchanged admission, review, validation and publication gates; candidate control remains confined to declared offline fixtures until acceptance, and substantive merge and operational adoption remain owner decisions.
 Within admitted requirements, acceptance, safety conditions and external-effect authority, the parent selects equivalent implementation methods, function-level decomposition, order, necessary review and method reconstruction without repeatedly requesting the same unchanged approval.
