@@ -8,7 +8,7 @@ This repository packages reusable coding-agent project management, file routing,
 
 ## Prospective continuation-policy migration
 
-- Follow Review-Finding Budgets and the migration bootstrap in `docs/agent/SPEC_PLAN_WORKFLOW.md`. Fixed review counts and review/reconstruction count-only exhaustion rules below apply only to executions governed by the controller used before replacement adoption, including its first replacement implementation and historical verification. Only runs admitted under the owner-adopted replacement use its new continuation rules. This policy grants no allowance or reopening.
+- Follow Review-Finding Budgets in `docs/agent/SPEC_PLAN_WORKFLOW.md`. An explicit owner instruction retiring old repetition limits governs prospective development, including the first replacement-controller implementation. Fixed count and count-only exhaustion rules below remain historical verification rules, not new-operation ceilings under that instruction. Preserve old records, unknown consumption, unresolved findings, independent review, mandatory validation and actual scope, payment, permission and external-effect boundaries.
 
 ## Rules
 
