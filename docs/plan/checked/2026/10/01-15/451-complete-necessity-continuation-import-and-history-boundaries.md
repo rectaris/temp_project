@@ -1,6 +1,6 @@
 # Complete necessity-based continuation with verified imports and retained plan evidence
 
-status: in_progress
+status: checked
 primary_invariant: Owner-authorized prospective execution preserves its exact requirements, independent acceptance and actual authority while choosing necessary corrective work without inherited repetition ceilings or historical-state rewriting.
 task_types:
   - planning_docs
@@ -133,12 +133,12 @@ checked_summary_ja: 回数制限を使わない継続判断と、会話に依存
 
 ## Tasks
 
-- [ ] Verify the published promoted transition and unchanged source requirements, candidate bytes and cumulative parent evidence before further product effects.
-- [ ] Close pending import, timestamp-cache and transitive selected-parser counterexamples through one verified-source execution boundary, mirrored in root/generated controller.
-- [ ] Extend the maintained manifest validation API with explicit verified archived-plan bindings and connect current-work; retain exact original manifest, resource, transcript and hook validation.
-- [ ] Exercise actual changed CLI and startup/resume with nonempty plan references, archived checked plans, genuine linked-checkout publication locations, cache substitution and unpublished pending module negatives; preserve every legacy regression.
-- [ ] Obtain independent exact-target clearing assessment under the retained first-implementation authority, then run all unchanged focused witnesses and locked lint/smoke; retain failed evidence and actual provenance.
-- [ ] Update mirrored guidance/changelog after proof; complete, archive and managed-publish the accepted product only. No push, remote merge, release or operational adoption is inferred.
+- [x] Verify the published promoted transition and unchanged source requirements, candidate bytes and cumulative parent evidence before further product effects.
+- [x] Close pending import, timestamp-cache and transitive selected-parser counterexamples through one verified-source execution boundary, mirrored in root/generated controller.
+- [x] Extend the maintained manifest validation API with explicit verified archived-plan bindings and connect current-work; retain exact original manifest, resource, transcript and hook validation.
+- [x] Exercise actual changed CLI and startup/resume with nonempty plan references, archived checked plans, genuine linked-checkout publication locations, cache substitution and unpublished pending module negatives; preserve every legacy regression.
+- [x] Obtain independent exact-target clearing assessment under the retained first-implementation authority, then run all unchanged focused witnesses and locked lint/smoke; retain failed evidence and actual provenance.
+- [x] Update mirrored guidance/changelog after proof; complete, archive and managed-publish the accepted product only. No push, remote merge, release or operational adoption is inferred.
 
 ## Validation Notes
 
@@ -148,3 +148,13 @@ checked_summary_ja: 回数制限を使わない継続判断と、会話に依存
 
 - Reconstruction is caused by the necessary manifest-validator API outside the source write scope and invalidated executable-import assumptions, not review-count exhaustion. Owner instruction to reconstruct when necessary and continue autonomously is directly supplied in this conversation; the contract retains its verbatim autonomous-development quotation.
 - Source target62a440 passed focused controller354, hooks224 and alignment/Copier208.81s, but independent SDK findings and actual pending/cache/archive probes rejected it. These are historical focused observations, not authoritative final acceptance; the original mandatory suite and seven acceptance texts remain unchanged.
+
+- Main-session implementation acceptance binds the exact eighteen-path product `sha256:33ded6266e6f21b31dd606f12e38e33454831caba09d5e6a33cc367adaba23bb` versus published `bda74b7621bbf82e02ddf6a1dc80d36ab66690d9`. The staged product was byte-equal to that independently assessed and validated diff and committed as `3727e7e38f06f2d4273fdd521695ace8f2edb0dc`; no unrelated file was staged.
+- All seven original acceptance/completion texts, digest order, witness maps and declared focused/authoritative commands remain unchanged. New mechanization, packaging and responsibility-separation Issues add no completion prerequisite.
+- Actual entrypoints reject malformed execution identity before genesis/registry effects, paused deferred/replan-required product execution, damaged checked repair archive/index, and unpublished or inconsistent actual evidence-supplier custody. Shared genesis, runnable-plan, accepted-history, publication and live-task predicates are reused; normal start, checked-repair resumption, completion/archive and cross-linked-checkout restoration pass.
+- Actual multigeneration promoted work retains only its original live task through every fully published schema4 lineage link. Matching archived-source hold release, lawful fresh child admission and exact journal-ahead projection recovery pass; wrong holds and expired custody refuse without changing source projection/journal. Stopped findings, failed validation, diagnosis/classification and all prior raw records remain preserved.
+- Fresh independent read-only SDK assessments `JournalLeafAuthorityReview` and `JournalLeafHistoryReview` cover conditions1-5/custody/recovery and5-7/history/startup/Copier respectively on this exact target, both clear with no High/Medium findings. Full reports and parent-owned receipt are retained locally. They execute no repository code and do not prove native profile/model/runtime, OS confinement or formal native receipt authenticity.
+- Unchanged focused witnesses in this task's locked environment: `uv run --locked python3 tests/test-plan-execution-state.py` passed373 cases1055.732s; `uv run --locked python3 tests/test-hooks.py` passed224 cases119.524s; `uv run --locked tests/copier-update.sh --require-copier` passed, with static alignment/Copier202.71s.
+- Unchanged authoritative commands in the same task's environment: `uv run --locked scripts/lint-project-workflow.sh` passed643.98s; `uv run --locked tests/smoke.sh` passed122.99s. Deliberate invalid-input fixture diagnostics and disposable-environment warnings are not failed authoritative operations. No check was omitted or expectation lowered.
+- Native schema2 acceptance/refusal behavior is exercised through explicitly offline fixtures and actual local CLI, distinct from SDK source assessment and genuine live native-provider evidence. Operational adoption remains separate with `controller_adoption_commit: null`; this acceptance neither resumes preserved historical stopped runs nor authorizes remote push, merge, release or payment.
+- Canonical completion/archive and original450-task managed local publication follow this accepted product through the existing lifecycle scripts and manager; their exact final commit, evidence relocation and task-worktree/temporary-branch removal are verified in the parent-owned publication record, not inferred from implementation or test counts.

@@ -10,4 +10,3 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 447	docs/plan/active/447-collect-and-reconcile-read-only-pr-review-input.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-451	docs/plan/active/451-complete-necessity-continuation-import-and-history-boundaries.md	in_progress
