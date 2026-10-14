@@ -280,6 +280,82 @@ Missing historical originals block only operations that depend on proving those 
 Substantive merge and operational adoption remain separate owner decisions; this implementation authority grants no new payment, credential, external destination, runtime-refusal bypass or historical product acceptance.
 Within admitted requirements, acceptance, safety conditions and external-effect authority, the parent selects equivalent implementation methods, function-level decomposition, order, necessary review and method reconstruction without repeatedly requesting the same unchanged approval.
 
+Prospective native execution uses schema 8 only after the project-owned `docs/agent/delegation-policy.json` binds the actual owner instruction, its source, `policy_version: necessity-1`, the unchanged safety conditions and one exact `controller_adoption_commit`. The generated seed binds no owner or adoption. A pending or stale adoption refuses instead of falling back to historical limits. The admitted mode is serial parent-direct; this changes no candidate or grouped authority.
+
+Use `scripts/plan-execution-state.py init --execution-policy docs/agent/delegation-policy.json --execution-policy-commit <published-policy-commit>` with the existing source, plan, invariant, lifecycle and canonical reviewer-registry inputs. `prepare-parent-direct` composes those same inputs for the admitted mode. The controller verifies its actual executable dependencies against the adopted commit; candidate control never admits its own installation.
+The effective policy path is exactly `docs/agent/delegation-policy.json`; alternate policy files cannot select a different adoption boundary from the verifier's published-source loader.
+Validate the prospective genesis through the existing projection reader before publishing any journal or execution pointer; preparation rejects an invalid run identifier before creating its reviewer registry.
+Apply one canonical private-destination predicate to initialization, preparation and pointer reading; reject lexical parent-directory aliases before creating a registry, journal or execution pointer.
+Active execution and product-event gates, including current-work restoration, require the same sole indexed `in_progress` manifest; paused or reconstructed plan metadata cannot retain runnable authority through an unchanged active ledger.
+Read-only diagnosis, requirement-preserving stop recording and already-accepted archive/recovery remain separate from product authority.
+Use one prospective reconstruction-cause set for event admission, reduction and stop-recording dispatch, so a supported post-validation design-change stop never requests runnable product authority.
+
+Schema 8 retains a private append-only `<state>.events.jsonl` and per-event identity records, not an embedded lifetime event array. Its bounded projection keeps the current unresolved work and cumulative observations; neither 64 events nor 128 KiB of total journal history exhausts execution. `recover-state <state> --run-id <id>` republishes an exact journal-ahead projection under lock. Malformed or truncated tails, identity replacement, unpublished reservations and contradictory projections remain held and preserved, never truncated or refunded.
+
+Before each necessary action, record `continuation_assessed` with the retained cause, strategy, actual risk/progress evidence references, unchanged invariant/boundary and next action. Record actual correction start and changed-target completion separately. A High/Medium result is a blocking finding, not a correction. Unchanged strategy, target and risk/progress evidence cannot justify blind repetition. Scope, specification or security drift requires requirement-preserving reconstruction through the existing parent-owned plan lifecycle, not an altered genesis or requirement deletion.
+
+Reserve each native review with `review_started`; native receipt schema 2 binds the genesis, policy, current target and reservation. Positive sequential rounds have no repetition maximum. Dedicated route, preflight and review commands preserve actual runtime turn-zero, tool, verdict and canonical reviewer-uniqueness checks; a generic `record` cannot substitute for them. A timeout or failed request stays observed, and actual refusal, capacity exhaustion or an unknown effect remains a hold.
+
+Parent-owned focused/full captures must contain `execution_genesis_digest`, `review_target_digest`, the unchanged declared command sequence, observed exit statuses and output digests. A capture from another execution or target cannot be relabelled as current. Failed captures retain the prefix through the first nonzero command and require diagnosis. Each diagnosis needs a fresh post-failure independent receipt binding the same target and affected invariant; an earlier product review cannot confirm a later failure. Acceptance requires the latest clearing exact-target review, all declared passing focused/full captures and the actual descendant commit containing that same reviewed product diff. Completion and archive require that committed acceptance event, not merely passing checks; later target changes invalidate closure.
+
+During diagnosis, evidence-bound `authority_revalidated` may settle only its matching hold after every reserved review outcome is known; it preserves the retained failure and `diagnosis_required`.
+It grants no correction, validation or direct reconstruction authority; an independently confirmed diagnosis and the existing classification remain required.
+Use that same non-product revalidation entrypoint after a supported reconstruction stop or independently confirmed repair/replan classification, including a verified archived source.
+Before any early retained-source return, keep the common canonical reviewer-registry, latest admission and prior-execution checks; revalidation clears only the settled matching hold and preserves the stopped phase, findings and failure/classification history.
+
+A confirmed diagnosis still leaves `diagnosis_required`. Record `repair_classification --repair-evidence-file <evidence>` only against the retained failure and confirmed diagnosis digests, with the existing unchanged-boundary classification, exact `repair_write_scope` and `repair_validation`. One independently repairable defect becomes `repair_required`; coupled invariants or changed boundaries become `replan_required`. Never correct or validate inside that stopped run. Publish the separate repair prerequisite while preserving the source requirements, scope, validation, safety and authority. After its exact reviewed product commit is independently accepted and its plan is uniquely checked, rebind the source prerequisite to that same checked archive and publish source activation. Fresh `init` verifies and binds this checked-repair proof, leaving every stopped ledger byte unchanged. Necessary subsequent failures use the same evidence-bearing transition without a repetition ceiling.
+
+Classification retains a bounded actual affected-invariant set containing the unchanged primary invariant. More than one independently affected invariant requires reconstruction, never independent-repair authority. Source resumption locates its unique accepted checked repair anywhere in retained ancestry, so unrelated accepted work may intervene without deleting the repair proof or resetting cumulative observations. Every fresh execution keeps the same canonical reviewer-registry path, identity and retained admission prefixes.
+
+An ancestor's checked repair never displaces an unfinished current execution. Require the current execution to be accepted before resuming that ancestor; retain its own unresolved findings and write ownership until then.
+
+For reconstruction, publish the existing verified reconstruction contract, canonical source archive, index changes and admitted successor. Fresh `init` uses the established full reconstruction verifier and binds that exact published transition to the stopped execution; it never infers a successor from a different identifier or a missing active file. Later generations preserve the source acceptance and all retained journals, and accumulate actual reconstruction admissions rather than resetting observations. The executable verifier and its selected routing data are part of the adopted control closure.
+
+Verify the adopted executable dependency closure before importing or invoking any continuation verifier during fresh admission. A later byte mismatch cannot undo an unadopted module's earlier side effect.
+
+Preparation verifies that closure before task binding or registry creation, not merely when it eventually calls initialization.
+Pin the actually selected guard and its parallel authority, including preferred-path shadows, rather than a hard-coded guard that the loader may not execute.
+
+Before effect-authorizing checks, reviewer admission, execution initialization, journal append or projection recovery, revalidate the live task-worktree custody and lease.
+Reject an actual committed parallel-group enrollment on this serial path even when the plan omits `execution_group`.
+Retained publication may keep the source task binding after reconstruction; map it only through the full verified published schema-4 lineage with one source and one parent-direct successor at every link, complete nonempty dirty-path promotion, and exact contract bytes already bound to the task's accepted publication tip.
+An unrelated plan, an unpublished contract or an expired lease cannot inherit that ownership; read-only current-work advice grants no effects.
+After committed acceptance, the same verified promoted ownership may authorize completion, checked archival and projection recovery; initialization and product effects still require the active successor, and every operation retains live custody and lease checks.
+For matching-hold revalidation of a verified archived reconstructed source, that same full published promoted lineage may retain only its original live task custody; it grants no runnable or completion authority.
+Exact journal-ahead projection recovery retains that same verified archived-source custody and live lease check; it republishes only the protected journal leaf, without changing the journal or granting runnable authority.
+
+Execute the reconstruction verifier from the exact verified published source, not cached bytecode.
+Pending advice without operational adoption uses the published verifier, never an unpublished working copy.
+Prevent indirect repository loaders from reading timestamp caches as well as writing new ones; do not infer source identity from matching size and modification time.
+Include the validation parser adjacent to each actually selected parallel executable in the same adopted closure.
+
+If a started parent correction discovers a reconstruction cause, that stop event must include `correction_interruption` with the exact `start_digest`, retained actual `effect_evidence_digest` and `external_effects: settled`. The controller retains the interrupted start and disposition, clears the open internal correction and never counts it as completed. Unsettled or unknown external effects do not qualify.
+
+`scripts/plan-execution-state.py current-work` reads the maintained policy and execution pointer without creating records. The existing startup/resume/PostCompact advisory restores the selected published requirements, remaining tasks and obligations, authority, findings, observed cumulative consumption, explicit unknown history and next action without prior conversation. It provides maintained, verified manifest/transcript/hook locators for concrete findings, including task-worktree publication relocation under `.agent-logs/retired-tasks/`. Before operational adoption, it restores the published plan and retained obligations without claiming an execution or zero history. Critical holds, failures and unresolved findings are reported before optional details and never hidden behind large validation captures. The advisory remains nonblocking, keeps referent diagnostics, and never grants effect authority. Missing or contradictory evidence reports a hold; each effect-facing gate independently rechecks the current binding.
+
+After accepted work is archived and the next runnable plan is published, recovery validates the predecessor as retained history and restores the pending plan's requirements and tasks with no execution authority. Keep the predecessor's concrete evidence and cumulative observations separately; initialization still performs every current admission gate.
+
+Resolve retained review locators across registered linked checkouts with the same verified common Git-directory identity.
+Ignored predecessor logs remain at their maintained publication location; they are not assumed to have been copied into the next task checkout.
+
+For an immutable review manifest that still names its former active plan, the controller verifies the accepted execution's protected checked history and supplies an explicit path/content binding to the existing manifest validator.
+The validator requires the exact checked basename, status, content digest and canonical two-column checked index with unique identifiers and paths, and retains every other original manifest, transcript, hook and resource check.
+Verify that the checked index is nonsymlink and published in both the current checkout and the actual checkout supplying the retained evidence.
+Use that same shared checked-custody predicate before admitting a child of an accepted archived execution, not only when restoring its review manifest.
+Honor an explicit retained binding even if the evidence checkout still contains an old active file; verify canonical index structure and exact archive publication in both participating checkouts.
+Before ordinary accepted-predecessor transfer or checked-repair resumption, reuse the same accepted-history predicate to verify protected plan context and its complete maintained review locator, including the actual evidence supplier.
+Apply that predicate to the current accepted execution before selecting any transfer branch, including resumption through an older checked repair; require its accepted product commit to be an ancestor of the receiving checkout.
+An accepted status or archived path label alone cannot replace that proof.
+Neither rewriting the original manifest nor recreating an active file discharges this history mapping.
+Resolve a reconstructed source's immutable review reference through the existing verified published reconstruction, with its exact canonical source archive and contract digests.
+Reuse the retained-history checker for the same archive, contract and canonical index in both caller and evidence-supplier checkouts, preserving every original manifest, transcript, hook and resource check.
+Restoring that stopped source grants neither accepted status nor runnable product authority.
+
+Report a verified absolute locator when evidence lives in another linked checkout, and refuse duplicate locations, symlinks or changed evidence.
+
+Keep the controller subprocess timeout shorter than the enclosing hook deadline.
+The ten-second controller limit leaves time within the installed thirty-second hook deadline to report the restoration hold and preserve referent diagnostics; a timeout grants no authority.
+
 For prospective migration, retain these complete conditions:
 
 - Distinguish preserved historical executions from owner-authorized prospective work. Verify old schemas and historical counts unchanged; do not enforce their repetition ceilings on new work covered by the owner's explicit retirement instruction.

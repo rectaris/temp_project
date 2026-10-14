@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -197,7 +198,77 @@ def validate_coverage_source(
         raise ValidationError(f"coverage.{source}.redaction_status must describe reviewed or pending redaction")
 
 
-def validate_declared_paths(run_dir: Path, manifest: dict[str, Any]) -> None:
+def validate_retained_plan_binding(run_dir: Path, rel: str, binding: dict[str, str]) -> Path:
+    if not isinstance(binding, dict) or not isinstance(binding.get("path"), str):
+        raise ValidationError("retained plan binding must name an exact archive")
+    archived = binding["path"]
+    history = "replanned" if archived.startswith("docs/plan/replanned/") else "checked"
+    fields = {"path", "digest"}
+    if history == "replanned":
+        fields |= {"contract", "contract_digest"}
+    if set(binding) != fields:
+        raise ValidationError("retained plan binding must contain its exact verified history fields")
+    if not archived.startswith(f"docs/plan/{history}/") or Path(archived).name != Path(rel).name:
+        raise ValidationError("retained plan binding must name its canonical archive")
+    archive = resolve_repository_path(run_dir, archived, "retained plan history")
+    root = repository_root(run_dir)
+    index_path = root / f"docs/plan/{history}.md"
+    targets = [archive, index_path]
+    if history == "replanned":
+        contract_path = binding["contract"]
+        if (not isinstance(contract_path, str) or not contract_path.startswith("docs/plan/replanned/contracts/")
+                or Path(contract_path).suffix != ".json"):
+            raise ValidationError("retained reconstruction must name its canonical contract")
+        contract = resolve_repository_path(run_dir, contract_path, "retained reconstruction contract")
+        targets.append(contract)
+    for target in targets:
+        for ancestor in (target, *target.parents):
+            if ancestor == root:
+                break
+            if ancestor.is_symlink():
+                raise ValidationError("retained history inputs must not use symlinks")
+    if not archive.is_file():
+        raise ValidationError("retained plan archive is missing")
+    raw = archive.read_bytes()
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != binding["digest"]:
+        raise ValidationError("retained plan archive differs from its verified content")
+    if history == "replanned":
+        if not contract.is_file() or "sha256:" + hashlib.sha256(contract.read_bytes()).hexdigest() != binding["contract_digest"]:
+            raise ValidationError("retained reconstruction contract differs from its verified content")
+    if [line for line in raw.decode("utf-8").splitlines() if line.startswith("status: ")] != [f"status: {history}"]:
+        raise ValidationError("retained plan archive has the wrong lifecycle state")
+    rows = index_path.read_text(encoding="utf-8").splitlines()
+    header = "id\tpath\tcontract" if history == "replanned" else "id\tpath"
+    if rows[:3] != [f"# {history.capitalize()} Plan Index", "", header]:
+        raise ValidationError("retained history index must use its canonical header")
+    identifiers, paths, indexed = set(), set(), {}
+    for row in rows[3:]:
+        fields = row.split("\t")
+        if (len(fields) != (3 if history == "replanned" else 2) or not re.fullmatch(r"[0-9]{3}", fields[0])
+                or not fields[1].startswith(f"docs/plan/{history}/")
+                or Path(fields[1]).as_posix() != fields[1] or ".." in Path(fields[1]).parts
+                or Path(fields[1]).name[:3] != fields[0]
+                or fields[0] in identifiers or fields[1] in paths):
+            raise ValidationError("retained history index has a malformed or duplicate binding")
+        if history == "replanned":
+            resolve_repository_path(run_dir, fields[2], "indexed reconstruction contract")
+            if not fields[2].startswith("docs/plan/replanned/contracts/") or Path(fields[2]).suffix != ".json":
+                raise ValidationError("retained history index has an invalid reconstruction contract")
+            if fields[1] == archived and fields[2] != binding["contract"]:
+                raise ValidationError("retained history index names a different reconstruction contract")
+        identifiers.add(fields[0])
+        paths.add(fields[1])
+        indexed[fields[0]] = fields[1]
+    if indexed.get(Path(rel).name[:3]) != archived:
+        raise ValidationError("retained plan archive lacks its unique history index binding")
+    return archive
+
+
+def validate_declared_paths(
+    run_dir: Path,
+    manifest: dict[str, Any],
+    retained_plan_paths: dict[str, dict[str, str]] | None = None,
+) -> None:
     raw_logs = manifest.get("raw_logs")
     if not isinstance(raw_logs, list):
         raise ValidationError("raw_logs must be a list")
@@ -222,6 +293,8 @@ def validate_declared_paths(run_dir: Path, manifest: dict[str, Any]) -> None:
             raise ValidationError(f"{field} must be a list")
         for index, rel in enumerate(values):
             path = resolve_repository_path(run_dir, rel, f"{field}[{index}]")
+            if field == "plans" and retained_plan_paths and rel in retained_plan_paths:
+                path = validate_retained_plan_binding(run_dir, rel, retained_plan_paths[rel])
             if not path.exists():
                 raise ValidationError(f"{field}[{index}] is declared but missing: {rel}")
     redaction_report = resolve_declared_path(run_dir, manifest.get("redaction_report"), "redaction_report")
@@ -636,7 +709,13 @@ def validate_model_statement(
             raise ValidationError(f"{label}.{field} must be a bounded string or null")
 
 
-def validate_manifest(path: Path, require_transcript: bool = False, require_hooks: bool = False) -> list[str]:
+def validate_manifest(
+    path: Path,
+    require_transcript: bool = False,
+    require_hooks: bool = False,
+    *,
+    retained_plan_paths: dict[str, dict[str, str]] | None = None,
+) -> list[str]:
     manifest = load_json(path)
     if not isinstance(manifest, dict):
         raise ValidationError(f"{path}: manifest must be an object")
@@ -650,7 +729,7 @@ def validate_manifest(path: Path, require_transcript: bool = False, require_hook
     if not isinstance(manifest.get("pinned"), bool):
         raise ValidationError("pinned must be a boolean")
     run_dir = path.parent
-    validate_declared_paths(run_dir, manifest)
+    validate_declared_paths(run_dir, manifest, retained_plan_paths)
     coverage = manifest.get("coverage")
     if not isinstance(coverage, dict):
         raise ValidationError("coverage must be an object")

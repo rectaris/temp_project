@@ -13897,5 +13897,1530 @@ class FiniteCloudAdditionTest(unittest.TestCase):
         self.assertNotEqual(self.reserve("after-high", "review", check=False).returncode, 0)
         self.assertEqual(before, self.destination.read_bytes())
 
+class NecessityExecutionTest(unittest.TestCase):
+    """Disposable offline receipts exercise admission; they prove no service invocation."""
+
+    def setUp(self):
+        self.f = PlanExecutionStateTest()
+        self.f.setUp()
+        self.repo, self.base = self.f.repo, self.f.base
+        self.state = self.base / "necessity.json"
+        self.lifecycle = self.base / "necessity-lifecycle.json"
+        self.run_id = "necessity-fixture"
+        self.driver = STATE_SCRIPT
+        self.serial = 0
+
+    def tearDown(self):
+        self.f.tearDown()
+
+    def cli(self, *arguments, check=True):
+        result = subprocess.run([sys.executable, str(self.driver), *map(str, arguments)],
+                                cwd=self.repo, text=True, capture_output=True)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def setup_policy(self, *, generated=False, owner=True, adopted=True, validation=None, single=False):
+        self.f.child_plan.write_text(self.f.child_plan.read_text().replace("status: in_progress", "status: deferred"))
+        (self.repo / "docs/plan/plan.md").write_text(
+            "# Active Plan\n\nid\tpath\tstatus\n001\tdocs/plan/active/001-test.md\tin_progress\n"
+            "002\tdocs/plan/active/002-child.md\tdeferred\n")
+        self.f.child_plan.write_text(self.f.child_plan.read_text().replace(
+            "context_files:\n  - AGENTS.md\n", "context_files:\n  - AGENTS.md\n  -  docs/plan/active/001-test.md\n"))
+        if single:
+            self.f.child_plan.unlink()
+            (self.repo / "docs/plan/plan.md").write_text(
+                "# Active Plan\n\nid\tpath\tstatus\n001\tdocs/plan/active/001-test.md\tin_progress\n")
+        self.f.plan.write_text(self.f.plan.read_text().replace("validation:\n", "focused_validation:\n  - true\nvalidation:\n"))
+        self.validation_commands = validation or ["true", "git diff --check"]
+        if validation:
+            self.f.plan.write_text(self.f.plan.read_text().replace("validation:\n  - true\n  - git diff --check\n",
+                "validation:\n" + "".join("  - " + command + "\n" for command in validation)))
+        self.f.plan.write_text(self.f.plan.read_text() + "\n## Tasks\n\n- [ ] implement\n\n## Validation Notes\n\n")
+        (self.repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
+        (self.repo / ".git/info/exclude").write_text(".agent-logs/\n.agent-artifacts/\n")
+        for name in ("complete-plan.sh", "finalize-active-plan.sh", "parallel-plan-state.py"):
+            destination = self.repo / "scripts" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "scripts" / name, destination)
+        (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
+        for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PLAN_WORKFLOW.md"):
+            destination = self.repo / "docs/agent" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "docs/agent" / name, destination)
+        if generated:
+            prefix = ".project-agent-workflow/scripts/"
+            for name in ("plan-execution-state.py", "check-agent-log-manifest.py",
+                         "plan_validation_commands.py", "agent_log_manifest.py", "worktree_guard.py", "restructure-plan.py", "parallel-plan-state.py"):
+                destination = self.repo / prefix / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "template" / prefix / name, destination)
+            self.driver = self.repo / prefix / "plan-execution-state.py"
+            routing = self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml"
+            routing.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "docs/agent/spec-index.yaml", routing)
+        else:
+            for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
+                destination = self.repo / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical, destination)
+        self.policy = json.loads((ROOT / "template/docs/agent/delegation-policy.json.jinja").read_text())
+        if owner:
+            self.policy.update(owner_instruction="Use necessary independent review and correction without repetition ceilings in this offline fixture only.",
+                               owner_source="offline test instruction; not operational adoption")
+        self.policy_file = self.repo / "docs/agent/delegation-policy.json"
+        self.policy_file.parent.mkdir(parents=True, exist_ok=True)
+        self.policy_file.write_text(json.dumps(self.policy))
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Offline controller"], cwd=self.repo, check=True)
+        control = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        if adopted:
+            self.policy["controller_adoption_commit"] = control
+            self.policy_file.write_text(json.dumps(self.policy))
+            subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "Offline adoption"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+    def initialize(self, *, check=True):
+        return self.cli("init", self.state, "--run-id", self.run_id, "--plan", "docs/plan/active/001-test.md",
+                        "--plan-digest", digest(self.f.plan.read_bytes()), "--source-head", self.source,
+                        "--primary-invariant-digest", digest("one invariant"), "--lifecycle-state", self.lifecycle,
+                        "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+                        "--execution-policy", "docs/agent/delegation-policy.json",
+                        "--execution-policy-commit", self.source, check=check)
+
+    def snapshot(self):
+        with chdir(self.repo):
+            return STATE_MODULE.read_state(self.state)
+
+    def file(self, label, value):
+        path = self.base / (label + ".json")
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+        return path
+
+    def record(self, kind, evidence=None, *, check=True):
+        self.serial += 1
+        arguments = ["record", self.state, "--run-id", self.run_id, "--event-id", f"event-{self.serial}",
+                     "--event-type", kind, "--implementation-mode", "parent_direct", "--lifecycle-state", self.lifecycle]
+        if evidence is not None:
+            option = ("--validation-report" if kind in {"focused_validation", "authoritative_validation"}
+                      else "--diagnosis-evidence-file" if kind == "failure_diagnosis"
+                      else "--repair-evidence-file" if kind == "repair_classification" else "--continuation-evidence")
+            arguments += [option, self.file(f"evidence-{self.serial}", evidence)]
+        return self.cli(*arguments, check=check)
+
+    def target(self):
+        return digest(subprocess.check_output(["git", "diff", "--binary", "--full-index", self.source,
+                                               "--", "allowed.txt"], cwd=self.repo))
+
+    def route(self):
+        state = self.snapshot()
+        packet = STATE_MODULE.canonical_digest(STATE_MODULE.review_route_probe_packet(state))
+        manifest = self.f.resource_manifest(self.run_id + "-route", session=self.run_id + "-route", review_packet_digest=packet)
+        resources = json.loads(manifest.read_text())["resource_observations"]
+        self.cli("review-route-check", self.state, "--run-id", self.run_id, "--event-id", "route",
+                 "--probe-manifest", manifest, "--inheritance-evidence-digest", resources["evidence_digests"]["codex_hooks"])
+
+    def assess(self, action="review", *, label=None, long=False, check=True):
+        state = self.snapshot()
+        work = state["current_work"]
+        basis = work["failure"] or work["review"] or work["assessment"]
+        label = label or f"observation-{self.serial}"
+        evidence = {"basis_event_digest": basis["event_digest"] if basis else state["genesis_digest"],
+                    "cause": "C" * 390 if long else "Observed retained cause " + label,
+                    "strategy": "S" * 390 if long else "Inspect and resolve " + label,
+                    "risk_evidence_digest": digest("risk:" + label), "progress_evidence_digest": digest("progress:" + label),
+                    "next_action": action, "invariant_digest": state["primary_invariant_digest"],
+                    "boundary_digest": canonical_digest({"plan": state["plan_digest"],
+                        "policy": state["execution_policy"]["digest"], "invariant": state["primary_invariant_digest"]})}
+        return self.record("continuation_assessed", evidence, check=check)
+
+    def reserve_review(self):
+        state = self.snapshot()
+        target = self.target()
+        identity = canonical_digest({"implementation_mode": "parent_direct", "source_head": self.source,
+                                     "admitted_diff_digest": target})
+        with chdir(self.repo):
+            specifications = STATE_MODULE.applicable_specification_digests(state)
+        preflight = self.file(f"preflight-{self.serial}", {"schema_version": 1, "plan_digest": state["plan_digest"],
+            "review_target_digest": target, "review_identity_digest": identity,
+            "applicable_specification_digests": specifications,
+            "cases": [{"id": "target-boundary", "result": "passed", "evidence_digest": digest("observed preflight")}]})
+        self.serial += 1
+        self.cli("preflight", self.state, "--run-id", self.run_id, "--event-id", f"preflight-{self.serial}",
+                 "--implementation-mode", "parent_direct", "--preflight-evidence", preflight, "--lifecycle-state", self.lifecycle)
+        self.assess()
+        state = self.snapshot()
+        self.record("review_started", {"assessment_digest": state["current_work"]["assessment"]["event_digest"],
+                                      "review_round": state["current_work"]["formal_reviews"] + 1})
+
+    def receipt(self, findings=None, *, session=None):
+        state = self.snapshot()
+        round_value = state["current_work"]["formal_reviews"] + 1
+        session = session or f"necessity-review-{round_value}"
+        with chdir(self.repo):
+            specifications = STATE_MODULE.applicable_specification_digests(state)
+        packet = {"plan_digest": state["plan_digest"], "review_target_digest": self.target(),
+                  "admitted_diff_digest": self.target(), "worker_receipt_digests": [],
+                  "applicable_specification_digests": specifications,
+                  "execution_genesis_digest": state["genesis_digest"],
+                  "execution_policy_digest": state["execution_policy"]["digest"],
+                  "review_reservation_digest": state["current_work"]["open_review"]["event_digest"]}
+        packet_digest = canonical_digest(packet)
+        manifest = self.f.resource_manifest(f"review-{self.serial}", session=session, review_packet_digest=packet_digest,
+                                           final_message=verdict_message(findings))
+        value = json.loads(manifest.read_text())
+        value["plans"] = [state["plan_path"]]
+        manifest.write_text(json.dumps(value))
+        resources = json.loads(manifest.read_text())["resource_observations"]
+        return self.file(f"receipt-{self.serial}", {"schema_version": 2, **packet, "packet_digest": packet_digest,
+            "reviewer_session_digest": digest(session), "review_round": round_value,
+            "inheritance_evidence": "observed", "inherited_turns": 0,
+            "inheritance_evidence_digest": resources["evidence_digests"]["codex_hooks"]}), manifest
+
+    def review(self, findings=None, *, session=None, check=True):
+        self.reserve_review()
+        receipt, manifest = self.receipt(findings, session=session)
+        arguments = ["review", self.state, "--run-id", self.run_id, "--event-id", f"review-{self.serial}",
+                     "--implementation-mode", "parent_direct", "--review-receipt", receipt,
+                     "--review-resource-manifest", manifest, "--reviewer-registry", self.f.registry,
+                     "--lifecycle-state", self.lifecycle, "--invariant-digest", self.snapshot()["primary_invariant_digest"]]
+        for severity in findings or []:
+            arguments += ["--finding-severity", severity]
+        return self.cli(*arguments, check=check)
+
+    def gate(self, operation="completion", *, check=False):
+        return self.cli("check", self.state, "--run-id", self.run_id, "--operation", operation, check=check)
+
+    def ready(self, *, generated=False, single=False):
+        self.setup_policy(generated=generated, single=single)
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("first product target\n")
+        self.route()
+
+    def capture(self, stage):
+        with chdir(self.repo):
+            commands = STATE_MODULE.plan_list_field(self.snapshot(), "focused_validation" if stage == "focused_validation" else "validation")
+        start = time.time_ns()
+        observed = []
+        for command in commands:
+            execution = subprocess.run(command, shell=True, cwd=self.repo, capture_output=True)
+            observed.append({"command": command, "exit_status": execution.returncode,
+                             "output_digest": digest(execution.stdout + execution.stderr)})
+            if execution.returncode:
+                break
+        return {"stage": stage, "commands": observed, "started_unix_ns": start, "finished_unix_ns": time.time_ns(),
+                "execution_genesis_digest": self.snapshot()["genesis_digest"], "review_target_digest": self.target()}
+
+    def governed_checkout(self):
+        manager = self.repo / "scripts/manage-plan-worktrees.py"
+        shutil.copy2(ROOT / "scripts/manage-plan-worktrees.py", manager)
+        self.source = self.commit("Publish actual task worktree manager")
+        subprocess.run(["git", "remote", "add", "origin", "https://example.invalid/necessity/fixture.git"],
+                       cwd=self.repo, check=True)
+        allowed = self.base / "managed-tasks"
+        allowed.mkdir(mode=0o700)
+        prepared = subprocess.run([sys.executable, str(manager), "prepare", "docs/plan/active/001-test.md",
+            "--allowed-root", str(allowed), "--owner-id", "necessity-fixture-owner"],
+            cwd=self.repo, text=True, capture_output=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        result = json.loads(prepared.stdout)
+        self.repo = Path(result["worktree"])
+        self.f.repo = self.repo
+        self.f.plan = self.repo / "docs/plan/active/001-test.md"
+        self.f.child_plan = self.repo / "docs/plan/active/002-child.md"
+        self.policy_file = self.repo / "docs/agent/delegation-policy.json"
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.ownership = Path(result["record"])
+        from types import ModuleType
+        guard = ModuleType("necessity_fixture_guard")
+        guard.__file__ = str(self.repo / "scripts/project_workflow/worktree_guard.py")
+        sys.modules[guard.__name__] = guard
+        exec(compile(Path(guard.__file__).read_bytes(), guard.__file__, "exec"), guard.__dict__)
+        record = json.loads(self.ownership.read_bytes())
+        owned = guard.metadata_paths(guard.repository_identity(self.repo), record["task"])
+        for label, path in owned.items():
+            if label != "directory":
+                self.addCleanup(path.unlink, missing_ok=True)
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        self.addCleanup(pointer.unlink, missing_ok=True)
+        self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
+        return guard
+
+    def test_invalid_run_identity_never_publishes_then_a_valid_start_succeeds(self):
+        self.setup_policy()
+        registry_before = self.f.registry.read_bytes()
+        self.run_id = "invalid!"
+        refused = self.initialize(check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+        self.assertEqual(self.f.registry.read_bytes(), registry_before)
+        prepared_state = self.base / "invalid-prepared.json"
+        prepared_registry = self.base / "invalid-prepared-registry.jsonl"
+        prepared = self.cli("prepare-parent-direct", prepared_state, "--run-id", "invalid!",
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.base / "invalid-prepared-lifecycle.json", "--reviewer-registry", prepared_registry,
+            "--continuation-registry", self.base / "unused-preparation-registry.jsonl",
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source, check=False)
+        self.assertNotEqual(prepared.returncode, 0)
+        self.assertFalse(prepared_state.exists())
+        self.assertFalse(prepared_registry.exists())
+        self.run_id = "valid-start-after-refused-identity"
+        self.initialize()
+        state = self.snapshot()
+        self.assertEqual(state["run_id"], self.run_id)
+        self.assertEqual(state["schema_version"], 8)
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["plan"], "docs/plan/active/001-test.md")
+
+    def test_noncanonical_destination_is_refused_before_pointer_or_registry_publication(self):
+        self.setup_policy()
+        existing = self.base / "existing-destination"
+        existing.mkdir()
+        self.state = existing / ".." / "invalid-destination-state.json"
+        registry_before = self.f.registry.read_bytes()
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        self.assertNotEqual(self.initialize(check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+        self.assertFalse(pointer.exists())
+        self.assertEqual(self.f.registry.read_bytes(), registry_before)
+        prepared_registry = self.base / "canonical-prepared-registry.jsonl"
+        prepared_lifecycle = self.base / "canonical-prepared-lifecycle.json"
+        prepared = self.cli("prepare-parent-direct", self.state, "--run-id", "valid-prepared-run",
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", prepared_lifecycle, "--reviewer-registry", prepared_registry,
+            "--continuation-registry", self.base / "unused-preparation-registry.jsonl",
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source,
+            check=False)
+        self.assertNotEqual(prepared.returncode, 0)
+        self.assertFalse(prepared_registry.exists())
+        self.assertFalse(prepared_lifecycle.exists())
+        self.assertFalse(self.state.exists())
+        self.assertFalse(pointer.exists())
+        self.state = self.base / "canonical-prepared-state.json"
+        self.cli("prepare-parent-direct", self.state, "--run-id", "valid-prepared-run",
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", prepared_lifecycle, "--reviewer-registry", prepared_registry,
+            "--continuation-registry", self.base / "unused-preparation-registry.jsonl",
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source)
+        current = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(current["plan"], "docs/plan/active/001-test.md")
+        with chdir(self.repo):
+            self.assertEqual(STATE_MODULE.necessity_pointer(self.repo)["state_path"], str(self.state))
+
+    def test_ordinary_child_requires_accepted_product_ancestry_not_only_lifecycle_bytes(self):
+        archive = self.accepted_child_handoff()
+        primary = self.repo
+        accepted_state, before = self.state, self.state.read_bytes()
+        accepted = self.snapshot()["accepted_source_head"]
+        fork = self.base / "child-without-accepted-product"
+        subprocess.run(["git", "worktree", "add", "-qb", "older-source-child", str(fork), self.source],
+                       cwd=primary, check=True, capture_output=True)
+        for relative in ("docs/plan/plan.md", "docs/plan/checked.md", "docs/plan/active/002-child.md", archive):
+            destination = fork / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((primary / relative).read_bytes())
+        (fork / "docs/plan/active/001-test.md").unlink()
+        self.repo, self.driver = fork, fork / "scripts/plan-execution-state.py"
+        self.commit("Publish matching lifecycle without the accepted predecessor product")
+        missing = subprocess.run(["git", "merge-base", "--is-ancestor", accepted, "HEAD"], cwd=fork, capture_output=True)
+        self.assertEqual(missing.returncode, 1)
+        refused = self.initialize_plan("docs/plan/active/002-child.md", "missing-accepted-product", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(accepted_state.read_bytes(), before)
+        self.repo, self.driver = primary, primary / "scripts/plan-execution-state.py"
+        self.initialize_plan("docs/plan/active/002-child.md", "accepted-product-present")
+        self.assertEqual(self.snapshot()["plan_path"], "docs/plan/active/002-child.md")
+        self.assertEqual(accepted_state.read_bytes(), before)
+
+    def test_post_validation_design_stop_survives_a_matching_paused_manifest(self):
+        self.ready(); self.review()
+        self.record("focused_validation", self.capture("focused_validation"))
+        self.record("authoritative_validation", self.capture("authoritative_validation"))
+        self.f.plan.write_text(self.f.plan.read_text().replace("status: in_progress", "status: deferred"))
+        index = self.repo / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace("001\tdocs/plan/active/001-test.md\tin_progress",
+                                                  "001\tdocs/plan/active/001-test.md\tdeferred"))
+        self.record("post_authoritative_design_change", {
+            "cause": "Actual passing declared commands exposed a design boundary requiring reconstruction.",
+            "evidence_digest": digest("actual post-validation design boundary")})
+        state = self.snapshot()
+        self.assertEqual(state["state"], "replan_required")
+        self.assertEqual(state["replan_reason_codes"], ["post_authoritative_design_change"])
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["next_action"], "preserve_requirements_and_reconstruct")
+
+    def test_stopped_manifest_cannot_authorize_execution_or_journal_product_work(self):
+        self.ready()
+        self.gate("execution", check=True)
+        original = self.f.plan.read_text()
+        index = self.repo / "docs/plan/plan.md"
+        original_index = index.read_text()
+        before = self.state.read_bytes()
+        journal = Path(self.snapshot()["journal"]["path"])
+        journal_before = journal.read_bytes()
+        for status in ("deferred", "replan_required"):
+            with self.subTest(status=status):
+                stopped = original.replace("status: in_progress", "status: " + status)
+                if status == "replan_required":
+                    stopped = stopped.replace("primary_invariant: one invariant\n",
+                        "replan_reason_codes:\n  - scope_drift\nprimary_invariant: one invariant\n")
+                self.f.plan.write_text(stopped)
+                index.write_text(original_index.replace("001\tdocs/plan/active/001-test.md\tin_progress",
+                                                        "001\tdocs/plan/active/001-test.md\t" + status))
+                try:
+                    self.assertNotEqual(self.gate("execution").returncode, 0)
+                    self.assertNotEqual(self.assess(check=False).returncode, 0)
+                    self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+                    self.assertEqual(self.state.read_bytes(), before)
+                    self.assertEqual(journal.read_bytes(), journal_before)
+                finally:
+                    self.f.plan.write_text(original); index.write_text(original_index)
+        self.gate("execution", check=True)
+        self.record("scope_drift", {"cause": "Observed boundary requires source-preserving reconstruction.",
+                                   "evidence_digest": digest("actual stopped lifecycle boundary")})
+        self.assertEqual(self.snapshot()["state"], "replan_required")
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["next_action"], "preserve_requirements_and_reconstruct")
+
+    def promoted_worktree_fixture(self):
+        self.setup_policy(validation=["git diff --check"])
+        guard = self.governed_checkout()
+        self.initialize()
+        old_state, old_lifecycle, old_run = self.state, self.lifecycle, self.run_id
+        self.record("scope_drift", {"cause": "Necessary additional product interface under unchanged requirements.",
+                                   "evidence_digest": digest("actual offline scope boundary")})
+        retained = Path(self.snapshot()["journal"]["path"])
+        retained_bytes = retained.read_bytes()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_reconstruction_module()
+        spec_loader = importlib.util.spec_from_file_location("necessity_promoted_fixtures", ROOT / "tests/test-plan-restructure.py")
+        fixture_module = importlib.util.module_from_spec(spec_loader)
+        spec_loader.loader.exec_module(fixture_module)
+        builder = fixture_module.PlanRestructureTest()
+        builder.repo, builder.base = self.repo, self.base
+        source_path = "docs/plan/active/001-test.md"
+        with chdir(self.repo):
+            specification = builder.direct_active_spec(module, [source_path], successor_id="003")
+            stopped = module.derive_stopped_source_content(self.f.plan.read_text(), ["scope_drift"])
+        self.f.plan.write_text(stopped)
+        index = self.repo / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace("\tin_progress\n", "\treplan_required\n"))
+        request = self.file("actual-promotion-reservation", {"schema_version": 1, "source_plan": source_path,
+            "lifecycle": "active", "slug": "promoted-successor", "owner": "necessity-fixture-owner"})
+        reserved = subprocess.run([sys.executable, str(self.repo / "scripts/restructure-plan.py"),
+            "--reserve-successor-id", str(request)], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(reserved.returncode, 0, reserved.stderr)
+        reservation = json.loads(reserved.stdout)
+        specification.update(schema_version=4, owner_continuation_authorization=self.policy["owner_instruction"],
+                             dirty_product_paths=["allowed.txt"], promoted_dirty_paths=["allowed.txt"],
+                             successor_id_reservations=[reservation])
+        specification["sources"][0].update(reason_codes=["scope_drift"],
+                                          original_plan_digest=digest(stopped), stopped_plan_digest=digest(stopped))
+        successor = specification["successors"][0]
+        old_path = successor["path"]
+        successor.update(id=reservation["id"], path=reservation["path"])
+        successor["content"] = successor["content"].replace(old_path, successor["path"]).replace(
+            "write_scope:\n  - coupled/\n", "write_scope:\n  - allowed.txt\n").replace("focused_validation:\n",
+            "implementation_mode: parent_direct\nimplementation_tier: 2\n" +
+            builder.admission_block(["Preserve the exact source acceptance."], "git diff --check") + "focused_validation:\n", 1)
+        (self.repo / "allowed.txt").write_text("unaccepted product preserved through actual promotion\n")
+        result = builder.run_spec_data(specification, "actual-task-promotion.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with chdir(self.repo):
+            journals = list(module.journal_directory().glob("*.json"))
+        self.assertEqual(len(journals), 1)
+        journal = journals[0]
+        operations = [entry["path"] for entry in json.loads(journal.read_bytes())["operations"]]
+        subprocess.run(["git", "add", "--", *operations], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish only promoted lifecycle", "--only", "--", *operations],
+                       cwd=self.repo, check=True)
+        transition_tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        held = self.initialize_plan(successor["path"], "promoted-successor-execution", check=False)
+        self.assertNotEqual(held.returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.state, self.lifecycle, self.run_id = old_state, old_lifecycle, old_run
+        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-plan-worktrees.py"),
+            "publish", source_path, "--owner-id", "necessity-fixture-owner", "--accepted-commit", transition_tip,
+            "--retain-worktree", "--transition-journal", str(journal)],
+            cwd=self.repo, text=True, capture_output=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(published.returncode, 0, published.stderr)
+        self.assertEqual(json.loads(self.ownership.read_bytes())["task"]["identity"]["path"], source_path)
+        self.initialize_plan(successor["path"], "promoted-successor-execution")
+        self.assertEqual(self.snapshot()["plan_path"], successor["path"])
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["observed_consumption"]["reconstructions"], 1)
+        self.assertEqual(retained.read_bytes(), retained_bytes)
+        self.assertEqual((self.repo / "allowed.txt").read_text(), "unaccepted product preserved through actual promotion\n")
+        return {"guard": guard, "source_path": source_path, "successor": successor,
+                "module": module, "builder": builder}
+
+    def test_archived_promoted_source_can_settle_only_its_matching_hold_under_original_custody(self):
+        context = self.promoted_worktree_fixture()
+        first_promoted = self.snapshot()["plan_path"]
+        self.route()
+        self.review(["Medium"], session="promoted-source-before-second-reconstruction")
+        self.reserve_review()
+        pending = self.snapshot()["current_work"]["open_review"]
+        self.record("review_failed", {"reservation_digest": pending["event_digest"], "reason": "capacity",
+                                     "evidence_digest": digest("settled offline promoted capacity denial")})
+        self.record("multiple_independent_invariants", {"cause": "promoted source needs preserved reconstruction",
+                                                       "evidence_digest": digest("offline coupled source observation")})
+        module, builder = context["module"], context["builder"]
+        with chdir(self.repo):
+            stopped = module.derive_stopped_source_content((self.repo / first_promoted).read_text(),
+                                                          ["multiple_independent_invariants"])
+        (self.repo / first_promoted).write_text(stopped)
+        index = self.repo / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace("\tin_progress\n", "\treplan_required\n"))
+        with chdir(self.repo):
+            specification = builder.direct_active_spec(module, [first_promoted], successor_id="003",
+                                                       kinds=["contract_successor"])
+        request = self.file("second-promoted-reservation", {"schema_version": 1, "source_plan": first_promoted,
+            "lifecycle": "active", "slug": "second-promoted-successor", "owner": "necessity-fixture-owner"})
+        reserved = subprocess.run([sys.executable, str(self.repo / "scripts/restructure-plan.py"),
+            "--reserve-successor-id", str(request)], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(reserved.returncode, 0, reserved.stderr)
+        reservation = json.loads(reserved.stdout)
+        specification.update(schema_version=4, owner_continuation_authorization=self.policy["owner_instruction"],
+            dirty_product_paths=["allowed.txt"], promoted_dirty_paths=["allowed.txt"],
+            successor_id_reservations=[reservation])
+        specification["sources"][0].update(reason_codes=["multiple_independent_invariants"],
+            original_plan_digest=digest(stopped), stopped_plan_digest=digest(stopped))
+        successor = specification["successors"][0]
+        original_path = successor["path"]
+        successor.update(id=reservation["id"], path=reservation["path"])
+        successor["content"] = successor["content"].replace(original_path, successor["path"]).replace(
+            "write_scope:\n  - coupled/\n", "write_scope:\n  - allowed.txt\n").replace("focused_validation:\n",
+            "implementation_mode: parent_direct\nimplementation_tier: 2\n" +
+            builder.admission_block(["Preserve the exact source acceptance."], "git diff --check") +
+            "focused_validation:\n", 1)
+        rebuilt = builder.run_spec_data(specification, "second-managed-promotion.json")
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr)
+        with chdir(self.repo):
+            journal = next(path for path in module.journal_directory().glob("*.json")
+                if any(entry["path"] == successor["path"] for entry in json.loads(path.read_bytes())["operations"]))
+        operations = [entry["path"] for entry in json.loads(journal.read_bytes())["operations"]]
+        subprocess.run(["git", "add", "--", *operations], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish only second promoted lifecycle", "--only", "--", *operations],
+                       cwd=self.repo, check=True)
+        tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-plan-worktrees.py"),
+            "publish", context["source_path"], "--owner-id", "necessity-fixture-owner", "--accepted-commit", tip,
+            "--retain-worktree", "--transition-journal", str(journal)], cwd=self.repo, text=True, capture_output=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(published.returncode, 0, published.stderr)
+        ownership_before = self.ownership.read_bytes()
+        self.assertEqual(json.loads(ownership_before)["task"]["identity"]["path"], context["source_path"])
+        stopped_state, stopped_lifecycle, stopped_run = self.state, self.lifecycle, self.run_id
+        held = self.snapshot()["current_work"]["hold"]
+        preserved = stopped_state.read_bytes()
+        self.assertNotEqual(self.initialize_plan(successor["path"], "held-promoted-child", check=False).returncode, 0)
+        self.state, self.lifecycle, self.run_id = stopped_state, stopped_lifecycle, stopped_run
+        self.assertEqual(stopped_state.read_bytes(), preserved)
+        expired = json.loads(ownership_before)
+        expired["owner"]["lease_expires_at"] = int(time.time()) - 1
+        self.ownership.write_text(json.dumps(context["guard"].add_content_digest(expired)))
+        try:
+            self.assertNotEqual(self.record("authority_revalidated",
+                {"hold_digest": held["event_digest"], "evidence_digest": digest("offline restored promoted capacity")},
+                check=False).returncode, 0)
+            self.assertEqual(stopped_state.read_bytes(), preserved)
+        finally:
+            self.ownership.write_bytes(ownership_before)
+        self.assertNotEqual(self.record("authority_revalidated",
+            {"hold_digest": digest("different promoted hold"), "evidence_digest": digest("offline restored capacity")},
+            check=False).returncode, 0)
+        self.assertEqual(stopped_state.read_bytes(), preserved)
+        self.record("authority_revalidated",
+            {"hold_digest": held["event_digest"], "evidence_digest": digest("actual offline matching capacity recovery")})
+        released = stopped_state.read_bytes()
+        journal_path = Path(self.snapshot()["journal"]["path"])
+        journal_before = journal_path.read_bytes()
+        stopped_state.write_bytes(preserved)
+        self.ownership.write_text(json.dumps(context["guard"].add_content_digest(expired)))
+        try:
+            self.assertNotEqual(self.cli("recover-state", stopped_state, "--run-id", stopped_run,
+                                        check=False).returncode, 0)
+            self.assertEqual(stopped_state.read_bytes(), preserved)
+            self.assertEqual(journal_path.read_bytes(), journal_before)
+        finally:
+            self.ownership.write_bytes(ownership_before)
+        self.cli("recover-state", stopped_state, "--run-id", stopped_run)
+        self.assertEqual(stopped_state.read_bytes(), released)
+        self.assertEqual(journal_path.read_bytes(), journal_before)
+        current = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(current["current_work"]["review"]["evidence"]["finding_severities"], ["Medium"])
+        self.assertEqual(current["next_action"], "initialize_verified_reconstruction_successor")
+        self.assertEqual(self.snapshot()["state"], "replan_required")
+        for operation in ("execution", "completion", "archive"):
+            self.assertNotEqual(self.gate(operation).returncode, 0)
+        self.assertEqual(self.ownership.read_bytes(), ownership_before)
+        self.initialize_plan(successor["path"], "verified-second-promoted-child")
+        self.assertEqual(self.snapshot()["plan_path"], successor["path"])
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["observed_consumption"]["reconstructions"], 2)
+        self.assertEqual(stopped_state.read_bytes(), released)
+
+    def test_real_promoted_publication_reuses_only_its_original_live_task_binding(self):
+        guard = self.promoted_worktree_fixture()["guard"]
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.necessity_task_binding("docs/plan/active/002-child.md", "unrelated prospective task")
+        promoted = self.snapshot()["plan_path"]
+        self.route(); self.review(session="actually-managed-promoted-fixture-review")
+        self.accept_and_archive(promoted)
+        accepted_bytes = self.state.read_bytes()
+        self.cli("recover-state", self.state, "--run-id", self.run_id)
+        self.assertEqual(self.state.read_bytes(), accepted_bytes)
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        record = json.loads(self.ownership.read_bytes())
+        record["owner"]["lease_expires_at"] = int(time.time()) - 1
+        self.ownership.write_text(json.dumps(guard.add_content_digest(record)))
+        self.assertNotEqual(self.gate("archive").returncode, 0)
+        self.assertNotEqual(self.cli("recover-state", self.state, "--run-id", self.run_id, check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), accepted_bytes)
+
+    def accepted_child_handoff(self):
+        self.ready(); self.review()
+        archive = self.accept_and_archive("docs/plan/active/001-test.md")
+        self.f.child_plan.write_text(self.f.child_plan.read_text().replace("status: deferred", "status: in_progress") +
+                                     "\n## Tasks\n\n- [ ] complete child requirement\n")
+        (self.repo / "docs/plan/plan.md").write_text(
+            "# Active Plan\n\nid\tpath\tstatus\n002\tdocs/plan/active/002-child.md\tin_progress\n")
+        self.commit("Publish accepted predecessor and pending child")
+        return archive
+
+    def test_missing_checked_index_or_symlinked_archive_cannot_admit_a_child(self):
+        archive = self.accepted_child_handoff()
+        accepted, accepted_bytes = self.state, self.state.read_bytes()
+        registry_bytes = self.f.registry.read_bytes()
+        index = self.repo / "docs/plan/checked.md"
+        index_bytes = index.read_bytes()
+        for fault in ("missing_checked_binding", "symlinked_checked_archive"):
+            with self.subTest(fault=fault):
+                if fault == "missing_checked_binding":
+                    index.write_text("# Checked Plan Index\n\nid\tpath\n")
+                    self.commit("Publish missing checked binding fixture")
+                else:
+                    checked = self.repo / archive
+                    outside = self.base / "same-bytes-untrusted-archive"
+                    outside.write_bytes(checked.read_bytes())
+                    checked.unlink(); checked.symlink_to(outside)
+                result = self.initialize_plan("docs/plan/active/002-child.md", fault, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+                self.assertEqual(accepted.read_bytes(), accepted_bytes)
+                self.assertEqual(self.f.registry.read_bytes(), registry_bytes)
+                if fault == "missing_checked_binding":
+                    index.write_bytes(index_bytes)
+                    self.commit("Restore published checked binding fixture")
+
+    def test_explicit_retained_manifest_binding_cannot_be_displaced_by_an_active_file(self):
+        self.ready(); self.review()
+        archive = self.accept_and_archive("docs/plan/active/001-test.md")
+        state = self.snapshot()
+        reference = state["current_work"]["review"]["evidence"]["manifest_reference"]
+        manifest = self.repo / reference["path"]
+        original = manifest.read_bytes()
+        active = self.repo / state["plan_path"]
+        active.write_bytes(subprocess.check_output(["git", "show", f"{state['source_head']}:{state['plan_path']}"], cwd=self.repo))
+        checked = self.repo / archive
+        binding = {state["plan_path"]: {"path": archive, "digest": digest(checked.read_bytes())}}
+        (self.repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
+        with chdir(self.repo):
+            checker = STATE_MODULE.necessity_manifest_checker()
+            with self.assertRaises(checker.ValidationError):
+                checker.validate_manifest(manifest, retained_plan_paths=binding)
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertTrue(active.is_file())
+
+    def test_old_supplier_active_path_and_conflicting_current_index_remain_held(self):
+        self.test_accepted_handoff_restores_published_pending_requirements_without_new_authority()
+        primary = self.f.repo
+        original_index = (primary / "docs/plan/checked.md").read_bytes()
+        accepted_bytes = self.state.read_bytes()
+        index = self.repo / "docs/plan/checked.md"
+        index.write_bytes(original_index + b"001\tdocs/plan/checked/other/001-conflicting.md\n")
+        self.commit("Publish contradictory current checkout index")
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+        self.assertEqual((primary / "docs/plan/checked.md").read_bytes(), original_index)
+        index.write_bytes(original_index)
+        self.commit("Restore current checkout checked index")
+        supplier_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=primary, text=True).strip()
+        accepted = self.state
+        subprocess.run(["git", "checkout", "--detach", self.source], cwd=primary, check=True, capture_output=True)
+        self.assertTrue((primary / "docs/plan/active/001-test.md").is_file())
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), accepted_bytes)
+        rejected = self.initialize_plan("docs/plan/active/002-child.md", "invalid-supplier-child", check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(accepted.read_bytes(), accepted_bytes)
+        subprocess.run(["git", "checkout", "--detach", supplier_head], cwd=primary, check=True, capture_output=True)
+        self.initialize_plan("docs/plan/active/002-child.md", "valid-supplier-child")
+        self.assertEqual(self.snapshot()["plan_path"], "docs/plan/active/002-child.md")
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["acceptance"], ["Test child acceptance."])
+        self.assertEqual(restored["observed_consumption"]["formal_reviews"], 1)
+        self.assertEqual(accepted.read_bytes(), accepted_bytes)
+
+    def test_expired_real_task_lease_closes_execution_and_journal_mutation(self):
+        self.setup_policy()
+        guard = self.governed_checkout()
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("actual governed product target\n")
+        self.route()
+        self.gate("execution", check=True)
+        record = json.loads(self.ownership.read_bytes())
+        record["owner"]["lease_expires_at"] = int(time.time()) - 1
+        self.ownership.write_text(json.dumps(guard.add_content_digest(record)))
+        before, journal = self.state.read_bytes(), Path(self.snapshot()["journal"]["path"])
+        journal_before = journal.read_bytes()
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.assertNotEqual(self.assess(check=False).returncode, 0)
+        self.assertNotEqual(self.cli("recover-state", self.state, "--run-id", self.run_id, check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(journal.read_bytes(), journal_before)
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["plan"], "docs/plan/active/001-test.md")
+
+    def test_alternate_policy_cannot_execute_default_policy_head_source(self):
+        self.setup_policy()
+        alternate = self.repo / "docs/agent/alternate-policy.json"
+        alternate.write_text(json.dumps(self.policy))
+        self.policy["controller_adoption_commit"] = None
+        self.policy_file.write_text(json.dumps(self.policy))
+        helper = self.repo / "scripts/restructure-plan.py"
+        original = helper.read_bytes()
+        marker = self.base / "wrong-policy-source-effect"
+        helper.write_bytes(original + f"\nopen({str(marker)!r}, 'w').close()\n".encode())
+        self.source = self.commit("Publish pending default but separately adopted alternate policy")
+        helper.write_bytes(original)
+        result = self.cli("init", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--plan-digest", digest(self.f.plan.read_bytes()),
+            "--source-head", self.source, "--primary-invariant-digest", digest("one invariant"),
+            "--lifecycle-state", self.lifecycle, "--implementation-mode", "parent_direct",
+            "--reviewer-registry", self.f.registry, "--execution-policy", "docs/agent/alternate-policy.json",
+            "--execution-policy-commit", self.source, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_external_schema_one_enrollment_cannot_enter_serial_execution(self):
+        self.setup_policy()
+        self.f.child_plan.write_text(self.f.child_plan.read_text().replace(
+            "  -  docs/plan/active/001-test.md\n", "").replace("  - allowed.txt\n", "  - child.txt\n"))
+        description = {"schema_version": 1, "group_id": "actual-offline-pair",
+            "target_ref": subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=self.repo, text=True).strip(),
+            "declared_independence": "Disjoint allowed.txt and child.txt outputs with no member inputs.",
+            "members": [{"plan_id": path.name[:3], "plan_path": path.relative_to(self.repo).as_posix(),
+                "plan_digest": digest(path.read_bytes()), "write_scope_digest": canonical_digest([scope])}
+                for path, scope in ((self.f.plan, "allowed.txt"), (self.f.child_plan, "child.txt"))]}
+        group = self.repo / "docs/plan/execution-groups/actual-offline-pair.json"
+        group.parent.mkdir(parents=True)
+        group.write_text(json.dumps(description))
+        self.source = self.commit("Publish externally enrolled serial-looking plans")
+        with chdir(self.repo):
+            enrollment = STATE_MODULE.load_parallel_plan_module().enrolled_member(self.repo, "docs/plan/active/001-test.md")
+        self.assertEqual(enrollment["schema_version"], 1)
+        result = self.initialize(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.state.exists())
+
+    def test_checked_archive_index_rejects_conflicts_extra_columns_and_symlinks(self):
+        self.ready(); self.review()
+        archived = self.accept_and_archive("docs/plan/active/001-test.md")
+        index = self.repo / "docs/plan/checked.md"
+        original = index.read_text()
+        for label, changed in (("conflicting identifier", original + "001\tdocs/plan/checked/other/001-other.md\n"),
+                               ("extra column", original.replace(archived + "\n", archived + "\tunchecked\n"))):
+            with self.subTest(label=label):
+                index.write_text(changed)
+                self.commit("Publish malformed checked index fixture: " + label)
+                self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+                index.write_text(original)
+                self.commit("Restore canonical checked index")
+        outside = self.base / "unpublished-checked-index"
+        outside.write_text(original)
+        index.unlink()
+        index.symlink_to(outside)
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+
+    def test_pending_advisory_never_executes_unpublished_verifier(self):
+        self.setup_policy(adopted=False)
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        marker = self.base / "unpublished-pending-effect"
+        helper = self.repo / "scripts/restructure-plan.py"
+        helper.write_text(helper.read_text() + f"\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('unpublished effect')\n")
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["authority"], "advisory_only")
+        self.assertEqual(restored["acceptance"], ["Test acceptance."])
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_valid_timestamp_cache_cannot_substitute_for_adopted_source(self):
+        import py_compile
+        self.setup_policy()
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        helper = self.repo / "scripts/restructure-plan.py"
+        original = helper.read_bytes()
+        metadata = helper.stat()
+        rows = original.splitlines(keepends=True)
+        payload = b'open("unadopted-cache-effect", "w").close()'
+        index = next(index for index, row in enumerate(rows)
+                     if row.startswith(b"#") and len(row.rstrip(b"\n")) > len(payload))
+        rows[index] = payload + b" " * (len(rows[index]) - len(payload) - 1) + b"\n"
+        helper.write_bytes(b"".join(rows))
+        os.utime(helper, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        py_compile.compile(str(helper), doraise=True)
+        helper.write_bytes(original)
+        os.utime(helper, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        self.initialize()
+        self.assertEqual(self.snapshot()["schema_version"], 8)
+        self.assertFalse((self.repo / "unadopted-cache-effect").exists())
+        self.assertEqual(helper.read_bytes(), original)
+
+    def test_selected_parallel_shadow_pins_its_adjacent_validation_parser(self):
+        self.setup_policy()
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        directory = self.repo / "scripts/project_workflow"
+        shadow = directory / "parallel-plan-state.py"
+        parser = directory / "plan_validation_commands.py"
+        shutil.copy2(self.repo / "scripts/parallel-plan-state.py", shadow)
+        shutil.copy2(self.repo / "scripts/plan_validation_commands.py", parser)
+        adopted = self.commit("Publish selected parallel authority and adjacent parser")
+        self.policy["controller_adoption_commit"] = adopted
+        self.policy_file.write_text(json.dumps(self.policy))
+        self.source = self.commit("Adopt the complete selected closure")
+        parser.write_text(parser.read_text() + "\n# Unadopted adjacent validation authority\n")
+        self.assertNotEqual(self.initialize(check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+
+    def test_preparation_checks_adopted_guard_before_import_or_registry_creation(self):
+        self.setup_policy()
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        marker = self.base / "unadopted-guard-effect"
+        guard = self.repo / "scripts/project_workflow/worktree_guard.py"
+        guard.write_text(guard.read_text() + f"\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('unadopted effect')\n")
+        registry = self.base / "new-registry.jsonl"
+        result = self.cli("prepare-parent-direct", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", registry,
+            "--continuation-registry", self.base / "unused-continuation.json",
+            "--execution-policy", "docs/agent/delegation-policy.json",
+            "--execution-policy-commit", self.source, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(registry.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_fresh_admission_refuses_unadopted_parallel_authority(self):
+        self.setup_policy()
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        parallel = self.repo / "scripts/parallel-plan-state.py"
+        parallel.write_text(parallel.read_text() + "\n# Unadopted parallel authority change\n")
+        self.assertNotEqual(self.initialize(check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+
+    def test_preferred_guard_shadow_cannot_execute_during_preparation(self):
+        self.setup_policy()
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        marker = self.base / "shadow-guard-effect"
+        guard = self.repo / "scripts/worktree_guard.py"
+        original = self.repo / "scripts/project_workflow/worktree_guard.py"
+        guard.write_text(original.read_text() + f"\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('shadow effect')\n")
+        result = self.cli("prepare-parent-direct", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry,
+            "--continuation-registry", self.base / "unused-continuation.json",
+            "--execution-policy", "docs/agent/delegation-policy.json",
+            "--execution-policy-commit", self.source, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_generated_default_and_pending_adoption_do_not_grant_execution(self):
+        self.setup_policy(owner=False, adopted=False)
+        self.assertEqual(json.loads(self.cli("current-work").stdout), {})
+        self.assertNotEqual(self.initialize(check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.policy.update(owner_instruction="No repetition ceilings for this offline fixture only.", owner_source="offline fixture", controller_adoption_commit=None)
+        self.policy_file.write_text(json.dumps(self.policy))
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Pending adoption"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        advisory = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(advisory["acceptance"], ["Test acceptance."])
+        self.assertEqual(advisory["controller_adoption"], "pending")
+        self.assertIsNone(advisory["observed_consumption"])
+        self.assertNotEqual(self.initialize(check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+
+    def test_many_retained_events_allow_necessary_review_and_exact_cache_recovery(self):
+        self.ready()
+        for number in range(96):
+            self.assess(label=f"observed-{number}", long=True)
+        before = self.state.read_bytes()
+        self.assess(label="after-cache", long=True)
+        latest = self.snapshot()
+        journal = Path(latest["journal"]["path"])
+        self.assertGreater(journal.stat().st_size, 128 * 1024)
+        self.state.write_bytes(before)
+        advisory = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(advisory["current_work"]["assessment"]["event_digest"], latest["current_work"]["assessment"]["event_digest"])
+        self.assertEqual(self.state.read_bytes(), before)
+        self.cli("recover-state", self.state, "--run-id", self.run_id)
+        self.assertEqual(json.loads(self.state.read_bytes()), latest)
+        self.review()
+        self.gate("execution", check=True)
+        replay = self.assess(label="after-cache", long=True, check=False)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        duplicate = self.assess(label="after-cache", long=True, check=False)
+        self.assertNotEqual(duplicate.returncode, 0)
+
+    def test_review_rounds_beyond_four_and_findings_are_not_corrections(self):
+        self.ready()
+        for number in range(6):
+            self.review(["Medium"] if number < 5 else [])
+            if number < 5:
+                self.assertNotEqual(self.gate().returncode, 0)
+        advisory = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(advisory["observed_consumption"]["formal_reviews"], 6)
+        self.assertEqual(advisory["observed_consumption"]["corrections_started"], 0)
+        self.assertNotEqual(self.gate().returncode, 0)
+        self.record("focused_validation", self.capture("focused_validation"))
+        self.record("authoritative_validation", self.capture("authoritative_validation"))
+        self.assertNotEqual(self.gate().returncode, 0)
+        self.assertNotEqual(self.record("implementation_accepted", {"accepted_source_head": self.source}, check=False).returncode, 0)
+        subprocess.run(["git", "add", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Reviewed product"], cwd=self.repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.record("implementation_accepted", {"accepted_source_head": head})
+        self.gate("archive", check=True)
+        (self.repo / "allowed.txt").write_text("unreviewed later target\n")
+        self.assertNotEqual(self.gate("archive").returncode, 0)
+
+    def test_actual_corrections_need_a_changed_target_and_current_clear_review(self):
+        self.ready()
+        self.review(["High"])
+        for number in range(3):
+            self.assess("correct", label=f"cause-{number}")
+            assessment = self.snapshot()["current_work"]["assessment"]
+            self.record("correction_started", {"assessment_digest": assessment["event_digest"]})
+            started = self.snapshot()["current_work"]["open_correction"]
+            evidence = {"start_digest": started["event_digest"], "change_evidence_digest": digest(f"change-{number}")}
+            self.assertNotEqual(self.record("correction_completed", evidence, check=False).returncode, 0)
+            (self.repo / "allowed.txt").write_text(f"actual corrected product {number}\n")
+            self.record("correction_completed", evidence)
+            self.assertNotEqual(self.gate().returncode, 0)
+            self.review(["Medium"] if number < 2 else [])
+        advisory = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(advisory["observed_consumption"]["corrections_completed"], 3)
+        self.assertEqual(advisory["observed_consumption"]["formal_reviews"], 4)
+
+    def test_raw_record_cannot_substitute_runtime_provenance_or_reuse_a_reviewer(self):
+        self.ready()
+        self.review()
+        before = self.state.read_bytes()
+        self.assertNotEqual(self.record("parent_review", {}, check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertNotEqual(self.review(session="necessity-review-1", check=False).returncode, 0)
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.assertEqual(self.snapshot()["current_work"]["formal_reviews"], 1)
+
+    def test_truncated_tail_swapped_identity_and_contradictory_state_remain_held(self):
+        self.ready()
+        self.assess()
+        journal = Path(self.snapshot()["journal"]["path"])
+        raw = journal.read_bytes()
+        with journal.open("ab") as handle:
+            handle.write(b'{"partial":')
+        damaged = journal.read_bytes()
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+        self.assertNotEqual(self.cli("recover-state", self.state, "--run-id", self.run_id, check=False).returncode, 0)
+        self.assertEqual(journal.read_bytes(), damaged)
+        journal.write_bytes(raw)
+        relocated = journal.with_name("swapped")
+        shutil.copy2(journal, relocated)
+        os.replace(relocated, journal)
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+
+    def test_generated_entrypoint_uses_same_findings_and_refusal_holds(self):
+        self.ready(generated=True)
+        self.review(["Medium"])
+        self.reserve_review()
+        reserved = self.snapshot()["current_work"]["open_review"]
+        self.record("review_failed", {"reservation_digest": reserved["event_digest"], "reason": "capacity",
+                                      "evidence_digest": digest("actual fixture capacity response")})
+        advisory = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(advisory["next_action"], "resolve_actual_hold")
+        self.assertEqual(advisory["current_work"]["review"]["evidence"]["finding_severities"], ["Medium"])
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.assertNotEqual(self.record("authoritative_validation", self.capture("authoritative_validation"), check=False).returncode, 0)
+
+
+    def commit(self, message):
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", message], cwd=self.repo, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+    def initialize_plan(self, path, label, *, check=True):
+        self.state = self.base / (label + ".json")
+        self.lifecycle = self.base / (label + "-lifecycle.json")
+        self.run_id = label
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        plan = self.repo / path
+        invariant = next(line[19:] for line in plan.read_text().splitlines() if line.startswith("primary_invariant: "))
+        return self.cli("init", self.state, "--run-id", label, "--plan", path,
+            "--plan-digest", digest(plan.read_bytes()), "--source-head", self.source,
+            "--primary-invariant-digest", digest(invariant), "--lifecycle-state", self.lifecycle,
+            "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source, check=check)
+
+    def accept_and_archive(self, path):
+        self.record("focused_validation", self.capture("focused_validation"))
+        self.record("authoritative_validation", self.capture("authoritative_validation"))
+        self.assertNotEqual(self.gate("archive").returncode, 0)
+        head = self.commit("Accept the actually reviewed offline product")
+        self.record("implementation_accepted", {"accepted_source_head": head})
+        self.gate("completion", check=True)
+        plan = self.repo / path
+        text = plan.read_text().replace("- [ ] ", "- [x] ")
+        if "\n## Validation Notes\n" not in text:
+            text += "\n## Validation Notes\n\n"
+        plan.write_text(text + "- Actual declared validation and independent offline-fixture review passed.\n")
+        completed = subprocess.run(["scripts/complete-plan.sh", path], cwd=self.repo, capture_output=True, text=True,
+                                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.gate("archive", check=True)
+        archived = subprocess.run(["scripts/finalize-active-plan.sh", path], cwd=self.repo, capture_output=True, text=True,
+                                  env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(archived.returncode, 0, archived.stderr)
+        archive = next(line for line in archived.stdout.splitlines() if line.startswith("docs/plan/checked/"))
+        self.gate("archive", check=True)
+        self.commit("Publish actual checked lifecycle")
+        return archive
+
+    def test_accepted_handoff_restores_published_pending_requirements_without_new_authority(self):
+        self.ready(); self.review()
+        self.accept_and_archive("docs/plan/active/001-test.md")
+        accepted_state = self.state
+        accepted_bytes = self.state.read_bytes()
+        self.f.child_plan.write_text(self.f.child_plan.read_text().replace("status: deferred", "status: in_progress") + "\n## Tasks\n\n- [ ] complete child requirement\n")
+        (self.repo / "docs/plan/plan.md").write_text("# Active Plan\n\nid\tpath\tstatus\n002\tdocs/plan/active/002-child.md\tin_progress\n")
+        self.commit("Publish accepted-to-pending task handoff")
+        publication_root = self.repo
+        live = publication_root / ".agent-logs"
+        relocated = self.base / "published-review-logs"
+        shutil.move(live, relocated)
+        retired = live / "retired-tasks" / publication_root.name
+        retired.parent.mkdir(parents=True)
+        shutil.move(relocated, retired)
+        linked = self.base / "next-task-worktree"
+        subprocess.run(["git", "worktree", "add", "-qb", "next-task", str(linked), "HEAD"],
+            cwd=publication_root, capture_output=True, check=True)
+        self.repo = linked
+        self.driver = linked / "scripts/plan-execution-state.py"
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["plan"], "docs/plan/active/002-child.md")
+        self.assertEqual(restored["acceptance"], ["Test child acceptance."])
+        self.assertEqual(restored["remaining_tasks"], ["complete child requirement"])
+        self.assertIsNone(restored["current_work"])
+        self.assertEqual(restored["observed_consumption"]["formal_reviews"], 1)
+        self.assertEqual(restored["retained_execution"]["state_path"], str(accepted_state))
+        self.assertTrue(Path(restored["retained_execution"]["review_evidence"]["transcript"]).is_file())
+        self.assertEqual(accepted_state.read_bytes(), accepted_bytes)
+        index = publication_root / "docs/plan/checked.md"
+        original = index.read_bytes()
+        try:
+            index.write_bytes(original + b"009\tdocs/plan/checked/other/009-unpublished.md\n")
+            held = self.cli("current-work", check=False)
+            self.assertNotEqual(held.returncode, 0)
+            self.assertEqual(accepted_state.read_bytes(), accepted_bytes)
+        finally:
+            index.write_bytes(original)
+
+    def test_stale_validation_capture_cannot_be_relabelled_as_current(self):
+        self.ready()
+        self.review()
+        capture = self.capture("focused_validation")
+        foreign = dict(capture, execution_genesis_digest=digest("different execution"))
+        self.assertNotEqual(self.record("focused_validation", foreign, check=False).returncode, 0)
+        (self.repo / "allowed.txt").write_text("different product target\n")
+        self.assertNotEqual(self.record("focused_validation", capture, check=False).returncode, 0)
+        self.assertIsNone(self.snapshot()["current_work"]["focused"])
+
+    def test_actual_archive_retains_concrete_findings_after_log_relocation(self):
+        self.ready()
+        self.review()
+        archive = self.accept_and_archive("docs/plan/active/001-test.md")
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["acceptance"], ["Test acceptance."])
+        live = self.repo / ".agent-logs"
+        relocated = self.base / "preserved-logs"
+        shutil.move(live, relocated)
+        retired = live / "retired-tasks" / self.repo.name
+        retired.parent.mkdir(parents=True)
+        shutil.move(relocated, retired)
+        recovered = json.loads(self.cli("current-work").stdout)
+        transcript = self.repo / recovered["review_evidence"]["transcript"]
+        messages = [json.loads(line) for line in transcript.read_text().splitlines()]
+        final = next(item for item in reversed(messages) if item.get("role") == "assistant")
+        self.assertIn("REVIEW-VERDICT: none", str(final["content"]))
+        self.assertEqual(self.snapshot()["state"], "accepted")
+        self.assertFalse((self.repo / "docs/plan/active/001-test.md").exists())
+        self.assertIn(archive, (self.repo / "docs/plan/checked.md").read_text())
+        transcript.write_text(transcript.read_text() + "{}\n")
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+
+    def test_actual_last_archive_accepts_canonical_empty_active_index(self):
+        self.ready(single=True)
+        self.review()
+        self.accept_and_archive("docs/plan/active/001-test.md")
+        self.assertEqual((self.repo / "docs/plan/plan.md").read_text(), "# Active Plan\n\nNo active development items.\n")
+
+    def test_five_real_reconstructions_preserve_source_journals_and_acceptance(self):
+        self.setup_policy(validation=["git diff --check"])
+        self.initialize()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_reconstruction_module()
+        spec_loader = importlib.util.spec_from_file_location("necessity_restructure_fixtures", ROOT / "tests/test-plan-restructure.py")
+        fixture_module = importlib.util.module_from_spec(spec_loader)
+        spec_loader.loader.exec_module(fixture_module)
+        builder = fixture_module.PlanRestructureTest()
+        builder.repo, builder.base = self.repo, self.base
+        source_path = "docs/plan/active/001-test.md"
+        retained = []
+        for number in range(5):
+            (self.repo / "allowed.txt").write_text(f"product awaiting reconstruction {number}\n")
+            self.route()
+            self.review(["Medium"], session=f"reviewed-reconstruction-{number}")
+            self.assess("correct", label=f"correction-before-coupling-{number}")
+            self.record("correction_started", {"assessment_digest": self.snapshot()["current_work"]["assessment"]["event_digest"]})
+            started = self.snapshot()["current_work"]["open_correction"]["event_digest"]
+            interruption = {"start_digest": started, "effect_evidence_digest": digest(f"observed local correction effects {number}"), "external_effects": "settled"}
+            base = {"cause": f"Independently observed coupled boundaries {number}", "evidence_digest": digest(f"offline boundary observations {number}")}
+            self.assertNotEqual(self.record("multiple_independent_invariants", base, check=False).returncode, 0)
+            self.record("multiple_independent_invariants", dict(base, correction_interruption=interruption))
+            self.assertIsNone(self.snapshot()["current_work"]["open_correction"])
+            self.assertEqual(self.snapshot()["current_work"]["interrupted_correction"]["start"]["event_digest"], started)
+            self.assertEqual(self.snapshot()["current_work"]["corrections_completed"], 0)
+            journal = Path(self.snapshot()["journal"]["path"])
+            retained.append((journal, journal.read_bytes()))
+            with chdir(self.repo):
+                stopped = module.derive_stopped_source_content((self.repo / source_path).read_text(), ["multiple_independent_invariants"])
+            (self.repo / source_path).write_text(stopped)
+            index = self.repo / "docs/plan/plan.md"
+            index.write_text(index.read_text().replace("\tin_progress\n", "\treplan_required\n"))
+            self.commit(f"Publish stopped source generation {number}")
+            with chdir(self.repo):
+                specification = builder.direct_active_spec(module, [source_path], successor_id=f"{number + 3:03d}",
+                    kinds=["direct_active" if number == 0 else "contract_successor"])
+            specification["schema_version"] = 4
+            specification["owner_continuation_authorization"] = self.policy["owner_instruction"]
+            successor = specification["successors"][0]
+            successor["content"] = successor["content"].replace("write_scope:\n  - coupled/\n", "write_scope:\n  - allowed.txt\n")
+            successor["content"] = successor["content"].replace("focused_validation:\n",
+                "implementation_mode: parent_direct\nimplementation_tier: 2\n" +
+                builder.admission_block(["Preserve the exact source acceptance."], "git diff --check") + "focused_validation:\n", 1)
+            result = builder.run_spec_data(specification, f"reconstruction-{number}.json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.commit(f"Publish verified successor generation {number}")
+            restored_source = json.loads(self.cli("current-work").stdout)
+            self.assertEqual(restored_source["plan"], source_path)
+            self.assertEqual(restored_source["acceptance"], ["Test acceptance."])
+            self.assertEqual(restored_source["current_work"]["review"]["evidence"]["finding_severities"], ["Medium"])
+            self.assertEqual(restored_source["next_action"], "initialize_verified_reconstruction_successor")
+            if number == 0:
+                supplier = self.repo
+                registry_bytes = self.f.registry.read_bytes()
+                try:
+                    self.f.registry.write_bytes(b"")
+                    self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+                finally:
+                    self.f.registry.write_bytes(registry_bytes)
+                self.assertEqual(json.loads(self.cli("current-work").stdout)["next_action"],
+                                 "initialize_verified_reconstruction_successor")
+                receiver = self.base / "reconstructed-history-receiver"
+                subprocess.run(["git", "worktree", "add", "--detach", str(receiver), "HEAD"],
+                               cwd=supplier, check=True, capture_output=True)
+                self.repo = receiver
+                supplier_index = supplier / "docs/plan/replanned.md"
+                original_index = supplier_index.read_bytes()
+                try:
+                    linked = json.loads(self.cli("current-work").stdout)
+                    self.assertEqual(linked["current_work"]["review"]["event_digest"],
+                                     restored_source["current_work"]["review"]["event_digest"])
+                    supplier_index.write_bytes(original_index.replace(b"# Replanned Plan Index", b"# Invalid supplier history"))
+                    self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+                    supplier_index.write_bytes(original_index)
+                    self.assertEqual(json.loads(self.cli("current-work").stdout)["next_action"],
+                                     "initialize_verified_reconstruction_successor")
+                finally:
+                    supplier_index.write_bytes(original_index)
+                    self.repo = supplier
+                    subprocess.run(["git", "worktree", "remove", str(receiver)],
+                                   cwd=supplier, check=True, capture_output=True)
+            source_path = successor["path"]
+            self.initialize_plan(source_path, f"reconstructed-generation-{number}")
+            recovered = json.loads(self.cli("current-work").stdout)
+            self.assertEqual(recovered["acceptance"], ["Test acceptance."])
+            self.assertEqual(recovered["observed_consumption"]["reconstructions"], number + 1)
+            for path, raw in retained:
+                self.assertEqual(path.read_bytes(), raw)
+
+    def repair_classification(self):
+        state = self.snapshot()
+        classification = {key: True for key in (
+            "bounded_write_scope", "bounded_validation_scope", "source_scope_unchanged", "validation_authority_unchanged",
+            "invariant_boundaries_unchanged", "source_acceptance_unchanged", "safety_conditions_unchanged",
+            "external_effect_authority_unchanged")}
+        classification.update(schema_version=1, plan_path=state["plan_path"], plan_digest=state["plan_digest"],
+            source_head=state["source_head"], primary_invariant_digest=state["primary_invariant_digest"],
+            affected_invariant_digests=[state["primary_invariant_digest"]], independent_invariant_count=1,
+            candidate_lifecycle_identity_digest=state["candidate_lifecycle_identity_digest"],
+            candidate_lifecycle_digest=self.target(),
+            independent_review_receipt_digest=state["current_work"]["diagnosis"]["evidence"]["review_receipt_digest"])
+        return {"failure_digest": state["current_work"]["failure"]["event_digest"],
+            "diagnosis_digest": state["current_work"]["diagnosis"]["event_digest"], "classification": classification,
+            "repair_write_scope": ["allowed.txt"], "repair_validation": self.validation_commands}
+
+    def test_diagnosis_capacity_revalidation_keeps_confirmed_classification_gate(self):
+        self.setup_policy(validation=["false"])
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("offline failing product\n")
+        self.route()
+        self.review()
+        self.record("focused_validation", self.capture("focused_validation"))
+        failed = self.capture("authoritative_validation")
+        self.assertEqual(failed["commands"][0]["exit_status"], 1)
+        self.record("authoritative_validation", failed)
+        failure = self.snapshot()["current_work"]["failure"]["event_digest"]
+        self.reserve_review()
+        reservation = self.snapshot()["current_work"]["open_review"]
+        self.record("review_failed", {"reservation_digest": reservation["event_digest"], "reason": "unknown",
+                                      "evidence_digest": digest("offline request outcome not yet settled")})
+        hold = self.snapshot()["current_work"]["hold"]
+        self.assertNotEqual(self.record("authority_revalidated",
+            {"hold_digest": hold["event_digest"], "evidence_digest": digest("capacity available but request unknown")},
+            check=False).returncode, 0)
+        self.record("review_failed", {"reservation_digest": reservation["event_digest"], "reason": "capacity",
+                                      "evidence_digest": digest("offline request confirmed failed for capacity")})
+        hold = self.snapshot()["current_work"]["hold"]
+        preserved = self.state.read_bytes()
+        self.assertNotEqual(self.record("authority_revalidated",
+            {"hold_digest": digest("different hold"), "evidence_digest": digest("offline restored capacity")},
+            check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), preserved)
+        self.record("authority_revalidated",
+            {"hold_digest": hold["event_digest"], "evidence_digest": digest("offline actual restored capacity")})
+        self.assertIsNone(self.snapshot()["current_work"]["hold"])
+        self.assertEqual(self.snapshot()["state"], "diagnosis_required")
+        self.assertEqual(self.snapshot()["current_work"]["failure"]["event_digest"], failure)
+        for operation in ("execution", "completion", "archive", "repair_plan"):
+            self.assertNotEqual(self.gate(operation).returncode, 0)
+        preserved = self.state.read_bytes()
+        self.assertNotEqual(self.record("post_authoritative_design_change",
+            {"cause": "offline design drift after failure", "evidence_digest": digest("offline design drift")},
+            check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), preserved)
+        self.review()
+        receipt = self.snapshot()["current_work"]["review"]["evidence"]["receipt_digest"]
+        self.record("failure_diagnosis", {"failure_digest": failure, "review_receipt_digest": receipt,
+            "result": "confirmed", "invariant_digest": self.snapshot()["primary_invariant_digest"],
+            "reproduction_digest": digest("actual declared false command reproduced in offline fixture")})
+        self.assertEqual(self.snapshot()["state"], "diagnosis_required")
+        classification = self.repair_classification()
+        classification["classification"]["affected_invariant_digests"].append(digest("coupled second invariant"))
+        classification["classification"]["independent_invariant_count"] = 2
+        self.record("repair_classification", classification)
+        self.assertEqual(self.snapshot()["state"], "replan_required")
+        self.assertEqual(self.snapshot()["replan_reason_codes"], ["multiple_independent_invariants"])
+        self.assertEqual(self.snapshot()["current_work"]["failure"]["event_digest"], failure)
+
+    def test_matching_hold_revalidation_preserves_each_stopped_phase(self):
+        for mode in ("supported_reconstruction", "independent_repair", "coupled_reconstruction"):
+            with self.subTest(mode=mode):
+                fixture = NecessityExecutionTest()
+                fixture.setUp()
+                try:
+                    if mode == "supported_reconstruction":
+                        fixture.ready()
+                        fixture.review(["Medium"])
+                    else:
+                        fixture.setup_policy(validation=["false"])
+                        fixture.initialize()
+                        (fixture.repo / "allowed.txt").write_text("offline failing target\n")
+                        fixture.route()
+                        fixture.review()
+                        fixture.record("focused_validation", fixture.capture("focused_validation"))
+                        fixture.record("authoritative_validation", fixture.capture("authoritative_validation"))
+                        fixture.review()
+                        work = fixture.snapshot()["current_work"]
+                        fixture.record("failure_diagnosis", {"failure_digest": work["failure"]["event_digest"],
+                            "review_receipt_digest": work["review"]["evidence"]["receipt_digest"], "result": "confirmed",
+                            "invariant_digest": fixture.snapshot()["primary_invariant_digest"],
+                            "reproduction_digest": digest("actual offline false command")})
+                    fixture.reserve_review()
+                    reservation = fixture.snapshot()["current_work"]["open_review"]
+                    fixture.record("review_failed", {"reservation_digest": reservation["event_digest"], "reason": "capacity",
+                                                     "evidence_digest": digest("settled offline capacity failure")})
+                    if mode == "supported_reconstruction":
+                        fixture.record("scope_drift", {"cause": "offline source boundary changed while capacity held",
+                                                     "evidence_digest": digest("offline boundary observation")})
+                    else:
+                        classification = fixture.repair_classification()
+                        if mode == "coupled_reconstruction":
+                            classification["classification"]["affected_invariant_digests"].append(digest("second invariant"))
+                            classification["classification"]["independent_invariant_count"] = 2
+                        fixture.record("repair_classification", classification)
+                    stopped = fixture.snapshot()
+                    preserved = fixture.state.read_bytes()
+                    self.assertNotEqual(fixture.record("authority_revalidated",
+                        {"hold_digest": digest("unrelated hold"), "evidence_digest": digest("offline restored capacity")},
+                        check=False).returncode, 0)
+                    self.assertEqual(fixture.state.read_bytes(), preserved)
+                    fixture.record("authority_revalidated", {"hold_digest": stopped["current_work"]["hold"]["event_digest"],
+                                                             "evidence_digest": digest("offline actual capacity recovery")})
+                    restored = fixture.snapshot()
+                    self.assertIsNone(restored["current_work"]["hold"])
+                    self.assertEqual(restored["state"], stopped["state"])
+                    for field in ("failure", "diagnosis", "classification", "review"):
+                        self.assertEqual(restored["current_work"][field], stopped["current_work"][field])
+                    self.assertEqual(restored["replan_reason_codes"], stopped["replan_reason_codes"])
+                    self.assertEqual(restored["repair_reason_codes"], stopped["repair_reason_codes"])
+                    for operation in ("execution", "completion", "archive"):
+                        self.assertNotEqual(fixture.gate(operation).returncode, 0)
+                    preserved = fixture.state.read_bytes()
+                    self.assertNotEqual(fixture.record("correction_started", {"assessment_digest": digest("no product authority")},
+                                                      check=False).returncode, 0)
+                    self.assertEqual(fixture.state.read_bytes(), preserved)
+                    self.assertNotEqual(fixture.record("authority_revalidated",
+                        {"hold_digest": stopped["current_work"]["hold"]["event_digest"],
+                         "evidence_digest": digest("already settled capacity")}, check=False).returncode, 0)
+                    self.assertEqual(fixture.state.read_bytes(), preserved)
+                    if mode == "independent_repair":
+                        self.assertEqual(fixture.gate("repair_plan").returncode, 0)
+                    else:
+                        self.assertNotEqual(fixture.gate("repair_plan").returncode, 0)
+                finally:
+                    fixture.tearDown()
+                    fixture.doCleanups()
+
+    def test_confirmed_coupled_failure_requires_reconstruction_not_independent_repair(self):
+        command = "python3 -c 'from pathlib import Path; assert Path(\"allowed.txt\").read_text() == \"repaired\\n\"'"
+        self.setup_policy(validation=[command]); self.initialize()
+        (self.repo / "allowed.txt").write_text("broken\n")
+        self.route(); self.review()
+        capture = self.capture("authoritative_validation")
+        self.assertNotEqual(capture["commands"][0]["exit_status"], 0)
+        self.record("authoritative_validation", capture)
+        self.review()
+        state = self.snapshot()
+        self.record("failure_diagnosis", {"failure_digest": state["current_work"]["failure"]["event_digest"],
+            "review_receipt_digest": state["current_work"]["review"]["evidence"]["receipt_digest"],
+            "result": "confirmed", "invariant_digest": state["primary_invariant_digest"],
+            "reproduction_digest": canonical_digest(capture)})
+        evidence = self.repair_classification()
+        evidence["classification"].update(affected_invariant_digests=[state["primary_invariant_digest"], digest("second independently observed affected invariant")], independent_invariant_count=2)
+        self.record("repair_classification", evidence)
+        self.assertEqual(self.snapshot()["state"], "replan_required")
+        self.assertEqual(self.snapshot()["replan_reason_codes"], ["multiple_independent_invariants"])
+        self.assertNotEqual(self.gate("repair_plan").returncode, 0)
+
+    def test_transcript_only_native_review_restores_findings_with_missing_hook_explicit(self):
+        self.ready(); self.reserve_review()
+        receipt, manifest = self.receipt(["Medium"], session="transcript-only-review")
+        payload, receipt_payload = json.loads(manifest.read_text()), json.loads(receipt.read_text())
+        transcript_digest = self.f.write_review_transcript(manifest.parent, payload["run_id"], "transcript-only-review", verdict_message(["Medium"]),
+            extra_records=[{"schema_version": 1, "record_type": "review_packet_start", "created_at": "2026-08-23T00:00:01Z",
+                "run_id": payload["run_id"], "turn_id": "turn-1", "role": "system_event", "content": "{}",
+                "metadata": {"session_id": "transcript-only-review", "review_packet_digest": receipt_payload["packet_digest"], "inherited_turns": 0}}])
+        payload.update(hook_event_log=None, raw_logs=["raw/transcript.jsonl"], missing_sources=["codex_hooks"])
+        payload["coverage"]["codex_hooks"] = {"present": False, "path": None, "status": "missing", "redaction_status": "not_applicable"}
+        payload["resource_observations"]["evidence_digests"].update(codex_hooks=None, external_transcript=transcript_digest)
+        manifest.write_text(json.dumps(payload))
+        receipt_payload["inheritance_evidence_digest"] = transcript_digest
+        receipt.write_text(json.dumps(receipt_payload))
+        self.cli("review", self.state, "--run-id", self.run_id, "--event-id", "transcript-only-result",
+            "--implementation-mode", "parent_direct", "--review-receipt", receipt, "--review-resource-manifest", manifest,
+            "--reviewer-registry", self.f.registry, "--lifecycle-state", self.lifecycle,
+            "--invariant-digest", digest("one invariant"), "--finding-severity", "Medium")
+        before = self.state.read_bytes()
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertIsNone(restored["review_evidence"]["hook_events"])
+        self.assertEqual(restored["current_work"]["review"]["evidence"]["finding_severities"], ["Medium"])
+        self.assertEqual(restored["acceptance"], ["Test acceptance."])
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_failure_needs_fresh_post_failure_diagnosis_without_three_attempt_ceiling(self):
+        command = "python3 -c 'import pathlib,sys; sys.exit(0 if pathlib.Path(\"allowed.txt\").read_text() == \"repaired\\n\" else 1)'"
+        self.setup_policy(validation=[command, "git diff --check"])
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("broken\n")
+        self.route()
+        self.review()
+        capture = self.capture("authoritative_validation")
+        self.assertEqual([c["exit_status"] for c in capture["commands"]], [1])
+        self.record("authoritative_validation", capture)
+        failure = self.snapshot()["current_work"]["failure"]
+        def diagnosis():
+            return {"failure_digest": failure["event_digest"],
+                    "review_receipt_digest": self.snapshot()["current_work"]["review"]["evidence"]["receipt_digest"],
+                    "result": "confirmed", "invariant_digest": digest("one invariant"),
+                    "reproduction_digest": canonical_digest(capture)}
+        self.assertNotEqual(self.record("failure_diagnosis", diagnosis(), check=False).returncode, 0)
+        for number in range(5):
+            self.review()
+            evidence = diagnosis()
+            evidence["result"] = "inconclusive" if number < 4 else "confirmed"
+            self.record("failure_diagnosis", evidence)
+            if number < 4:
+                self.assertEqual(self.snapshot()["state"], "diagnosis_required")
+                self.assertNotEqual(self.record("failure_diagnosis", evidence, check=False).returncode, 0)
+        self.assertEqual(self.snapshot()["current_work"]["diagnosis_attempts"], 5)
+        self.assertEqual(self.snapshot()["state"], "diagnosis_required")
+        self.assess("correct", label="confirmed-independent-cause")
+        self.assertNotEqual(self.record("correction_started", {"assessment_digest": self.snapshot()["current_work"]["assessment"]["event_digest"]}, check=False).returncode, 0)
+        self.assertNotEqual(self.record("authoritative_validation", capture, check=False).returncode, 0)
+        self.record("repair_classification", self.repair_classification())
+        self.assertEqual(self.snapshot()["state"], "repair_required")
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.assertNotEqual(self.gate("archive").returncode, 0)
+        events = [json.loads(line) for line in Path(self.snapshot()["journal"]["path"]).read_text().splitlines()[1:]]
+        failures = [event for event in events if event["event_type"] == "authoritative_validation"]
+        self.assertEqual(failures[0]["evidence"]["commands"][0]["exit_status"], 1)
+        stopped_state = self.state
+        stopped_journal = Path(self.snapshot()["journal"]["path"])
+        stopped_bytes = stopped_journal.read_bytes()
+        source_path = "docs/plan/active/001-test.md"
+        repair_path = "docs/plan/active/002-child.md"
+        source_plan = self.repo / source_path
+        repair_plan = self.repo / repair_path
+        source_plan.write_text(source_plan.read_text().replace("status: in_progress", "status: deferred").replace(
+            "primary_invariant: one invariant\n", "primary_invariant: one invariant\npredecessor_plans:\n  - " + repair_path + "\n"))
+        repair_plan.write_text(source_plan.read_text().replace("status: deferred", "status: in_progress").replace(
+            "predecessor_plans:\n  - " + repair_path + "\n", ""))
+        (self.repo / "docs/plan/plan.md").write_text("# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path + "\tdeferred\n002\t" + repair_path + "\tin_progress\n")
+        self.commit("Publish the separately classified repair prerequisite")
+        verifier = self.repo / "scripts/restructure-plan.py"
+        original_verifier = verifier.read_bytes()
+        original_driver = self.driver
+        marker = self.base / "unadopted-verifier-executed"
+        verifier.write_text(verifier.read_text() + "\nfrom pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('unadopted verifier executed')\n")
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.assertNotEqual(self.initialize_plan(repair_path, "invalid-unadopted-verifier", check=False).returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.state.exists())
+        verifier.write_bytes(original_verifier)
+        self.driver = original_driver
+        self.initialize_plan(repair_path, "separate-repair")
+        (self.repo / "allowed.txt").write_text("repaired\n")
+        self.route()
+        self.review(session="separate-repair-clearing-review")
+        archive = self.accept_and_archive(repair_path)
+        unrelated_path = "docs/plan/active/003-independent.md"
+        unrelated = self.repo / unrelated_path
+        unrelated.write_text((self.repo / archive).read_text().replace("status: checked", "status: in_progress").replace(
+            "validation:\n" + "".join("  - " + command + "\n" for command in self.validation_commands), "validation:\n  - true\n  - git diff --check\n"))
+        (self.repo / "docs/plan/plan.md").write_text("# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path + "\tdeferred\n003\t" + unrelated_path + "\tin_progress\n")
+        self.commit("Publish independently admitted work between repair and source resumption")
+        old_registry = self.f.registry
+        empty_registry = self.base / "replacement-reviewer-registry.jsonl"
+        self.cli("registry-init", "--output", empty_registry)
+        self.f.registry = empty_registry
+        self.assertNotEqual(self.initialize_plan(unrelated_path, "invalid-registry-reset", check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.f.registry = old_registry
+        self.initialize_plan(unrelated_path, "unrelated-completed-work")
+        original_commands = self.validation_commands
+        self.validation_commands = ["true", "git diff --check"]
+        (self.repo / "allowed.txt").write_text("independently completed product\n")
+        self.route(); self.review(session="unrelated-work-clearing-review")
+        self.review(["Medium"], session="unresolved-intervening-review")
+        unfinished_state, unfinished_lifecycle, unfinished_run = self.state, self.lifecycle, self.run_id
+        saved_source, saved_unrelated = source_plan.read_bytes(), unrelated.read_bytes()
+        index = self.repo / "docs/plan/plan.md"
+        saved_index = index.read_bytes()
+        source_plan.write_text(source_plan.read_text().replace("status: deferred", "status: in_progress").replace(repair_path, archive))
+        unrelated.write_text(unrelated.read_text().replace("status: in_progress", "status: deferred"))
+        index.write_text("# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path + "\tin_progress\n003\t" + unrelated_path + "\tdeferred\n")
+        self.commit("Probe ancestor resumption while current work is unfinished")
+        self.assertNotEqual(self.initialize_plan(source_path, "invalid-abandoned-current-work", check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        source_plan.write_bytes(saved_source); unrelated.write_bytes(saved_unrelated); index.write_bytes(saved_index)
+        self.commit("Restore the still-owned unfinished task lifecycle")
+        self.state, self.lifecycle, self.run_id = unfinished_state, unfinished_lifecycle, unfinished_run
+        self.source = self.snapshot()["source_head"]
+        self.assess("correct", label="resolve-intervening-medium-finding")
+        self.record("correction_started", {"assessment_digest": self.snapshot()["current_work"]["assessment"]["event_digest"]})
+        started = self.snapshot()["current_work"]["open_correction"]
+        (self.repo / "allowed.txt").write_text("independently corrected intervening product\n")
+        self.record("correction_completed", {"start_digest": started["event_digest"], "change_evidence_digest": digest("actual intervening product correction")})
+        self.review(session="corrected-intervening-clearing-review")
+        self.accept_and_archive(unrelated_path)
+        self.validation_commands = original_commands
+        # Neither an active predecessor nor a checked archive label alone can reopen the source.
+        source_plan.write_text(source_plan.read_text().replace("status: deferred", "status: in_progress"))
+        (self.repo / "docs/plan/plan.md").write_text("# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path + "\tin_progress\n")
+        self.commit("Attempt source activation before rebinding its checked prerequisite")
+        self.assertNotEqual(self.initialize_plan(source_path, "invalid-source-resume", check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        source_plan.write_text(source_plan.read_text().replace(repair_path, archive))
+        self.commit("Publish exact checked-repair source activation")
+        checked = self.repo / archive
+        checked_bytes = checked.read_bytes()
+        index = self.repo / "docs/plan/checked.md"
+        index_bytes = index.read_bytes()
+        for corruption in ("changed_repair_acceptance", "invalid_checked_header"):
+            with self.subTest(corruption=corruption):
+                if corruption == "changed_repair_acceptance":
+                    checked.write_bytes(checked_bytes.replace(b"acceptance:\n  - Test acceptance.",
+                                                              b"acceptance:\n  - Changed unreviewed repair acceptance."))
+                else:
+                    index.write_bytes(index_bytes.replace(b"# Checked Plan Index", b"# Invalid Header"))
+                self.commit("Publish corrupt checked repair fixture: " + corruption)
+                try:
+                    refused = self.initialize_plan(source_path, corruption, check=False)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertFalse(self.state.exists())
+                    self.assertEqual(stopped_journal.read_bytes(), stopped_bytes)
+                finally:
+                    checked.write_bytes(checked_bytes); index.write_bytes(index_bytes)
+                    self.commit("Restore exact checked repair custody")
+        with chdir(self.repo):
+            current_pointer = STATE_MODULE.necessity_pointer(self.repo)
+            intervening = STATE_MODULE.read_state(Path(current_pointer["state_path"]))
+        evidence = intervening["current_work"]["review"]["evidence"]
+        manifest_path = self.repo / evidence["manifest_reference"]["path"]
+        manifest = json.loads(manifest_path.read_bytes())
+        transcript = manifest_path.parent / manifest["transcript_log"]
+        transcript_bytes = transcript.read_bytes()
+        transcript.write_bytes(transcript_bytes + b"{}\n")
+        try:
+            refused = self.initialize_plan(source_path, "invalid-intervening-review-custody", check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(self.state.exists())
+            self.assertEqual(stopped_journal.read_bytes(), stopped_bytes)
+        finally:
+            transcript.write_bytes(transcript_bytes)
+        self.initialize_plan(source_path, "fresh-source-resume")
+        self.assertEqual(self.snapshot()["prior_execution"]["transition"]["kind"], "checked_repair_resume")
+        self.assertEqual(stopped_journal.read_bytes(), stopped_bytes)
+        with chdir(self.repo):
+            self.assertEqual(STATE_MODULE.read_state(stopped_state)["state"], "repair_required")
+        (self.repo / "allowed.txt").write_text("repaired\nsource continuation\n")
+        self.route()
+        self.review(session="resumed-source-independent-review")
+        recovered = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(recovered["acceptance"], ["Test acceptance."])
+        self.assertEqual(recovered["observed_consumption"]["diagnosis_attempts"], 5)
+        self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
+
+
 if __name__ == "__main__":
     unittest.main()

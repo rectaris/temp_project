@@ -711,6 +711,44 @@ if (cd "$wrapper_self_update_out" && \
   echo "Copier update helper accepted -f" >&2
   exit 1
 fi
+# A generated seed grants no authority. Its project-owned adoption must survive
+# the next real update together with local product/history and validation data.
+python3 - "$wrapper_self_update_out/docs/agent/delegation-policy.json" <<'EOF_EMPTY_POLICY'
+import json
+import sys
+from pathlib import Path
+value = json.loads(Path(sys.argv[1]).read_text())
+assert value["owner_instruction"] is None
+assert value["owner_source"] is None
+assert value["controller_adoption_commit"] is None
+EOF_EMPTY_POLICY
+fixture_git "$wrapper_self_update_out" add -A
+fixture_git "$wrapper_self_update_out" commit -qm "Install current offline fixture controller"
+fixture_controller_commit=$(fixture_git "$wrapper_self_update_out" rev-parse HEAD)
+python3 - "$wrapper_self_update_out" "$fixture_controller_commit" <<'EOF_ADOPTED_POLICY'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+path = root / "docs/agent/delegation-policy.json"
+value = json.loads(path.read_text())
+value.update(owner_instruction="Continue necessary review and correction without repetition ceilings in this offline preservation fixture only.",
+             owner_source="offline fixture; no real operational adoption", controller_adoption_commit=sys.argv[2])
+path.write_text(json.dumps(value, sort_keys=True) + "\n")
+(root / "project-owned-necessity.txt").write_text("retained project product\n")
+(root / "docs/plan/checked").mkdir(parents=True, exist_ok=True)
+(root / "docs/plan/checked/necessity-history.txt").write_text("retained project history\n")
+(root / "docs/agent/necessity-validation.sh").write_text("#!/bin/sh\nset -eu\ntest -f project-owned-necessity.txt\n")
+EOF_ADOPTED_POLICY
+necessity_policy_before="$tmp/necessity-policy-before.json"
+necessity_product_before="$tmp/necessity-product-before.txt"
+necessity_history_before="$tmp/necessity-history-before.txt"
+necessity_validation_before="$tmp/necessity-validation-before.sh"
+cp "$wrapper_self_update_out/docs/agent/delegation-policy.json" "$necessity_policy_before"
+cp "$wrapper_self_update_out/project-owned-necessity.txt" "$necessity_product_before"
+cp "$wrapper_self_update_out/docs/plan/checked/necessity-history.txt" "$necessity_history_before"
+cp "$wrapper_self_update_out/docs/agent/necessity-validation.sh" "$necessity_validation_before"
+(cd "$wrapper_self_update_out" && sh docs/agent/necessity-validation.sh)
 fixture_git "$wrapper_self_update_out" add -A
 fixture_git "$wrapper_self_update_out" commit -m "Accept current update wrapper" >/dev/null
 
@@ -728,6 +766,14 @@ if ! (cd "$wrapper_self_update_cwd" && \
 fi
 grep -q 'future-helper-byte-shift' \
   "$wrapper_self_update_out/.project-agent-workflow/scripts/run-copier-update.sh"
+if ! cmp -s "$necessity_policy_before" "$wrapper_self_update_out/docs/agent/delegation-policy.json" ||
+   ! cmp -s "$necessity_product_before" "$wrapper_self_update_out/project-owned-necessity.txt" ||
+   ! cmp -s "$necessity_history_before" "$wrapper_self_update_out/docs/plan/checked/necessity-history.txt" ||
+   ! cmp -s "$necessity_validation_before" "$wrapper_self_update_out/docs/agent/necessity-validation.sh"; then
+  echo "Copier update changed project-owned continuation, product, history or validation bytes" >&2
+  exit 1
+fi
+(cd "$wrapper_self_update_out" && sh docs/agent/necessity-validation.sh)
 
 custom_worker_out="$tmp/v121-to-v142-custom-worker"
 run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \

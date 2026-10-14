@@ -1658,7 +1658,8 @@ def require_plan_workflow_alignment() -> None:
         )
         expected = root_section.replace(
             "`scripts/", "`.project-agent-workflow/scripts/"
-        ).replace("`docs/agent/", "`.project-agent-workflow/docs/agent/")
+        )
+        expected = re.sub(r"`docs/agent/(?!delegation-policy\.json`)", "`.project-agent-workflow/docs/agent/", expected)
         if template_section != expected:
             fail(f"root and generated {heading} policy differ beyond command paths")
 
@@ -1739,6 +1740,25 @@ def require_plan_admission_alignment() -> None:
         "scripts/run-sandboxed-plan-worker.py"
     ):
         fail("sandboxed plan worker must derive its correction budget from the review limit")
+    # These finite constants verify historical schemas, not prospective ceilings.
+    prospective = read("template/.project-agent-workflow/scripts/plan-execution-state.py")
+    if ledger != prospective:
+        fail("execution controller root/template scripts differ")
+    for marker in ("NECESSITY_SCHEMA_VERSION = 8", "def necessity_dispatch", "def necessity_read_state",
+                   "def necessity_current_work", "def necessity_require_completion"):
+        if marker not in ledger:
+            fail(f"prospective execution controller missing marker: {marker}")
+    seed_path = "template/docs/agent/delegation-policy.json.jinja"
+    if seed_path not in SOURCE_REQUIRED or "docs/agent/delegation-policy.json" not in GENERATED_REQUIRED:
+        fail("project-owned execution policy seed must be inventoried")
+    seed = json.loads(read(seed_path))
+    actual = json.loads(read("docs/agent/delegation-policy.json"))
+    for key in ("schema_version", "policy_version", "repeat_policy", "execution_mode", "safety"):
+        if seed[key] != actual[key]:
+            fail(f"root/generated execution policy semantics differ: {key}")
+    if (seed["owner_instruction"] is not None or seed["owner_source"] is not None
+            or seed["controller_adoption_commit"] is not None or seed["historical_references"] != []):
+        fail("generated execution policy must carry no foreign owner authorization or history")
     for relative in (
         ".codex/skills/sequential-plan-orchestrator/SKILL.md",
         "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
