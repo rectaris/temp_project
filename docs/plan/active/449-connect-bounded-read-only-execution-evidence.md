@@ -1,6 +1,7 @@
 # Connect bounded read-only request, native start/read and result evidence without authority
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Preserve the stopped legacy execution, complete candidate and unmet acceptance while the owner-authorized necessity-based controller is implemented; this lifecycle deferral grants no old-run reopening or historical finding clearance.
 primary_invariant: Correlated read-only execution evidence remains bounded advisory data: it matches the actual parent request, observed native session and admitted reads without granting execution, formal review, acceptance, lifecycle, budget or external-effect authority.
 task_types:
   - template_workflow
