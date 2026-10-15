@@ -1,0 +1,118 @@
+# Prepare current native review inputs through existing verified state and preflight
+
+status: in_progress
+primary_invariant: Prepared review inputs preserve the current verified target and evidence provenance without converting declarations, missing history or formatting success into behavioural proof, execution authority or acceptance.
+task_types:
+  - template_workflow
+  - security
+  - skill_authoring
+review_class: B
+human_design_required: no
+human_approval_status: not_required
+implementation_tier: 2
+implementation_risk: high
+implementation_ambiguity: ordinary
+plan_purpose: implementation
+feasibility_evidence:
+  - {"evidence":"Actual existing runner exits2 for prepare-native-review. Its current packet-printing control only produces a route probe; real product packets were manually assembled for accepted Issue31 reviews.","kind":"reproduced_defect"}
+  - {"evidence":"An isolated offline schema8 fixture produced the existing eight-field packet from verified current context and current specification digests. Changing the scoped file after reservation changed the target and exposed the stale binding; no real-service review/adoption was inferred.","kind":"bounded_prototype"}
+  - {"evidence":"Existing plan_authoring derives exact-once requirement/scope/condition/witness coverage; existing schema8 readers verify state, adopted control, registry, current diff, reservation and capture bindings. The runner is outside the unchanged adopted control closure.","kind":"existing_mechanism"}
+completion_conditions:
+  - The existing runner prepares a deterministic metadata-only native request from an adopted serial schema8 state, current target/preflight/reservation, specification digests and retained evidence references; it ends with the unchanged eight-field packet and grants no review or acceptance.
+  - Missing, stale, foreign-target, contradictory, unbound and unadopted inputs remain refused or explicitly unavailable, never current success. Existing plan_authoring correspondence stays structural; private bodies are not copied and preparation mutates no state, registry, journal, pointer, counter or Git.
+  - The new read-only dispatch leaves existing writable runner, refusal, correction, validation, lifecycle and publication behaviour intact; evidence preparation does not grant or consume any of those authorities.
+  - Root/generated preparation composes with the existing formal review consumer, installed update distribution and existing preflight guidance; preparation burden and evidence gaps are observed without invented quality or time gains.
+  - The shared module, test registration, full versioned update inventory and mirrored skill/orchestration references remain aligned through existing deterministic checks.
+  - Existing preflight skill references route the mechanical command while keeping semantic sufficiency, genuine independent runtime review and final acceptance with their existing owners and all declared validation unchanged.
+completion_witness_map:
+  - {"condition_sha256":"sha256:fff87d454570d957bdc779b455247cb928bff77c3f66dd3a2300cea3357dc17b","witness":"python3 tests/test-validation-tools.py"}
+  - {"condition_sha256":"sha256:47383dcc1110efc400ed5653de628dcb0355855d3c8b0b2fd721a5621570df08","witness":"python3 tests/test-validation-tools.py"}
+  - {"condition_sha256":"sha256:eccca11c4ebcf04025262d0d37d67b906a8875ae6a5d48075a49cc02e7349b4f","witness":"python3 tests/test-sandboxed-plan-worker.py"}
+  - {"condition_sha256":"sha256:eca9d90fb8944acdd8901908644484590fe30659bf58eca40cec74ac5a7f435d","witness":"python3 tests/test-validation-tools.py"}
+  - {"condition_sha256":"sha256:f7ac4bc5508bc4e44d6ade660e195ec84652462431abb6e66b7327eba0eff4f0","witness":"python3 scripts/check-copier-template.py"}
+  - {"condition_sha256":"sha256:6fdfabffecbc3fe314ed50c2c20b559993682cf591de63a2fb1be80bf01d46ac","witness":"python3 scripts/validate-changes.py --all"}
+write_scope:
+  - scripts/run-sandboxed-plan-worker.py
+  - template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py
+  - scripts/project_workflow/native_review_inputs.py
+  - template/.project-agent-workflow/scripts/native_review_inputs.py
+  - tests/validation_tools/native_review_inputs.py
+  - tests/test-validation-tools.py
+  - tests/test-sandboxed-plan-worker.py
+  - scripts/project_workflow/copier_inventory.py
+  - scripts/check-copier-template.py
+  - tests/fixtures/orchestration/copier-update-source-inventory.txt
+  - .codex/skills/decision-audit/references/implementation-preflight.md
+  - template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md
+  - references/orchestration.md
+  - template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md
+  - CHANGELOG.md
+preservation_scope:
+  - none
+context_files:
+  - scripts/AGENTS.md
+  - tests/AGENTS.md
+  - scripts/plan-execution-state.py
+  - scripts/project_workflow/plan_authoring.py
+  - tests/test-plan-execution-state.py
+  - tests/validation_tools/support.py
+  - references/validation.md
+  - references/template-development.md
+required_specs:
+  - docs/agent/SPEC_PLAN_WORKFLOW.md
+  - docs/agent/SPEC_SECURITY.md
+  - docs/agent/SPEC_AGENT_LOGGING.md
+  - docs/agent/SPEC_CONTEXT_COMPRESSION.md
+  - docs/agent/SPEC_SKILL_AUTHORING.md
+  - docs/agent/SPEC_EXTERNAL_SERVICES.md
+  - docs/agent/SPEC_GIT_RETIREMENT.md
+  - docs/agent/SPEC_DECISION_AUDIT.md
+  - docs/agent/SPEC_REFERENT_FIRST.md
+  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
+  - docs/agent/SPEC_USER_COMMUNICATION.md
+focused_validation:
+  - python3 tests/test-validation-tools.py
+  - python3 tests/test-sandboxed-plan-worker.py
+  - python3 scripts/check-copier-template.py
+  - python3 scripts/validate-changes.py --all
+validation:
+  - scripts/lint-project-workflow.sh
+  - tests/smoke.sh
+acceptance:
+  - An operator can prepare the exact current native review input from real admitted state and explicit originals, follow target/specification, declaration/witness and before/after references, and pass its unchanged packet through the existing formal review route without preparation claiming a review, receipt or acceptance.
+  - Missing, stale, foreign, duplicate, contradictory or unadopted material cannot become current successful evidence or authority; raw private logs and credentials are not copied. Verified observations, matching declarations and unknown semantic sufficiency stay distinct, with canonical state/history and existing safety gates unchanged.
+  - The existing root/generated runner and preflight skill expose one reusable operation, with coherent installed/update distribution and all callers/checks aligned. Actual preparation burden and newly found evidence gaps are recorded without a second evidence format, new mandatory model call, control self-adoption or weakened validation.
+validation_witness_schema: 1
+validation_witness_map:
+  - {"acceptance_sha256":"sha256:90fc88c9f9cf33b37809aab5414b6ebf7458bfea2b71d4dcf546257e3e44cd11","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
+  - {"acceptance_sha256":"sha256:37ba4c02201e1b72cd9364880a6d8ecd99756eb107951328084ee13a85c57e36","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
+  - {"acceptance_sha256":"sha256:a85b4f94a43ff7efdf3d364f54f783018a0c6d5575d3a7e6d3f81620d45db3cc","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
+checked_summary_ja: 既存packetによるレビュー入力生成と証拠参照を実装
+
+## Decisions
+
+- Use adopted necessity-1 serial parent-direct execution after checked453, preserving the canonical reviewer registry and all previous stops/findings/unknown consumption; do not modify any adopted controller dependency or generated seed.
+- prepare-native-review means the read-only existing-runner action that verifies an already reserved current prospective native review and prepares its unchanged packet with metadata references; it never executes or accepts review.
+- Keep the implementation in root project_workflow/native_review_inputs.py and its existing-layout generated counterpart; early dispatch must avoid writable runner leases/gates while retaining all current-target and adopted-control checks.
+- Reuse existing state/journal/pointer/registry/target/preflight/specification and capture/receipt readers, verifying adopted dependencies before indirect verifier loading. Reject stale reservations, actual holds, unsupported legacy/group/candidate authority and unadopted inputs; never fall back to old budgets or fabricate authority.
+- Emit bounded ordinary reviewer instructions/source references followed by exactly the existing canonical eight-field ReviewPacket declaration. No new evidence schema, receipt, reviewer identity, turn-zero/verdict claim, output registry or authority record.
+- Only explicitly selected evidence is hashed/read for existing bindings; never embed arbitrary evidence/log bodies, private transcripts, credentials or uncontrolled caller claim text. Before/after and current/historical bindings must remain explicit; unavailable proof stays not_observed.
+- If an original authoring input is explicitly supplied, reuse its existing profile and plan_authoring structural checks and compare derived protected correspondence to the admitted source plan. A matching declaration is not proof of original authorship or behavioural sufficiency; missing originals remain unavailable.
+- Reuse existing preflight references rather than a new skill. Include changed generated consumers and references in the versioned update fixture; exercise actual root/generated and installed consumer paths. Delete the obsolete runner byte-copy test rather than repin it; retain production parity enforcement.
+- Use existing standalone control fixture helpers as explicitly synthetic setup, not real runtime/adoption evidence. Consume the prepared input in this task actual fresh native final review; the parent independently verifies its packet before dispatch and keeps all existing receipt/validation/commit/publication gates.
+
+## Tasks
+
+- [ ] Implement the shared read-only current-target input preparation and thin existing-runner CLI dispatch, without touching adopted control or writable authority.
+- [ ] Connect retained observation references and optional existing authoring correspondence while preserving missing/stale/unknown and private-data boundaries.
+- [ ] Exercise actual root/generated CLI, stale and missing counterexamples, existing hook/native-consumer composition and nonmutation; preserve existing runner behaviour.
+- [ ] Align current skill/orchestration guidance, inventories, test registration and actual installed update consumers, and record observed preparation effort and evidence gaps without invented benefits.
+- [ ] Obtain exact-target independent native review and every declared focused/full witness, commit the accepted product and record committed implementation acceptance.
+
+## Validation Notes
+
+- Owner instruction explicitly selects existing Issue33 mechanization after31; issue prose alone supplies no authority. Accepted453 product ca6839a321bd5da9ea658b6197cdd151a30ce42e and local publication dc7d8a708127e4f76b3c5a4cc00d7f9ef0939387 permit the next fresh admitted execution, never reopening452 or any legacy stop.
+- Parent performed bounded current/counterexample CLI feasibility before numbering; the offline fixture is not actual service evidence. Full decision audit and advisory referent contract stay local outside numbered plans.
+- Implementation is parent-direct because evidence/provenance handling is high risk; no writable worker or lower classification is used to obtain authority. Read-only helper investigations are advisory and require original-source checking.
+- No remote push, PR mutation, merge, release, payment, provider, credential or permission change is part of this implementation. Existing separately authorized exact-target public communication remains subject to its policy.
+- Completion, archive and managed local publication remain mandatory parent closing gates after committed product acceptance; task checkboxes do not assert those future receipts.
