@@ -1,6 +1,6 @@
 # Complete explicit OMP session observations with collision-safe skill distribution
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 replan_sources:
   - docs/plan/active/452-summarize-explicit-omp-session-observations.md
@@ -102,11 +102,11 @@ checked_summary_ja: 明示ログの集計と既存ファイルを保護するski
 
 ## Tasks
 
-- [ ] Publish the exact reconstruction contract and retained candidate snapshot, then admit its fresh prospective parent-direct execution and genuine native route without reopening the source ledger.
-- [ ] Finish parser, existing summary CLI and privacy/missing/concurrency counterexamples; preserve legacy metrics.
-- [ ] Finish the small root/generated skill and source inventories, ownership, existing-file collision protection and validator fingerprints; exercise actual installed CLI and preexisting bridge.
-- [ ] Obtain exact-target native independent review and all declared focused/full witnesses; retain every actual failure through diagnosis/classification.
-- [ ] Commit accepted product, record committed implementation acceptance, complete/archive, managed-publish and retain source provenance before selecting further product work.
+- [x] Publish the exact reconstruction contract and retained candidate snapshot, then admit its fresh prospective parent-direct execution and genuine native route without reopening the source ledger.
+- [x] Finish parser, existing summary CLI and privacy/missing/concurrency counterexamples; preserve legacy metrics.
+- [x] Finish the small root/generated skill and source inventories, ownership, existing-file collision protection and validator fingerprints; exercise actual installed CLI and preexisting bridge.
+- [x] Obtain exact-target native independent review and all declared focused/full witnesses; retain every actual failure through diagnosis/classification.
+- [x] Commit accepted product, record committed implementation acceptance, complete/archive, managed-publish and retain source provenance before selecting further product work.
 
 ## Validation Notes
 
@@ -117,3 +117,13 @@ checked_summary_ja: 明示ログの集計と既存ファイルを保護するski
 - Owner selected Plan452限定の移行を認可 and clarified that requirement-preserving reconstruction is autonomous. This is the bounded exception for the Tier1 source; no old stop, finding, consumption or requirement is reset.
 - The existing reusable-skill parity registry is the additional registration consumer, not a new product requirement or authority. Full exact scope is checked before any new product write.
 - Three inherited product files are unaccepted prototype work. Earlier eight diagnostic cases and original-log CLI smoke are feasibility evidence only; final review/validation must bind the final successor target.
+- Admission-time prototype status above is retained history. Parent accepted the complete19-path product at commit ca6839a321bd5da9ea658b6197cdd151a30ce42e, against exact patch sha256:8dae28bad2fffa89a198515b703973e1ab33d9c636c5cf74d8b9a4ef532c2c02 and published source0d460ed7c4c564334ee1875d480305abc149224d.
+- Run issue31-session-453-20261015 retains the stopped452 predecessor, schema4 reconstruction, canonical reviewer registry and all correction/review evidence. The source stop was not reopened; unknown historical consumption remains unknown. The adopted controller closure and generated unadopted seed were not changed.
+- Latest genuine native review6 returned REVIEW-VERDICT: none on the exact accepted target, with one fresh read-only change_reviewer helper and root independent inspection. Earlier Medium/Low findings and failing-before/passing-after diagnostic consumers remain retained; old count ceilings did not stop necessary correction or review.
+- Focused witnesses on that final target: python3 tests/test-hooks.py passed245 tests; python3 scripts/check-copier-template.py passed. Declared authoritative commands scripts/lint-project-workflow.sh and tests/smoke.sh both exited0, captured through this task worktree's uv run --locked environment in final-authoritative-453.json.
+- Real root/generated CLI paths, isolated fresh installation, versioned Copier update and exact existing-bridge byte preservation passed. Numeric overflow/underflow, incomplete endpoints, uncorrelated records, identity conflicts, unsupported metadata, missing timing, bounded text evidence and directory-substitution counterexamples are covered. Runtime socket/process guards exercise valid and partial CLI input without restoring obsolete source-text assertions.
+- The selected original source retained830 responses,1227 requests and1227 replies,4 model error/abort observations and2057 measured intervals. Recorded sum72061.38599348068s, union72044.36399507523s, wall74722.16199994087s and uncovered2677.7980048656464s remain different observation boundaries; no idle, process-lifetime, price or causal claim follows.
+- Actual mixed-input CLI accepts32 total files including evidence and refuses33. The mirrored specification now describes that existing behavior without changing admission limits.
+- Parent performed every product write, integration, validation acceptance and commit. Read-only adoption reviewers, Issue33/32 scouts and native review helpers had write_scope=[]; their claims were advisory and checked against originals and actual commands.
+- Task markers are the provisional closing-transaction state until managed publication succeeds. Parent must pass the completion/archive gates, archive through the existing scripts and publish exact task452 through its manager; a private product or archive commit alone is not a publication or retirement receipt.
+- Remote publication is not claimed. Against public baseline b1eae00c7a60f2d5dca3a37f64bfa1b656537a26, nine selected base blobs differ and the unchanged task patch fails content application in a disposable sparse preflight. An adapted port requires its own exact-target verification; neither accumulated private history nor earlier successful targets may be substituted.
