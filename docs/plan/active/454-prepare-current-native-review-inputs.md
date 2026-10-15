@@ -1,6 +1,6 @@
 # Prepare current native review inputs through existing verified state and preflight
 
-status: in_progress
+status: deferred
 primary_invariant: Prepared review inputs preserve the current verified target and evidence provenance without converting declarations, missing history or formatting success into behavioural proof, execution authority or acceptance.
 task_types:
   - template_workflow
@@ -116,3 +116,9 @@ checked_summary_ja: 既存packetによるレビュー入力生成と証拠参照
 - Implementation is parent-direct because evidence/provenance handling is high risk; no writable worker or lower classification is used to obtain authority. Read-only helper investigations are advisory and require original-source checking.
 - No remote push, PR mutation, merge, release, payment, provider, credential or permission change is part of this implementation. Existing separately authorized exact-target public communication remains subject to its policy.
 - Completion, archive and managed local publication remain mandatory parent closing gates after committed product acceptance; task checkboxes do not assert those future receipts.
+- Formal focused command `python3 tests/test-validation-tools.py` exited1 on target `sha256:6cd33a6e10d95d36b811eec5e2a2878c5c1c7a76d8b05d6160b3019e8e642873`: 516 tests, one error in the unchanged routed-prose guard. Output digest `sha256:4b9adfce7a29c41d6f640b9730322a3f1623609284e84dd223c8163af41af2ad` and the failing prefix remain retained; no success is claimed for unrun focused/full commands.
+- A bounded read-only reproduction exited1 at the same predicate. Fresh actual native independent diagnosis, packet `sha256:3d437e0c7ffc3d02f010ee4ed7017123c8c2e93aa629c8a182e3259822876d7a`, confirmed one still-unfixed Medium formatting defect: fences and continuation backslashes in both routed preflight references.
+- The parent recorded confirmed diagnosis and `repair_required` against that exact failure, unchanged primary invariant and independently bounded two-reference scope. This source execution is stopped, not reopened; its candidate15 paths, observations, unknown historical consumption, failure and review originals remain in frozen source custody.
+- Repair authoring exposed a parent classification error before publication: repair_validation included `python3 tests/test-validation-tools.py PlanValidationCommandsTest.test_assumption_cases_and_guidance_are_registered`, which existing authoring rejects as an unallowlisted authoritative command. A two-suite repair mismatches the exact recorded list; the matching four-command draft fails admission. The provisional455 bytes remain local and unpublished, not an admitted prerequisite.
+- Adopted control requires the repair manifest's validation list to equal the recorded classification, rejects product records after repair_required, and admits neither unrelated work nor reconstruction from that state. No supported post-stop classification correction was found. Do not alter the stopped journal, relabel the stop, relax the command allowlist or self-adopt changed control to continue.
+- This is an admission contradiction, not count exhaustion. No repair or source product is accepted. All three source acceptance items, scope15, specifications, required validation, safety and external-effect boundaries remain unchanged; resume only through an authorized admitted path that retains this stopped execution and its unresolved finding.
