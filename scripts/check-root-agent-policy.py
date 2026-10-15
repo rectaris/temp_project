@@ -194,6 +194,7 @@ REUSABLE_SKILLS = (
     "define-referents-first",
     "graph-memory",
     "implementation-guidelines",
+    "inspect-agent-session",
     "linear-ops",
     "mcp-ops",
     "natural-japanese",

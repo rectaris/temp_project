@@ -22,7 +22,7 @@ NON_REPOSITORY_DIAGNOSIS = (
     "fatal: not a git repository (or any of the parent directories): .git"
 )
 OWNERSHIP_PATH = ".project-agent-workflow/ownership.yaml"
-CURRENT_OWNERSHIP_SHA256 = "451897b45ff6e29f84a55480a7696f8563b7c886e590fa8a29cc0670162d2f1c"
+CURRENT_OWNERSHIP_SHA256 = "759c51b5ee4b4165a84256a1f02efb41520f4712f8e4a15b0690f99055340c3c"
 OWNERSHIP_MAX_BYTES = 64 * 1024
 JAPANESE_ROUTING_PATH = ".agents/skills/natural-japanese/SKILL.md"
 JAPANESE_ROUTING_LINES = frozenset(

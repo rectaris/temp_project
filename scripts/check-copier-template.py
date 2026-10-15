@@ -4042,6 +4042,28 @@ def require_capability_delegate_skill() -> None:
             fail(f"versioned Copier update source lacks read-only delegation file: {relative}")
 
 
+def require_session_observation_distribution() -> None:
+    """Preserve project skill collisions and ship the managed summary dependency."""
+    bridge = ".agents/skills/inspect-agent-session/SKILL.md"
+    if f"  - {bridge}\n" not in read("template/.project-agent-workflow/ownership.yaml"):
+        fail("Copier ownership must reserve the inspect-agent-session bridge")
+    if f'  - "/{bridge}"\n' not in read("copier.yml"):
+        fail("Copier must preserve an existing project-owned inspect-agent-session bridge")
+    inventory = set(read(
+        "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+    ).splitlines())
+    for relative in (
+        f"template/{bridge}",
+        "template/.project-agent-workflow/skills/inspect-agent-session/SKILL.md",
+        "template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml",
+        "template/.project-agent-workflow/scripts/omp_session_observations.py",
+        "template/.project-agent-workflow/scripts/summarize-agent-run.py",
+        "template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md",
+    ):
+        if relative not in inventory:
+            fail(f"versioned Copier update source lacks session inspection file: {relative}")
+
+
 def require_native_request_frames() -> None:
     """Enforce plan439 inventory, byte parity and current fixture distribution."""
     root_path = "scripts/project_workflow/native_request_frames.py"
@@ -4115,6 +4137,7 @@ def main() -> int:
     require_verify_copier_update_skill()
     require_natural_japanese_skill()
     require_capability_delegate_skill()
+    require_session_observation_distribution()
     for question in REMOVED_LOCAL_WORKFLOW_QUESTIONS:
         if re.search(rf"^{re.escape(question)}:", copier_yml, re.MULTILINE):
             fail(f"copier.yml still prompts for local workflow question: {question}")

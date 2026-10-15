@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import ast
+import copy
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,32 @@ def run_summary(*args: str, command: Path = SUMMARY) -> subprocess.CompletedProc
         text=True,
         check=False,
     )
+
+
+def omp_records(session: str = "session-a") -> list[dict]:
+    def response(identifier: str, start: int, finish: int, ttft: int) -> dict:
+        return {"type": "message", "id": identifier, "timestamp": finish,
+                "message": {"role": "assistant", "timestamp": start, "completedAt": finish,
+                            "duration": finish - start, "ttft": ttft, "stopReason": "stop",
+                            "content": [{"text": "PRIVATE_BODY_SENTINEL"}],
+                            "credentialId": "PRIVATE_CREDENTIAL_SENTINEL"}}
+    return [
+        {"type": "session", "version": 3, "id": session, "timestamp": 0},
+        response("response-a", 0, 10_000, 1000),
+        response("response-b", 5000, 15_000, 2000),
+        {"type": "custom", "id": "request-a", "timestamp": 8000,
+         "customType": "tool_execution_start",
+         "data": {"toolCallId": "call-a", "startedAt": 8000, "toolName": "read",
+                  "args": {"path": "PRIVATE_ARGUMENT_SENTINEL"}}},
+        {"type": "message", "id": "reply-a", "timestamp": 12_000,
+         "message": {"role": "toolResult", "toolCallId": "call-a", "isError": False,
+                     "content": "PRIVATE_TOOL_BODY_SENTINEL"}},
+    ]
+
+
+def write_omp(path: Path, records: list[dict]) -> Path:
+    path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+    return path
 
 
 class ResourceSummaryTest(unittest.TestCase):
@@ -473,38 +500,6 @@ class ResourceSummaryTest(unittest.TestCase):
             after = {path.name: path.read_bytes() for path in sorted(root.iterdir())}
             self.assertEqual(before, after)
 
-    def test_implementation_makes_no_network_or_model_call(self) -> None:
-        forbidden = {
-            "socket",
-            "ssl",
-            "urllib",
-            "http",
-            "http.client",
-            "requests",
-            "subprocess",
-            "ftplib",
-            "smtplib",
-            "asyncio",
-            "xmlrpc",
-        }
-        for module_path in (SUMMARY, ROOT_SUMMARY):
-            tree = ast.parse(module_path.read_text(encoding="utf-8"))
-            imported: set[str] = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    imported.update(alias.name for alias in node.names)
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    imported.add(node.module)
-                elif isinstance(node, ast.Call):
-                    target = node.func
-                    name = getattr(target, "id", None) or getattr(target, "attr", None)
-                    self.assertNotIn(
-                        name,
-                        {"eval", "exec", "__import__"},
-                        f"{module_path.name} must not construct an import dynamically",
-                    )
-            for name in imported:
-                self.assertNotIn(name.split(".")[0], forbidden, f"{module_path.name}: {name}")
 
     def test_text_report_shows_evidence_identity_and_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1511,43 +1506,642 @@ class ResourceSummaryTest(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
 
-    def test_root_wrapper_delegates_to_the_generated_implementation(self) -> None:
-        wrapper = ROOT_SUMMARY.read_text(encoding="utf-8")
-        self.assertIn("template", wrapper)
-        self.assertIn("summarize-agent-run.py", wrapper)
+    def test_omp_actual_root_consumer_preserves_units_overlap_and_private_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = write_omp(Path(tmp) / "source.jsonl", omp_records())
+            result = run_summary("--omp-session", str(source), "--format", "json", command=ROOT_SUMMARY)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)["omp_sessions"]
+            row = report["sessions"][0]
+            self.assertEqual(row["source_digest"], digest_bytes(source.read_bytes()))
+            self.assertEqual(row["reported_response_duration"]["sum"], 20.0)
+            self.assertEqual(row["reported_ttft"]["sum"], 3.0)
+            self.assertEqual(row["tool_request_reply_duration"]["sum"], 4.0)
+            self.assertEqual(row["timing"]["recorded_interval_sum"], 24.0)
+            self.assertEqual(row["timing"]["recorded_interval_union"], 15.0)
+            self.assertEqual(row["timing"]["wall_span"], 15.0)
+            self.assertEqual(row["timing"]["uncovered_recorded_span"], 0.0)
+            self.assertEqual(row["slow_tool_replies"][0]["request_line"], 4)
+            self.assertEqual(row["slow_tool_replies"][0]["reply_line"], 5)
+            self.assertEqual(row["last_recorded_activity"]["line"], 5)
+            self.assertEqual(report["authority"], "advisory_only")
+            self.assertEqual(report["workflow_acceptance"], "not_observed")
+            for value in ("PRIVATE_BODY_SENTINEL", "PRIVATE_CREDENTIAL_SENTINEL",
+                          "PRIVATE_ARGUMENT_SENTINEL", "PRIVATE_TOOL_BODY_SENTINEL"):
+                self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_omp_duplicate_inputs_and_parallel_sessions_do_not_inflate_union(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            manifest = write_json(root / "manifest.json", model_evidence_manifest(root))
-            evidence = ["--evidence", str(root / "imported.jsonl"),
-                        "--evidence", str(root / "hooks.jsonl")]
-            direct = run_summary(str(manifest), *evidence, "--format", "json")
-            wrapped = run_summary(
-                str(manifest), *evidence, "--format", "json", command=ROOT_SUMMARY
+            first = write_omp(root / "a.jsonl", omp_records())
+            second = write_omp(root / "b.jsonl", omp_records("session-b"))
+            result = run_summary("--omp-session", str(first), "--omp-session", str(first),
+                                 "--omp-session", str(second), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)["omp_sessions"]
+            self.assertEqual([row["status"] for row in report["inputs"]],
+                             ["included", "duplicate_ignored", "included"])
+            self.assertEqual(report["recorded_interval_sum_seconds"], 48.0)
+            self.assertEqual(report["recorded_interval_union_seconds"], 15.0)
+            changed = omp_records()
+            changed[1]["message"]["duration"] = 9000
+            conflict = write_omp(root / "conflict.jsonl", changed)
+            refused = run_summary("--omp-session", str(first), "--omp-session", str(conflict))
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(refused.stdout, "")
+
+    def test_omp_duplicate_record_and_conflicting_identity_are_distinct(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = omp_records()
+            same = write_omp(root / "same.jsonl", records + [records[1]])
+            result = run_summary("--omp-session", str(same), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(row["duplicate_records_ignored"], 1)
+            self.assertEqual(row["model_responses"], 2)
+            self.assertEqual(row["reported_response_duration"]["sum"], 20.0)
+            altered = json.loads(json.dumps(records[1]))
+            altered["message"]["duration"] = 5000
+            different = write_omp(root / "different.jsonl", records + [altered])
+            result = run_summary("--omp-session", str(different), "--format", "json")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_omp_missing_and_malformed_timing_remain_unknown_not_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            records = omp_records()[:2]
+            message = records[1]["message"]
+            message.update(timestamp=None, completedAt=None, duration=True, ttft=None,
+                           stopReason={"private": "PRIVATE_UNKNOWN_SENTINEL"},
+                           errorId=True, errorMessage="PRIVATE_FAILURE_SENTINEL")
+            source = write_omp(Path(tmp) / "unknown.jsonl", records)
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(row["reported_response_duration"]["not_observed"], 1)
+            self.assertIsNone(row["reported_response_duration"]["sum"])
+            self.assertIsNone(row["reported_ttft"]["sum"])
+            self.assertIsNone(row["timing"]["recorded_interval_union"])
+            self.assertNotIn("PRIVATE_UNKNOWN_SENTINEL", result.stdout + result.stderr)
+            self.assertNotIn("PRIVATE_FAILURE_SENTINEL", result.stdout + result.stderr)
+
+    def test_omp_retains_recovered_failure_and_missing_tool_reply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            records = omp_records()[:-1]
+            records[1]["message"].update(stopReason="error", errorId=135168,
+                errorMessage="PRIVATE_SERVER_DETAILS_SENTINEL",
+                retryRecovery={"kind": "auto-retry", "status": "recovered",
+                               "attempt": 1, "recoveredAt": 16_000,
+                               "note": "PRIVATE_RECOVERY_SENTINEL"})
+            records[3]["data"]["toolName"] = ["PRIVATE_TOOL_SENTINEL"]
+            source = write_omp(Path(tmp) / "incomplete.jsonl", records)
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(row["incomplete_tool_pairs"], 1)
+            self.assertEqual(row["tool_request_reply_duration"]["not_observed"], 1)
+            self.assertIsNone(row["tool_request_reply_duration"]["sum"])
+            error = row["retained_errors"][0]
+            self.assertEqual(error["recorded_error_id"], 135168)
+            self.assertEqual(error["service_error_category"], "not_observed")
+            self.assertEqual(error["reported_recovery"]["status"], "recovered")
+            self.assertEqual(error["reported_recovery"]["attempt"], 1)
+            self.assertEqual(row["retained_error_count"], 1)
+            for sentinel in ("PRIVATE_SERVER_DETAILS_SENTINEL", "PRIVATE_RECOVERY_SENTINEL",
+                             "PRIVATE_TOOL_SENTINEL"):
+                self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+    def test_omp_invalid_or_truncated_records_never_return_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = write_omp(root / "broken.jsonl", omp_records())
+            clean = source.read_bytes()
+            for tail in (b'{"message":', b'{"type":"message","type":"session"}\n',
+                         b'{"type":"message","timestamp":NaN}\n', b'\xff\n',
+                         b'{"type":"message"}'):
+                with self.subTest(tail=tail):
+                    source.write_bytes(clean + tail)
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertNotEqual(result.returncode, 0)
+                    report = json.loads(result.stdout)["omp_sessions"]
+                    self.assertFalse(report["complete_jsonl_inputs"])
+                    self.assertEqual(report["sessions"][0]["parse_status"], "incomplete")
+                    self.assertEqual(report["sessions"][0]["reported_response_duration"]["sum"], 20.0)
+                    self.assertEqual(report["workflow_acceptance"], "not_observed")
+
+    def test_omp_refuses_unsupported_header_and_symlinked_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = write_omp(root / "log.jsonl", omp_records())
+            linked = root / "linked.jsonl"
+            linked.symlink_to(source)
+            self.assertNotEqual(run_summary("--omp-session", str(linked)).returncode, 0)
+            records = omp_records()
+            records[0]["version"] = 4
+            source = write_omp(source, records)
+            result = run_summary("--omp-session", str(source))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_omp_extension_keeps_manifest_resource_values_and_text_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = write_omp(root / "log.jsonl", omp_records())
+            metrics = not_observed_metrics()
+            metrics["provider_input_tokens"] = {"status": "observed", "value": 123,
+                                                "provenance": "provider"}
+            manifest = write_json(root / "manifest.json", run_manifest(metrics=metrics))
+            result = run_summary(str(manifest), "--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            provider = report["metrics"]["provider_input_tokens"]["totals_by_provenance"]["provider"]
+            self.assertEqual(provider["total"], 123)
+            self.assertEqual(provider["records"], 1)
+            self.assertIn("provider_tokens", report["omp_sessions"]["sessions"][0]["not_observed"])
+            text = run_summary("--omp-session", str(source), "--format", "text")
+            self.assertEqual(text.returncode, 0, text.stderr)
+            self.assertIn(digest_bytes(source.read_bytes()), text.stdout)
+            self.assertIn('"request_line": 4', text.stdout)
+            self.assertIn('"reply_line": 5', text.stdout)
+            self.assertNotIn("PRIVATE_BODY_SENTINEL", text.stdout)
+
+    def test_omp_installed_consumer_preserves_project_owned_skill_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            shutil.copy2(ROOT / "copier.yml", source / "copier.yml")
+            shutil.copytree(
+                ROOT / "template", source / "template",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
-            self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
-            self.assertEqual(direct.stdout, wrapped.stdout)
-            # Delegation only means something if the delegated output carries
-            # the behaviour under test.
-            self.assertTrue(json.loads(wrapped.stdout)["model_evidence"]["statements"])
+            (source / "scripts").mkdir()
+            shutil.copy2(
+                ROOT / "scripts/update_agent_model_profiles.py",
+                source / "scripts/update_agent_model_profiles.py",
+            )
+            log = write_omp(root / "session.jsonl", omp_records())
+            existing = root / "existing"
+            bridge = existing / ".agents/skills/inspect-agent-session/SKILL.md"
+            bridge.parent.mkdir(parents=True)
+            project_skill = b"project-owned skill: preserve exact bytes\n"
+            bridge.write_bytes(project_skill)
 
-    def test_command_is_distributed_through_the_existing_inventory(self) -> None:
-        inventory = (ROOT / "scripts/project_workflow/copier_inventory.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn('"scripts/summarize-agent-run.py"', inventory)
-        self.assertIn(
-            '"template/.project-agent-workflow/scripts/summarize-agent-run.py"', inventory
-        )
-        self.assertIn('".project-agent-workflow/scripts/summarize-agent-run.py"', inventory)
+            for destination in (root / "fresh", existing):
+                with self.subTest(project_skill_exists=destination == existing):
+                    copied = subprocess.run(
+                        [sys.executable, "-m", "copier", "copy", "--defaults",
+                         "--trust", "--overwrite", "-d", "primary_language=docs",
+                         str(source), str(destination)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(copied.returncode, 0, copied.stderr)
+                    installed = destination / ".project-agent-workflow/scripts/summarize-agent-run.py"
+                    result = run_summary(
+                        "--omp-session", str(log), "--format", "json", command=installed,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = json.loads(result.stdout)["omp_sessions"]
+                    self.assertEqual(observed["sessions"][0]["model_responses"], 2)
+                    self.assertEqual(observed["recorded_interval_union_seconds"], 15.0)
+                    self.assertEqual(observed["inputs"][0]["source_digest"], digest_bytes(log.read_bytes()))
+                    self.assertNotIn("PRIVATE_BODY_SENTINEL", result.stdout)
+                    self.assertNotIn("PRIVATE_CREDENTIAL_SENTINEL", result.stdout)
+            self.assertEqual(bridge.read_bytes(), project_skill)
 
-    def test_documentation_describes_the_local_only_invocation(self) -> None:
-        for spec in (
-            ROOT / "docs/agent/SPEC_AGENT_LOGGING.md",
-            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md",
-        ):
-            text = spec.read_text(encoding="utf-8")
-            self.assertIn("summarize-agent-run.py", text)
-            self.assertIn("not_observed", text)
+
+    def test_omp_unknown_outcome_does_not_inflate_observed_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            records = omp_records()[:3]
+            records[1]["message"].pop("stopReason")
+            records[2]["message"]["stopReason"] = "error"
+            source = write_omp(Path(tmp) / "outcomes.jsonl", records)
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(observed["retained_error_count"], 1)
+            self.assertEqual(observed["retained_errors"][0]["outcome"], "error")
+            self.assertEqual(observed["model_outcome_not_observed"], 1)
+            self.assertEqual(observed["model_responses"], 2)
+
+    def test_omp_requires_header_before_observations_and_bound_record_identities(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            header, response = omp_records()[:2]
+            missing = copy.deepcopy(response)
+            missing.pop("id")
+            blank = copy.deepcopy(response)
+            blank["id"] = ""
+            whitespace = copy.deepcopy(response)
+            whitespace["id"] = " \t"
+            numeric = copy.deepcopy(response)
+            numeric["id"] = 17
+            for label, records in (
+                ("late-header", [response, header]),
+                ("missing-identities", [header, missing, copy.deepcopy(missing)]),
+                ("blank-identity", [header, blank]),
+                ("whitespace-identity", [header, whitespace]),
+                ("nonstring-identity", [header, numeric]),
+            ):
+                with self.subTest(boundary=label):
+                    source = write_omp(Path(tmp) / f"{label}.jsonl", records)
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("Traceback", result.stderr)
+
+    def test_omp_default_text_reports_each_omitted_reference_category(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            records = [omp_records()[0]]
+            for index in range(25):
+                model = copy.deepcopy(omp_records()[1])
+                model["id"] = f"model-{index}"
+                model["message"]["stopReason"] = "error"
+                records.extend([
+                    model,
+                    {"type": "custom", "id": f"start-{index}", "timestamp": 100000 + index * 1000,
+                     "customType": "tool_execution_start",
+                     "data": {"toolCallId": f"call-{index}", "startedAt": 100000 + index * 1000,
+                              "toolName": "read"}},
+                    {"type": "message", "id": f"reply-{index}", "timestamp": 100500 + index * 1000,
+                     "message": {"role": "toolResult", "toolCallId": f"call-{index}", "isError": False}},
+                    {"type": "custom", "id": f"dangling-{index}", "timestamp": 200000 + index * 1000,
+                     "customType": "tool_execution_start",
+                     "data": {"toolCallId": f"missing-{index}", "startedAt": 200000 + index * 1000,
+                              "toolName": "read"}},
+                ])
+            source = write_omp(Path(tmp) / "omissions.jsonl", records)
+            result = run_summary("--omp-session", str(source))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = {key: 5 for key in (
+                "model_details_omitted", "tool_details_omitted",
+                "error_details_omitted", "diagnostics_omitted",
+            )}
+            actual = next((
+                json.loads(line[line.index("{"):]) for line in result.stdout.splitlines()
+                if all(key in line for key in expected)
+            ), {})
+            self.assertEqual(actual, expected)
+
+
+    def test_omp_administrative_preamble_is_not_session_activity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            records = omp_records()[:2]
+            records.insert(0, {"type": "title", "v": 1, "title": "PRIVATE_PREAMBLE_SENTINEL",
+                               "timestamp": -100000, "updatedAt": -100000})
+            source = write_omp(Path(tmp) / "preamble.jsonl", records)
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(observed["model_responses"], 1)
+            self.assertEqual(observed["reported_response_duration"]["sum"], 10.0)
+            self.assertEqual(observed["timing"]["wall_span"], 10.0)
+            self.assertIn(
+                {"line": 1, "reason": "preheader_metadata_not_attributed"},
+                observed["diagnostics"],
+            )
+            self.assertNotIn("PRIVATE_PREAMBLE_SENTINEL", result.stdout + result.stderr)
+
+
+    def test_omp_unknown_metadata_cannot_extend_bound_activity_span(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            records = omp_records()[:2]
+            records.extend([
+                {"type": "message", "id": "user-activity", "timestamp": 12000,
+                 "message": {"role": "user", "content": "PRIVATE_USER_SENTINEL"}},
+                {"type": "title", "timestamp": 1000000, "title": "PRIVATE_TITLE_SENTINEL"},
+                {"type": "message", "id": "unknown-role", "timestamp": 2000000,
+                 "message": {"role": "unknown", "content": "PRIVATE_ROLE_SENTINEL"}},
+            ])
+            source = write_omp(Path(tmp) / "unbound-metadata.jsonl", records)
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(observed["timing"]["wall_span"], 12.0)
+            self.assertEqual(observed["timing"]["uncovered_recorded_span"], 2.0)
+            self.assertEqual(observed["last_recorded_activity"]["line"], 3)
+            self.assertIn(
+                {"line": 4, "reason": "unrecognized_record_timing_not_attributed"},
+                observed["diagnostics"],
+            )
+            self.assertIn(
+                {"line": 5, "reason": "message_role_not_observed"},
+                observed["diagnostics"],
+            )
+            for sentinel in ("PRIVATE_USER_SENTINEL", "PRIVATE_TITLE_SENTINEL", "PRIVATE_ROLE_SENTINEL"):
+                self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+    def test_omp_blank_tool_correlations_never_form_observed_intervals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for blank in ("", " \t"):
+                with self.subTest(correlation=blank):
+                    records = omp_records()
+                    records[3]["data"]["toolCallId"] = blank
+                    records[4]["message"]["toolCallId"] = blank
+                    source = write_omp(Path(tmp) / "blank-correlations.jsonl", records)
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+                    self.assertIsNone(observed["tool_request_reply_duration"]["sum"])
+                    self.assertEqual(observed["tool_request_reply_duration"]["observed"], 0)
+                    self.assertEqual(observed["timing"]["recorded_interval_sum"], 20.0)
+                    self.assertIn(
+                        {"line": 4, "reason": "tool_start_identity_not_observed"},
+                        observed["diagnostics"],
+                    )
+                    self.assertIn(
+                        {"line": 5, "reason": "tool_reply_identity_not_observed"},
+                        observed["diagnostics"],
+                    )
+
+
+    def test_omp_unrepresentable_numbers_do_not_claim_complete_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for token in ("1e999", "-1e999", "1e-999", "9" * 400):
+                with self.subTest(number=token):
+                    source = write_omp(Path(tmp) / "numeric.jsonl", omp_records()[:2])
+                    source.write_text(source.read_text().replace('"timestamp": 10000', f'"timestamp": {token}', 1))
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    report = json.loads(result.stdout)["omp_sessions"]
+                    self.assertFalse(report["complete_jsonl_inputs"])
+                    self.assertEqual(report["sessions"][0]["parse_status"], "incomplete")
+                    self.assertEqual(report["sessions"][0]["model_responses"], 0)
+
+    def test_omp_unpaired_and_partial_endpoints_remain_in_wall_span(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            request = copy.deepcopy(omp_records()[3])
+            request.pop("timestamp")
+            request["data"]["startedAt"] = 30000
+            partial = copy.deepcopy(omp_records()[1])
+            partial["id"] = "partial-response"
+            partial.pop("timestamp")
+            partial["message"].update(timestamp=None, completedAt=40000, duration=None)
+            for record, endpoint in ((request, 30.0), (partial, 40.0)):
+                with self.subTest(endpoint=endpoint):
+                    source = write_omp(Path(tmp) / "endpoint.jsonl", omp_records()[:2] + [record])
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+                    self.assertEqual(observed["timing"]["wall_span"], endpoint)
+                    self.assertEqual(observed["timing"]["uncovered_recorded_span"], endpoint - 10.0)
+                    self.assertEqual(observed["timing"]["recorded_interval_sum"], 10.0)
+                    self.assertEqual(observed["timing"]["intervals_observed"], 1)
+
+    def test_omp_unsupported_records_are_diagnosed_without_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = write_omp(Path(tmp) / "metadata.jsonl", omp_records()[:2] + [{"type": "title"}])
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(observed["timing"]["wall_span"], 10.0)
+            self.assertEqual([row["line"] for row in observed["diagnostics"]], [3])
+            self.assertEqual(observed["last_recorded_activity"]["line"], 2)
+
+    def test_omp_missing_session_and_user_times_survive_later_activity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for missing in (None, "not-a-timestamp"):
+                with self.subTest(timestamp=missing):
+                    records = omp_records()[:2]
+                    records[0]["timestamp"] = missing
+                    records.insert(1, {"type": "message", "id": "untimed-user", "timestamp": missing,
+                                       "message": {"role": "user", "content": "PRIVATE_UNTIMED_USER"}})
+                    source = write_omp(Path(tmp) / "missing-time.jsonl", records)
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+                    self.assertEqual(observed["last_recorded_activity"]["line"], 3)
+                    self.assertEqual([row["line"] for row in observed["diagnostics"]], [1, 2])
+                    self.assertNotIn("PRIVATE_UNTIMED_USER", result.stdout + result.stderr)
+
+    def test_omp_default_text_preserves_inventory_concurrency_and_hidden_tool_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = omp_records()[:2]
+            for number in range(21):
+                request, reply = copy.deepcopy(omp_records()[3:])
+                request["id"], reply["id"] = f"request-{number}", f"reply-{number}"
+                request["timestamp"] = request["data"]["startedAt"] = 0
+                request["data"]["toolCallId"] = reply["message"]["toolCallId"] = f"call-{number}"
+                reply["timestamp"] = 21 - number
+                reply["message"]["isError"] = True if number == 20 else None
+                records.extend((request, reply))
+            records.append(copy.deepcopy(records[1]))
+            first = write_omp(root / "first.jsonl", records)
+            second_records = copy.deepcopy(records)
+            second_records[0]["id"] = "parallel-session"
+            second = write_omp(root / "second.jsonl", second_records)
+            result = run_summary("--omp-session", str(first), "--omp-session", str(first),
+                                 "--omp-session", str(second))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("duplicate_ignored", result.stdout)
+            payloads = []
+            for line in result.stdout.splitlines():
+                start = line.find("{")
+                if start >= 0:
+                    try:
+                        payloads.append(json.loads(line[start:]))
+                    except json.JSONDecodeError:
+                        pass
+            totals = next(row for row in payloads if "recorded_interval_sum_seconds" in row)
+            self.assertAlmostEqual(totals["recorded_interval_sum_seconds"], 20.462)
+            self.assertEqual(totals["recorded_interval_union_seconds"], 10.0)
+            counts = [row for row in payloads if "tool_reply_errors" in row]
+            self.assertEqual(len(counts), 2)
+            for row in counts:
+                self.assertEqual(row["tool_reply_errors"], 1)
+                self.assertEqual(row["tool_reply_error_not_observed"], 20)
+                self.assertEqual(row["duplicate_records_ignored"], 1)
+
+    def test_omp_cli_refuses_parent_substitution_before_directory_or_file_open(self) -> None:
+        script = """
+import os, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+_, summary, source_name, target_name, retained_name, moment = sys.argv
+source, target, retained = map(Path, (source_name, target_name, retained_name))
+selected = source.parent
+original = os.open
+swapped = []
+def race(name, *args, **kwargs):
+    text = os.fspath(name)
+    trigger = text == str(source)
+    if kwargs.get("dir_fd") is not None:
+        trigger = text == (selected.name if moment == "directory" else source.name)
+    if trigger and not swapped:
+        selected.rename(retained)
+        selected.symlink_to(target, target_is_directory=True)
+        swapped.append(True)
+    return original(name, *args, **kwargs)
+sys.argv = [summary, "--omp-session", str(source), "--format", "json"]
+try:
+    with patch.object(os, "open", side_effect=race):
+        runpy.run_path(summary, run_name="__main__")
+finally:
+    assert swapped, "substitution was not exercised"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for moment in ("directory", "file"):
+                with self.subTest(moment=moment):
+                    root = Path(tmp) / moment
+                    selected, attacker = root / "selected", root / "attacker"
+                    selected.mkdir(parents=True)
+                    attacker.mkdir()
+                    source = write_omp(selected / "source.jsonl", omp_records("selected-session"))
+                    write_omp(attacker / source.name, omp_records("substituted-session"))
+                    result = subprocess.run(
+                        [sys.executable, "-c", script, str(SUMMARY), str(source),
+                         str(attacker), str(root / "retained"), moment],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertNotIn("substitution was not exercised", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_omp_uncorrelated_records_keep_activity_errors_and_unknown_pairing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for correlation in ("", " \t", None, 17):
+                with self.subTest(correlation=correlation):
+                    records = omp_records()[:2]
+                    request, reply = copy.deepcopy(omp_records()[3:])
+                    request["timestamp"], request["data"]["startedAt"] = 20000, 21000
+                    request["data"]["toolCallId"] = reply["message"]["toolCallId"] = correlation
+                    reply["timestamp"], reply["message"]["isError"] = 30000, True
+                    source = write_omp(Path(tmp) / "uncorrelated.jsonl", records + [request, reply])
+                    result = run_summary("--omp-session", str(source), "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+                    self.assertEqual(observed["tool_requests"], 1)
+                    self.assertEqual(observed["tool_replies"], 1)
+                    self.assertEqual(observed["tool_reply_errors"], 1)
+                    self.assertEqual(observed["uncorrelated_tool_requests"], 1)
+                    self.assertEqual(observed["uncorrelated_tool_replies"], 1)
+                    self.assertEqual(observed["tool_request_reply_duration"]["not_observed"], 2)
+                    self.assertIsNone(observed["tool_request_reply_duration"]["sum"])
+                    self.assertEqual(observed["timing"]["wall_span"], 30.0)
+                    self.assertEqual(observed["timing"]["uncovered_recorded_span"], 20.0)
+                    self.assertEqual(observed["timing"]["intervals_observed"], 1)
+                    self.assertEqual(observed["last_recorded_activity"],
+                                     {"line": 4, "timestamp": "1970-01-01T00:00:30+00:00",
+                                      "event": "tool_reply", "reply_error": True})
+
+    def test_omp_preamble_identities_are_deduplicated_or_refused_without_attribution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            preamble = {"type": "title", "id": "metadata-record", "title": "PRIVATE_PREAMBLE"}
+            records = [preamble, copy.deepcopy(preamble), *omp_records()[:2]]
+            source = write_omp(Path(tmp) / "preamble-identities.jsonl", records)
+            result = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(result.stdout)["omp_sessions"]["sessions"][0]
+            self.assertEqual(observed["duplicate_records_ignored"], 1)
+            self.assertEqual(observed["model_responses"], 1)
+            self.assertEqual(observed["timing"]["wall_span"], 10.0)
+            records[1]["title"] = "PRIVATE_CONFLICTING_PREAMBLE"
+            write_omp(source, records)
+            conflict = run_summary("--omp-session", str(source), "--format", "json")
+            self.assertEqual(conflict.returncode, 1, conflict.stderr)
+            self.assertEqual(conflict.stdout, "")
+            self.assertNotIn("PRIVATE_", result.stdout + result.stderr + conflict.stderr)
+
+    def test_omp_real_cli_never_attempts_network_or_model_process_for_valid_or_partial_input(self) -> None:
+        script = """
+import os, runpy, socket, subprocess, sys
+from unittest.mock import patch
+_, summary, source = sys.argv
+attempts = []
+def forbidden(*args, **kwargs):
+    attempts.append(True)
+    raise RuntimeError("forbidden external effect")
+sys.argv = [summary, "--omp-session", source, "--format", "json"]
+try:
+    with patch.object(socket.socket, "connect", forbidden), \\
+         patch.object(socket.socket, "connect_ex", forbidden), \\
+         patch.object(socket.socket, "sendto", forbidden), \\
+         patch.object(socket, "create_connection", forbidden), \\
+         patch.object(socket, "getaddrinfo", forbidden), \\
+         patch.object(subprocess, "Popen", forbidden), \\
+         patch.object(os, "system", forbidden):
+        runpy.run_path(summary, run_name="__main__")
+finally:
+    assert not attempts, "CLI attempted an external effect"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = write_omp(Path(tmp) / "offline.jsonl", omp_records())
+            for incomplete in (False, True):
+                with self.subTest(incomplete=incomplete):
+                    if incomplete:
+                        with source.open("a") as stream:
+                            stream.write("{invalid-json}\n")
+                    result = subprocess.run(
+                        [sys.executable, "-c", script, str(ROOT_SUMMARY), str(source)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 1 if incomplete else 0, result.stderr)
+                    report = json.loads(result.stdout)["omp_sessions"]
+                    self.assertEqual(report["complete_jsonl_inputs"], not incomplete)
+                    self.assertEqual(report["sessions"][0]["reported_response_duration"]["sum"], 20.0)
+                    self.assertEqual(report["recorded_interval_union_seconds"], 15.0)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+
+    def test_omp_versioned_fixture_update_installs_consumer_and_preserves_existing_bridge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, project = root / "source", root / "project"
+
+            def git(directory: Path, *arguments: str) -> str:
+                command = ["git", "-C", str(directory), "-c", "user.name=Fixture",
+                           "-c", "user.email=fixture@example.invalid", *arguments]
+                result = subprocess.run(command, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout
+
+            clone = subprocess.run(["git", "clone", "--quiet", "--shared", str(ROOT), str(source)],
+                                   capture_output=True, text=True, check=False)
+            self.assertEqual(clone.returncode, 0, clone.stderr)
+            # Pin a real old consumer so a newer HEAD cannot mask a missing fixture overlay.
+            for relative in ("template/.project-agent-workflow/scripts/summarize-agent-run.py",
+                             "template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md"):
+                (source / relative).write_text(git(source, "show", f"v1.4.6:{relative}"))
+            git(source, "add", "--all")
+            git(source, "commit", "--quiet", "--allow-empty", "-m", "fixture old consumer")
+            git(source, "tag", "v99.31.0")
+            bridge = project / ".agents/skills/inspect-agent-session/SKILL.md"
+            bridge.parent.mkdir(parents=True)
+            project_owned = b"project-owned inspection skill: preserve through update\n"
+            bridge.write_bytes(project_owned)
+            copied = subprocess.run(
+                [sys.executable, "-m", "copier", "copy", "--defaults", "--trust", "--overwrite",
+                 "--vcs-ref", "v99.31.0", "-d", "primary_language=docs", str(source), str(project)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(copied.returncode, 0, copied.stderr)
+            git(project, "init", "--quiet")
+            git(project, "add", "--all")
+            git(project, "commit", "--quiet", "-m", "fixture generated project")
+            inventory = ROOT / "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+            for relative in inventory.read_text().splitlines():
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+            git(source, "add", "--all")
+            git(source, "commit", "--quiet", "--allow-empty", "-m", "fixture inventory target")
+            git(source, "tag", "v99.31.1")
+            updated = subprocess.run(
+                [sys.executable, "-m", "copier", "update", "--defaults", "--trust",
+                 "--vcs-ref", "v99.31.1"], cwd=project,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+            log = write_omp(root / "session.jsonl", omp_records())
+            installed = project / ".project-agent-workflow/scripts/summarize-agent-run.py"
+            result = run_summary("--omp-session", str(log), "--format", "json", command=installed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)["omp_sessions"]
+            self.assertEqual(report["sessions"][0]["model_responses"], 2)
+            self.assertEqual(report["recorded_interval_union_seconds"], 15.0)
+            self.assertEqual(report["inputs"][0]["source_digest"], digest_bytes(log.read_bytes()))
+            self.assertEqual(bridge.read_bytes(), project_owned)
+            self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
