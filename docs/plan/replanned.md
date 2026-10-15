@@ -89,3 +89,4 @@ id	path	contract
 430	docs/plan/replanned/2026/10/01-15/430-preserve-parent-managed-scope-and-interruption-recovery.md	docs/plan/replanned/contracts/430-fixed-authority-snapshot-reconstruction.json
 436	docs/plan/replanned/2026/10/01-15/436-integrate-fixed-authority-parent-managed-worktrees.md	docs/plan/replanned/contracts/436-native-response-gate-reconstruction.json
 450	docs/plan/replanned/2026/10/01-15/450-implement-owner-authorized-necessity-continuation.md	docs/plan/replanned/contracts/450-necessity-import-history-reconstruction.json
+452	docs/plan/replanned/2026/10/01-15/452-summarize-explicit-omp-session-observations.md	docs/plan/replanned/contracts/452-explicit-omp-session-distribution-scope.json
