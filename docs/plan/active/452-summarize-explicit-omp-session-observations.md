@@ -1,6 +1,8 @@
 # Summarize explicit OMP session timing and incomplete evidence without authority
 
-status: in_progress
+status: replan_required
+replan_reason_codes:
+  - scope_drift
 primary_invariant: An explicit local session report preserves observed units, source identity and incomplete evidence without disclosing raw content or granting execution, acceptance or external authority.
 task_types:
   - template_workflow
@@ -92,3 +94,9 @@ checked_summary_ja: 明示したOMPログの時間と未完了記録を本文公
 - Selected Issue31 is independent of447 unresolved advisory findings and449 stopped legacy ledger. Preserve those candidates and all original acceptance/history.
 - Original log selected from this repository current-session index: session01a137a0-bcc3-7569-b313-ae13eb3f94c3, digestsha256:f29138d11de6d52701445cf5eb3829daccb8e1e528db62c6948e1f478124e2a2. Absolute private path/raw log remains local and is not committed.
 - Read-only feasibility and decision audit precede admission. Existing Ruff server does not support references; root summary wrapper and consumer tests were mapped using maintained literal paths.
+
+- Parent recorded `scope_drift` in the prospective execution `issue31-session-20261015` after observing that the new discovery bridge requires Copier ownership reservation, existing-file protection, and the mirrored validator ownership fingerprints outside this plan's published exact write scope. No outside-scope product path was written.
+- The current schema8 controller protects `write_scope` and `implementation_tier` against in-place rebinding. The current Tier1 rule forbids a restructuring contract for this source. No supported owner-authorized scope/escalation transition was found; keep the single acceptance item and unaccepted product candidate intact rather than self-amend the adopted controller or silently widen scope.
+- Retained candidate custody: task `452-summarize-explicit-omp-session-observations`, three product paths (`template/.project-agent-workflow/scripts/summarize-agent-run.py`, `template/.project-agent-workflow/scripts/omp_session_observations.py`, `tests/hooks/resource_summary.py`). Native final review, full product validation, acceptance, product commit and publication have not occurred.
+- Diagnostic evidence remains local under that task's `.agent-artifacts/issue31/`: eight OMP consumer regressions passed; the current root CLI read the retained original version3 log successfully in 0.438 seconds and reported 830 model responses, 1227 tool replies, retained error/abort records, and separate observed interval sums, union and wall span. These results are not formal product acceptance and reveal no provider cause or model-speed benefit.
+- This stop is a genuine missing write-scope/transition condition, not a count or elapsed-time ceiling. Historical stopped runs, unresolved findings, unknown consumption and the source requirement remain unchanged.
