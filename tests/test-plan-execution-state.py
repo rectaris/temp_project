@@ -25,6 +25,16 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_SCRIPT = ROOT / "scripts/plan-execution-state.py"
+# The update suite supplies the actual installed scripts. Consume this test-only
+# input before unittest arguments; missing installed inputs never fall back.
+INSTALLED_SCRIPTS = None
+if "--installed-scripts" in sys.argv:
+    argument = sys.argv.index("--installed-scripts")
+    INSTALLED_SCRIPTS = Path(sys.argv[argument + 1])
+    if not INSTALLED_SCRIPTS.is_absolute() or not INSTALLED_SCRIPTS.is_dir():
+        raise ValueError("installed fixture scripts must be an existing absolute directory")
+    del sys.argv[argument:argument + 2]
+    STATE_SCRIPT = INSTALLED_SCRIPTS / "plan-execution-state.py"
 GROUP_SCRIPT = ROOT / "scripts/parallel-plan-state.py"
 RUNNER = ROOT / "scripts/run-sandboxed-plan-worker.py"
 SCENARIOS = ROOT / "tests/fixtures/orchestration/plan-restructuring-scenarios.json"
@@ -34,12 +44,15 @@ SEQUENCING_HOLDOUT = ROOT / "tests/fixtures/orchestration/review-sequencing-hold
 DIAGNOSIS_SCENARIOS = ROOT / "tests/fixtures/orchestration/failure-diagnosis-scenarios.json"
 
 
-def load_state_module():
-    spec = importlib.util.spec_from_file_location("plan_execution_state", STATE_SCRIPT)
+def load_state_module(script=STATE_SCRIPT):
+    name = "plan_execution_state" if script == STATE_SCRIPT else "fixture_plan_execution_state"
+    spec = importlib.util.spec_from_file_location(name, script)
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load plan execution state module")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[spec.name] = module
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -13942,29 +13955,60 @@ class NecessityExecutionTest(unittest.TestCase):
         for name in ("complete-plan.sh", "finalize-active-plan.sh", "parallel-plan-state.py"):
             destination = self.repo / "scripts" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "scripts" / name, destination)
+            shutil.copy2((INSTALLED_SCRIPTS or ROOT / "scripts") / name, destination)
         (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
         for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PLAN_WORKFLOW.md"):
             destination = self.repo / "docs/agent" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "docs/agent" / name, destination)
+            source_specs = (INSTALLED_SCRIPTS.parent / "docs/agent" if INSTALLED_SCRIPTS else
+                            ROOT / "template/.project-agent-workflow/docs/agent" if generated else ROOT / "docs/agent")
+            shutil.copy2(source_specs / name, destination)
+            if generated:
+                managed_spec = self.repo / ".project-agent-workflow/docs/agent" / name
+                managed_spec.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_specs / name, managed_spec)
         if generated:
             prefix = ".project-agent-workflow/scripts/"
             for name in ("plan-execution-state.py", "check-agent-log-manifest.py",
-                         "plan_validation_commands.py", "agent_log_manifest.py", "worktree_guard.py", "restructure-plan.py", "parallel-plan-state.py"):
+                         "plan_validation_commands.py", "repair_validation.py", "agent_log_manifest.py", "worktree_guard.py", "restructure-plan.py", "parallel-plan-state.py"):
                 destination = self.repo / prefix / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / "template" / prefix / name, destination)
+                shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template" / prefix) / name, destination)
             self.driver = self.repo / prefix / "plan-execution-state.py"
+            if INSTALLED_SCRIPTS:
+                shutil.copytree(source_specs, self.repo / ".project-agent-workflow/docs/agent", dirs_exist_ok=True)
+                shutil.copy2(INSTALLED_SCRIPTS.parent.parent / "docs/agent/PROJECT_POLICY.md",
+                             self.repo / "docs/agent/PROJECT_POLICY.md")
             routing = self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml"
             routing.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / "docs/agent/spec-index.yaml", routing)
+            source_routing = INSTALLED_SCRIPTS.parent / "docs/agent/spec-index.yaml" if INSTALLED_SCRIPTS else ROOT / "docs/agent/spec-index.yaml"
+            shutil.copy2(source_routing, routing)
+            for name in ("create-plan.sh", "plan_authoring.py", "lint-plan-docs.py", "planlib.py"):
+                shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template" / prefix) / name, self.repo / prefix / name)
+            spec = importlib.util.spec_from_file_location("necessity_fixture_planlib", self.driver.with_name("planlib.py"))
+            self.generated_planlib = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = self.generated_planlib
+            with chdir(self.repo), mock.patch.object(sys, "dont_write_bytecode", True):
+                spec.loader.exec_module(self.generated_planlib)
+            for fixture_plan in (self.f.plan, self.f.child_plan):
+                if not fixture_plan.exists():
+                    continue
+                text = fixture_plan.read_text().replace(
+                    "task_types:\n  - template_workflow\n", "task_types:\n  - planning_docs\n")
+                task_types = self.generated_planlib.parse_manifest_text(text)["task_types"]
+                required = sorted({"AGENTS.md", *self.generated_planlib.required_specs_for(task_types, routing)})
+                fixture_plan.write_text(text.replace("required_specs:\n  - AGENTS.md\n",
+                    "required_specs:\n" + "".join("  - " + path + "\n" for path in required)))
         else:
             for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
                 destination = self.repo / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical, destination)
-        self.policy = json.loads((ROOT / "template/docs/agent/delegation-policy.json.jinja").read_text())
+            for relative in ("scripts/create-root-plan.py", "scripts/project_workflow/plan_authoring.py"):
+                shutil.copy2(ROOT / relative, self.repo / relative)
+        policy_source = (INSTALLED_SCRIPTS.parent.parent / "docs/agent/delegation-policy.json"
+                         if INSTALLED_SCRIPTS else ROOT / "template/docs/agent/delegation-policy.json.jinja")
+        self.policy = json.loads(policy_source.read_text())
         if owner:
             self.policy.update(owner_instruction="Use necessary independent review and correction without repetition ceilings in this offline fixture only.",
                                owner_source="offline test instruction; not operational adoption")
@@ -15087,7 +15131,359 @@ class NecessityExecutionTest(unittest.TestCase):
             independent_review_receipt_digest=state["current_work"]["diagnosis"]["evidence"]["review_receipt_digest"])
         return {"failure_digest": state["current_work"]["failure"]["event_digest"],
             "diagnosis_digest": state["current_work"]["diagnosis"]["event_digest"], "classification": classification,
-            "repair_write_scope": ["allowed.txt"], "repair_validation": self.validation_commands}
+            "repair_write_scope": ["allowed.txt"], "repair_validation": ["git diff --check"]}
+
+    def make_repair_diagnostic(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (tests / "test-repair-diagnostic.py").write_text(
+            "import unittest\nfrom pathlib import Path\n"
+            "class DiagnosticCase(unittest.TestCase):\n"
+            "    def test_product(self):\n"
+            "        self.assertEqual(Path('allowed.txt').read_text(), 'repaired\\n')\n"
+            "if __name__ == '__main__': unittest.main()\n")
+
+    def confirmed_repair_failure(self, *, generated=False):
+        self.make_repair_diagnostic()
+        self.setup_policy(generated=generated, validation=["git diff --check"])
+        self.initialize()
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        self.addCleanup(pointer.unlink, missing_ok=True)
+        self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
+        self.confirm_current_repair_failure()
+
+    def confirm_current_repair_failure(self):
+        (self.repo / "allowed.txt").write_text("broken \n")
+        self.route()
+        self.review()
+        failed = self.capture("authoritative_validation")
+        self.assertNotEqual(failed["commands"][0]["exit_status"], 0)
+        self.record("authoritative_validation", failed)
+        self.review(session="independent-repair-diagnosis")
+        state = self.snapshot()
+        self.record("failure_diagnosis", {
+            "failure_digest": state["current_work"]["failure"]["event_digest"],
+            "review_receipt_digest": state["current_work"]["review"]["evidence"]["receipt_digest"],
+            "result": "confirmed", "invariant_digest": state["primary_invariant_digest"],
+            "reproduction_digest": canonical_digest(failed)})
+
+    def retained_repair_inputs(self):
+        state = self.snapshot()
+        journal = Path(state["journal"]["path"])
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        files = [self.state, journal, self.f.registry, pointer, *sorted(journal.with_name(journal.name + ".records").iterdir())]
+        return {path: path.read_bytes() for path in files}
+
+    def test_repair_declaration_rejects_unadmittable_commands_before_any_event_effect(self):
+        self.confirmed_repair_failure()
+        evidence = self.repair_classification()
+        protected = self.retained_repair_inputs()
+        selector = "python3 tests/test-repair-diagnostic.py DiagnosticCase.test_product"
+        for commands in ([selector, "git diff --check"], ["true"], ["git diff --check"] * 2):
+            with self.subTest(commands=commands):
+                evidence["repair_validation"] = commands
+                next_identity = digest(f"event-{self.serial + 1}").removeprefix("sha256:") + ".json"
+                refused = self.record("repair_classification", evidence, check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(self.retained_repair_inputs(), protected)
+                identities = Path(self.snapshot()["journal"]["path"] + ".records")
+                self.assertFalse((identities / next_identity).exists())
+        evidence["repair_validation"] = ["git diff --check"]
+        self.record("repair_classification", evidence)
+        self.assertEqual(self.snapshot()["state"], "repair_required")
+        self.assertEqual(self.gate("repair_plan").returncode, 0)
+
+    def historical_misplaced_selector(self, *, generated=False, commands=None):
+        self.confirmed_repair_failure(generated=generated)
+        return self.append_historical_repair_declaration(commands)
+
+    def append_historical_repair_declaration(self, commands=None):
+        self.review(["Medium"], session="later-review-does-not-replace-confirmed-diagnosis")
+        evidence = self.repair_classification()
+        evidence["repair_validation"] = commands if commands is not None else [
+            "python3 tests/test-repair-diagnostic.py DiagnosticCase.test_product", "git diff --check"]
+        # Build a retained pre-precheck record with the unchanged historical
+        # reducer, not by providing a bypass to the new operational CLI.
+        with chdir(self.repo):
+            controller = load_state_module(self.driver)
+            state = controller.read_state(self.state)
+            event = controller.necessity_new_event(state, SimpleNamespace(event_id="retained-old-classification"),
+                "repair_classification", self.target(), evidence)
+            controller.necessity_append(self.state, state, event)
+        return evidence
+
+    def install_adopted_fixture(self, *, generated=False):
+        source_checkout = self.repo
+        installation = self.base / "adopted-controller"
+        subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(installation), "HEAD"],
+                       cwd=source_checkout, check=True)
+        self.repo = installation
+        self.f.repo = installation
+        prefix = ".project-agent-workflow/scripts" if generated else "scripts"
+        self.driver = installation / prefix / "plan-execution-state.py"
+        self.policy_file = installation / "docs/agent/delegation-policy.json"
+        self.policy = json.loads(self.policy_file.read_text())
+        self.policy["controller_adoption_commit"] = self.source
+        self.policy_file.write_text(json.dumps(self.policy))
+        self.commit("Owner-selected offline controller adoption, independent of frozen source")
+        return source_checkout
+
+    def test_correction_requires_live_original_promoted_task_custody(self):
+        self.make_repair_diagnostic()
+        context = self.promoted_worktree_fixture()
+        self.confirm_current_repair_failure()
+        self.append_historical_repair_declaration()
+        protected = self.retained_repair_inputs()
+        ownership = self.ownership.read_bytes()
+        self.assertNotEqual(json.loads(ownership)["task"]["identity"]["path"], self.snapshot()["plan_path"])
+        source_checkout = self.install_adopted_fixture()
+        arguments = ("correct-repair-validation", self.state, "--run-id", self.run_id,
+                     "--event-id", "promoted-source-correction", "--source-worktree", source_checkout)
+        expired = json.loads(ownership)
+        expired["owner"]["lease_expires_at"] = int(time.time()) - 1
+        self.ownership.write_text(json.dumps(context["guard"].add_content_digest(expired)))
+        try:
+            self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+            self.assertFalse(self.state.with_name(self.state.name + ".repair-validation-correction.json").exists())
+            self.assertFalse(self.state.with_name(self.state.name + ".repair-validation-correction.patch").exists())
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        finally:
+            self.ownership.write_bytes(ownership)
+        corrected = json.loads(self.cli(*arguments).stdout)
+        evidence = json.loads(Path(corrected["path"]).read_bytes())["evidence"]
+        self.assertEqual(evidence["source_checkout"], str(source_checkout))
+        self.assertEqual(evidence["source_custody_digest"], canonical_digest(json.loads(ownership)))
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        self.assertEqual(self.ownership.read_bytes(), ownership)
+
+    def test_correction_refuses_foreign_stale_changed_authority_and_wrong_orphan(self):
+        self.historical_misplaced_selector()
+        protected = self.retained_repair_inputs()
+        source_checkout = self.install_adopted_fixture()
+        arguments = ["correct-repair-validation", self.state, "--run-id", self.run_id,
+                     "--event-id", "recover-source-correction", "--source-worktree", source_checkout]
+        record = self.state.with_name(self.state.name + ".repair-validation-correction.json")
+        patch = self.state.with_name(self.state.name + ".repair-validation-correction.patch")
+        foreign = self.base / "foreign-repository"
+        foreign.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=foreign, check=True)
+        alias = self.base / "source-alias"
+        alias.symlink_to(source_checkout, target_is_directory=True)
+        for wrong_source in (foreign, alias):
+            with self.subTest(source=wrong_source):
+                wrong = [*arguments[:-1], wrong_source]
+                self.assertNotEqual(self.cli(*wrong, check=False).returncode, 0)
+                self.assertFalse(record.exists())
+                self.assertFalse(patch.exists())
+        product = source_checkout / "allowed.txt"
+        original_product = product.read_bytes()
+        product.write_text("different retained target \n")
+        try:
+            self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+            self.assertFalse(patch.exists())
+        finally:
+            product.write_bytes(original_product)
+        plan = self.repo / self.snapshot()["plan_path"]
+        original_plan = plan.read_bytes()
+        plan.write_bytes(original_plan.replace(b"Test acceptance.", b"A different acceptance."))
+        try:
+            self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+            self.assertFalse(patch.exists())
+        finally:
+            plan.write_bytes(original_plan)
+        patch.write_bytes(b"another candidate's orphan patch\n")
+        patch.chmod(0o600)
+        self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+        self.assertFalse(record.exists())
+        self.assertEqual(patch.read_bytes(), b"another candidate's orphan patch\n")
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        retained_patch = subprocess.check_output(["git", "--no-optional-locks", "diff", "--binary", "--full-index",
+                                                 self.source, "--", "allowed.txt"], cwd=source_checkout)
+        patch.write_bytes(retained_patch)
+        corrected = json.loads(self.cli(*arguments).stdout)
+        self.assertEqual(corrected["repair_validation"], ["git diff --check"])
+        self.assertEqual(patch.read_bytes(), retained_patch)
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+
+    def test_correction_never_replaces_an_arbitrary_historical_command(self):
+        self.historical_misplaced_selector(commands=["python3 -c 'print(1)'", "git diff --check"])
+        protected = self.retained_repair_inputs()
+        source_checkout = self.install_adopted_fixture()
+        refused = self.cli("correct-repair-validation", self.state, "--run-id", self.run_id,
+                           "--event-id", "not-a-diagnostic", "--source-worktree", source_checkout, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.state.with_name(self.state.name + ".repair-validation-correction.json").exists())
+        self.assertFalse(self.state.with_name(self.state.name + ".repair-validation-correction.patch").exists())
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+
+    def test_corrected_repair_retains_source_and_refuses_duplicate_or_missing_patch(self):
+        self.exercise_corrected_repair(generated=INSTALLED_SCRIPTS is not None)
+
+    def test_generated_corrected_repair_composes_with_installed_authoring(self):
+        self.exercise_corrected_repair(generated=True)
+
+    def exercise_corrected_repair(self, *, generated):
+        self.historical_misplaced_selector(generated=generated)
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["current_work"]["classification"]["evidence"]["repair_validation"][0],
+            "python3 tests/test-repair-diagnostic.py DiagnosticCase.test_product")
+        source_checkout = self.repo
+        protected = self.retained_repair_inputs()
+        source_index = Path(subprocess.check_output(
+            ["git", "rev-parse", "--git-path", "index"], cwd=source_checkout, text=True).strip())
+        if not source_index.is_absolute():
+            source_index = source_checkout / source_index
+        index_bytes = source_index.read_bytes()
+        self.install_adopted_fixture(generated=generated)
+        policy_file, policy = self.policy_file, self.policy
+        arguments = ("correct-repair-validation", self.state, "--run-id", self.run_id,
+                     "--event-id", "immutable-correction", "--source-worktree", source_checkout)
+        # The installation has no candidate diff and cannot stand in for it.
+        wrong_source = list(arguments)
+        wrong_source[-1] = self.repo
+        self.assertNotEqual(self.cli(*wrong_source, check=False).returncode, 0)
+        corrected = json.loads(self.cli(*arguments).stdout)
+        self.assertEqual(corrected["authority"], "separate_repair_only")
+        self.assertEqual(corrected["repair_validation"], ["git diff --check"])
+        self.assertEqual(corrected["focused_validation"],
+                         ["python3 tests/test-repair-diagnostic.py DiagnosticCase.test_product"])
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        self.assertEqual(source_index.read_bytes(), index_bytes)
+        record = Path(corrected["path"])
+        record_bytes = record.read_bytes()
+        self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+        self.assertEqual(record.read_bytes(), record_bytes)
+        self.assertEqual(self.gate("repair_plan").returncode, 0)
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        # Later source edits do not replace the retained classified patch.
+        (source_checkout / "allowed.txt").write_text("later source bytes\n")
+        recovered = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(recovered["repair_validation_correction"]["digest"], corrected["digest"])
+        patch = self.state.with_name(self.state.name + ".repair-validation-correction.patch")
+        saved_patch = patch.read_bytes()
+        patch.unlink()
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+        self.assertNotEqual(self.gate("repair_plan").returncode, 0)
+        patch.write_bytes(saved_patch)
+        patch.chmod(0o600)
+        self.assertEqual(self.gate("repair_plan").returncode, 0)
+        # A later separately adopted descendant must not reinterpret the saved
+        # C1 policy using today's C2 working bytes or require replacing history.
+        policy["controller_adoption_commit"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        policy_file.write_text(json.dumps(policy))
+        self.commit("Owner-selected second offline descendant adoption")
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["repair_validation_correction"]["digest"], corrected["digest"])
+        self.assertEqual(self.gate("repair_plan").returncode, 0)
+        self.assertEqual(record.read_bytes(), record_bytes)
+        self.compose_corrected_repair(corrected, generated=generated, original_inputs=protected)
+
+    def compose_corrected_repair(self, correction, *, generated, original_inputs):
+        profile = "generated" if generated else "root"
+        cases = json.loads((ROOT / "tests/fixtures/plan-authoring/cases.json").read_text())["cases"]
+        document = next(case["input"] for case in cases if case["expect"] == "accept" and case["input"]["profile"] == "root")
+        document["profile"] = profile
+        document["primary_invariant"] = "one invariant"
+        document["summary"] = "Repair the classified offline fixture"
+        document["summary_ja"] = "隔離fixtureの確認済み欠陥を修復する。"
+        document["feasibility_evidence"] = [{"kind": "reproduced_defect",
+            "evidence": "Actual git diff --check rejects the fixture's trailing whitespace."}]
+        document["write_paths"][0]["path"] = "allowed.txt"
+        document["witnesses"][0].update(command=correction["focused_validation"][0],
+            claim="The actual unittest diagnostic checks the repaired fixture value.")
+        document["witnesses"][1].update(command=correction["repair_validation"][0],
+            claim="The actual diff check rejects whitespace defects in the repair.")
+        document["completion_conditions"][0]["text"] = "The classified fixture contains the exact repaired value."
+        document["acceptance_items"][0]["text"] = "The repaired value passes the actual focused diagnostic."
+        document["acceptance_items"][1]["text"] = "The repair diff has no whitespace errors."
+        document["requirements"][0]["text"] = "Repair the independently classified fixture defect."
+        document["context_files"] = ["AGENTS.md"]
+        document["validation"] = correction["repair_validation"]
+        document["decisions"] = ["Preserve validation roles and bind the explicit existing invariant."]
+        document["tasks"] = ["Repair the classified fixture value."]
+        if generated:
+            for key in ("implementation_tier", "implementation_risk", "implementation_ambiguity"):
+                document.pop(key)
+            document.update(target_json=["none"], acceptance_focus=["The classified fixture defect."],
+                problem=["The actual diff check rejects the fixture's trailing whitespace."],
+                goal=["Repair the value while preserving stopped history and command roles."],
+                implementation_instructions=["Repair the value and run its exact focused diagnostic."],
+                required_specs=sorted(self.generated_planlib.required_specs_for(document["task_types"],
+                    self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml")))
+        authoring = self.repo / (".project-agent-workflow/scripts/create-plan.sh" if generated else "scripts/create-root-plan.py")
+        source = self.file("corrected-repair-authoring", document)
+        environment = os.environ | {"PYTHONDONTWRITEBYTECODE": "1"}
+        def author(*arguments):
+            command = [str(authoring)] if generated else [sys.executable, str(authoring), "--root", str(self.repo)]
+            result = subprocess.run([*command, *map(str, arguments)],
+                                    cwd=self.repo, text=True, capture_output=True, env=environment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        if generated:
+            author("--check", "--input", source)
+            repair_path = author("--input", source).splitlines()[-1]
+        else:
+            checked = author("check", "--input", source, "--print-digest")
+            repair_path = author("write", "--input", source, "--expect-input-sha256", checked)
+        repair_text = (self.repo / repair_path).read_text()
+        with chdir(self.repo):
+            repair_manifest = STATE_MODULE.necessity_reconstruction_module().parse_manifest(repair_text)
+        self.assertEqual(repair_manifest["validation"], correction["repair_validation"])
+        self.assertEqual(repair_manifest["focused_validation"], correction["focused_validation"])
+        source_path = "docs/plan/active/001-test.md"
+        source_plan = self.repo / source_path
+        source_plan.write_text(source_plan.read_text().replace("status: in_progress", "status: deferred").replace(
+            "primary_invariant: one invariant\n", "primary_invariant: one invariant\npredecessor_plans:\n  - " + repair_path + "\n"))
+        index = self.repo / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace("001\t" + source_path + "\tin_progress", "001\t" + source_path + "\tdeferred"))
+        self.commit("Publish checked-authoring separate repair and exact source prerequisite")
+        original_state = self.state
+        self.initialize_plan(repair_path, "corrected-separate-repair")
+        transition = self.snapshot()["prior_execution"]["transition"]
+        self.assertEqual(transition["repair_validation_correction"], {"path": correction["path"], "digest": correction["digest"]})
+        self.validation_commands = correction["repair_validation"]
+        self.f.plan = self.repo / repair_path
+        (self.repo / "allowed.txt").write_text("repaired\n")
+        self.route()
+        self.review(session="corrected-repair-clearing-review")
+        archive = self.accept_and_archive(repair_path)
+        # A checked, accepted repair—not the correction record—permits a fresh
+        # source execution. Its original stopped journal is never reopened.
+        source_plan.write_text(source_plan.read_text().replace("status: deferred", "status: in_progress").replace(repair_path, archive))
+        index.write_text(index.read_text().replace("001\t" + source_path + "\tdeferred", "001\t" + source_path + "\tin_progress"))
+        self.commit("Publish source activation after accepted checked repair")
+        self.f.plan = source_plan
+        self.initialize_plan(source_path, "corrected-fresh-source")
+        resumed = self.snapshot()["prior_execution"]["transition"]
+        self.assertEqual(resumed["kind"], "checked_repair_resume")
+        self.assertEqual(resumed["repair_validation_correction"], transition["repair_validation_correction"])
+        (self.repo / "allowed.txt").write_text("repaired\nsource product completed\n")
+        self.route()
+        self.review(session="fresh-source-product-clearing-review")
+        self.assertEqual(json.loads(self.cli("current-work").stdout)["current_work"]["review"]["evidence"]["finding_severities"], [])
+        self.accept_and_archive(source_path)
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        mutable = {self.f.registry, pointer}
+        self.assertEqual({path: path.read_bytes() for path in original_inputs if path not in mutable},
+                         {path: raw for path, raw in original_inputs.items() if path not in mutable})
+        self.assertTrue(self.f.registry.read_bytes().startswith(original_inputs[self.f.registry]))
+        self.assertEqual(json.loads(pointer.read_bytes())["genesis_digest"], self.snapshot()["genesis_digest"])
+        with chdir(self.repo):
+            retained_source = STATE_MODULE.read_state(original_state)
+            self.assertEqual(retained_source["state"], "repair_required")
+            self.assertEqual(retained_source["current_work"]["review"]["evidence"]["finding_severities"], ["Medium"])
+        record = Path(correction["path"])
+        saved = record.read_bytes()
+        record.unlink()
+        self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+        record.write_bytes(saved)
+        record.chmod(0o600)
+        restored = json.loads(self.cli("current-work").stdout)
+        retained = restored.get("retained_execution", restored)
+        self.assertEqual(retained["state_path"], str(self.state))
+        self.assertEqual(retained["current_work"]["accepted"]["target_digest"], self.snapshot()["accepted_candidate_digest"])
 
     def test_diagnosis_capacity_revalidation_keeps_confirmed_classification_gate(self):
         self.setup_policy(validation=["false"])
@@ -15305,6 +15701,9 @@ class NecessityExecutionTest(unittest.TestCase):
             "primary_invariant: one invariant\n", "primary_invariant: one invariant\npredecessor_plans:\n  - " + repair_path + "\n"))
         repair_plan.write_text(source_plan.read_text().replace("status: deferred", "status: in_progress").replace(
             "predecessor_plans:\n  - " + repair_path + "\n", ""))
+        repair_plan.write_text(repair_plan.read_text().replace(
+            "validation:\n" + "".join("  - " + value + "\n" for value in self.validation_commands),
+            "validation:\n  - git diff --check\n"))
         (self.repo / "docs/plan/plan.md").write_text("# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path + "\tdeferred\n002\t" + repair_path + "\tin_progress\n")
         self.commit("Publish the separately classified repair prerequisite")
         verifier = self.repo / "scripts/restructure-plan.py"
@@ -15319,6 +15718,7 @@ class NecessityExecutionTest(unittest.TestCase):
         verifier.write_bytes(original_verifier)
         self.driver = original_driver
         self.initialize_plan(repair_path, "separate-repair")
+        self.validation_commands = ["git diff --check"]
         (self.repo / "allowed.txt").write_text("repaired\n")
         self.route()
         self.review(session="separate-repair-clearing-review")
@@ -15337,7 +15737,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.f.registry = old_registry
         self.initialize_plan(unrelated_path, "unrelated-completed-work")
-        original_commands = self.validation_commands
+        original_commands = [command, "git diff --check"]
         self.validation_commands = ["true", "git diff --check"]
         (self.repo / "allowed.txt").write_text("independently completed product\n")
         self.route(); self.review(session="unrelated-work-clearing-review")

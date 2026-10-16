@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -9675,6 +9676,10 @@ def necessity_control_paths(root: Path) -> list[tuple[str, Path]]:
         physical / "worktree_guard.py")
     guard_relative = prefix + guard.relative_to(physical).as_posix()
     paths.append((guard_relative, guard))
+    repair = next((candidate for candidate in (physical / "repair_validation.py",
+        physical / "project_workflow/repair_validation.py") if candidate.is_file()),
+        physical / "repair_validation.py")
+    paths.append((prefix + repair.relative_to(physical).as_posix(), repair))
     parallel = next((candidate for candidate in (guard.with_name("parallel-plan-state.py"),
         guard.parent.parent / "parallel-plan-state.py") if candidate.is_file()), None)
     if parallel is not None and parallel != physical / "parallel-plan-state.py":
@@ -9704,7 +9709,7 @@ def necessity_control_paths(root: Path) -> list[tuple[str, Path]]:
     return paths
 
 
-def necessity_published_module(path: Path, name: str) -> ModuleType:
+def necessity_published_module(path: Path, name: str, *, data_root: Path | None = None) -> ModuleType:
     root = repository_root()
     policy = necessity_policy("docs/agent/delegation-policy.json", None, adopted=False)
     commit = policy["value"]["controller_adoption_commit"] or current_head(root)
@@ -9716,20 +9721,29 @@ def necessity_published_module(path: Path, name: str) -> ModuleType:
     module = ModuleType(name)
     module.__file__ = str(path)
     sys.modules[name] = module
-    exec(compile(raw, str(path), "exec"), module.__dict__)
+    # Select trusted published code before choosing the repository data it reads.
+    with (contextlib.chdir(data_root) if data_root is not None else contextlib.nullcontext()):
+        exec(compile(raw, str(path), "exec"), module.__dict__)
     return module
 
 
-def necessity_reconstruction_module():
+def necessity_repair_validation() -> ModuleType:
+    physical = next(path for _relative, path in necessity_control_paths(repository_root())
+                    if path.name == "repair_validation.py")
+    return necessity_published_module(physical, "necessity_repair_validation")
+
+
+def necessity_reconstruction_module(*, data_root: Path | None = None):
     # Execute the exact published source; never an unpublished file or timestamp cache.
     return necessity_published_module(Path(__file__).resolve().with_name("restructure-plan.py"),
-                                      "necessity_reconstruction")
+                                      "necessity_reconstruction", data_root=data_root)
 
 
-def necessity_task_binding(plan: str, action: str, *, retained_lifecycle: str | None = None) -> Any:
+def necessity_task_binding(plan: str, action: str, *, retained_lifecycle: str | None = None,
+                           data_root: Path | None = None) -> Any:
     if retained_lifecycle not in {None, "checked", "replanned"}:
         raise StateError("unsupported retained task lifecycle")
-    root = repository_root()
+    root = data_root if data_root is not None else repository_root()
     parallel = necessity_published_module(Path(__file__).resolve().with_name("parallel-plan-state.py"),
                                           "necessity_serial_group_authority")
     try:
@@ -9737,7 +9751,7 @@ def necessity_task_binding(plan: str, action: str, *, retained_lifecycle: str | 
             raise StateError("prospective serial execution cannot own an enrolled parallel member")
     except parallel.GroupError as exc:
         raise StateError(str(exc)) from exc
-    guard_path = next(physical for _relative, physical in necessity_control_paths(root)
+    guard_path = next(physical for _relative, physical in necessity_control_paths(repository_root())
                       if physical.name == "worktree_guard.py"
                       and physical.parent in {Path(__file__).resolve().parent,
                                               Path(__file__).resolve().parent / "project_workflow"})
@@ -9750,7 +9764,7 @@ def necessity_task_binding(plan: str, action: str, *, retained_lifecycle: str | 
         return binding
     # Retained publication keeps the original task identity. Only its verified,
     # fully promoted single-successor lineage can extend that live ownership.
-    module = necessity_reconstruction_module()
+    module = necessity_reconstruction_module(data_root=root)
     try:
         verified = module.verify_repository_contracts()
         live = verified["live_successors"].get(plan)
@@ -9766,7 +9780,7 @@ def necessity_task_binding(plan: str, action: str, *, retained_lifecycle: str | 
             raise StateError("promoted task publication is not an ancestor of this checkout")
         while contract_path not in seen:
             seen.add(contract_path)
-            raw = necessity_published(contract_path)
+            raw = necessity_published(contract_path, data_root=root)
             if (digest(raw) != verified["contract_digests"].get(contract_path)
                     or git_output(root, "show", f"{tip}:{contract_path}") != raw):
                 raise StateError("promoted task contract is not bound to its retained publication")
@@ -9894,15 +9908,21 @@ def necessity_retained_binding(checker: ModuleType, checkout: Path, plan_path: s
 
 
 def necessity_context(state: dict[str, Any], *, target: bool = False, historical: bool = False,
-                      runnable: bool = False) -> str:
+                      runnable: bool = False, stopped_read: bool = False) -> str:
     root = repository_root()
     policy = state["execution_policy"]
     if policy["repository_digest"] != necessity_common_identity(root):
         raise StateError("prospective execution belongs to another repository")
-    current_policy = necessity_policy(policy["path"], policy["commit"], adopted=True)
-    if current_policy != policy:
-        raise StateError("adopted execution policy changed")
-    necessity_verify_control(policy)
+    current_policy = necessity_policy(policy["path"], current_head(root), adopted=True)
+    changed_policy = ({key: value for key, value in current_policy.items() if key != "commit"}
+                      != {key: value for key, value in policy.items() if key != "commit"})
+    necessity_verify_control(current_policy)
+    if changed_policy:
+        if not stopped_read or runnable or state["state"] != "repair_required":
+            raise StateError("adopted execution policy changed")
+        necessity_repair_validation().historical_policy(sys.modules[__name__], state, current_policy)
+    elif necessity_policy(policy["path"], policy["commit"], adopted=True) != policy:
+        raise StateError("retained published execution policy changed")
     require_predecessor_ancestry(state["source_head"], current_head(root))
     plan = root / state["plan_path"]
     reject_symlink_ancestors(plan, include_target=True)
@@ -9924,6 +9944,10 @@ def necessity_context(state: dict[str, Any], *, target: bool = False, historical
         validate_reviewer_registry_reference(latest_review["evidence"]["registry_reference"], registry, exact=False)
     for _previous in necessity_prior_states(state, registry=registry):
         pass
+    if stopped_read and state["state"] == "repair_required":
+        repair = necessity_repair_validation()
+        if changed_policy or repair.read_correction(sys.modules[__name__], state) is not None:
+            return repair.stopped_context(sys.modules[__name__], state, target=target)
     if not plan.is_file():
         if state["state"] == "replan_required":
             necessity_replan_transition(state)
@@ -10410,8 +10434,8 @@ def necessity_new_event(state: dict[str, Any], args: argparse.Namespace, kind: s
     return event
 
 
-def necessity_published(relative: str) -> bytes:
-    root = repository_root()
+def necessity_published(relative: str, *, data_root: Path | None = None) -> bytes:
+    root = data_root if data_root is not None else repository_root()
     path = root / relative
     reject_symlink_ancestors(path, include_target=True)
     raw = path.read_bytes()
@@ -10484,9 +10508,7 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
                 or previous["genesis_digest"] in seen
                 or reference["genesis_digest"] != previous["genesis_digest"]
                 or reference["event_chain_digest"] != previous["event_chain_digest"]
-                or reference["plan"] != previous["plan_path"] or reference["state"] != previous["state"]
-                or {key: value for key, value in previous["execution_policy"].items() if key != "commit"}
-                   != {key: value for key, value in child["execution_policy"].items() if key != "commit"}):
+                or reference["plan"] != previous["plan_path"] or reference["state"] != previous["state"]):
             raise StateError("retained continuation identity, policy or history changed")
         require_predecessor_ancestry(previous["source_head"], child["source_head"])
         if previous["reviewer_registry_path"] != child["reviewer_registry_path"]:
@@ -10498,6 +10520,16 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         expected = {key: previous["current_work"][key] + (previous["prior_execution"]["cumulative_known"][key]
                     if previous["prior_execution"] else 0) for key in NECESSITY_COUNTERS}
         transition = reference["transition"]
+        changed_policy = ({key: value for key, value in previous["execution_policy"].items() if key != "commit"}
+                          != {key: value for key, value in child["execution_policy"].items() if key != "commit"})
+        correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
+        if changed_policy or correction:
+            if not isinstance(transition, dict) or transition.get("kind") != "independent_repair":
+                if not correction or transition.get("kind") != "checked_repair_resume" or changed_policy:
+                    raise StateError("retained continuation changed its adopted policy without a corrected repair")
+                necessity_repair_validation().verify_resume_reference(sys.modules[__name__], transition)
+            else:
+                necessity_repair_validation().verify_transition(sys.modules[__name__], transition, previous, child)
         if transition is not None:
             if not isinstance(transition, dict) or transition.get("kind") not in {
                 "reconstruction", "independent_repair", "checked_repair_resume"
@@ -10566,12 +10598,15 @@ def necessity_repair_resume(source: dict[str, Any], repair: dict[str, Any]) -> d
     necessity_published(archive)
     necessity_published("docs/plan/checked.md")
     necessity_repair_source(source, archive, checked=True)
+    correction = link["transition"].get("repair_validation_correction")
+    if correction is not None:
+        necessity_repair_validation().verify_transition(sys.modules[__name__], link["transition"], source, repair)
     return {"kind": "checked_repair_resume", "source_genesis_digest": source["genesis_digest"],
             "failure_digest": source["current_work"]["failure"]["event_digest"],
             "diagnosis_digest": source["current_work"]["diagnosis"]["event_digest"],
             "classification_digest": source["current_work"]["classification"]["event_digest"],
             "repair_genesis_digest": repair["genesis_digest"], "repair_accepted_commit": accepted,
-            "checked_repair": archive}
+            "checked_repair": archive, **({"repair_validation_correction": correction} if correction is not None else {})}
 
 
 def necessity_init(args: argparse.Namespace) -> None:
@@ -10660,11 +10695,15 @@ def necessity_init(args: argparse.Namespace) -> None:
             necessity_repair_source(previous_state, args.plan, checked=False)
             repair_manifest = necessity_reconstruction_module().parse_manifest(text)
             evidence = classification["evidence"]
+            repair_commands, focused_commands, correction = necessity_repair_validation().effective(sys.modules[__name__], previous_state)
             if (repair_manifest.get("write_scope") != evidence["repair_write_scope"]
-                    or repair_manifest.get("validation") != evidence["repair_validation"]):
-                raise StateError("separate repair changed its independently classified bounded scope")
+                    or repair_manifest.get("validation") != repair_commands
+                    or focused_commands is not None and repair_manifest.get("focused_validation") != focused_commands):
+                raise StateError("separate repair changed its independently classified scope or validation roles")
             transition = {"kind": "independent_repair", "source_genesis_digest": previous_state["genesis_digest"],
                           "classification_digest": classification["event_digest"]}
+            if correction is not None:
+                transition["repair_validation_correction"] = correction
         elif previous_state["state"] != "accepted":
             raise StateError("complete the current execution or its verified repair/reconstruction before admitting new work")
         counters = {key: previous_state["current_work"][key] for key in NECESSITY_COUNTERS}
@@ -10757,7 +10796,8 @@ def necessity_operation(args: argparse.Namespace, state: dict[str, Any]) -> None
                 state["state"] == "active" and command not in {"check", "recover-state"} and not non_product_record)
     target = necessity_context(state, target=command not in {"review-route-check", "recover-state"}
                                and not non_product_record
-                               and not (command == "check" and args.operation == "execution"), runnable=runnable)
+                               and not (command == "check" and args.operation == "execution"), runnable=runnable,
+                               stopped_read=command == "check" and args.operation in {"repair_plan", "diagnosis_read"})
     if command == "recover-state":
         retained_lifecycle = ("checked" if state["state"] == "accepted" else
                               "replanned" if state["state"] == "replan_required" else None)
@@ -10790,7 +10830,9 @@ def necessity_operation(args: argparse.Namespace, state: dict[str, Any]) -> None
                 raise StateError("repair-plan admission requires the exact independently classified stopped failure")
         elif args.operation != "diagnosis_read":
             raise StateError("prospective boundary reconstruction requires its own requirement-preserving plan transition")
-        if args.operation != "diagnosis_read":
+        corrected_repair = (args.operation == "repair_plan" and
+                            necessity_repair_validation().read_correction(sys.modules[__name__], state) is not None)
+        if args.operation != "diagnosis_read" and not corrected_repair:
             necessity_task_binding(state["plan_path"], "authorizing prospective " + args.operation,
                                    retained_lifecycle="checked" if state["state"] == "accepted"
                                    and args.operation in {"completion", "archive"} else None)
@@ -10862,6 +10904,9 @@ def necessity_operation(args: argparse.Namespace, state: dict[str, Any]) -> None
             "failure_diagnosis", "repair_classification", "elapsed_checkpoint"
         }:
             raise StateError("diagnosis_required permits only bounded read-only diagnosis evidence")
+        if kind == "repair_classification":
+            necessity_repair_validation().check_authoritative(
+                sys.modules[__name__], evidence.get("repair_validation") if isinstance(evidence, dict) else None)
         if kind in {"focused_validation", "authoritative_validation"}:
             necessity_validate_commands(state, evidence, kind)
         if kind == "implementation_accepted":
@@ -11038,7 +11083,10 @@ def necessity_current_work(args: argparse.Namespace) -> None:
                 raise StateError("current work points at history, not prospective authority")
             if not args.state and state["genesis_digest"] != pointer["genesis_digest"]:
                 raise StateError("current-work execution was replaced")
-            necessity_context(state, historical=state["state"] == "accepted", runnable=state["state"] == "active")
+            necessity_context(state, historical=state["state"] == "accepted", runnable=state["state"] == "active",
+                              stopped_read=state["state"] == "repair_required")
+            correction = (necessity_repair_validation().read_correction(sys.modules[__name__], state)
+                          if state["state"] == "repair_required" else None)
             evidence_locator = None
             if state["current_work"]["review"]:
                 review_evidence = state["current_work"]["review"]["evidence"]
@@ -11083,6 +11131,11 @@ def necessity_current_work(args: argparse.Namespace) -> None:
                   "remaining_tasks": [line[6:] for line in task_text.splitlines() if line.startswith("- [ ] ")],
                   "unknown_historical_consumption": policy["value"]["unknown_historical_consumption"],
                   "historical_references": policy["value"]["historical_references"], "next_action": next_action}
+        if correction is not None:
+            declared = correction["event"]["evidence"]
+            result["repair_validation_correction"] = {
+                "path": correction["path"], "digest": correction["digest"], "authority": "separate_repair_only",
+                "repair_validation": declared["corrected_validation"], "focused_validation": declared["focused_validation"]}
         if state["state"] == "accepted" and not resident.exists():
             pending = necessity_pending_work(root)
             if pending["plan"] is not None:
@@ -11183,6 +11236,20 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     sys.pycache_prefix = os.devnull
     os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+    if args.command == "correct-repair-validation":
+        policy = necessity_policy("docs/agent/delegation-policy.json", current_head(repository_root()), adopted=True)
+        necessity_verify_control(policy)
+        # Read-only descriptors retain the existing lock identities and bytes.
+        with necessity_read_lock(necessity_index(repository_root())) as index_lock, necessity_read_lock(Path(state_path)) as lock:
+            fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            state = read_state(Path(state_path))
+            pointer = necessity_pointer(repository_root())
+            if (args.run_id != state["run_id"] or pointer["genesis_digest"] != state["genesis_digest"]
+                    or pointer["state_path"] != str(Path(state_path).absolute())):
+                raise StateError("correction source is not the exact current stopped execution")
+            necessity_repair_validation().create_correction(sys.modules[__name__], args, state)
+        return True
     readonly = args.command in {"check", "review-route-packet"}
     lock_op = necessity_read_lock if readonly else with_lock
     with lock_op(necessity_index(repository_root())) as index_lock, lock_op(Path(state_path)) as lock:
@@ -11198,6 +11265,12 @@ def necessity_unsupported_operation(args: argparse.Namespace) -> None:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser()
     sub = root.add_subparsers(dest="command", required=True)
+    correction = sub.add_parser("correct-repair-validation")
+    correction.add_argument("state")
+    correction.add_argument("--run-id", required=True)
+    correction.add_argument("--event-id", required=True)
+    correction.add_argument("--source-worktree", required=True)
+    correction.set_defaults(handler=necessity_unsupported_operation)
     for name, handler in (("cloud-reserve", reserve_cloud_review), ("cloud-failure", record_cloud_failure),
                           ("cloud-result", record_cloud_result), ("cloud-validation", record_cloud_validation)):
         cloud = sub.add_parser(name)

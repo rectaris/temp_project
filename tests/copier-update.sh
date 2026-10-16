@@ -1226,6 +1226,12 @@ earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers"
 agent_profile_expectations="repo_explorer:-:medium"
 validate_common_lane "$earliest_out"
 agent_profile_expectations=""
+# Consume only the actual updated installation's controller, authoring, parser
+# and dependencies. The case copies them into disposable offline repositories;
+# it never changes this project's owner policy, pointer, registry or adoption.
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  --installed-scripts "$earliest_out/.project-agent-workflow/scripts" \
+  NecessityExecutionTest.test_generated_corrected_repair_composes_with_installed_authoring
 grep -q 'Codex hooks mode: `install_templates`' "$earliest_out/.project-agent-workflow/AGENTS.md"
 grep -q 'SkillSpector mode: `disabled`' "$earliest_out/.project-agent-workflow/AGENTS.md"
 grep -q 'MCP=`documented`' "$earliest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"

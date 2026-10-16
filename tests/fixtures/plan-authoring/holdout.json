@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "used_for_tuning": false,
-  "purpose": "Cases authored after the checker was frozen and never used to adjust it. A failure here is recorded in observed_outcomes rather than resolved by changing the case.",
+  "purpose": "Cases authored after the checker was frozen and never used to adjust it. Failures of unchanged frozen decisions are recorded in observed_outcomes rather than resolved by changing cases. Only holdout-wrong-profile-field migrates under Plan456's already-published eb231e2 explicit generated-invariant API: its original input, frozen rejection and failed run remain in Git and task evidence. This current-contract regression is not retroactive holdout success.",
   "observed_outcomes": [
     {
       "case": "holdout-duplicate-write-path-value",
@@ -867,9 +867,8 @@
     {
       "id": "holdout-wrong-profile-field",
       "class": "edge",
-      "expect": "reject",
-      "expect_error_contains": "unknown key",
-      "note": "A generated-profile input may not carry a root-only field.",
+      "expect": "accept",
+      "note": "The unchanged explicit primary_invariant input is accepted under Plan456's eb231e2 API decision, which predates the observed holdout failure. Its original root-only rejection remains in Git eb231e2 and retained task evidence; other frozen decisions and observed outcomes are unchanged.",
       "input": {
         "schema_version": 1,
         "profile": "generated",

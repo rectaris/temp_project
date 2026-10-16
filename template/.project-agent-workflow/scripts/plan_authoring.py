@@ -238,7 +238,7 @@ PROFILE_REQUIRED_KEYS = {
 }
 PROFILE_OPTIONAL_KEYS = {
     PROFILE_ROOT: ("implementation_risk", "implementation_ambiguity", "preservation_scope"),
-    PROFILE_GENERATED: (),
+    PROFILE_GENERATED: ("primary_invariant",),
 }
 LEGACY_PLACEHOLDER_KEYS = frozenset(
     {
@@ -681,10 +681,11 @@ def build_document(
                 "standing_continuation_authorization must stay on one line"
             )
         document["standing_continuation_authorization"] = standing
-    if profile == PROFILE_ROOT:
+    if "primary_invariant" in data:
         document["primary_invariant"] = bounded_text(
             data["primary_invariant"], "primary_invariant", MAX_TEXT_BYTES
         )
+    if profile == PROFILE_ROOT:
         tier = data["implementation_tier"]
         if tier not in IMPLEMENTATION_TIER_VALUES:
             raise AuthoringError("implementation_tier must be 0, 1, or 2")
@@ -1159,6 +1160,8 @@ def render_root_plan(document: dict[str, Any]) -> str:
 def render_generated_plan(document: dict[str, Any]) -> str:
     lines = [f"# {document['summary']}", ""]
     lines.append(f"status: {document['status']}")
+    if "primary_invariant" in document:
+        lines.append(f"primary_invariant: {document['primary_invariant']}")
     lines.extend(manifest_list("task_types", document["task_types"]))
     lines.append(f"review_class: {document['review_class']}")
     lines.append(f"human_design_required: {document['human_design_required']}")
