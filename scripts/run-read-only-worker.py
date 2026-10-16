@@ -186,7 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--task-authorized", action="store_true",
-        help="the current user request requires this exact provider operation",
+        help="the current user request authorizes this exact provider operation or native skill-data read",
     )
     return parser
 
@@ -205,7 +205,6 @@ def dispatch(args: argparse.Namespace, *, upstream_target: Any) -> int:
     try:
         registry = backends.load_registry(registry_path())
         task = backends.validate_task(args.task)
-        inputs = [backends.normalize_input_path(path) for path in args.inputs]
         configurations: dict[str, Any] = {}
         for path in args.backend_config:
             backend_id = read_backend_header(path)
@@ -223,6 +222,21 @@ def dispatch(args: argparse.Namespace, *, upstream_target: Any) -> int:
             args.capability,
             {backend_id: entry[1].enabled_capabilities for backend_id, entry in configurations.items()},
         )
+        if implementation.kind == backends.NATIVE_PROFILE:
+            inputs = [
+                backends.normalize_native_input_path(path, task_authorized=args.task_authorized)
+                for path in args.inputs
+            ]
+            skill_inputs = [path for path in inputs if path.startswith(".codex/skills/")]
+            if skill_inputs:
+                root = repository_root()
+                tracked = backends.tracked_regular_paths(root, skill_inputs)
+                for path in skill_inputs:
+                    if path not in tracked:
+                        raise backends.ReadOnlyInputError(f"native skill input is not a tracked regular file: {path}")
+                    backends.read_input_bytes(root, path)
+        else:
+            inputs = [backends.normalize_input_path(path) for path in args.inputs]
     except (backends.RegistryError, backends.ReadOnlyInputError) as exc:
         raise Refusal(str(exc)) from exc
     if implementation.kind == backends.NATIVE_PROFILE:

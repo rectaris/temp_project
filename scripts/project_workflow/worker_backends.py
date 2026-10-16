@@ -645,8 +645,8 @@ def validate_task(task: Any) -> str:
     return task
 
 
-def normalize_input_path(raw: Any) -> str:
-    """Return one exact repository-relative path, or refuse it before any read."""
+def _input_path_parts(raw: Any) -> list[str]:
+    """Validate exact repository-relative syntax before inspecting any input."""
 
     if not isinstance(raw, str) or not raw:
         raise ReadOnlyInputError("an input path must be a non-empty string")
@@ -663,6 +663,12 @@ def normalize_input_path(raw: Any) -> str:
     parts = raw.split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise ReadOnlyInputError(f"input path is not a plain relative path: {raw}")
+    return parts
+
+
+def _refuse_private_input_parts(raw: str, parts: Sequence[str]) -> None:
+    """Apply the common private/credential exclusions to the selected parts."""
+
     lowered = [part.lower() for part in parts]
     if any(part in DENIED_INPUT_COMPONENTS for part in lowered):
         raise ReadOnlyInputError(f"input path names private configuration: {raw}")
@@ -671,6 +677,44 @@ def normalize_input_path(raw: Any) -> str:
         pattern.fullmatch(name) for pattern in DENIED_INPUT_NAME_PATTERNS
     ):
         raise ReadOnlyInputError(f"input path names a credential or secret file: {raw}")
+
+
+def normalize_input_path(raw: Any) -> str:
+    """Return one process-safe repository-relative path before any input read."""
+
+    parts = _input_path_parts(raw)
+    _refuse_private_input_parts(raw, parts)
+    return raw
+
+
+def normalize_native_input_path(raw: Any, *, task_authorized: bool) -> str:
+    """Allow only expressly authorized skill Markdown beyond the common inputs.
+
+    This is syntax/authority admission only. The caller must check tracking and
+    safely read each admitted skill file before returning native resolution.
+    """
+
+    parts = _input_path_parts(raw)
+    skill_markdown = (
+        len(parts) >= 4
+        and parts[0] == ".codex"
+        and parts[1] == "skills"
+        and (
+            (len(parts) == 4 and parts[3] == "SKILL.md")
+            or (
+                len(parts) >= 5
+                and parts[3] == "references"
+                and parts[-1].lower().endswith(".md")
+            )
+        )
+    )
+    if not skill_markdown:
+        _refuse_private_input_parts(raw, parts)
+        return raw
+    if not task_authorized:
+        raise ReadOnlyInputError("native skill Markdown requires --task-authorized")
+    # Exempt only the literal managed prefix, never private descendants/names.
+    _refuse_private_input_parts(raw, parts[2:])
     return raw
 
 
