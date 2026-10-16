@@ -63,6 +63,47 @@ A missing counterpart, an unregistered test file, or an acceptance item with no
 witness is a preflight failure. Fix the manifest first. Do not open a numbered
 feasibility plan to answer a preflight question.
 
+## Optional Mechanical Native Review Preparation
+
+After the existing parent-owned preflight and review reservation, an adopted
+serial schema-8 native parent-direct run can use mechanical preparation only
+when the installed runner exposes `prepare-native-review`. An unavailable
+operation stays unavailable; it supplies no preparation or review evidence.
+For that installed operation, run `python3 scripts/run-sandboxed-plan-worker.py prepare-native-review`
+with `--plan-execution-state "$state"`, `--orchestration-run-id "$run"` and
+`--lifecycle-state "$lifecycle"`.
+
+It writes ordinary reviewer instructions and the unchanged canonical
+`ReviewPacket` footer to stdout. It calls no model and reserves no review.
+Optional repeated `--before-evidence FILE` and `--after-evidence FILE` hash
+explicit owned originals and find their existing retained event references.
+An after-reference must bind the current target; a historical success is not
+current proof. No evidence body is copied. Missing originals stay unavailable.
+
+Optional `--authoring-input FILE` reuses `plan_authoring.py` and compares the
+rendered protected correspondence with the admitted source plan. A matching
+declaration establishes neither original input authenticity nor behavioural
+sufficiency; unrendered requirement wording/grouping remains unknown.
+Read the original requirements, specifications, current full diff and relevant
+evidence directly. The parent still checks the produced packet independently.
+Genuine independent runtime evidence, turn zero, reviewer uniqueness, verdict,
+all declared validation and final acceptance keep their existing owners/gates.
+
+Preparation changes no canonical state, journal, registry, pointer, counter,
+Git metadata or artifacts. Its child-only Git settings disable automatic index
+refresh and optional locks; Python children use source without bytecode caches.
+Repository configuration is not written. Configured external diff, fsmonitor
+and selected filter/textconv tools are refused rather than executed or hidden.
+Tracked submodule/gitlink entries are refused before Git can invoke their own
+configuration. Missing registry locks are refused, never created by preparation.
+This read-only view may refuse stale index stat metadata rather than refresh
+it or bypass the scope check. The existing parent-owned preflight/reservation
+supplies the current source; keep any later unavailable result and let the
+parent recheck unchanged inputs without resetting history or reservations.
+A hold, changed target/specification, unsupported mode, unresolved binding or
+unadopted controller cannot become successful evidence through formatting.
+This optional operation creates no new checklist, evidence schema or authority.
+
 ## Check Material Assumptions Before Integration
 
 Start with the intended behavior and trace the current entrypoint, processing, state owner, consumers and retained behavior.
