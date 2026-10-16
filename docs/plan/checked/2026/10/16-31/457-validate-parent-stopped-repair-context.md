@@ -1,6 +1,6 @@
 # Validate parent-published repair deferral without changing activation authority
 
-status: in_progress
+status: checked
 primary_invariant: A classified repair-required source may be read and corrected after its parent-published deferral only while every protected requirement and append-only historical record stays intact; read-only restoration never grants activation or old-run authority.
 task_types:
   - current_work
@@ -89,10 +89,10 @@ checked_summary_ja: 親が記録した修復停止を要件と履歴を保持し
 
 ## Tasks
 
-- [ ] Bind actual operational refusal, exact lifecycle-only source delta, independent source diagnosis, bounded prototype and continuing Issue39 owner delegation before product writes; retain all prior records and current adopted binding.
-- [ ] Add the narrow confirmed-repair parent-deferral comparison and reuse it in both existing callsites without modifying general reconstruction, activation or other authority.
-- [ ] Exercise realistic deferred installation and source before correction, protected-field/note refusal and complete root/generated/installed lifecycle; retain failing-before and passing-after evidence in offline fixtures.
-- [ ] Keep helper mirrors and distribution checks aligned, update the changelog, obtain applicable exact-target clearing review and every unchanged declared focused/full witness, then commit/archive/managed-publish with task retirement and separate later adoption.
+- [x] Bind actual operational refusal, exact lifecycle-only source delta, independent source diagnosis, bounded prototype and continuing Issue39 owner delegation before product writes; retain all prior records and current adopted binding.
+- [x] Add the narrow confirmed-repair parent-deferral comparison and reuse it in both existing callsites without modifying general reconstruction, activation or other authority.
+- [x] Exercise realistic deferred installation and source before correction, protected-field/note refusal and complete root/generated/installed lifecycle; retain failing-before and passing-after evidence in offline fixtures.
+- [x] Keep helper mirrors and distribution checks aligned, update the changelog, obtain applicable exact-target clearing review and every unchanged declared focused/full witness, then commit/archive/managed-publish with task retirement and separate later adoption.
 
 ## Validation Notes
 
@@ -101,3 +101,10 @@ checked_summary_ja: 親が記録した修復停止を要件と履歴を保持し
 - Original454 remains repair_required/deferred with its original candidate15, confirmed diagnosis, unresolved Medium, erroneous repair declaration and unknown historical consumption. Preserve all raw state/journal/pointer/registry/candidate/index bindings and unpublished455.
 - Use this task own locked environment with supported TMPDIR=/var/tmp. Required focused commands and both unchanged mandatory suites remain intact; retain every failed target/status/output and source-bound diagnosis.
 - Full audit and actual source assessment remain local. SDK independent source assessment is not named native-profile execution, formal receipt, provider identity or OS-confinement evidence. No push, PR, merge, release, new payment, credential or permission change is authorized.
+- Parent accepted product60761972217e4aa8686213d2fa00bef02d474fe6, exact four-path patchsha256:a78133e06eea72753d588c936541399d68247a10c966a6e97ef7e7a3d2e0125a/10822bytes against publishedddb97506805d60934fdb9217ec34858813e7b05c. No requirement, scope, validation-authority or safety-boundary change.
+- Failing-before offline root CLI reproduced current-work refusal. Passing-after root/generated lifecycle and a separate disposable actual-CLI scenario proved deferred read/correction, protected acceptance/old-note refusal, authoritative/focused separation and immutable original fixture bytes. Receipts and provider identity in fixtures are synthetic; no real provider invocation or formal native receipt is claimed.
+- Applicable exact-target FinalCorrectionCustodyReview SDK source assessment found no evidence-backed High/Medium. Empty write scope, no checks/services/real454 operations; supplied hash was parent-owned. Resolver selected native_profile/change_reviewer with process_started:false, so native-profile execution, provider/session identity and OS confinement remain unobserved.
+- All unchanged declared focused witnesses passed on exact staged/working targeta781: python3 tests/test-plan-execution-state.py1191.582s; python3 scripts/check-copier-template.py50.436s; python3 tests/test-validation-tools.py111.341s; tests/copier-update.sh --require-copier190.702s, including the actual installed update scenario.
+- Mandatory own-worktree uv run --locked scripts/lint-project-workflow.sh passed657.880s/outputsha256:628d89b897ae200a861e21ec3bfd161acb1561b821baf97bac6d8e16067690db; tests/smoke.sh passed124.382s/outputsha256:eb687e955e7a5daa676bc64d14c5690f9956ab2d3b5d81dbd0d5d32e4658dd29. TMPDIR=/var/tmp; targeta781 unchanged before/after every witness. No authoritative failure in this implementation.
+- Original454 state/journal/index/registry/pointer and all15 frozen candidate hashes/modes/sizes remain at their retained baseline, scoped patch6cd33a6e10d95d36b811eec5e2a2878c5c1c7a76d8b05d6160b3019e8e642873. No real correction sidecar, custody resume or stopped-run reopen; original unresolved finding remains. Adopted controller is still59339a8; accepted6076197 requires a later exact-version/scope owner adoption before live use.
+- Full parent evidence, actual review, exact patch and all raw validation output remain in the task-local .agent-artifacts/issue39-retained-deferral and .agent-logs/issue39-retained-deferral, retained by managed publication. Local template-feedback draft only, revision/attributionunknown, no persisted record or external effect. No link changes, push, PR, merge or release.
