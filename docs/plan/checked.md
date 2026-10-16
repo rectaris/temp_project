@@ -324,3 +324,4 @@ id	path
 453	docs/plan/checked/2026/10/01-15/453-complete-explicit-omp-session-observations.md
 456	docs/plan/checked/2026/10/16-31/456-check-and-correct-stopped-repair-validation.md
 457	docs/plan/checked/2026/10/16-31/457-validate-parent-stopped-repair-context.md
+458	docs/plan/checked/2026/10/16-31/458-admit-authorized-native-skill-markdown.md

@@ -1,7 +1,6 @@
 # Admit explicitly authorized native skill Markdown without widening process input authority
 
-status: deferred
-completion_deferred_reason: Ordinary execution remains closed; accepted policy4dfdf9b and the exact recorded owner authorization alone permit this named parent-direct first-installation maintenance.
+status: checked
 primary_invariant: Only explicitly authorized native helpers may admit selected tracked regular skill Markdown as review data; private configuration, unsafe paths, process snapshots, model settings and existing held execution authority remain protected.
 task_types:
   - security
@@ -79,7 +78,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:b7034aab06354abc4e13b54eb005a4e2932f745ab5a1964546cb72dd17b57cd4","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"acceptance_sha256":"sha256:70c056d8c05236b258335e0531305add4305ebac516131270575db1525b37928","stage":"focused","witness":"python3 tests/test-sandboxed-plan-worker.py"}
   - {"acceptance_sha256":"sha256:18a82411a507fefccf1a13fe194a1e1920cb95fd0ef3a9517c323dac01f3e89b","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
-checked_summary_ja: native限定で認可されたskill本文と参照Markdownを入力にできるようにする
+checked_summary_ja: native限定で認可されたskill本文と参照Markdownの入力に対応
 
 ## Decisions
 
@@ -94,11 +93,11 @@ checked_summary_ja: native限定で認可されたskill本文と参照Markdown�
 
 ## Tasks
 
-- [ ] Bind the exact accepted policy/owner/start evidence, publish this maintenance plan and matching index as deferred with the bootstrap reason, and preserve held455 and original454 without execution init.
-- [ ] Implement the native-only explicitly task-authorized tracked regular skill Markdown admission in the existing paired boundary/dispatch files, leaving default process and ordinary native contracts unchanged.
-- [ ] Extend existing meaningful root/generated consumer fixtures for authorization, eligibility, tracking, symlink/private/secret/governing-context and process-boundary counterexamples; exercise actual CLI normal/refusal paths before broad validation.
-- [ ] Obtain exact independent source review using admissible inputs, run all declared focused and unchanged mandatory commands in the own locked environment, update changelog and accept only the exact reviewed six-path product.
-- [ ] Commit product, perform only the unpublished normal maintenance closeout and managed checked publication/task retirement, then retain the exact accepted version for the separate operational owner decision; do not release or resume455 here.
+- [x] Bind the exact accepted policy/owner/start evidence, publish this maintenance plan and matching index as deferred with the bootstrap reason, and preserve held455 and original454 without execution init.
+- [x] Implement the native-only explicitly task-authorized tracked regular skill Markdown admission in the existing paired boundary/dispatch files, leaving default process and ordinary native contracts unchanged.
+- [x] Extend existing meaningful root/generated consumer fixtures for authorization, eligibility, tracking, symlink/private/secret/governing-context and process-boundary counterexamples; exercise actual CLI normal/refusal paths before broad validation.
+- [x] Obtain exact independent source review using admissible inputs, run all declared focused and unchanged mandatory commands in the own locked environment, update changelog and accept only the exact reviewed six-path product.
+- [x] Commit product, perform only the unpublished normal maintenance closeout and managed checked publication/task retirement, then retain the exact accepted version for the separate operational owner decision; do not release or resume455 here.
 
 ## Validation Notes
 
@@ -107,3 +106,8 @@ checked_summary_ja: native限定で認可されたskill本文と参照Markdown�
 - Ordinary execution is deferred only for this maintenance bootstrap; the exact accepted owner policy supplies bounded implementation authority. Real source refusal, service unavailability, permission mismatch, unresolved High/Medium or unsupported closeout still stops its affected operation.
 - Use own worktree uv run --locked and supported TMPDIR=/var/tmp. The helper-suite class commands useful for early diagnosis are not relabelled as registered full plan witnesses. Resolution is not named-profile execution or formal review evidence.
 - No Root skill read is attempted through candidate code on an existing execution; only isolated fixtures exercise that code before acceptance and required operational selection. No push, PR, external merge, release, credential/payment/permission expansion beyond the explicit native class or backend/model change.
+- Accepted product commit: `5dc964002df7aee2b06dfbe5ac7ecb5e73d2f1d1`; exact six-path review target `sha256:8945f3fc4eb2fb58c139cfcd64a03fc34dbc10b4c96fd6c4a6e94c29c9682f2b` (22906 bytes). The read-only SDK independent source assessment found no High/Medium; it is not named-profile/provider/confinement proof or a canonical455 review receipt. Parent acceptance uses the actual source assessment together with the following exercised evidence.
+- Actual isolated root/generated CLI smoke passed14 normal/refusal cases. Existing invocation/layout consumer preflight passed17 tests. Full registered focused commands `python3 tests/test-sandboxed-plan-worker.py`, `python3 scripts/check-copier-template.py` and `tests/copier-update.sh --require-copier` each exited0 on the exact target. Own locked-environment unchanged `scripts/lint-project-workflow.sh` and `tests/smoke.sh` each exited0; raw outputs and command/digest records are retained in local task evidence. Early class selections were not substituted for registered witnesses.
+- Parent byte-hash checks before closeout preserved original454 and held455 execution/journal bytes, the immutable correction and saved patch, canonical reviewer registry and both existing indexes. Their staged targets remain `6cd33a6e...`/105295 bytes and `d4f1e122...`/7272 bytes. No new canonical execution, held review, authority revalidation, provider call or actual Root skill query occurred.
+- Accepted first-installation closeout only: after the product acceptance, use the minimum uncommitted status/index activation required by the normal completion/finalization commands. No active/backlog plan context references this newly allocated maintenance path, so finalization cannot rebind held455 to it. Do not commit a transient runnable state; publication and exact task/branch retirement must succeed before reporting local completion. A failure remains unpublished; this is not crash atomicity or ordinary deferred-plan authorization.
+- Raw source assessments, actual CLI evidence and full validation results are local under the managed task's `.agent-artifacts/native-skill-admission/` and `.agent-logs/native-skill-admission/`, relocated by managed publication into the corresponding `retired-tasks/458-admit-authorized-native-skill-markdown/` evidence. Operational use on held455 still requires the owner's exact accepted capability-version/application-scope selection; controller adoption6076197 is unchanged.
