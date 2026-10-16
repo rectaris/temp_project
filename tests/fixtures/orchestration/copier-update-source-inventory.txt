@@ -83,3 +83,5 @@ template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md
 template/.agents/skills/inspect-agent-session/SKILL.md
 template/.project-agent-workflow/skills/inspect-agent-session/SKILL.md
 template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml
+template/.project-agent-workflow/scripts/native_review_inputs.py
+template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md

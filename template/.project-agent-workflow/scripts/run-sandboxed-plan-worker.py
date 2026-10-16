@@ -6289,6 +6289,38 @@ def run_self_test(args: argparse.Namespace) -> int:
     return 0
 
 
+def prepare_native_review(args: argparse.Namespace) -> int:
+    """Format a verified reserved review without acquiring an execution lease."""
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = os.devnull
+    scripts = Path(__file__).resolve().parent
+    module_path = scripts / "project_workflow" / "native_review_inputs.py"
+    if not module_path.parent.is_dir():
+        module_path = scripts / "native_review_inputs.py"
+    spec = importlib.util.spec_from_file_location("sandboxed_native_review_inputs", module_path)
+    if spec is None or spec.loader is None:
+        raise RunnerError("native review input formatter is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except OSError as exc:
+        raise RunnerError("native review input formatter is unavailable") from exc
+    try:
+        request = module.prepare(
+            state_path=args.plan_execution_state,
+            run_id=args.orchestration_run_id,
+            lifecycle_state=args.lifecycle_state,
+            before_evidence=args.before_evidence,
+            after_evidence=args.after_evidence,
+            authoring_input=args.authoring_input,
+        )
+    except module.PreparationError as exc:
+        raise RunnerError(str(exc)) from exc
+    sys.stdout.buffer.write(request.encode("utf-8"))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -6296,6 +6328,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=textwrap.dedent(
             """\
             Commands:
+              prepare-native-review format existing verified native review inputs; never invoke a model
               prepare-dependencies copy a lock-matched npm tree outside the repository
               run      execute a writable worker inside Bubblewrap and emit a candidate patch manifest
               correct  repair a verified candidate in a fresh isolated clone and emit an aggregate patch
@@ -6307,6 +6340,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    prepare_review = subparsers.add_parser(
+        "prepare-native-review", help="format the current reserved native review without changing execution state"
+    )
+    prepare_review.add_argument("--plan-execution-state", required=True)
+    prepare_review.add_argument("--orchestration-run-id", required=True)
+    prepare_review.add_argument("--lifecycle-state", required=True)
+    prepare_review.add_argument("--before-evidence", action="append", default=[])
+    prepare_review.add_argument("--after-evidence", action="append", default=[])
+    prepare_review.add_argument("--authoring-input")
+    prepare_review.set_defaults(handler=prepare_native_review)
+
 
     dependency_parser = subparsers.add_parser(
         "prepare-dependencies",
@@ -6516,6 +6560,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "prepare-native-review":
+            return int(args.handler(args))
         if args.command in {"run", "correct"}:
             enforce_parallel_group_gate(
                 args.plan,

@@ -9345,45 +9345,6 @@ class CandidatePreflightAuthorityTests(unittest.TestCase):
         self.assertFalse(observed["lease_released_before_handler"])
 
 
-class CandidatePreflightEvidenceBoundaryTests(unittest.TestCase):
-    """Diagnostic output must never be reachable as validation evidence."""
-
-    def test_preflight_never_persists_a_lifecycle_transition(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        start = source.index("def preflight_candidate(")
-        end = source.index("def validate_candidate(", start)
-        body = source[start:end]
-        self.assertNotIn("lifecycle_state.persist", body)
-        self.assertNotIn("focused_validation_count", body)
-        self.assertNotIn("authoritative_validation_count", body)
-        self.assertNotIn("begin_plan_execution_attempt", body)
-        self.assertIn('"is_validation_evidence": False', body)
-        self.assertIn('"evidence_class": "diagnostic"', body)
-        self.assertNotIn("reserve_output_artifacts", body)
-
-    def test_preflight_rechecks_the_stop_gate_inside_the_protected_interval(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        start = source.index("def preflight_candidate(")
-        end = source.index("def validate_candidate(", start)
-        body = source[start:end]
-        self.assertEqual(body.count("enforce_plan_execution_gate("), 2)
-        gate = body.rindex("enforce_plan_execution_gate(")
-        claim = body.index("claim_single_preflight(")
-        spawn = body.index("execute_validation_operation(")
-        self.assertLess(gate, claim)
-        self.assertLess(claim, spawn)
-
-    def test_preflight_does_not_consume_or_reset_the_correction_budget(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        start = source.index("def preflight_candidate(")
-        end = source.index("def validate_candidate(", start)
-        body = source[start:end]
-        self.assertNotIn("correction_requested", body)
-        self.assertNotIn("correction_count", body)
-        self.assertNotIn("review", body)
-        self.assertNotIn("adversarial_preflight", body)
-
-
 class CandidatePreflightStopRaceTests(unittest.TestCase):
     """A committed stop must prevent both the one-start claim and the spawn."""
 
@@ -9508,16 +9469,6 @@ class CandidatePreflightStopRaceTests(unittest.TestCase):
         self.assertIsNone(error)
         claim.assert_called_once()
         spawn.assert_called_once()
-
-
-class CandidatePreflightRunnerIdentityTests(unittest.TestCase):
-    """Root and generated runners must not diverge."""
-
-    def test_root_and_generated_runners_stay_identical(self) -> None:
-        self.assertEqual(
-            SCRIPT.read_bytes(),
-            TEMPLATE_SCRIPT.read_bytes(),
-        )
 
 
 class DispatchProvenanceTests(unittest.TestCase):

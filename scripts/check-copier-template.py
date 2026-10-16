@@ -4094,6 +4094,30 @@ def require_native_request_frames() -> None:
         fail("native request frame test domain must be registered exactly once")
 
 
+def require_native_review_inputs() -> None:
+    """Keep the optional producer, consumer tests and installed updates aligned."""
+    root_path = "scripts/project_workflow/native_review_inputs.py"
+    template_path = "template/.project-agent-workflow/scripts/native_review_inputs.py"
+    test_path = "tests/validation_tools/native_review_inputs.py"
+    for relative in (root_path, template_path, test_path):
+        if SOURCE_REQUIRED.count(relative) != 1:
+            fail(f"native review input source inventory missing/duplicated: {relative}")
+    if GENERATED_REQUIRED.count(".project-agent-workflow/scripts/native_review_inputs.py") != 1:
+        fail("native review input generated inventory missing/duplicated")
+    if (ROOT / root_path).read_bytes() != (ROOT / template_path).read_bytes():
+        fail("native review input root/template bytes differ")
+    inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
+    for relative in (template_path,
+                     "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
+                     "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+                     "template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md"):
+        if inventory.count(relative) != 1:
+            fail(f"current Copier update fixture lacks native review input consumer: {relative}")
+    registration = "from validation_tools.native_review_inputs import NativeReviewInputsTest"
+    if read("tests/test-validation-tools.py").splitlines().count(registration) != 1:
+        fail("native review input test domain must be registered exactly once")
+
+
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--print-source-required":
         print("\n".join(SOURCE_REQUIRED))
@@ -4137,6 +4161,7 @@ def main() -> int:
     require_generated_whitespace_range()
     require_python_lint_alignment()
     require_native_request_frames()
+    require_native_review_inputs()
     require_namespaced_reference_paths()
     require_mcp_execution_context_contract()
     require_browser_automation_contract()
