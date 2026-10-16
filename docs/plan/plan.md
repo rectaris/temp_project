@@ -11,4 +11,3 @@ id	path	status
 447	docs/plan/active/447-collect-and-reconcile-read-only-pr-review-input.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 460	docs/plan/active/460-connect-skills-to-adopted-current-work.md	deferred
-461	docs/plan/active/461-remove-obsolete-skill-ui-smoke-wording.md	in_progress

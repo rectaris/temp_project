@@ -1,6 +1,6 @@
 # Remove the obsolete skill UI wording pin from root smoke
 
-status: in_progress
+status: checked
 primary_invariant: Full generated-workflow smoke preserves behavioral and safety checks without making success depend on incidental skill UI wording; source460 requirements and declared validation authority remain unchanged.
 task_types:
   - template_workflow
@@ -73,9 +73,9 @@ checked_summary_ja: 既存smokeの旧worker表示文言固定を除く
 
 ## Tasks
 
-- [ ] Remove only the independently diagnosed obsolete UI display-wording assertion and document the bounded validation-harness correction.
-- [ ] Exercise actual generated consumer smoke with the preserved Issue32 candidate only in an isolated fixture; retain all real neighboring and mandatory checks, with no installed-source repair or replacement wording tests.
-- [ ] Obtain genuine exact-target independent review and every declared focused/mandatory validation, then commit and record this repair product acceptance; ordinary archive/publication and source fresh resumption remain separate required gates.
+- [x] Remove only the independently diagnosed obsolete UI display-wording assertion and document the bounded validation-harness correction.
+- [x] Exercise actual generated consumer smoke with the preserved Issue32 candidate only in an isolated fixture; retain all real neighboring and mandatory checks, with no installed-source repair or replacement wording tests.
+- [x] Obtain genuine exact-target independent review and every declared focused/mandatory validation, then commit and record this repair product acceptance; ordinary archive/publication and source fresh resumption remain separate required gates.
 
 ## Validation Notes
 
@@ -83,3 +83,9 @@ checked_summary_ja: 既存smokeの旧worker表示文言固定を除く
 - Exact source state, saved patch and raw index are private parent custody under the existing issue32-current-work-skills-460-20261017 execution directory; the original plan worktree remains retained. No original failure is relabeled as current success.
 - Accepted native Markdown/UI admissionf28a272 and the current owner instruction cover legitimate tasks in this directive with unchanged explicit-selection/exclusion rules; no repeated permission request or new information class is needed.
 - The full decision audit and independent diagnosis analysis stay outside numbered plans. This repair is directly required for32, not an autonomy foundation or another feature-count unit. No external write is authorized.
+- 2026-10-17: Exact repair product `f7ef39b65ea359c51234d2fcd4f8fb2cd2f68df7` was committed and accepted through the existing schema8 controller at target `e0dcdbeabae3249250ad7211beb968e81a61dc2ac28bf07dda21a64542f8f522`. Only the one obsolete smoke predicate and CHANGELOG changed.
+- Genuine fresh native review `issue32-repair461-review-v1` inspected only finite admitted source, observed 23 tools and returned `REVIEW-VERDICT: none`. Runtime turn zero, exact packet, actual transcript/hook digests and unique reviewer admission were verified in the unchanged canonical registry. Named-profile and provider-resolved-model execution remain unproven.
+- All three declared focused commands and both unchanged mandatory commands passed in this task's own locked environment with `TMPDIR=/var/tmp`. Actual full consumer smoke using the preserved future Issue32 data also passed 0; it is separate supplementary evidence, never a relabeled source or repair authoritative capture.
+- The first disposable source had inherited hook mode0775 rather than actual task0755 with identical bytes; the refusal was retained and only a new fixture's creation umask was corrected before cloning. No product guard or installed source was changed. Optional mechanical before-evidence lookup remained unavailable; no historical binding was invented.
+- Original source460 state/journal and candidate/index custody remain unchanged and stopped. This repair acceptance alone neither accepts source460 nor reopens it; uniquely checked repair publication and the formal fresh source transition remain required.
+- Evidence is local under `.agent-artifacts/issue32-smoke-repair/`, `.agent-logs/issue32-repair461-review-v1/` and `.agent-logs/issue32-validation/`. A reusable fixture-mode lesson was prepared only as a local template-feedback draft with unknown revision/attribution; no tracked feedback record or external write was made.

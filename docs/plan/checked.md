@@ -328,3 +328,4 @@ id	path
 455	docs/plan/checked/2026/10/16-31/455-repair-routed-native-review-preparation-prose.md
 454	docs/plan/checked/2026/10/16-31/454-prepare-current-native-review-inputs.md
 459	docs/plan/checked/2026/10/16-31/459-admit-authorized-native-skill-ui-metadata.md
+461	docs/plan/checked/2026/10/16-31/461-remove-obsolete-skill-ui-smoke-wording.md
