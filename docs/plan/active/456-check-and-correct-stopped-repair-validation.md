@@ -20,6 +20,7 @@ feasibility_evidence:
   - {"evidence":"Actual root authoring check accepted copier-check/lint/smoke as authoritative with the retained selector focused. Generated check rejected root-only copier-check, then accepted its own git-diff grammar with that focused selector. Both accepted checks left all synthetic repository files unchanged; use each layout's parser.","kind":"bounded_prototype"}
   - {"evidence":"Two real linked disposable checkouts separated retained staged product from newer control installation. Capturing the original scoped Git diff from the installed checkout preserved the source index; immutable patch bytes stayed bound after later synthetic source edits. Installation diff was not the frozen target.","kind":"bounded_prototype"}
   - {"evidence":"Owner-authorized Issue39 policy cef4239ce0b80e280eb916f6cef3ffaddf829951 permits this dedicated parent-owned first implementation, independent exact-target assessment and unchanged mandatory checks, without replacing454 pointer or ledger or adopting candidate control.","kind":"existing_mechanism"}
+  - {"evidence":"Generated authoring excludes primary_invariant while prospective init requires its explicit published declaration. The paired existing authoring library can validate an optional explicit value and render it only when supplied, preserving absent-field bytes and all command grammar.","kind":"existing_mechanism"}
 completion_conditions:
   - New repair classifications use the same authoritative command parser as checked authoring before any event reservation, journal/projection/pointer mutation; diagnostic selectors refuse and valid lists remain admissible, without retrospectively rejecting historical records.
   - The existing CLI records one private immutable correction bound to the exact stopped source, failure, confirmed diagnosis, classification, target, policy and registry; stale/foreign sources, unsafe custody, duplicate/conflicting records and changed protected boundaries refuse without source mutation.
@@ -53,6 +54,8 @@ write_scope:
   - references/orchestration.md
   - template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md
   - CHANGELOG.md
+  - scripts/project_workflow/plan_authoring.py
+  - template/.project-agent-workflow/scripts/plan_authoring.py
 preservation_scope:
   - none
 context_files:
@@ -60,7 +63,6 @@ context_files:
   - scripts/AGENTS.md
   - tests/AGENTS.md
   - docs/agent/delegation-policy.json
-  - scripts/project_workflow/plan_authoring.py
   - scripts/plan_validation_commands.py
   - scripts/project_workflow/worktree_guard.py
   - docs/plan/active/454-prepare-current-native-review-inputs.md
@@ -104,13 +106,15 @@ checked_summary_ja: 修復検証の記録前照合と停止履歴を保持する
 - Limit correction to mechanically recognized misplaced diagnostic selectors: an existing tracked canonical tests/test-*.py and narrow Class.test_method, without shell material or extra arguments. Use each layout's own parser, preserve valid authoritative commands ordered and require removed diagnostics focused; refuse arbitrary replacement or changed boundaries/effects.
 - Bind the correction into the existing independent_repair transition and retained-policy proof. A changed adopted controller cannot silently become the old policy: preserve original policy bytes/owner/safety and allow only the explicit corrected-repair bridge under separate current owner adoption.
 - Put deterministic checking and correction-record construction in the bounded paired repair_validation module, load it only after adopted closure verification, and keep existing controller integration thin. Reuse actual authoring, custody, registry, state and checked-repair consumers.
+- Connect the existing explicit prospective invariant through optional generated primary_invariant input and conditional rendering in the paired shared authoring library. Preserve absent-field output, existing invariant admission and authoritative command grammar; never append an unrendered invariant to claim authoring composition.
 - Keep candidate controller execution confined to explicit offline fixtures until exact independent acceptance and later owner adoption. Existing SDK review is advisory source assessment with real provenance; claim no native profile, runtime receipt, provider identity or historical acceptance that is not observed.
 
 ## Tasks
 
-- [ ] Bind the published policy authorization, exact source and14-path scope, unchanged requirements/safety, original454 state/journal/pointer/registry/candidate digests and actual review/validation evidence before implementation effects; create no replacement execution ledger.
+- [ ] Bind the published policy authorization, exact source and16-path scope, unchanged requirements/safety, original454 state/journal/pointer/registry/candidate digests and actual review/validation evidence before implementation effects; create no replacement execution ledger.
 - [ ] Implement the shared authoritative precheck and thin new-classification integration without changing historical reducer replay or command allowlists.
 - [ ] Implement the existing-CLI source-bound immutable validation-correction record using existing custody, source/pointer locks, secure readers and exclusive publication; retain diagnostic and authoritative roles and every protected boundary.
+- [ ] Express the existing prospective primary invariant in generated checked authoring through explicit optional input and conditional rendering; keep root behavior, absent-field generated bytes and command admission unchanged.
 - [ ] Connect exact correction consumption to real checked authoring, separate-repair initialization, accepted checked-repair resumption and retained-policy/history verification; keep original stopped source and unknown consumption unchanged.
 - [ ] Exercise actual root/generated entrypoints and authoring in offline normal/refusal fixtures with separate frozen-source and newer-installation checkouts, including stale target/source/policy, unsafe ownership, duplicates/conflicts, changed authority, partial patch publication and original-byte preservation through checked repair and fresh source admission.
 - [ ] Register the helper and complete changed installed consumers in existing source/update inventories. Reuse bounded controller cases on the actual updated generated scripts directory from tests/copier-update.sh, not source-marker checks alone; align root/generated guidance and document proved behavior in the changelog.
@@ -124,3 +128,4 @@ checked_summary_ja: 修復検証の記録前照合と停止履歴を保持する
 - Plan454 remains deferred/repair_required with candidate15 paths, unresolved Medium, failed focused capture, confirmed diagnosis, erroneous classification and unknown historical consumption. Unpublished455 is not an admitted repair and is not promoted by this plan.
 - No code push, PR publication, merge, release, payment, credential change, operational adoption or real454 correction is authorized here. Read the complete v1.4.5 migration guardian rule before any declared real update fixture.
 - Decision audit and concrete correction-record referents remain unnumbered local evidence. This implementation plan owns the complete Issue39 behavior, not a feasibility, candidate-preservation, investigation or review-budget-reset task.
+- The owner clarified that working decisions belong to the parent. Preserve the same456 requirement, eight completion conditions, three acceptance items and all validation commands; add only the two shared authoring paths needed to express the existing explicit invariant. Re-render from amended input before those product writes; no new execution, ID, review reset or454 continuation.
