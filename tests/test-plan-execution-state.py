@@ -15146,6 +15146,8 @@ class NecessityExecutionTest(unittest.TestCase):
     def confirmed_repair_failure(self, *, generated=False):
         self.make_repair_diagnostic()
         self.setup_policy(generated=generated, validation=["git diff --check"])
+        self.f.plan.write_text(self.f.plan.read_text() + "- Original stopped-source observation.\n")
+        self.source = self.commit("Publish the original observation before fixture genesis")
         self.initialize()
         with chdir(self.repo):
             pointer = STATE_MODULE.necessity_index(self.repo)
@@ -15336,9 +15338,42 @@ class NecessityExecutionTest(unittest.TestCase):
             source_index = source_checkout / source_index
         index_bytes = source_index.read_bytes()
         self.install_adopted_fixture(generated=generated)
+        for checkout in (source_checkout, self.repo):
+            plan = checkout / "docs/plan/active/001-test.md"
+            text = plan.read_text().replace("status: in_progress\n", "status: deferred\n")
+            if checkout == source_checkout:
+                text = text.replace("status: deferred\n",
+                    "status: deferred\ncompletion_deferred_reason: independently classified repair\n")
+            plan.write_text(text + "- Parent recorded the repair stop before correction.\n")
+            active = checkout / "docs/plan/plan.md"
+            active.write_text(active.read_text().replace(
+                "001\tdocs/plan/active/001-test.md\tin_progress",
+                "001\tdocs/plan/active/001-test.md\tdeferred"))
+        self.commit("Publish parent-recorded repair deferral before correction")
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["current_work"]["classification"]["event_digest"],
+                         self.snapshot()["current_work"]["classification"]["event_digest"])
         policy_file, policy = self.policy_file, self.policy
         arguments = ("correct-repair-validation", self.state, "--run-id", self.run_id,
                      "--event-id", "immutable-correction", "--source-worktree", source_checkout)
+        for checkout in (source_checkout, self.repo):
+            plan = checkout / "docs/plan/active/001-test.md"
+            original = plan.read_text()
+            mutations = {
+                "acceptance": original.replace("Test acceptance.", "Changed acceptance."),
+                "original_note": original.replace("Original stopped-source observation.", "Rewritten original observation."),
+                "replan": original.replace("status: deferred\n", "status: deferred\nreplan_reason_codes:\n  - scope_drift\n"),
+                "shelving": original.replace("status: deferred\n", "status: deferred\nshelved_reason: changed\n"),
+            }
+            for name, changed in mutations.items():
+                with self.subTest(checkout=checkout.name, boundary=name):
+                    try:
+                        plan.write_text(changed)
+                        self.assertNotEqual(self.cli(*arguments, check=False).returncode, 0)
+                        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+                        self.assertFalse(self.state.with_name(self.state.name + ".repair-validation-correction.json").exists())
+                    finally:
+                        plan.write_text(original)
         # The installation has no candidate diff and cannot stand in for it.
         wrong_source = list(arguments)
         wrong_source[-1] = self.repo

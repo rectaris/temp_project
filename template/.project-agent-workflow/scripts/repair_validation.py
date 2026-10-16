@@ -171,13 +171,25 @@ def source_binding(api: ModuleType, state: dict[str, Any], root: Path) -> str | 
     return api.canonical_digest(binding.record) if binding is not None else None
 
 
+def _validate_stopped_plan(module: ModuleType, original: str, live: str, label: str) -> None:
+    """Compare a parent-recorded repair stop, never a product activation."""
+    before, after = module.parse_manifest(original), module.parse_manifest(live)
+    if module.scalar(before, "status") != "in_progress" or module.scalar(after, "status") != "deferred":
+        module.validate_lifecycle_evolution(original, live, label)
+        return
+    for field in set(before) | set(after):
+        if field not in {"status", "completion_deferred_reason"} and before.get(field) != after.get(field):
+            raise module.RestructureError(f"{label} changes protected manifest field: {field}")
+    module.validate_lifecycle_body_transition(original, live, label)
+
+
 def capture_source(api: ModuleType, state: dict[str, Any], root: Path) -> tuple[bytes, str, str | None]:
     custody = source_binding(api, state, root)
     module = api.necessity_reconstruction_module()
     original = api.git_output(root, "show", f"{state['source_head']}:{state['plan_path']}").decode()
     live = (root / state["plan_path"]).read_text()
     try:
-        module.validate_lifecycle_evolution(original, live, "frozen repair source")
+        _validate_stopped_plan(module, original, live, "frozen repair source")
         before_rows = module.parse_active_index(api.git_output(root, "show", f"{state['source_head']}:docs/plan/plan.md").decode())
         after_rows = module.parse_active_index((root / "docs/plan/plan.md").read_text())
     except (module.RestructureError, module.ActiveIndexError) as exc:
@@ -376,7 +388,7 @@ def stopped_context(api: ModuleType, state: dict[str, Any], *, target: bool) -> 
         api.necessity_repair_source(state, new_predecessors[-1], checked=module.scalar(after, "status") == "in_progress")
     else:
         try:
-            module.validate_lifecycle_evolution(original, live, "retained stopped repair source")
+            _validate_stopped_plan(module, original, live, "retained stopped repair source")
         except module.RestructureError as exc:
             raise api.StateError("stopped source changed its protected requirements") from exc
     rows = module.parse_active_index(api.necessity_published("docs/plan/plan.md").decode())
