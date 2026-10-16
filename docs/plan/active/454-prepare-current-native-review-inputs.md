@@ -70,6 +70,8 @@ required_specs:
   - docs/agent/SPEC_REFERENT_FIRST.md
   - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
   - docs/agent/SPEC_USER_COMMUNICATION.md
+predecessor_plans:
+  - docs/plan/active/455-repair-routed-native-review-preparation-prose.md
 focused_validation:
   - python3 tests/test-validation-tools.py
   - python3 tests/test-sandboxed-plan-worker.py
