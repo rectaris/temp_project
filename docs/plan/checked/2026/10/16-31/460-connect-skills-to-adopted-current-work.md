@@ -1,6 +1,6 @@
 # Connect existing skills to adopted current-work startup and resume
 
-status: in_progress
+status: checked
 predecessor_plans:
   - docs/plan/checked/2026/10/16-31/461-remove-obsolete-skill-ui-smoke-wording.md
 primary_invariant: Skills restore only existing verified current-work references and effective policy; they never create authority, replacement state or permission from unavailable or historical evidence.
@@ -96,10 +96,10 @@ checked_summary_ja: 既存状態CLIと開始・再開のskill利用を接続
 
 ## Tasks
 
-- [ ] Connect both existing skill entrypoints, direct preflight guidance and UI hints to actual adopted startup/resume state and original-source reading without duplicating retrieval.
-- [ ] Make effective-policy selection explicit, isolate preserved historical worker/count instructions and keep every missing/stale/unadopted/held result non-authoritative.
-- [ ] Exercise actual changed entry/read-only consumer and installed/update paths, run existing narrow prose diagnostics early and record observed restoration burden/gaps without invented efficiency claims.
-- [ ] Obtain genuine exact-target independent review and all declared focused/mandatory checks, then commit and record product acceptance; normal completion/archive/managed local publication are separate required closing gates.
+- [x] Connect both existing skill entrypoints, direct preflight guidance and UI hints to actual adopted startup/resume state and original-source reading without duplicating retrieval.
+- [x] Make effective-policy selection explicit, isolate preserved historical worker/count instructions and keep every missing/stale/unadopted/held result non-authoritative.
+- [x] Exercise actual changed entry/read-only consumer and installed/update paths, run existing narrow prose diagnostics early and record observed restoration burden/gaps without invented efficiency claims.
+- [x] Obtain genuine exact-target independent review and all declared focused/mandatory checks, then commit and record product acceptance; normal completion/archive/managed local publication are separate required closing gates.
 
 ## Validation Notes
 
@@ -114,3 +114,10 @@ checked_summary_ja: 既存状態CLIと開始・再開のskill利用を接続
 - Resume only after the exact separately reviewed repair is accepted, uniquely checked and locally published, by rebinding this same prerequisite to its checked archive and using the installed fresh checked-repair-resume. Never reopen or relabel the stopped run or its old captures.
 - 2026-10-17: The same separate repair461 is uniquely checked at the prerequisite above. Its exact reviewed product `f7ef39b65ea359c51234d2fcd4f8fb2cd2f68df7` was accepted with all declared validation and locally published as `61865b6c7958f0d5b7e14d1340b150cb93a80865`; its exact task worktree and temporary branch were removed.
 - This lifecycle activation preserves every source requirement, acceptance/witness digest, write scope, validation command, safety condition and external permission. It does not reopen the original stopped execution or turn its old failed capture into success. A permitted fresh checked-repair-resume must restore the saved candidate and obtain its own current-target review/validation/acceptance.
+- 2026-10-17: Fresh execution `issue32-current-work-skills-resume460-20261017`, genesis `ea93d4548ef44a076fe87a305f90c9cbe21b7693159677ce3a7b6120b457989a`, was admitted through the installed `checked_repair_resume` bound to the exact stopped source and accepted checked repair. Original stopped state/journal, failure, diagnoses, classification and unknown history stayed unchanged.
+- The saved candidate was restored, not rebuilt: all ten skill/UI/reference files match retained stash `a3ae433854453c20265754a6fa080caccd8c1997` byte for byte. Only an additive changelog conflict retained both entries. The original raw index and patch remain private immutable custody; the live index advanced only through normal fresh re-entry.
+- Exact product `ea489539f1cb9ac036c979c4ece55f4bd49e4228` was committed and accepted at current target `e870cc2a68c111c39951163419e19c2bfbad0749826746d7ebc9351ca38bf20f`. Genuine fresh finite-input native review `issue32-resume460-review-v1` observed 30 tools and returned `REVIEW-VERDICT: none`; actual packet/turn-zero/verdict/source digests and unique reviewer admission were verified. Named-profile and provider-resolved-model execution remain unproven.
+- All four unchanged declared focused commands and both unchanged mandatory commands passed for this new execution/target in its own locked environment with `TMPDIR=/var/tmp`. No prior failed or successful capture was relabeled. The existing current-work entry actually restored the resumed requirement, adopted policy, one acceptance, original references and unknown history without changing protected records or calling a retrieval model.
+- Actual archived-to-pending and different-managed-worktree restoration, explicit missing-state refusal, prior real versioned Copier copy/update and project-owned product/bridge/policy/plan preservation remain applicable: their ten data files and underlying mechanisms are unchanged. Full saved-candidate consumer smoke with the accepted repair also passed separately. No efficiency comparison is claimed.
+- No new state manager, summary ledger, mandatory model call, controller adoption, permission or external publication was added. Excluded discovery-bridge source stayed outside native review; parent-owned actual consumer checks cover its unchanged route. Prior refusal and diagnostic scope limitations remain retained rather than silently approved.
+- Local evidence remains under `.agent-artifacts/issue32-skills/`, `.agent-logs/issue32-resume460-review-v1/` and `.agent-logs/issue32-resume-validation/`. The optional prior-capture preparation limitation was recorded only as an existing-mode local feedback draft with unknown revision/attribution; no tracked feedback record or external write was made.
