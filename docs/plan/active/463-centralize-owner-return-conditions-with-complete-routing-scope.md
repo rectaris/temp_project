@@ -1,6 +1,16 @@
-# Centralize owner-return conditions and their existing read-only consumers
+# Complete canonical owner-return conditions with the enforced routing counterpart
 
 status: in_progress
+implementation_mode: parent_direct
+replan_sources:
+  - docs/plan/active/462-centralize-owner-return-conditions-in-existing-workflow.md
+replan_contract: docs/plan/replanned/contracts/462-centralize-owner-return-conditions-in-existing-workflow.json
+successor_plans:
+  - docs/plan/active/463-centralize-owner-return-conditions-with-complete-routing-scope.md
+inherited_acceptance_digests:
+  - sha256:0fa25ac1e4aee585c191fc901d7bbe4ebd7110ec1830c13724eb22db6de78762
+integration_source_ids:
+  - 462
 primary_invariant: Owner-return conditions have one existing normative source and checked consumers; scoped approval reuse never bypasses effect-facing gates, changes reserved adoption authority, inherits root approval into a generated project, or erases retained obligations.
 task_types:
   - planning_docs
@@ -20,12 +30,13 @@ feasibility_evidence:
   - {"evidence":"The existing shared managed lint-plan-docs.py already serves root and generated context operations; add a read-only definition projection there, not another controller, state registry or permission evaluator.","kind":"existing_mechanism"}
   - {"evidence":"At cadb91cf7d1b1b748038760184885560c694678f the exact --print-owner-boundaries docs/agent/SPEC_PLAN_WORKFLOW.md call exits 2 with empty stdout; the retained explicit-source pre-admission capture records the unsupported argument.","kind":"reproduced_defect"}
   - {"evidence":"The adopted necessity_control_paths excludes the selected linter, root checker, Copier checker and normative prose. No adopted executable closure, schema-8 policy, backend, native input class or execution adoption pin needs a change.","kind":"existing_mechanism"}
+  - {"evidence":"The existing root/generated read-only routing checker names SPEC_ORCHESTRATION.md as its enforced counterpart. The early actual check exited 1 before review/mandatory validation; add that one existing file, not a new requirement or a weakened comparator.","kind":"reproduced_defect"}
 completion_conditions:
   - The existing shared plan-lint CLI projects the canonical condition definitions and exact source digest, refuses malformed or ambiguous definitions, and makes no approval or execution decision.
   - Existing root policy checks consume that source and verify references; decision reuse and native-read maintenance guidance use it rather than independent owner-return lists or blanket reapproval solely for a stopped history.
   - The root and generated owner-boundary section are enforced identical after the existing mechanical rewrite, with no inherited root owner grant and no change to native input exclusions, execution policy or adoption pin.
 completion_witness_map:
-  - {"condition_sha256":"sha256:1f95d2f37135a915683283e48fc49e05f8f02431795c3bb0054b8e87cec5bf51","witness":"python3 tests/test-validation-tools.py PlanValidationCommandsTest.test_owner_return_conditions_refuse_ambiguous_sources"}
+  - {"condition_sha256":"sha256:1f95d2f37135a915683283e48fc49e05f8f02431795c3bb0054b8e87cec5bf51","witness":"python3 tests/test-validation-tools.py"}
   - {"condition_sha256":"sha256:fe88a767fb9f7772dae5b955045ee169cf75853c2b7bf4ddc7feec686b49a418","witness":"python3 scripts/check-root-agent-policy.py --include-holdout"}
   - {"condition_sha256":"sha256:f405f4ca62bfa9c2528193e6a094ea1f240e8d7dd436422603c196cd5442a912","witness":"python3 scripts/check-copier-template.py"}
 write_scope:
@@ -41,6 +52,7 @@ write_scope:
   - template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md
   - tests/validation_tools/plan.py
   - CHANGELOG.md
+  - template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md
 preservation_scope:
   - none
 context_files:
@@ -54,10 +66,11 @@ required_specs:
   - docs/agent/SPEC_SKILL_AUTHORING.md
   - docs/agent/SPEC_EXTERNAL_SERVICES.md
   - docs/agent/SPEC_USER_COMMUNICATION.md
+  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
   - references/orchestration.md
   - .agents/skills/capability-delegate/SKILL.md
 focused_validation:
-  - python3 tests/test-validation-tools.py PlanValidationCommandsTest.test_owner_return_conditions_refuse_ambiguous_sources
+  - python3 tests/test-validation-tools.py
   - python3 scripts/check-root-agent-policy.py --include-holdout
   - python3 scripts/check-copier-template.py
 validation:
@@ -68,7 +81,9 @@ acceptance:
 validation_witness_schema: 1
 validation_witness_map:
   - {"acceptance_sha256":"sha256:0fa25ac1e4aee585c191fc901d7bbe4ebd7110ec1830c13724eb22db6de78762","authoritative_only_reason":"Generated/update compatibility and preservation span the unchanged consumer suite; focused CLI, routing and alignment preflights establish only their named predicates, not the full consumer guarantee.","stage":"authoritative","witness":"tests/smoke.sh"}
-checked_summary_ja: 所有者へ戻す条件を一つの正本と既存の読取り・整合検査へ接続する
+integration_gates:
+  - Retain source462 acceptance and mandatory validation exactly through its one schema4 contract; complete the whole promoted parent-direct product and its existing consumer proof, not only lifecycle metadata.
+checked_summary_ja: 所有者へ戻す条件を、配布規範を含む正確な範囲で完成させる
 
 ## Decisions
 
@@ -80,6 +95,7 @@ checked_summary_ja: 所有者へ戻す条件を一つの正本と既存の読取
 - Keep separately reserved production and execution-controller adoption with the owner. Do not alter delegation-policy.json, schema-8 control, controller pin 60761972217e4aa8686213d2fa00bef02d474fe6, native backend/profile/model configuration, registry or historical ledgers. Generated guidance grants no root owner approval to consumers.
 - Treat this as Issue40 unit 1 only. Preserve its complete issue requirements and twelve acceptance items; formal file-addition revision, actual-diff/operation matching, false evidence/TOCTOU cases, cross-session approval recovery and burden observations remain explicit later obligations, not a prerequisite for independent #34/#35/#37 work.
 - Implement serial parent-direct under adopted necessity-1. Bind genuine final-target native independent review and unchanged focused/mandatory results through the existing execution ledger and canonical reviewer registry. Do not infer named-profile execution or provider-resolved model identity.
+- Promote all twelve existing dirty product paths byte-unchanged to this single parent-direct successor, add only the enforced existing SPEC_ORCHESTRATION.md counterpart, and preserve source462, every prior ledger and the exact original acceptance. Use shared ID reservation and normal retained-worktree publication; no stash, reset, product commit or stop bypass.
 
 ## Tasks
 
@@ -92,7 +108,8 @@ checked_summary_ja: 所有者へ戻す条件を一つの正本と既存の読取
 
 - Owner authority is the current instruction after Issue32 completion, not any candidate policy. It delegates same-boundary implementation, necessary files, formal revision, verification/review/correction/local publication and same-scope equivalent accepted read maintenance. It reserves changed requirements/safety/effects, new information/destinations/rights/cost/contracts/publication and separately reserved production/controller adoption.
 - Issue40 latest source is 2026-10-16T08:42:50Z, retained under the exact author task at .agent-artifacts/issue40-owner-boundaries/issue40-latest.json. Decision audit and sealed advisory referent contract are outside numbered plans. Existing current-work restored accepted460 and next authorized work after cadb91c; deferred425/438/442/443/445/446/448/447/449 remain unchanged.
-- The root reference has no separately installed orchestration.md copy. Mirror its generic condition/delegated-maintenance meaning into the generated workflow specification and shared skill preflight, and mechanically bind the canonical root/template section; root-specific actual owner instructions are not copied into the template.
+- The installed checker proves that root references/orchestration.md has an exact generated Read-only capability routing counterpart in template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md. Source462 omitted that existing path; its early refusal, stopped state and candidate are retained. Correct the feasibility/scope error without changing requirements, acceptance, safety, authoritative validation commands or external authority. Use the existing full test-validation-tools entrypoint because reconstruction correctly refuses its individual selector; do not broaden the command grammar.
 - Use actual Copier copy/update and installed CLI probes in disposable consumers before final acceptance. Read the whole existing migration guardian before a v1.4.5 migration operation; do not repair installed output or weaken protection, source freshness, managed/project ownership or mandatory checks.
 - This unit does not establish the remaining Issue40 tests for two-file scope revision, semantic/actual-operation authorization, TOCTOU, cross-session approval persistence or comparative burden. Keep original requirements and acceptance items available rather than reclassifying them as passed, removed or optional.
 - Preserve original stopped454 and460 ledgers, candidates, receipts, known failures, observations and unknown historical consumption. The accepted native input mechanism remains f28a272447ed87312588b8292aa3620f644012bd; this unit changes its guidance, not its read classes or executable implementation.
+- Source462 stopped via the adopted scope_drift event before any formal product review or authoritative validation. The first CLI/counterexample preflights passed but do not establish product acceptance. The current owner explicitly delegates necessary files and formal plan revision; the schema4 owner quotation records those words, not candidate authority. Remaining Issue40 obligations stay unmet as recorded.
