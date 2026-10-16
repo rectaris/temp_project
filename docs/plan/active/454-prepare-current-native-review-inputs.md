@@ -1,6 +1,6 @@
 # Prepare current native review inputs through existing verified state and preflight
 
-status: deferred
+status: in_progress
 primary_invariant: Prepared review inputs preserve the current verified target and evidence provenance without converting declarations, missing history or formatting success into behavioural proof, execution authority or acceptance.
 task_types:
   - template_workflow
@@ -71,7 +71,7 @@ required_specs:
   - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
   - docs/agent/SPEC_USER_COMMUNICATION.md
 predecessor_plans:
-  - docs/plan/active/455-repair-routed-native-review-preparation-prose.md
+  - docs/plan/checked/2026/10/16-31/455-repair-routed-native-review-preparation-prose.md
 focused_validation:
   - python3 tests/test-validation-tools.py
   - python3 tests/test-sandboxed-plan-worker.py
@@ -124,3 +124,6 @@ checked_summary_ja: 既存packetによるレビュー入力生成と証拠参照
 - Repair authoring exposed a parent classification error before publication: repair_validation included `python3 tests/test-validation-tools.py PlanValidationCommandsTest.test_assumption_cases_and_guidance_are_registered`, which existing authoring rejects as an unallowlisted authoritative command. A two-suite repair mismatches the exact recorded list; the matching four-command draft fails admission. The provisional455 bytes remain local and unpublished, not an admitted prerequisite.
 - Adopted control requires the repair manifest's validation list to equal the recorded classification, rejects product records after repair_required, and admits neither unrelated work nor reconstruction from that state. No supported post-stop classification correction was found. Do not alter the stopped journal, relabel the stop, relax the command allowlist or self-adopt changed control to continue.
 - This is an admission contradiction, not count exhaustion. No repair or source product is accepted. All three source acceptance items, scope15, specifications, required validation, safety and external-effect boundaries remain unchanged; resume only through an authorized admitted path that retains this stopped execution and its unresolved finding.
+- The later adopted6076197 correction path retained immutable correction5c9924d and the original stopped history/candidate; newly checked and published repair455 is a distinct admitted plan, not the unpublished draft described above. Genuine repair product7eb4987d96cf818d5eabec7cb85479a41400785c passed native exact-target review and every unchanged classified focused/authoritative capture. Its protected checked archive was managed-local-published atd8b07a30db1800d7b41ca32b1dc7cf41d4f03cdb with task/branch retirement; actual source current-work verified relocated review custody afterward.
+- Rebind only that same repair prerequisite to its exact checked archive and activate this source through the existing checked-repair-resume route. All original requirements, three acceptance items,15-path scope, primary invariant, specifications, focused/full validation, safety and external-effect authority remain unchanged. Original454 execution stays stopped; this metadata update accepts no source product and grants no old-run correction or validation.
+- Publish this activation before preparing a fresh454 execution against its new published source HEAD, same canonical reviewer registry and retained checked-repair proof. Preserve the original15-file candidate/failed records, accepted corrected prose and all separately accepted upstream changes; any continued feature changes require the fresh admitted execution and actual route. Existing owner-selected native input code5dc9640 applies only within its recorded this-directive scope and adds no private-config/process/writable/model/payment or remote-publication authority.
