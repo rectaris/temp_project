@@ -116,6 +116,11 @@ def make_repository(root: Path) -> Path:
     skills = repo / ".agents/skills/local"
     skills.mkdir(parents=True)
     (skills / "SKILL.md").write_text("UNTRUSTED_SKILL\n", encoding="utf-8")
+    native_skill = repo / ".codex/skills/local"
+    (native_skill / "references").mkdir(parents=True)
+    (native_skill / "SKILL.md").write_text("# Synthetic review data\n", encoding="utf-8")
+    (native_skill / "references/guide.md").write_text("# Synthetic reference data\n", encoding="utf-8")
+    (native_skill / "references/AGENTS.md").write_text("UNTRUSTED_GOVERNING_CONTEXT\n", encoding="utf-8")
     (repo / "src/app.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
     tool = repo / "src/tool.sh"
     tool.write_text("#!/bin/sh\necho ran\n", encoding="utf-8")
@@ -1413,6 +1418,130 @@ class ReadOnlyInvocationTests(RepositoryFixture):
         path.write_text(json.dumps(configuration_document(**overrides)), encoding="utf-8")
         return path
 
+    def test_native_skill_data_needs_explicit_authorization_and_keeps_repository_bytes(self) -> None:
+        before_index = git(self.repo, "write-tree")
+        before_head = git(self.repo, "rev-parse", "HEAD")
+        for path in (".codex/skills/local/SKILL.md", ".codex/skills/local/references/guide.md"):
+            with self.subTest(path=path):
+                arguments = ["deep_review", "--task", "Review selected source data.", "--model", MODEL, "--input", path]
+                code, stdout, stderr = self.invoke(*arguments)
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("--task-authorized", stderr)
+                before = (self.repo / path).read_bytes()
+                code, stdout, stderr = self.invoke(*arguments, "--task-authorized")
+                self.assertEqual(code, 0, stderr)
+                record = json.loads(stdout)
+                self.assertEqual(record["profiles"], ["change_reviewer"])
+                self.assertIs(record["process_started"], False)
+                self.assertEqual((self.repo / path).read_bytes(), before)
+        self.assertEqual(git(self.repo, "write-tree"), before_index)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before_head)
+
+    def test_native_skill_exception_does_not_admit_other_private_or_unsafe_inputs(self) -> None:
+        paths = [
+            ".codex/config.toml", ".codex/agents/change_reviewer.md",
+            ".agents/skills/local/SKILL.md", ".codex/skills/local/other.md",
+            ".codex/skills/local/references/helper.py",
+            ".codex/skills/local/references/AGENTS.md",
+            ".codex/skills/local/references/CLAUDE.md",
+            ".codex/skills/local/references/.env.md",
+            ".codex/skills/local/references/secrets.md",
+            ".codex/skills/local/references/.ssh/guide.md",
+            ".codex/skills/local/references/../guide.md",
+            ".codex/skills/local/references//guide.md",
+            ".codex/skills/local/references/guide.md\n",
+            ".codex\\skills\\local\\SKILL.md", "/.codex/skills/local/SKILL.md",
+            ".CODEX/skills/local/SKILL.md",
+        ]
+        for path in paths:
+            with self.subTest(path=path):
+                code, stdout, stderr = self.invoke(
+                    "deep_review", "--task", "Review source data.", "--model", MODEL,
+                    "--input", path, "--task-authorized",
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("input path", stderr)
+
+    def test_native_skill_admission_requires_a_tracked_regular_index_entry(self) -> None:
+        refs = self.repo / ".codex/skills/local/references"
+        (refs / "untracked.md").write_text("# Untracked data\n", encoding="utf-8")
+        (refs / "indexed-link.md").symlink_to("guide.md")
+        git(self.repo, "add", ".codex/skills/local/references/indexed-link.md")
+        for name in ("untracked.md", "indexed-link.md"):
+            with self.subTest(name=name):
+                code, stdout, stderr = self.invoke(
+                    "deep_review", "--task", "Review source data.", "--model", MODEL,
+                    "--input", f".codex/skills/local/references/{name}", "--task-authorized",
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("not a tracked regular file", stderr)
+
+    def test_native_skill_admission_refuses_unsafe_working_file_replacements(self) -> None:
+        relative = ".codex/skills/local/references/guide.md"
+        path = self.repo / relative
+        original = path.read_bytes()
+        for replacement, message in (
+            ("symlink", "symlinked or missing"), ("fifo", "regular file"),
+            ("directory", "regular file"), ("oversize", "exceeds"),
+        ):
+            with self.subTest(replacement=replacement):
+                path.unlink()
+                if replacement == "symlink":
+                    path.symlink_to(self.repo / ".codex/skills/local/SKILL.md")
+                elif replacement == "fifo":
+                    os.mkfifo(path)
+                elif replacement == "directory":
+                    path.mkdir()
+                else:
+                    path.write_bytes(b"x" * (WB.MAX_INPUT_FILE_BYTES + 1))
+                try:
+                    code, stdout, stderr = self.invoke(
+                        "deep_review", "--task", "Review source data.", "--model", MODEL,
+                        "--input", relative, "--task-authorized",
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertEqual(stdout, "")
+                    self.assertIn(message, stderr)
+                finally:
+                    if path.is_dir() and not path.is_symlink():
+                        path.rmdir()
+                    else:
+                        path.unlink()
+                    path.write_bytes(original)
+
+    def test_native_skill_admission_refuses_symlink_ancestors(self) -> None:
+        refs = self.repo / ".codex/skills/local/references"
+        real = refs.with_name("references-data")
+        refs.rename(real)
+        refs.symlink_to(real, target_is_directory=True)
+        try:
+            code, stdout, stderr = self.invoke(
+                "deep_review", "--task", "Review source data.", "--model", MODEL,
+                "--input", ".codex/skills/local/references/guide.md", "--task-authorized",
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(stdout, "")
+            self.assertIn("symlinked or missing directory", stderr)
+        finally:
+            refs.unlink()
+            real.rename(refs)
+
+    def test_process_selection_keeps_skill_data_private_even_when_authorized(self) -> None:
+        enabled = str(self.config_file())
+        for path in (".codex/skills/local/SKILL.md", ".codex/skills/local/references/guide.md"):
+            with self.subTest(path=path):
+                code, stdout, stderr = self.invoke(
+                    "repository_exploration", "--task", "Review source data.", "--model", MODEL,
+                    "--input", path, "--backend-config", enabled,
+                    "--provider-configured", "--task-authorized",
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("private configuration", stderr)
+
     def test_a_native_resolution_prints_the_profile_and_starts_no_process(self) -> None:
         with mock.patch("subprocess.Popen", side_effect=AssertionError("a process started")):
             code, stdout, stderr = self.invoke(
@@ -1678,6 +1807,46 @@ class ReadOnlyLayoutTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(json.loads(completed.stdout)["profiles"], ["repo_explorer"])
+
+    def test_generated_native_skill_admission_keeps_authority_and_file_boundaries(self) -> None:
+        workspace = Path(tempfile.mkdtemp(prefix="paw-generated-native-skill-"))
+        self.addCleanup(shutil.rmtree, workspace, True)
+        project = make_repository(workspace)
+        scripts = project / ".project-agent-workflow/scripts"
+        registry = project / ".project-agent-workflow/docs/agent/capability-registry.json"
+        scripts.mkdir(parents=True)
+        registry.parent.mkdir(parents=True)
+        for name in ("run-read-only-worker.py", "worker_backends.py", "opencode_go_backend.py", "opencode_go_transport.py"):
+            shutil.copy2(TEMPLATE_SCRIPTS / name, scripts / name)
+        shutil.copyfile(ROOT / "template/.project-agent-workflow/docs/agent/capability-registry.json", registry)
+        (project / ".codex/skills/local/references/untracked.md").write_text("# Untracked\n", encoding="utf-8")
+        cases = [
+            (".codex/skills/local/SKILL.md", True, 0),
+            (".codex/skills/local/references/guide.md", True, 0),
+            (".codex/skills/local/SKILL.md", False, 2),
+            (".codex/skills/local/references/untracked.md", True, 2),
+            (".codex/skills/local/references/AGENTS.md", True, 2),
+            (".codex/config.toml", True, 2),
+        ]
+        for path, authorized, expected in cases:
+            with self.subTest(path=path, authorized=authorized):
+                command = [
+                    sys.executable, "-I", str(scripts / "run-read-only-worker.py"),
+                    "deep_review", "--task", "Review source data.", "--model", MODEL, "--input", path,
+                ]
+                if authorized:
+                    command.append("--task-authorized")
+                completed = subprocess.run(
+                    command, cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+                )
+                self.assertEqual(completed.returncode, expected, completed.stderr)
+                if expected == 0:
+                    record = json.loads(completed.stdout)
+                    self.assertEqual(record["profiles"], ["change_reviewer"])
+                    self.assertIs(record["process_started"], False)
+                else:
+                    self.assertEqual(completed.stdout, "")
+                    self.assertIn("refused", completed.stderr)
 
     def test_root_layout_ignores_unadmitted_sibling_modules_without_fallback(self) -> None:
         project = Path(tempfile.mkdtemp(prefix="paw-root-bootstrap-"))

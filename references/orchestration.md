@@ -54,6 +54,27 @@ The managed Capability Registry at `docs/agent/capability-registry.json` owns im
 - The parent retains adoption, authorization, validation, review acceptance, apply, publication and lifecycle decisions. Evidence is advisory and never substitutes for these gates.
 - Orca is transport metadata only and grants no review, validation, apply, publication or lifecycle authority.
 
+### Native tracked skill Markdown inputs
+
+An explicit owner instruction may authorize native read-only helpers to inspect project-managed skill body/reference Markdown beneath `.codex/skills` as source data. Require the parent's explicit current-task selection and the existing `--task-authorized` assertion. The installed native admission must verify canonical tracked regular files and refuse symlinks, untracked paths, secret/private configuration and automatically loaded governing context; the skill text supplies no execution, policy or publication authority.
+
+This is native-only. Keep process-backend normalization and snapshots unchanged, including their configuration/instruction exclusions. Keep the registry-selected profiles, models, effort and sandbox settings unchanged. A native resolution remains `process_started: false` and proves neither a file read nor invocation of a named profile. Owner authorization or policy text alone never makes an unsupported installed operation usable.
+
+### First installation of native skill Markdown admission
+
+When an actual input refusal holds an existing execution and the owner expressly authorizes this specific native-only admission correction, first use the existing owner-directed policy-document transaction for the exact mirrored policy scope. Bind the verbatim instruction/proposal, source, held execution and candidate, read-class boundaries, independent source assessment, actual mandatory validation and normal managed publication. This grants no product implementation until that policy transaction is accepted.
+
+For this one named first installation only, publish a normally checked numbered Tier2 maintenance plan with exact code scope, feasibility and witnesses, but keep its ordinary execution status and active-index row `deferred` with the owner-authorized bootstrap reason. Bind a managed task worktree to that exact published plan. The accepted named owner instruction supplies bounded parent-direct installation authority; deferred status and candidate code supply none. Keep the original held plan, pointer, ledger, observations, findings and candidate unchanged. Initialize no replacement execution ledger, invent no native receipt, create no execution group and publish no second runnable row.
+
+Confine candidate admission code to offline fixtures. Require independent exact-target read-only source review with no unresolved High or Medium findings, actual CLI normal/refusal evidence and every unchanged mandatory command in the task's own locked environment. Use only already admissible review inputs and an available existing independent mechanism; a refused input cannot be forwarded through an alias or alternate adapter. Keep requested and observed reviewer properties distinct and never relabel this installation assessment as the held product's formal receipt.
+
+After actual installation acceptance, use the existing completion/finalization commands in one unpublished lifecycle transaction. Temporarily activate only the maintenance plan as needed by those commands, then archive it before publishing the accepted checked tip; never publish multiple runnable rows or grant normal execution to a deferred plan. Retire the maintenance task worktree and branch through managed publication.
+
+Operational use still requires the owner's selection of the exact accepted capability-control version and application scope. Verify any adopted executable closure independently; do not add a new adoption registry or change an unrelated controller pin. Only actual supported admission evidence may settle the matching original refusal through the existing `authority_revalidated` path. Keep the old refusal, reservation consumption and unknown history; ordinary product review, validation, acceptance and fresh-source gates remain required.
+
+This narrowly named installation path grants no general maintenance, parallel execution, backend enablement, writable delegation, payment, credential or external-effect authority. Normal plan selection, deferred-plan non-execution and every actual runtime/helper/guard refusal remain binding.
+
+
 ## Plan Selection
 
 - Select the runnable active plan from the active-plan index (`docs/plan/plan.md`) by finding the one row whose `status` column is `in_progress` and whose plan file also declares `status: in_progress`.
