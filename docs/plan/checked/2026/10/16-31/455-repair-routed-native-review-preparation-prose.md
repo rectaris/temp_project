@@ -1,6 +1,6 @@
 # Repair routed native-review preparation prose without changing execution authority
 
-status: in_progress
+status: checked
 primary_invariant: Native review preparation guidance stays ordinary routed prose while accepted requirements, validation authority, original stopped evidence and genuine review ownership remain unchanged.
 task_types:
   - template_workflow
@@ -73,10 +73,10 @@ checked_summary_ja: ネイティブレビュー準備の参照文書を通常の
 
 ## Tasks
 
-- [ ] Bind immutable correction, exact classified scope/validation and preserved source prerequisite through normal published authoring; retain original454 and unpublished455 without reopening either.
-- [ ] Implement the paired retained guidance as ordinary inline prose with an honest installed-operation condition, keeping every remaining guidance paragraph and authority boundary.
-- [ ] Exercise actual routed-instruction consumers and synthetic normal/counterexamples, run the additional existing skill static check, obtain genuine exact-target native review and unchanged classified focused/authoritative captures in the own locked environment.
-- [ ] Accept only the exact reviewed pair, commit and complete/archive/managed-publish this repair with task retirement; leave original feature acceptance and its permitted fresh execution separate.
+- [x] Bind immutable correction, exact classified scope/validation and preserved source prerequisite through normal published authoring; retain original454 and unpublished455 without reopening either.
+- [x] Implement the paired retained guidance as ordinary inline prose with an honest installed-operation condition, keeping every remaining guidance paragraph and authority boundary.
+- [x] Exercise actual routed-instruction consumers and synthetic normal/counterexamples, run the additional existing skill static check, obtain genuine exact-target native review and unchanged classified focused/authoritative captures in the own locked environment.
+- [x] Accept only the exact reviewed pair, commit and complete/archive/managed-publish this repair with task retirement; leave original feature acceptance and its permitted fresh execution separate.
 
 ## Validation Notes
 
@@ -86,3 +86,9 @@ checked_summary_ja: ネイティブレビュー準備の参照文書を通常の
 - Use own worktree uv run --locked environment with TMPDIR=/var/tmp. Actual native reviewer runtime, canonical registry and clearing receipt are required for product execution; capability resolution or advisory SDK authoring review alone cannot satisfy them.
 - No push, PR, external merge, release, new payment, credentials, permission or destination change. Product repair does not make the stopped feature candidate accepted or runnable.
 - The shared checked allocator assigned455 to this new exact path/inputsha256:5b03f53bf18a491ef241aeaef1aeadab923472c156b092907ccdf825e7abbd31. This is not the preserved unpublished-455-repair-draft.md, which remains unadmitted and unchanged under retired authoring evidence. Numeric reuse follows the canonical smallest-free published/live-reservation allocator; no historical acceptance, execution or budget transfers from that draft.
+- Actual independent native review of exact two-file target `sha256:d4f1e122f6c780dd956474e11a6273b39bd46e516d7a49e596a20949c2a5f25c` (7272 bytes) returned `REVIEW-VERDICT: none`, with20 observed tool calls, actual turn-zero packet and unique canonical-registry admission. Run `issue33-repair455-native-review-v2` retains both transcript and hook evidence; session digest `sha256:fb399017dd7317cce3ee8983e8958d752eec8f74e4b4a6332ce7020b73564b2e`, manifest digest `sha256:4c7903bf64ac966fa9e1195a6b4827d4990b31ab4254bc378f333e562764d5cb`. Requested runtime was native read-only gpt-5.6-sol/high; named-profile/provider execution is not inferred from request labels.
+- The original input-authority refusal remains consumed. Separately accepted/published maintenance458 and owner-selected code `5dc964002df7aee2b06dfbe5ac7ecb5e73d2f1d1` supplied actual supported native source-data admission before the existing matching hold revalidation. Owner selected this directive's normally admitted native reviews, not private configuration/process/writable/model/payment/publication authority. This repair itself grants none of that separate permission. Actual counters retain two requests and one completed formal review; no ledger, epoch, history or unknown-consumption reset occurred.
+- Actual routed-policy CLI and root/generated fence/backslash counterexamples passed; extra `validate-changes.py --all` passed without replacing a declared witness. The unchanged focused selector exited0, output digest `sha256:4770d8a76bd7bab0cd6634baad89f7499a146fa0e95b79e50ca96f71e4771a77`. Unchanged ordered authoritative static/lint/smoke exited0, outputs `sha256:cda00fe8e60651d79f439b56526fcb8b5c783f002912346267f1d1212389d5b3`, `sha256:3c3c2934bd720ab440a220dc24d1e6a07bf6a63a5fe38377289e4ad619e539aa`, `sha256:5ffeb48adc1e93ff22000024254a3c59da7e0dbe3f26ae935c34686ff745a306`. Own locked environment and TMPDIR=/var/tmp were used; actual reports were admitted against the exact genesis/target.
+- Accepted product commit `7eb4987d96cf818d5eabec7cb85479a41400785c` contains only the reviewed reference pair. Existing `implementation_accepted` succeeded after all actual review/validation gates; the terminal accepted execution keeps source8b9c104 and that exact accepted product commit. Original454 state/journal/correction/saved patch and frozen15-file candidate remained unchanged.
+- Finish and commit this exact original-baseline lifecycle before importing separately accepted upstream maintenance. Final local publication may only compose that unchanged scoped product and its normal lifecycle with already accepted source history; it must preserve every upstream accepted blob, retain the same full-index product digest against the current source, and create no new product-resolution bytes or formal events in the terminal execution. Any condition beyond that narrow composition stops publication; no source rebinding, fresh ledger, parallel transfer or retained-replan workaround is permitted.
+- Actual native review/command reports and source-only publication research remain local under `.agent-logs/` and `.agent-artifacts/issue33-repair/`; managed publication relocates them under the corresponding retired-task evidence. Final source-custody/current-work and exact task/branch retirement must be observed before reporting local completion. Original454 feature acceptance and its lawful fresh execution remain separate.
