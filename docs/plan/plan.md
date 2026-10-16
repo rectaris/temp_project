@@ -12,3 +12,4 @@ id	path	status
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 454	docs/plan/active/454-prepare-current-native-review-inputs.md	deferred
 455	docs/plan/active/455-repair-routed-native-review-preparation-prose.md	in_progress
+458	docs/plan/active/458-admit-authorized-native-skill-markdown.md	deferred
