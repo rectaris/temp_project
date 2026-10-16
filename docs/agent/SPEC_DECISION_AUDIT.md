@@ -85,11 +85,17 @@ This document and the routed specifications stay normative. The reference
 records how to apply them; it grants no new authority and never replaces
 `docs/agent/SPEC_PLAN_WORKFLOW.md` or `docs/agent/SPEC_SECURITY.md`.
 
-Reuse an accepted decision while the requirement, the accepted safety
-conditions, the class of external effects, and the approving authority are all
-unchanged. A new plan id, a routine checkpoint, or a resumed session does not by
-itself require the same approval again. A changed requirement, a changed safety
-condition, expanded external effects, or continuing a stopped run always does.
+Use `docs/agent/SPEC_PLAN_WORKFLOW.md` section `Owner-approved development boundaries`.
+
+Resolve the
+actual owner instruction and current task baseline before reusing a decision;
+this audit adds no separate return list or permission. Missing facts call for
+permitted investigation, while a changed condition calls for its responsible
+owner and an actual prohibition or refusal remains a stop for that operation.
+A session, task name or implementation version alone does not expire approval.
+Retained stopped runs stay stopped; an already authorized fresh execution
+after accepted repair still needs its supported admission, not an automatic
+request to repeat the same owner decision.
 
 ### Evidence For Implementation Assumptions
 

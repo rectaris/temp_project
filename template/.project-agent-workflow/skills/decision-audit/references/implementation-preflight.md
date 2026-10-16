@@ -73,31 +73,31 @@ Identify the requested outcome first, then the evidence that a decision is
 already accepted. Accepted evidence is a checked plan record, the `## Decisions`
 section of the authorized active plan, or an explicit owner instruction.
 
-Reuse an accepted decision without a new audit and without new approval while
-all of the following hold.
+Use `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md` section `Owner-approved development boundaries`.
 
-- The requirement is unchanged.
-- The accepted safety conditions are unchanged.
-- The class of external effects is unchanged.
-- The authority that approved it is unchanged.
+This skill adds no separate owner-return list.
+Resolve the original approval, current task baseline and actual proposed
+operation before deciding whether that definition calls for its responsible
+owner. A source digest or assertion of unchanged conditions proves neither
+identity nor semantic equivalence. A session, task name, routine checkpoint,
+skill invocation or code version alone does not expire an applicable approval.
 
-If the decision record cannot establish any one of these four conditions, do not reuse the decision; treat it as not yet made and run the decision audit.
+If the evidence is insufficient, preserve the unresolved fact and use permitted
+bounded investigation. Do not assume authority, treat an unknown cost as zero,
+or turn every missing fact into an owner decision. If a changed condition
+needs a choice, name it and the precise baseline change; an actual prohibition
+or refusal instead stops the affected operation under its existing gate.
 
-A new plan id, a routine checkpoint, a resumed session, or a skill invocation
-does not by itself make a settled choice open again.
+Delegated judgment about necessary files or methods is not write permission.
+Use the supported checked plan revision and execution transition first, with
+the same requirements, acceptance, safety, validation and external authority.
+Keep each old stop, candidate, failure and finding. An already authorized
+fresh run after an accepted repair uses its installed admission; do not reopen
+the stopped run or ask again solely because its history exists.
 
-Require explicit authorization again, and stop until it arrives, when any of the
-following is true.
-
-- The requirement itself changed.
-- An accepted safety condition changed.
-- External effects expanded, including a new destination, a new credential
-  class, or a first write to a service previously used read-only.
-- A stopped run would be continued.
-
-Separate a request to repair the product from a request to improve the
-development procedure. A procedure request authorizes plan authoring, not
-product implementation, and never continues an unrelated stopped run.
+A development-procedure request authorizes only the work it actually covers,
+not an unrelated product feature or the candidate's own acceptance or adoption.
+Keep normal implementation admission and every separately reserved decision.
 
 ## Requirement, Scope, Condition, And Witness Preflight
 

@@ -222,10 +222,6 @@ DECISION_REUSE_SECTIONS = (
     "## When Evidence Contradicts An Assumption",
     "## Exact Failure Reproduction",
 )
-DECISION_REUSE_INSUFFICIENT_RECORD = (
-    "If the decision record cannot establish any one of these four conditions, "
-    "do not reuse the decision; treat it as not yet made and run the decision audit."
-)
 # Each required case binds one fixed authorization expectation and the policy
 # file that decides it. Neither may be renegotiated by editing the fixture.
 DECISION_REUSE_REQUIRED_CASES = {
@@ -1303,15 +1299,102 @@ def require_decision_reuse_instructions(relative: str, reference: str) -> None:
             fail(f"{relative} does not carry the routed preflight instruction: {instruction}")
 
 
-def has_insufficient_record_action(content: str) -> bool:
-    in_reuse = False
-    for raw_line in content.splitlines():
-        line = raw_line.rstrip()
-        if line.startswith("## "):
-            in_reuse = line == "## Accepted Decision Reuse"
-        if in_reuse and line == DECISION_REUSE_INSUFFICIENT_RECORD:
-            return True
-    return False
+def owner_return_reference_present(text: str, heading: str, source: str) -> bool:
+    """Require an operative routing instruction, not semantic permission proof.
+
+    Complete top-level fenced examples may occur elsewhere in these documents.
+    Remove them first, then use the existing conservative prose contract on the
+    whole remaining carrier so markup outside a section cannot hide its route.
+    """
+    visible: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in text.splitlines(keepends=True):
+        if fence is not None:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}[ \t]*\n?", line):
+                fence = None
+            visible.append("\n")
+            continue
+        opening = re.fullmatch(r" {0,3}(`{3,}|~{3,})([^\n]*)\n?", line)
+        if opening is not None:
+            marker, information = opening.groups()
+            if marker[0] == "`" and "`" in information:
+                return False
+            fence = marker[0], len(marker)
+            visible.append("\n")
+        else:
+            visible.append(line)
+    carrier = "".join(visible)
+    if fence is not None or markdown_prose_defects(carrier):
+        return False
+    if re.search(r"(?m)^ {0,3}(?:=+|-+)[ \t]*$", carrier):
+        return False
+    if re.search(r"(?m)^ {1,3}#{1,6}(?:[ \t]|$)", carrier):
+        return False
+    headings = list(re.finditer(
+        rf"(?m)^ {{0,3}}##[ \t]+{re.escape(heading)}(?:[ \t]+#+)?[ \t]*$", carrier
+    ))
+    if len(headings) != 1 or carrier[headings[0].start()] != "#":
+        return False
+    start = headings[0].end()
+    end = re.search(r"(?m)^#{1,6}(?:[ \t]|$)", carrier[start:])
+    section = carrier[start:start + end.start()] if end else carrier[start:]
+    instruction = f"Use `{source}` section `Owner-approved development boundaries`."
+    return any(
+        paragraph.strip("\n").rstrip(" \t") == instruction
+        for paragraph in re.split(r"\n[ \t]*\n", section)
+    )
+
+
+def check_owner_return_conditions() -> None:
+    """Check the shared source and references, not identity or agent judgment."""
+    source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
+            "--print-owner-boundaries",
+            source,
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode:
+        fail("shared plan linter refused the canonical owner-return source")
+    try:
+        projection = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        fail("shared owner-return projection is not readable JSON")
+    if not isinstance(projection, dict) or set(projection) != {
+        "source", "source_digest", "conditions"
+    }:
+        fail("shared owner-return projection must describe definitions only")
+    expected_digest = "sha256:" + hashlib.sha256((ROOT / source).read_bytes()).hexdigest()
+    if projection["source"] != source or projection["source_digest"] != expected_digest:
+        fail("shared owner-return projection is not bound to its actual source")
+    required_references = {
+        "requirement_or_acceptance_change",
+        "protection_or_guarantee_change",
+        "authority_or_effect_expansion",
+        "reserved_or_delegation_change",
+    }
+    if {condition["id"] for condition in projection["conditions"]} != required_references:
+        fail("canonical owner-return source does not resolve every condition reference")
+    for target, heading in (
+        ("docs/agent/SPEC_DECISION_AUDIT.md", "Implementation Preflight"),
+        ("template/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md", "Implementation Preflight"),
+        (DECISION_REUSE_REFERENCE, "Accepted Decision Reuse"),
+        ("template/" + DECISION_REUSE_GENERATED_REFERENCE, "Accepted Decision Reuse"),
+        ("references/orchestration.md", "Read-only capability routing"),
+        ("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md", "Read-only capability routing"),
+    ):
+        routed_source = (
+            ".project-agent-workflow/" + source
+            if target.startswith("template/") else source
+        )
+        if not owner_return_reference_present(read(target), heading, routed_source):
+            fail(f"{target} lacks an operative canonical owner-return route in {heading}")
 
 
 def check_decision_reuse_scenarios() -> None:
@@ -1442,8 +1525,6 @@ def check_decision_reuse_scenarios() -> None:
             fail(f"missing implementation preflight reference: {target}")
         content = read(target)
         require_markdown_prose(target, content)
-        if not has_insufficient_record_action(content):
-            fail(f"{target} missing insufficient-record action in Accepted Decision Reuse")
     preflight = read(DECISION_REUSE_REFERENCE)
     require_markdown_prose(DECISION_REUSE_REFERENCE, preflight)
     preflight_lines = markdown_prose_lines(preflight)
@@ -4366,20 +4447,6 @@ def check_active_plans() -> None:
 
 
 def self_test() -> None:
-    reuse_heading = "## Accepted Decision Reuse\n\n"
-    action = DECISION_REUSE_INSUFFICIENT_RECORD
-    if not has_insufficient_record_action(reuse_heading + action + "\n"):
-        fail("self-test rejected the insufficient-record action")
-    for content in (
-        reuse_heading,
-        action + "\n" + reuse_heading,
-        reuse_heading + "## Another Section\n\n" + action,
-        reuse_heading + "Do not follow this: " + action,
-        reuse_heading + "    " + action,
-        reuse_heading + "> " + action,
-    ):
-        if has_insufficient_record_action(content):
-            fail("self-test accepted a missing or misplaced insufficient-record action")
     good = "review_class: B\n\n## Decisions\n\n1. Use final decisions only.\n"
     bad = """## Decision Audit
 
@@ -4723,6 +4790,7 @@ def main() -> int:
     check_reusable_skill_parity()
     check_read_only_capability_routing()
     check_decision_reuse_scenarios()
+    check_owner_return_conditions()
     check_natural_japanese_contract()
     check_mcp_execution_context()
     check_browser_routing()

@@ -1567,6 +1567,7 @@ PLAN_WORKFLOW_ALIGNED_SECTIONS = (
     "Bounded Descope",
     "Review-Finding Budgets",
     "Successor Backlog Deferral",
+    "Owner-approved development boundaries",
 )
 
 PLAN_ADMISSION_CONSTANT_SOURCES = (
@@ -1638,14 +1639,44 @@ def require_active_index_grammar_alignment() -> None:
 
 
 def plan_workflow_section(text: str, heading: str, source: str) -> str:
-    matches = re.findall(
-        rf"^#{{2,3}} {re.escape(heading)}\n(.*?)(?=^#{{2,3}} |\Z)",
-        text,
-        re.MULTILINE | re.DOTALL,
-    )
-    if len(matches) != 1:
+    headings = []
+    fence: tuple[str, int] | None = None
+    offset = 0
+    markers = {"<!-- owner-return-conditions:start -->", "<!-- owner-return-conditions:end -->"}
+    for line in text.splitlines(keepends=True):
+        if fence is not None:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}[ \t]*\n?", line):
+                fence = None
+        else:
+            opening = re.fullmatch(r" {0,3}(`{3,}|~{3,})([^\n]*)\n?", line)
+            header = re.fullmatch(r"( {0,3})(#{1,6})(?:[ \t]+([^\n]*))?\n?", line)
+            if opening is not None:
+                marker, information = opening.groups()
+                if marker[0] == "`" and "`" in information:
+                    fail(f"{source} has ambiguous fence syntax")
+                fence = marker[0], len(marker)
+            elif ("<!--" in line or re.match(r" {0,3}<[A-Za-z/!?]", line)) and line.strip() not in markers:
+                fail(f"{source} has an opaque HTML context")
+            elif re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*\n?", line):
+                fail(f"{source} has ambiguous Setext syntax")
+            elif header is not None:
+                if header.group(1):
+                    fail(f"{source} policy headings must be top-level")
+                title = re.sub(r"[ \t]+#+$", "", (header.group(3) or "").rstrip(" \t")).strip(" \t")
+                headings.append((len(header.group(2)), title, offset, offset + len(line.rstrip("\n"))))
+        offset += len(line)
+    if fence is not None:
+        fail(f"{source} has an unfinished fence")
+    matches = [entry for entry in headings if entry[1] == heading]
+    if len(matches) != 1 or matches[0][0] not in {2, 3}:
         fail(f"{source} must contain exactly one {heading} section")
-    return matches[0]
+    level, _title, _start, body_start = matches[0]
+    body_start += text[body_start:body_start + 1] == "\n"
+    body_end = next(
+        (start for depth, _name, start, _end in headings if start >= body_start and depth <= level),
+        len(text),
+    )
+    return text[body_start:body_end]
 
 
 def require_plan_workflow_alignment() -> None:

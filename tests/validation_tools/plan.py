@@ -846,6 +846,144 @@ class PlanValidationCommandsTest(unittest.TestCase):
             self.assertFalse(module.has_admission_record(values))
             self.assertEqual(len(values["acceptance"]), 2)
 
+    def test_owner_return_conditions_refuse_ambiguous_sources(self) -> None:
+        original = (
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+        ).read_text(encoding="utf-8")
+        start = "<!-- owner-return-conditions:start -->"
+        end = "<!-- owner-return-conditions:end -->"
+        prefix, remainder = original.split(start, 1)
+        definition, suffix = remainder.split(end, 1)
+        block = start + definition + end
+        environment = dict(os.environ)
+        environment.pop("PYTHONDONTWRITEBYTECODE", None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+            relative = ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            source = root / relative
+            source.parent.mkdir(parents=True)
+            source.write_text(original, encoding="utf-8")
+
+            def project() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [
+                        sys.executable, str(scripts / "lint-plan-docs.py"),
+                        "--print-owner-boundaries", relative,
+                        "--remove-active", "281",
+                    ],
+                    cwd=root, env=environment, capture_output=True, text=True,
+                )
+
+            before = self.snapshot_fixture(root)
+            accepted = project()
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            projection = json.loads(accepted.stdout)
+            self.assertEqual(projection["source"], relative)
+            self.assertEqual(
+                projection["source_digest"],
+                "sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(self.snapshot_fixture(root), before)
+            conditions = projection["conditions"]
+            first = conditions[0]
+
+            def with_definitions(text: str) -> str:
+                return prefix + start + "\n```json\n" + text + "\n```\n" + end + suffix
+
+            duplicate_field = (
+                '[{"id":"shadow","id":' + json.dumps(first["id"])
+                + ',"condition":' + json.dumps(first["condition"]) + "}]"
+            )
+            extra_field = [dict(first, authorized=True)]
+            cases = {
+                "missing_block": prefix + suffix,
+                "two_blocks": original + "\n" + block + "\n",
+                "two_sections": original + "\n### Owner-approved development boundaries\n",
+                "closed_heading": original + "\n### Owner-approved development boundaries ###\n",
+                "trailing_heading": original + "\n### Owner-approved development boundaries  \n",
+                "indented_heading": original + "\n   ### Owner-approved development boundaries\n",
+                "fenced_policy": "~~~~markdown\n" + original + "\n~~~~\n",
+                "nested_fenced_block": original.replace(block, "~~~~markdown\n" + block + "\n~~~~"),
+                "unfinished_fence": original + "\n~~~~markdown\n",
+                "commented_policy": "<!--\n" + original + "\n-->\n",
+                "html_policy": "<div>\n" + original + "\n</div>\n",
+                "setext_duplicate": original + "\nOwner-approved development boundaries\n-----\n",
+                "duplicate_identifier": with_definitions(json.dumps(conditions + [first])),
+                "duplicate_field": with_definitions(duplicate_field),
+                "extra_authority_field": with_definitions(json.dumps(extra_field)),
+                "malformed_json": with_definitions("["),
+            }
+            for case, text in cases.items():
+                with self.subTest(case=case):
+                    source.write_text(text, encoding="utf-8")
+                    before = self.snapshot_fixture(root)
+                    refused = project()
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertEqual(refused.stdout, "")
+                    self.assertEqual(self.snapshot_fixture(root), before)
+
+    def test_owner_return_reference_requires_operative_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = self.load_root_policy(Path(tmp))
+            source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            heading = "Accepted Decision Reuse"
+            instruction = f"Use `{source}` section `Owner-approved development boundaries`."
+            document = f"# Guide\n\n## {heading}\n\n{instruction}\n\n## Other\n\nOther prose.\n"
+            for text in (
+                document,
+                "```text\nAn unrelated example.\n```\n\n" + document,
+                document.replace("## " + heading, "## " + heading + " ### "),
+            ):
+                self.assertTrue(policy.owner_return_reference_present(text, heading, source))
+            cases = {
+                "fenced_document": "```markdown\n" + document + "\n```\n",
+                "unclosed_fence": "```markdown\n" + document,
+                "commented_document": "<!--\n" + document + "\n-->\n",
+                "fenced_instruction": document.replace(instruction, "```text\n" + instruction + "\n```"),
+                "commented_instruction": document.replace(instruction, "<!-- " + instruction + " -->"),
+                "negated_instruction": document.replace(instruction, "Do not " + instruction),
+                "indented_code": document.replace(instruction, "    " + instruction),
+                "list_carried_heading": f"- Container\n\n  ## {heading}\n\n{instruction}\n",
+                "indented_heading": document.replace("## " + heading, "   ## " + heading),
+                "other_section": f"## Other\n\n{instruction}\n\n## {heading}\n\nNo route.\n",
+                "setext_other_section": f"## {heading}\n\nOriginal.\n\nOther\n-----\n\n{instruction}\n",
+                "duplicate_section": document + "\n## " + heading + " ###\n",
+                "inline_code_across_lines": document.replace(instruction, "``\n" + instruction + "\n``"),
+                "lazy_quote": document.replace(instruction, "> Do not follow this example:\n" + instruction),
+                "lazy_list": document.replace(instruction, "- Example only:\n" + instruction),
+                "other_subsection": document.replace(instruction, "### Example only\n\n" + instruction),
+                "indented_other_section": document.replace(instruction, "   ## Other\n\n" + instruction),
+                "indented_other_subsection": document.replace(instruction, "   ### Example only\n\n" + instruction),
+            }
+            for case, text in cases.items():
+                with self.subTest(case=case):
+                    self.assertFalse(policy.owner_return_reference_present(text, heading, source))
+
+    def test_workflow_alignment_refuses_equivalent_duplicate_headings(self) -> None:
+        checker = load_module(ROOT / "scripts/check-copier-template.py", "owner_boundary_alignment")
+        heading = "Owner-approved development boundaries"
+        original = f"### {heading}\n\nThe selected body.\n\n### Next\n\nOther body.\n"
+        self.assertEqual(
+            checker.plan_workflow_section(original, heading, "fixture"),
+            "\nThe selected body.\n\n",
+        )
+        for variant in (f"### {heading} ###", f"### {heading}  ", f"   ### {heading}"):
+            with self.subTest(variant=variant), self.assertRaises(SystemExit):
+                checker.plan_workflow_section(original + "\n" + variant + "\n", heading, "fixture")
+        fenced_prefix = f"### {heading}\n\nShared.\n\n~~~~markdown\n### Not a boundary\n~~~~\n\n"
+        left = checker.plan_workflow_section(fenced_prefix + "Root condition.\n", heading, "left")
+        right = checker.plan_workflow_section(fenced_prefix + "Different condition.\n", heading, "right")
+        self.assertNotEqual(left, right)
+        for opaque in ("~~~~markdown\n" + original + "\n~~~~\n", "<!--\n" + original + "\n-->\n"):
+            with self.assertRaises(SystemExit):
+                checker.plan_workflow_section(opaque, heading, "opaque")
+        with self.assertRaises(SystemExit):
+            checker.plan_workflow_section(
+                original + "\n" + heading + "\n-----\n", heading, "setext"
+            )
+
     def test_lint_keeps_pre_policy_plans_readable_and_checks_admission_on_demand(self) -> None:
         lint = ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
         with tempfile.TemporaryDirectory() as tmp:
