@@ -1,14 +1,71 @@
 # Implementation Preflight
 
-Read this reference when a task is about to move from deciding to doing: before
-reopening a settled choice, before writing long plan prose, and after a formal
-validation failure, or before broad integration when a material tool or current-system assumption is uncertain.
+Read this reference at startup or resume, and when a task is about to move from
+deciding to doing: before reopening a settled choice, before writing long plan
+prose, after a formal validation failure, or before broad integration when a
+material tool or current-system assumption is uncertain.
 
 Project policy is normative. `docs/agent/SPEC_DECISION_AUDIT.md`,
 `docs/agent/SPEC_PLAN_WORKFLOW.md`, and `docs/agent/SPEC_SECURITY.md` decide
 every question this reference touches. This reference adds no authority: it
 grants no independent diagnosis, no independent repair, no numbered
 investigation plan, no parallel execution, and no external write.
+
+## Startup And Resume From Maintained State
+
+Read the `current_work` route in `docs/agent/spec-index.yaml`, its normative
+specifications and the project-owned `docs/agent/delegation-policy.json`.
+Select the current operation from maintained evidence and the current owner
+request, not a remembered conversation, candidate or saved skill default.
+
+Use the existing startup/resume/PostCompact advisory when it supplies the
+complete verified view needed for this operation. If it is absent, omits needed
+details or marks optional details as truncated, run
+`python3 scripts/plan-execution-state.py current-work` from the reported
+repository root. Do not repeat a complete unchanged view merely to fill a
+checklist. The existing CLI owns retrieval, source/lineage checks and standard
+display; add no second summary, state ledger, locator or mandatory model call.
+
+Read the projection's `authority`, `policy`, `acceptance`, `write_scope`,
+`remaining_tasks`, `retained_obligations`, `current_work`, `review_evidence`,
+`observed_consumption`, `unknown_historical_consumption` and `next_action`.
+Keep critical holds, failed commands, unresolved findings, pending or unknown
+effects and unknown history visible. This is an advisory projection, not an
+execution-state record: its `schema_version` grants no authority and does not
+select an execution mode. Use the existing readers rather than imposing an
+execution format on this view.
+
+Follow maintained original plan, archive, manifest, transcript and hook
+references only as needed for the proposed operation. Existing readers verify
+accepted handoffs, reconstructed ancestry and relocated evidence across managed
+worktrees; do not copy their logs into a new checkout or substitute a manually
+written conversation summary. Read normative policy directly, never through a
+compressed historical summary. A next published pending plan may restore its
+requirements without having an initialized execution; the previous accepted
+plan remains retained history. If no next plan is admitted, select the next
+authorized requirement through normal checked authoring rather than reopening
+the completed plan or inventing requirements from the pointer.
+
+An empty view restores no authority. A nonzero exit, stale or contradictory
+source, unavailable original, unadopted controller or reported hold is not a
+successful restoration and must not be replaced by candidate control, guessed
+state, a legacy fallback or inferred approval. Preserve the refusal and use the
+existing bounded read-only diagnosis; stop effects that depend on the missing
+proof without labeling every retrieval problem a need for new owner approval.
+The advisory's `continue: true` and `authority: advisory_only` do not authorize
+implementation, continuation, review acceptance, publication or external effects.
+Each existing effect-facing gate rechecks the current source, policy, ownership
+and permitted operation independently.
+
+For adopted `necessity-1` with `execution_mode: parent_direct`, use the existing
+serial parent-direct path in `SPEC_PLAN_WORKFLOW.md`. Observed counts and old
+stops stay historical evidence, not prospective count ceilings or unused
+authority. Historical worker/count/epoch instructions apply only to an execution
+whose verified original governing policy requires them, never because current
+restoration refused. Reuse unchanged approved requirements, safety conditions
+and external-effect authority; session, skill, plan-name or routine checkpoint
+changes alone do not reopen them. Actual changed conditions and separately
+reserved owner decisions still follow their existing gates.
 
 ## Accepted Decision Reuse
 
@@ -155,6 +212,8 @@ Only a confirmed diagnosis with an independent-review receipt may leave
 `diagnosis_required`, and only into the existing `repair_required` or
 `replan_required` classification. Inconclusive evidence stays stopped.
 
-When an execution budget is exhausted rather than a defect being found, stop for
-an owner decision. Do not create a repair, descope, or reconstruction successor
-merely to reset a review or correction budget.
+For a legacy execution whose original policy still imposes a fixed budget,
+exhaustion rather than a defect retains its original owner-stop semantics.
+Do not create a repair, descope or reconstruction successor merely to reset it.
+Prospective necessity-1 work follows the effective-policy selection above;
+preserving an old count-only stop never makes it a new operating ceiling.
