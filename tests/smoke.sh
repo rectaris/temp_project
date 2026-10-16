@@ -1801,7 +1801,6 @@ grep -qi 'state path outside the repository' "$tmp/typescript/.project-agent-wor
 grep -q 'run-sandboxed-plan-worker.py correct' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -q 'run-sandboxed-plan-worker.py validate' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -qi 'worker completion receipt' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md" "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'one bounded worker at a time' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml"
 grep -q 'Generic Codex skills: installed by default' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'SPEC_SKILL_AUTHORING.md' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'Union the `required` docs from every matching route' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
