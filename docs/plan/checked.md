@@ -326,3 +326,4 @@ id	path
 457	docs/plan/checked/2026/10/16-31/457-validate-parent-stopped-repair-context.md
 458	docs/plan/checked/2026/10/16-31/458-admit-authorized-native-skill-markdown.md
 455	docs/plan/checked/2026/10/16-31/455-repair-routed-native-review-preparation-prose.md
+454	docs/plan/checked/2026/10/16-31/454-prepare-current-native-review-inputs.md

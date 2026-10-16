@@ -1,6 +1,6 @@
 # Prepare current native review inputs through existing verified state and preflight
 
-status: in_progress
+status: checked
 primary_invariant: Prepared review inputs preserve the current verified target and evidence provenance without converting declarations, missing history or formatting success into behavioural proof, execution authority or acceptance.
 task_types:
   - template_workflow
@@ -105,11 +105,11 @@ checked_summary_ja: 既存packetによるレビュー入力生成と証拠参照
 
 ## Tasks
 
-- [ ] Implement the shared read-only current-target input preparation and thin existing-runner CLI dispatch, without touching adopted control or writable authority.
-- [ ] Connect retained observation references and optional existing authoring correspondence while preserving missing/stale/unknown and private-data boundaries.
-- [ ] Exercise actual root/generated CLI, stale and missing counterexamples, existing hook/native-consumer composition and nonmutation; preserve existing runner behaviour.
-- [ ] Align current skill/orchestration guidance, inventories, test registration and actual installed update consumers, and record observed preparation effort and evidence gaps without invented benefits.
-- [ ] Obtain exact-target independent native review and every declared focused/full witness, commit the accepted product and record committed implementation acceptance.
+- [x] Implement the shared read-only current-target input preparation and thin existing-runner CLI dispatch, without touching adopted control or writable authority.
+- [x] Connect retained observation references and optional existing authoring correspondence while preserving missing/stale/unknown and private-data boundaries.
+- [x] Exercise actual root/generated CLI, stale and missing counterexamples, existing hook/native-consumer composition and nonmutation; preserve existing runner behaviour.
+- [x] Align current skill/orchestration guidance, inventories, test registration and actual installed update consumers, and record observed preparation effort and evidence gaps without invented benefits.
+- [x] Obtain exact-target independent native review and every declared focused/full witness, commit the accepted product and record committed implementation acceptance.
 
 ## Validation Notes
 
@@ -127,3 +127,11 @@ checked_summary_ja: 既存packetによるレビュー入力生成と証拠参照
 - The later adopted6076197 correction path retained immutable correction5c9924d and the original stopped history/candidate; newly checked and published repair455 is a distinct admitted plan, not the unpublished draft described above. Genuine repair product7eb4987d96cf818d5eabec7cb85479a41400785c passed native exact-target review and every unchanged classified focused/authoritative capture. Its protected checked archive was managed-local-published atd8b07a30db1800d7b41ca32b1dc7cf41d4f03cdb with task/branch retirement; actual source current-work verified relocated review custody afterward.
 - Rebind only that same repair prerequisite to its exact checked archive and activate this source through the existing checked-repair-resume route. All original requirements, three acceptance items,15-path scope, primary invariant, specifications, focused/full validation, safety and external-effect authority remain unchanged. Original454 execution stays stopped; this metadata update accepts no source product and grants no old-run correction or validation.
 - Publish this activation before preparing a fresh454 execution against its new published source HEAD, same canonical reviewer registry and retained checked-repair proof. Preserve the original15-file candidate/failed records, accepted corrected prose and all separately accepted upstream changes; any continued feature changes require the fresh admitted execution and actual route. Existing owner-selected native input code5dc9640 applies only within its recorded this-directive scope and adds no private-config/process/writable/model/payment or remote-publication authority.
+- Fresh execution51b149c against publisheda01f3fd was admitted through checked_repair_resume with the same canonical reviewer registry and actual fresh route proof. Original454 state6148990 and journal511d749 remain byte-identical and stopped. The original6cd33a6 candidate remains in immutable correction.patch, stash1b20373, verified local tar and external raw-index backupefdc985; advancing the live checkout/index did not rewrite historical custody or accept that candidate.
+- Three-way composition preserved separately accepted39/native-admission code and the accepted455 prose. Actual benign filter-driver counterexamples reproduced effects for literal set/unset/unspecified drivers before correction and passed afterward. The out-of-scope hypothesis was not reproduced, so no broader guard redesign was added. Incidental source-wording tests were deleted rather than repinned; behavioral/race checks remain.
+- Actual root/generated CLI, refusal/nonmutation and versioned Copier update consumers passed12 domain tests in102.067s. Installed code was not repaired from source-tree copies after installation; the actual hook-produced packet-start bytes reached the existing explicitly offline synthetic formal consumer. Fixtures prove protocol behavior, not provider/runtime execution.
+- The real live missing-reservation call exited1 with empty stdout and unchanged canonical state/journal/registry/pointer/index. The reserved real prepare-native-review call exited0 in1.012815226s, emitted7401bytes and left those same protected inputs unchanged. Parent independently verified its unchanged eight-field packet432af85. Original authoring and explicit before/after originals were not supplied; no semantic sufficiency, provenance or quality/time improvement was inferred.
+- Genuine fresh native independent review session01a1450b-86e1-7401-bf14-15f02979e137 performed65 observed tool calls and returned REVIEW-VERDICT: none on exact103063-byte targetf7e9b975. Strict source-bound turn-zero/verdict checks passed; actual receipt and manifest were admitted through the canonical registry. Session digest4d10e7e, transcript9940c307 and hooksfb9673d8 remain local originals. Capability resolution itself proved no named-profile execution.
+- Every unchanged focused command passed and its actual capture was recorded: test-validation-tools229.941s/outputbd785018; test-sandboxed-plan-worker193.043s/output44261363; check-copier-template49.656s/outputcda00fe8; validate-changes --all0.573s/outputd98f915c. No diagnostic result replaced a declared witness.
+- Both unchanged mandatory commands passed in this task worktree's own uv run --locked environment with TMPDIR=/var/tmp: lint-project-workflow749.859s/outputaa70b79f and smoke121.331s/outpute5d978f6. Exact-target assertions held throughout; both canonical validation captures were accepted.
+- Product1350b355a52cdae68dd0233249c82b6faccd2ecd contains only the reviewed15-path scope's13 changed artifacts and was accepted through implementation_accepted. Detailed originals remain under .agent-logs/issue33-source-validation and .agent-artifacts/issue33-source-reentry; external execution identity is issue33-native-review-inputs-resume454-20261016. Completion/archive and managed local publication remain separate closing gates; no push, PR mutation, remote merge, release or extra payment is authorized or claimed.
