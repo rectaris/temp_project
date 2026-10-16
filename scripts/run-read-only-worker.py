@@ -193,11 +193,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None, *, upstream_target: Any = None) -> int:
     args = build_parser().parse_args(argv)
+    # Loading an updated installed module must not rewrite repository caches.
+    previous_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         return dispatch(args, upstream_target=upstream_target)
     except Refusal as exc:
         print(f"read-only request refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
+    finally:
+        sys.dont_write_bytecode = previous_bytecode
 
 
 def dispatch(args: argparse.Namespace, *, upstream_target: Any) -> int:
@@ -234,7 +239,9 @@ def dispatch(args: argparse.Namespace, *, upstream_target: Any) -> int:
                 for path in skill_inputs:
                     if path not in tracked:
                         raise backends.ReadOnlyInputError(f"native skill input is not a tracked regular file: {path}")
-                    backends.read_input_bytes(root, path)
+                    data = backends.read_input_bytes(root, path)
+                    if path.endswith("/agents/openai.yaml"):
+                        backends.validate_native_skill_ui(data)
         else:
             inputs = [backends.normalize_input_path(path) for path in args.inputs]
     except (backends.RegistryError, backends.ReadOnlyInputError) as exc:

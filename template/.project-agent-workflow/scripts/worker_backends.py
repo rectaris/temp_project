@@ -480,6 +480,7 @@ EVIDENCE_FAILED = "failed"
 MAX_INPUT_PATHS = 64
 MAX_INPUT_PATH_BYTES = 512
 MAX_INPUT_FILE_BYTES = 1024 * 1024
+MAX_NATIVE_UI_BYTES = 32 * 1024
 MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 MAX_TASK_CHARACTERS = 8000
 MAX_FINDINGS = 32
@@ -688,7 +689,7 @@ def normalize_input_path(raw: Any) -> str:
 
 
 def normalize_native_input_path(raw: Any, *, task_authorized: bool) -> str:
-    """Allow only expressly authorized skill Markdown beyond the common inputs.
+    """Allow only expressly authorized skill source data beyond common inputs.
 
     This is syntax/authority admission only. The caller must check tracking and
     safely read each admitted skill file before returning native resolution.
@@ -708,14 +709,56 @@ def normalize_native_input_path(raw: Any, *, task_authorized: bool) -> str:
             )
         )
     )
-    if not skill_markdown:
+    skill_ui = (
+        len(parts) == 5 and parts[:2] == [".codex", "skills"]
+        and parts[3:] == ["agents", "openai.yaml"]
+    )
+    if not (skill_markdown or skill_ui):
         _refuse_private_input_parts(raw, parts)
         return raw
     if not task_authorized:
-        raise ReadOnlyInputError("native skill Markdown requires --task-authorized")
+        kind = "UI metadata" if skill_ui else "Markdown"
+        raise ReadOnlyInputError(f"native skill {kind} requires --task-authorized")
     # Exempt only the literal managed prefix, never private descendants/names.
     _refuse_private_input_parts(raw, parts[2:])
     return raw
+
+
+def validate_native_skill_ui(data: bytes) -> None:
+    """Verify inert UI nodes, never construct or adopt YAML configuration."""
+
+    if len(data) > MAX_NATIVE_UI_BYTES:
+        raise ReadOnlyInputError("native skill UI metadata exceeds its byte bound")
+    try:
+        import yaml
+    except ImportError as exc:
+        raise ReadOnlyInputError("native skill UI metadata needs the existing locked YAML environment") from exc
+    try:
+        document = yaml.compose(data.decode("utf-8"), Loader=yaml.SafeLoader)
+    except (UnicodeError, yaml.YAMLError, RecursionError) as exc:
+        raise ReadOnlyInputError("native skill UI metadata is not valid bounded YAML") from exc
+    mapping_tag = "tag:yaml.org,2002:map"
+    string_tag = "tag:yaml.org,2002:str"
+    if not isinstance(document, yaml.MappingNode) or document.tag != mapping_tag or len(document.value) != 1:
+        raise ReadOnlyInputError("native skill UI metadata requires only the interface mapping")
+    name, interface = document.value[0]
+    if not (
+        isinstance(name, yaml.ScalarNode) and name.tag == string_tag and name.value == "interface"
+        and isinstance(interface, yaml.MappingNode) and interface.tag == mapping_tag
+    ):
+        raise ReadOnlyInputError("native skill UI metadata requires only the interface mapping")
+    required = {"display_name", "short_description", "default_prompt"}
+    seen: set[str] = set()
+    for key, value in interface.value:
+        if not (
+            isinstance(key, yaml.ScalarNode) and key.tag == string_tag
+            and key.value in required and key.value not in seen
+            and isinstance(value, yaml.ScalarNode) and value.tag == string_tag and value.value.strip()
+        ):
+            raise ReadOnlyInputError("native skill UI metadata has duplicate, unknown or non-string UI fields")
+        seen.add(key.value)
+    if seen != required:
+        raise ReadOnlyInputError("native skill UI metadata is missing required UI fields")
 
 
 def git_environment() -> dict[str, str]:

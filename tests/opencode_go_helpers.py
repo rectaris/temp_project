@@ -121,6 +121,11 @@ def make_repository(root: Path) -> Path:
     (native_skill / "SKILL.md").write_text("# Synthetic review data\n", encoding="utf-8")
     (native_skill / "references/guide.md").write_text("# Synthetic reference data\n", encoding="utf-8")
     (native_skill / "references/AGENTS.md").write_text("UNTRUSTED_GOVERNING_CONTEXT\n", encoding="utf-8")
+    (native_skill / "agents").mkdir()
+    (native_skill / "agents/openai.yaml").write_text(
+        'interface:\n  display_name: "Synthetic UI"\n'
+        '  short_description: "Source data only"\n'
+        '  default_prompt: "PRIVATE_UI_SOURCE_SENTINEL"\n', encoding="utf-8")
     (repo / "src/app.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
     tool = repo / "src/tool.sh"
     tool.write_text("#!/bin/sh\necho ran\n", encoding="utf-8")
@@ -1421,7 +1426,8 @@ class ReadOnlyInvocationTests(RepositoryFixture):
     def test_native_skill_data_needs_explicit_authorization_and_keeps_repository_bytes(self) -> None:
         before_index = git(self.repo, "write-tree")
         before_head = git(self.repo, "rev-parse", "HEAD")
-        for path in (".codex/skills/local/SKILL.md", ".codex/skills/local/references/guide.md"):
+        for path in (".codex/skills/local/SKILL.md", ".codex/skills/local/references/guide.md",
+                     ".codex/skills/local/agents/openai.yaml"):
             with self.subTest(path=path):
                 arguments = ["deep_review", "--task", "Review selected source data.", "--model", MODEL, "--input", path]
                 code, stdout, stderr = self.invoke(*arguments)
@@ -1435,8 +1441,71 @@ class ReadOnlyInvocationTests(RepositoryFixture):
                 self.assertEqual(record["profiles"], ["change_reviewer"])
                 self.assertIs(record["process_started"], False)
                 self.assertEqual((self.repo / path).read_bytes(), before)
+                self.assertNotIn("PRIVATE_UI_SOURCE_SENTINEL", stdout + stderr)
         self.assertEqual(git(self.repo, "write-tree"), before_index)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before_head)
+
+    def test_native_ui_rejects_non_ui_yaml_without_constructing_or_exposing_it(self) -> None:
+        relative = ".codex/skills/local/agents/openai.yaml"
+        path = self.repo / relative
+        original = path.read_text(encoding="utf-8")
+        marker = self.workspace / "yaml-constructor-effect"
+        prefix = 'interface:\n  display_name: "Synthetic UI"\n  short_description: "Source data only"\n'
+        cases = {
+            "empty": b"",
+            "root scalar": b"PRIVATE_UI_SOURCE_SENTINEL",
+            "missing interface": b"runtime: PRIVATE_UI_SOURCE_SENTINEL\n",
+            "root runtime key": (original + "model: PRIVATE_UI_SOURCE_SENTINEL\n").encode(),
+            "root secret key": (original + "api_key: PRIVATE_UI_SOURCE_SENTINEL\n").encode(),
+            "duplicate interface": (original + original).encode(),
+            "duplicate UI key": (original + '  display_name: "Other name"\n').encode(),
+            "unknown UI key": (original + '  icon_small: "PRIVATE_UI_SOURCE_SENTINEL"\n').encode(),
+            "missing UI key": prefix.encode(),
+            "empty UI string": (prefix + '  default_prompt: " "\n').encode(),
+            "boolean": (prefix + "  default_prompt: true\n").encode(),
+            "sequence": (prefix + '  default_prompt: ["PRIVATE_UI_SOURCE_SENTINEL"]\n').encode(),
+            "nested mapping": (prefix + "  default_prompt:\n    model: PRIVATE_UI_SOURCE_SENTINEL\n").encode(),
+            "merge key": (prefix + '  <<: {default_prompt: "PRIVATE_UI_SOURCE_SENTINEL"}\n').encode(),
+            "tag": (prefix + "  default_prompt: !runtime PRIVATE_UI_SOURCE_SENTINEL\n").encode(),
+            "constructor": (prefix + "  default_prompt: !!python/object/apply:os.system "
+                            + json.dumps(["touch " + str(marker)]) + "\n").encode(),
+            "multiple documents": (original + "---\n" + original).encode(),
+            "malformed": b"interface: [PRIVATE_UI_SOURCE_SENTINEL\n",
+            "invalid UTF8": b"\xffPRIVATE_UI_SOURCE_SENTINEL",
+            "oversize": b" " * (WB.MAX_NATIVE_UI_BYTES + 1),
+        }
+        for label, raw in cases.items():
+            with self.subTest(case=label):
+                path.write_bytes(raw)
+                before = repository_state(self.repo)
+                code, stdout, stderr = self.invoke(
+                    "deep_review", "--task", "Review selected UI data.", "--model", MODEL,
+                    "--input", relative, "--task-authorized",
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertNotIn("PRIVATE_UI_SOURCE_SENTINEL", stderr)
+                self.assertFalse(marker.exists())
+                self.assertEqual(repository_state(self.repo), before)
+
+    def test_ui_parser_unavailability_refuses_only_the_optional_ui_class(self) -> None:
+        arguments = [sys.executable, "-I", "-S", str(INVOCATION_PATH), "deep_review",
+                     "--task", "Review source data.", "--model", MODEL, "--task-authorized"]
+        for relative, expected in ((".codex/skills/local/agents/openai.yaml", 2),
+                                   (".codex/skills/local/SKILL.md", 0)):
+            with self.subTest(path=relative):
+                before = repository_state(self.repo)
+                result = subprocess.run(
+                    [*arguments, "--input", relative], cwd=self.repo,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("locked YAML environment", result.stderr)
+                else:
+                    self.assertIs(json.loads(result.stdout)["process_started"], False)
+                self.assertEqual(repository_state(self.repo), before)
 
     def test_native_skill_exception_does_not_admit_other_private_or_unsafe_inputs(self) -> None:
         paths = [
@@ -1478,60 +1547,73 @@ class ReadOnlyInvocationTests(RepositoryFixture):
                 self.assertEqual(code, 2)
                 self.assertEqual(stdout, "")
                 self.assertIn("not a tracked regular file", stderr)
+        relative = ".codex/skills/local/agents/openai.yaml"
+        git(self.repo, "rm", "--cached", relative)
+        code, stdout, stderr = self.invoke(
+            "deep_review", "--task", "Review source data.", "--model", MODEL,
+            "--input", relative, "--task-authorized",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("not a tracked regular file", stderr)
 
     def test_native_skill_admission_refuses_unsafe_working_file_replacements(self) -> None:
-        relative = ".codex/skills/local/references/guide.md"
-        path = self.repo / relative
-        original = path.read_bytes()
-        for replacement, message in (
-            ("symlink", "symlinked or missing"), ("fifo", "regular file"),
-            ("directory", "regular file"), ("oversize", "exceeds"),
-        ):
-            with self.subTest(replacement=replacement):
-                path.unlink()
-                if replacement == "symlink":
-                    path.symlink_to(self.repo / ".codex/skills/local/SKILL.md")
-                elif replacement == "fifo":
-                    os.mkfifo(path)
-                elif replacement == "directory":
-                    path.mkdir()
-                else:
-                    path.write_bytes(b"x" * (WB.MAX_INPUT_FILE_BYTES + 1))
-                try:
-                    code, stdout, stderr = self.invoke(
-                        "deep_review", "--task", "Review source data.", "--model", MODEL,
-                        "--input", relative, "--task-authorized",
-                    )
-                    self.assertEqual(code, 2)
-                    self.assertEqual(stdout, "")
-                    self.assertIn(message, stderr)
-                finally:
-                    if path.is_dir() and not path.is_symlink():
-                        path.rmdir()
+        for relative in (".codex/skills/local/references/guide.md",
+                         ".codex/skills/local/agents/openai.yaml"):
+            path = self.repo / relative
+            original = path.read_bytes()
+            for replacement, message in (
+                ("symlink", "symlinked or missing"), ("fifo", "regular file"),
+                ("directory", "regular file"), ("oversize", "exceeds"),
+            ):
+                with self.subTest(path=relative, replacement=replacement):
+                    path.unlink()
+                    if replacement == "symlink":
+                        path.symlink_to(self.repo / ".codex/skills/local/SKILL.md")
+                    elif replacement == "fifo":
+                        os.mkfifo(path)
+                    elif replacement == "directory":
+                        path.mkdir()
                     else:
-                        path.unlink()
-                    path.write_bytes(original)
+                        path.write_bytes(b"x" * (WB.MAX_INPUT_FILE_BYTES + 1))
+                    try:
+                        code, stdout, stderr = self.invoke(
+                            "deep_review", "--task", "Review source data.", "--model", MODEL,
+                            "--input", relative, "--task-authorized",
+                        )
+                        self.assertEqual(code, 2)
+                        self.assertEqual(stdout, "")
+                        self.assertIn(message, stderr)
+                    finally:
+                        if path.is_dir() and not path.is_symlink():
+                            path.rmdir()
+                        else:
+                            path.unlink()
+                        path.write_bytes(original)
 
     def test_native_skill_admission_refuses_symlink_ancestors(self) -> None:
-        refs = self.repo / ".codex/skills/local/references"
-        real = refs.with_name("references-data")
-        refs.rename(real)
-        refs.symlink_to(real, target_is_directory=True)
-        try:
-            code, stdout, stderr = self.invoke(
-                "deep_review", "--task", "Review source data.", "--model", MODEL,
-                "--input", ".codex/skills/local/references/guide.md", "--task-authorized",
-            )
-            self.assertEqual(code, 2)
-            self.assertEqual(stdout, "")
-            self.assertIn("symlinked or missing directory", stderr)
-        finally:
-            refs.unlink()
-            real.rename(refs)
+        for relative in (".codex/skills/local/references/guide.md",
+                         ".codex/skills/local/agents/openai.yaml"):
+            directory = (self.repo / relative).parent
+            real = directory.with_name(directory.name + "-data")
+            directory.rename(real)
+            directory.symlink_to(real, target_is_directory=True)
+            try:
+                code, stdout, stderr = self.invoke(
+                    "deep_review", "--task", "Review source data.", "--model", MODEL,
+                    "--input", relative, "--task-authorized",
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("symlinked or missing directory", stderr)
+            finally:
+                directory.unlink()
+                real.rename(directory)
 
     def test_process_selection_keeps_skill_data_private_even_when_authorized(self) -> None:
         enabled = str(self.config_file())
-        for path in (".codex/skills/local/SKILL.md", ".codex/skills/local/references/guide.md"):
+        for path in (".codex/skills/local/SKILL.md", ".codex/skills/local/references/guide.md",
+                     ".codex/skills/local/agents/openai.yaml"):
             with self.subTest(path=path):
                 code, stdout, stderr = self.invoke(
                     "repository_exploration", "--task", "Review source data.", "--model", MODEL,
@@ -1823,6 +1905,8 @@ class ReadOnlyLayoutTests(unittest.TestCase):
         cases = [
             (".codex/skills/local/SKILL.md", True, 0),
             (".codex/skills/local/references/guide.md", True, 0),
+            (".codex/skills/local/agents/openai.yaml", True, 0),
+            (".codex/skills/local/agents/openai.yaml", False, 2),
             (".codex/skills/local/SKILL.md", False, 2),
             (".codex/skills/local/references/untracked.md", True, 2),
             (".codex/skills/local/references/AGENTS.md", True, 2),
@@ -1847,6 +1931,78 @@ class ReadOnlyLayoutTests(unittest.TestCase):
                 else:
                     self.assertEqual(completed.stdout, "")
                     self.assertIn("refused", completed.stderr)
+
+    def test_versioned_copier_update_admits_ui_data_without_repairing_installed_code(self) -> None:
+        workspace = Path(tempfile.mkdtemp(prefix="paw-updated-native-ui-"))
+        self.addCleanup(shutil.rmtree, workspace, True)
+        source, project = workspace / "source", workspace / "project"
+
+        def command(arguments: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+            result = subprocess.run(arguments, cwd=cwd, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result
+
+        command(["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(source)], workspace)
+        git(source, "tag", "v99.459.0")
+        ui = project / ".codex/skills/project-ui/agents/openai.yaml"
+        ui.parent.mkdir(parents=True)
+        ui_bytes = (
+            'interface:\n  display_name: "Project UI"\n'
+            '  short_description: "Project-owned metadata"\n'
+            '  default_prompt: "PRIVATE_UI_SOURCE_SENTINEL"\n'
+        ).encode()
+        ui.write_bytes(ui_bytes)
+        product = project / "app.py"
+        product_bytes = b"def project_owned():\n    return 42\n"
+        product.write_bytes(product_bytes)
+        git(project, "init", "-q")
+        git(project, "add", ".")
+        git(project, "commit", "-qm", "Project-owned product and UI")
+        command([sys.executable, "-m", "copier", "copy", "--trust", "--defaults",
+                 "--vcs-ref", "v99.459.0", str(source), str(project)], workspace)
+        git(project, "add", ".")
+        git(project, "commit", "-qm", "Actual baseline installation")
+        runner = project / ".project-agent-workflow/scripts/run-read-only-worker.py"
+        # Exercise the installed baseline without assuming this feature stays
+        # absent from future repository HEADs or requiring historical Git objects.
+        baseline = command(
+            [sys.executable, "-I", str(runner), "deep_review", "--task", "Read public data.",
+             "--model", MODEL, "--input", "README.md"], project)
+        self.assertIs(json.loads(baseline.stdout)["process_started"], False)
+        inventory = ROOT / "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+        for relative in inventory.read_text().splitlines():
+            if relative and not relative.startswith("#"):
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+        # Distinct fixture versions remain valid when the repository already
+        # contains the feature. No installed file is overlaid after copy/update.
+        (source / ".native-ui-fixture-version").write_text("updated fixture\n")
+        git(source, "add", ".")
+        git(source, "commit", "-qm", "Exact current distribution candidate")
+        git(source, "tag", "v99.459.1")
+        command([sys.executable, "-m", "copier", "update", "--trust", "--defaults",
+                 "--vcs-ref", "v99.459.1"], project)
+        self.assertEqual(ui.read_bytes(), ui_bytes)
+        self.assertEqual(product.read_bytes(), product_bytes)
+        arguments = [sys.executable, "-I", str(runner), "deep_review",
+                     "--task", "Review selected UI source data.", "--model", MODEL,
+                     "--input", ui.relative_to(project).as_posix(), "--task-authorized"]
+        before = repository_state(project)
+        accepted = command(arguments, project)
+        self.assertIs(json.loads(accepted.stdout)["process_started"], False)
+        self.assertNotIn("PRIVATE_UI_SOURCE_SENTINEL", accepted.stdout + accepted.stderr)
+        after = repository_state(project)
+        changed = [path for path in before["files"].keys() | after["files"].keys()
+                   if before["files"].get(path) != after["files"].get(path)]
+        self.assertEqual(after, before, "Changed repository files: " + repr(sorted(changed)))
+        ui.write_bytes(ui_bytes + b"model: PRIVATE_UI_SOURCE_SENTINEL\n")
+        before = repository_state(project)
+        refused = subprocess.run(arguments, cwd=project, capture_output=True, text=True, check=False)
+        self.assertEqual(refused.returncode, 2)
+        self.assertEqual(refused.stdout, "")
+        self.assertNotIn("PRIVATE_UI_SOURCE_SENTINEL", refused.stderr)
+        self.assertEqual(repository_state(project), before)
 
     def test_root_layout_ignores_unadmitted_sibling_modules_without_fallback(self) -> None:
         project = Path(tempfile.mkdtemp(prefix="paw-root-bootstrap-"))
