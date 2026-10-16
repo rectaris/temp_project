@@ -1,6 +1,6 @@
 # Admit owner-authorized native skill UI metadata as bounded source data
 
-status: in_progress
+status: checked
 primary_invariant: Native skill UI admission accepts only explicitly authorized tracked regular UI-only source data and never widens process, private configuration, execution or acceptance authority.
 task_types:
   - template_workflow
@@ -84,10 +84,10 @@ checked_summary_ja: 認可済みnativeレビュー用のskill UI情報読取り�
 
 ## Tasks
 
-- [ ] Extend the existing native path/byte admission and mirrored policy for the bounded UI-only class; preserve all other input and authority boundaries.
-- [ ] Exercise actual root/generated CLI normal/counterexample and nonmutation behavior, existing Markdown/process regressions and real disposable installed/update consumers.
-- [ ] Obtain genuine independent exact-target review, run every declared focused and both unchanged mandatory suites, then commit and record acceptance of the exact product; completion, archive and managed publication are separate mandatory closing gates.
-- [ ] Keep exact-version operational selection as a separate post-publication owner boundary; neither claim adoption nor apply candidate admission to pending32.
+- [x] Extend the existing native path/byte admission and mirrored policy for the bounded UI-only class; preserve all other input and authority boundaries.
+- [x] Exercise actual root/generated CLI normal/counterexample and nonmutation behavior, existing Markdown/process regressions and real disposable installed/update consumers.
+- [x] Obtain genuine independent exact-target review, run every declared focused and both unchanged mandatory suites, then commit and record acceptance of the exact product; completion, archive and managed publication are separate mandatory closing gates.
+- [x] Keep exact-version operational selection as a separate post-publication owner boundary; neither claim adoption nor apply candidate admission to pending32.
 
 ## Validation Notes
 
@@ -95,3 +95,10 @@ checked_summary_ja: 認可済みnativeレビュー用のskill UI情報読取り�
 - The dedicated decision audit and actual refusal/prototype originals stay in .agent-artifacts/native-ui-admission; no root UI source bodies, credentials or raw logs enter this plan.
 - Issue32 remains unimplemented and unnumbered in its own authoring task; it is not split, dropped or accepted here. Source33 product1350b355 and checked/local closure0b51aed stay complete and are not rerun or reopened.
 - No remote publication or additional payment is part of this task. Parent retains requirement interpretation, scope, validation acceptance, commits, archive and managed local publication.
+- Published authoringcd4649034955a2435b0aaeebae38ee391b576f26 preceded ordinary fresh executionc7edcb606 with the same canonical reviewer registry and an actual fresh native route. No stopped run, maintenance/bootstrap exception, controller pin or previous acceptance was changed; controller6076197 remains adopted.
+- Actual root/generated and versioned Copier-updated CLI normal/refusal consumers passed9 targeted methods in9.138s/output7acf0e93 on the final candidate. Coverage includes explicit authorization, UI-only inert node types/keys, parser unavailability with Markdown preserved, tracking/no-follow/special-file/ancestor bounds, process exclusion, source secrecy and full repository nonmutation. Updated installed code was never repaired with source-tree copies.
+- The initial updated consumer returned success but failed nonmutation. Bounded diagnostics identified only .project-agent-workflow/scripts/__pycache__/worker_backends.cpython-313.pyc changing. The scoped dispatch-lifetime correction prevents bytecode writes and restores the caller flag. The unchanged assertion then passed; no cache exclusion, validation weakening or authority change was used.
+- The accepted Source33 producer emitted6347bytes and its existing eight-field packet89c59e21 was independently verified for the exact37621-byte target43c0cd6f. Genuine native independent session01a14557-4319-74b2-807a-0880406d0ad0 performed36 observed tool calls and returned REVIEW-VERDICT: none. Strict turn-zero, bound originals and verdict checks passed before canonical registry admission; session1ec14a56, transcriptc98b69dc and hooksbbceb8b3 remain retained originals. Resolution itself proved no named-profile execution.
+- All unchanged focused commands passed and were canonically captured: test-sandboxed-plan-worker252.426s/output49a4f894; check-copier-template49.258s/outputcda00fe8; validate-changes --all0.387s/output6161f9ef. Both unchanged mandatory suites passed in this task's own locked environment with TMPDIR=/var/tmp: lint-project-workflow766.305s/output8c83ff47 and smoke122.953s/outputfe67ea29. Exact-target assertions held throughout and both capture records were accepted.
+- Productf28a272447ed87312588b8292aa3620f644012bd contains only the eight reviewed scoped paths and was accepted through implementation_accepted. Evidence stays under .agent-logs/native-ui-validation and .agent-artifacts/native-ui-admission; external execution identity is native-skill-ui-admission-459-20261017. Managed closing gates and the exact-version owner operational decision remain separate; pending32 used no candidate UI admission.
+- Existing template-feedback draft preparation accepted reviewed local inputa4eda960 for native-ui459-updated-cli-bytecode-mutation. Template revision and generic attribution remain unknown; this is an ignored local draft, not a saved tracked record or external report. The source overlay and existing updated-consumer preflight are described without adding another policy/registry.
