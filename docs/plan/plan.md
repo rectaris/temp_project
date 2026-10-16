@@ -10,4 +10,5 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 447	docs/plan/active/447-collect-and-reconcile-read-only-pr-review-input.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-460	docs/plan/active/460-connect-skills-to-adopted-current-work.md	in_progress
+460	docs/plan/active/460-connect-skills-to-adopted-current-work.md	deferred
+461	docs/plan/active/461-remove-obsolete-skill-ui-smoke-wording.md	in_progress

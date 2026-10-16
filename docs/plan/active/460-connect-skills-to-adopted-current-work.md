@@ -1,6 +1,9 @@
 # Connect existing skills to adopted current-work startup and resume
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Independent repair of one confirmed obsolete smoke UI-wording predicate is required before a fresh source execution; preserve the original candidate, requirements, acceptance and validation authority.
+predecessor_plans:
+  - docs/plan/active/461-remove-obsolete-skill-ui-smoke-wording.md
 primary_invariant: Skills restore only existing verified current-work references and effective policy; they never create authority, replacement state or permission from unavailable or historical evidence.
 task_types:
   - current_work
@@ -106,3 +109,7 @@ checked_summary_ja: 既存状態CLIと開始・再開のskill利用を接続
 - Full decision audit stays outside numbered plans. No Source33 steps, accepted experiments or state mechanisms are repeated without a changed premise; mandatory final-target validation remains unchanged.
 - No part of Issue40,34,35,37,38 or the wider autonomous foundation becomes an extra completion prerequisite. Parent owns priority, authority, integration, validation acceptance, commits, archive and managed local publication.
 - Current owner instruction preserves this session, completed work and existing permissions, prioritizes32 acceptance/local publication, and authorizes later incremental40 reflection. Full words remain outside the plan; this task changes no delegation/controller mechanism and requests no repeated approval.
+- 2026-10-17: Source execution `issue32-current-work-skills-460-20261017` is stopped as `repair_required`, not accepted. Exact target `693f3c16b26cabeb3ec0d35642235f9cd0c234ef5a491ffc8260a4fcbffb4f09` and its raw index remain preserved in the original bound task and private execution custody.
+- Four focused commands passed and full lint passed, but the unchanged mandatory `tests/smoke.sh` exited 1. Actual rendering and original assertions isolated only `tests/smoke.sh:1804`, an obsolete display-wording pin; fresh finite-file independent diagnosis confirmed the original failure and one affected invariant before the existing independent-repair classification.
+- The separate exact repair scope is `tests/smoke.sh` and `CHANGELOG.md`; its mandatory authority remains `scripts/lint-project-workflow.sh` then `tests/smoke.sh`. No source requirement, acceptance digest, write scope, witness, safety or external authority changed. The original refusal, failed capture, diagnostic scope limitation, cumulative observations and unknown history remain retained.
+- Resume only after the exact separately reviewed repair is accepted, uniquely checked and locally published, by rebinding this same prerequisite to its checked archive and using the installed fresh checked-repair-resume. Never reopen or relabel the stopped run or its old captures.
