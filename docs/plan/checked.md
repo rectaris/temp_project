@@ -331,3 +331,4 @@ id	path
 461	docs/plan/checked/2026/10/16-31/461-remove-obsolete-skill-ui-smoke-wording.md
 460	docs/plan/checked/2026/10/16-31/460-connect-skills-to-adopted-current-work.md
 463	docs/plan/checked/2026/10/16-31/463-centralize-owner-return-conditions-with-complete-routing-scope.md
+464	docs/plan/checked/2026/10/16-31/464-select-existing-checks-before-formal-validation.md
