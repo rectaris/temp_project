@@ -97,6 +97,16 @@ Retained stopped runs stay stopped; an already authorized fresh execution
 after accepted repair still needs its supported admission, not an automatic
 request to repeat the same owner decision.
 
+After maintained-state restoration and the existing operation gate permit
+diagnostic execution, use `python3 scripts/validate-changes.py --early --all --print-only --json`
+to resolve existing checks, reasons and uncovered correspondence before broad
+validation. Then run the same command without `--print-only` when permitted.
+The result is diagnostic only: declared focused and authoritative validation
+remain required, unknown correspondence retains the conservative full checks,
+and a hold or formal failure still follows its existing diagnosis gates.
+Keep actual detection stage, late formal outcomes and added diagnostic burden
+in ordinary results; selection completion alone establishes no efficiency gain.
+
 ### Evidence For Implementation Assumptions
 
 Connect each design-critical assumption to the existing processing, its owners and consumers, the adopted tool version, and the intended end-to-end behavior.

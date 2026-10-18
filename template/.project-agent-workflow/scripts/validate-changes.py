@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import plan_validation_commands
@@ -348,12 +351,172 @@ def print_json(value: dict[str, object]) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def regular_check(path: str) -> bool:
+    """Do not introduce execution through an unavailable or symlinked check."""
+    if Path(path).is_absolute() or ".." in Path(path).parts:
+        return False
+    target = ROOT
+    for part in Path(path).parts:
+        target /= part
+        if target.is_symlink():
+            return False
+    return target.is_file()
+
+
+def regular_command_files(command: list[str]) -> bool:
+    if command[0] == "git":
+        return True
+    if command[:3] == ["python3", "-m", "py_compile"]:
+        paths = command[3:]
+    elif command[:2] in (["sh", "-n"], ["bash", "-n"]):
+        paths = command[2:]
+    elif command[:2] == ["python3", "-I"]:
+        paths = command[2:3]
+    elif command[0] == "python3":
+        paths = command[1:2]
+    elif "/" in command[0]:
+        paths = command[:1]
+    else:
+        return False
+    return bool(paths) and all(regular_check(path) for path in paths)
+
+
+def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], list[dict[str, object]], list[str]]:
+    commands: list[list[str]] = []
+    reasons: list[dict[str, object]] = []
+    # Generic projects do not ship the development repository's prose,
+    # distribution or caller test suites. Keep that substantive correspondence
+    # uncovered instead of inventing a root-only check or equating syntax with it.
+    defaults = select_commands(paths, diff_mode)
+    validate_selected_commands(defaults)
+    for command in defaults:
+        if not regular_command_files(command):
+            reasons.append({
+                "argv": command, "paths": paths, "source": "select_commands", "selected": False,
+                "reason": "Not selected: unavailable or symlinked repository file operand; retain full validation.",
+            })
+            continue
+        add_command(commands, command)
+        reasons.append({
+            "argv": command, "paths": [], "source": "select_commands", "selected": True,
+            "reason": "Existing generated change checks; substantive project/caller coverage remains required.",
+        })
+    normative = [path for path in paths if path.startswith((
+        ".project-agent-workflow/docs/agent/", "docs/agent/",
+    ))]
+    command = ["python3", ".project-agent-workflow/scripts/structure-map.py", "--check"]
+    if normative and regular_check(command[1]):
+        add_command(commands, command)
+        reasons.append({
+            "argv": command, "paths": normative, "selected": True,
+            "source": ".project-agent-workflow/scripts/structure-map.py",
+            "reason": "Existing installed structure/routing check; it does not prove project runtime coverage.",
+        })
+    return commands, reasons, sorted(set(paths))
+
+
+def remaining_validation() -> dict[str, object]:
+    """Resolve declarations for reporting only; never run or waive them here."""
+    sources: list[str] = []
+    commands: list[list[str]] = []
+    unresolved: list[str] = []
+    index = managed_plan_index()
+    rows = parse_active_index(read_active_index(index)) if index is not None else []
+    for _, path, status in rows:
+        if status != "in_progress":
+            continue
+        sources.append(path)
+        try:
+            if not regular_check(path):
+                raise ValueError("unavailable validation source")
+            declared = plan_validation_commands.extract_validation_commands(ROOT / path)
+            for command in plan_validation_commands.parse_validation_commands(declared):
+                add_command(commands, list(command.argv))
+        except (OSError, UnicodeError, ValueError):
+            unresolved.append(path)
+    if not sources:
+        unresolved.append("No active plan declares this project's conservative full validation.")
+    return {
+        "sources": sources, "commands": command_records(commands),
+        "unresolved": unresolved, "status": "still_required",
+    }
+
+
+def run_early(paths: list[str], diff_mode: str, args: argparse.Namespace) -> int:
+    started = time.monotonic()
+    commands: list[list[str]] = []
+    reasons: list[dict[str, object]] = []
+    uncovered = list(paths)
+    report: dict[str, object] = {
+        "changed_files": paths, "commands": command_records(commands), "diff_mode": diff_mode,
+        "selection_reasons": reasons, "uncovered_paths": uncovered,
+        "purpose": "Early diagnosis only; not formal validation or acceptance.",
+        "skipped_outside_repository": list(SKIPPED_OUTSIDE_REPOSITORY),
+        "results": [], "status": "selected_early_diagnostics",
+    }
+    try:
+        commands, reasons, uncovered = early_commands(paths, diff_mode)
+        report.update(commands=command_records(commands), selection_reasons=reasons, uncovered_paths=uncovered)
+        report["skipped_outside_repository"] = list(SKIPPED_OUTSIDE_REPOSITORY)
+        validate_selected_commands(commands)
+        report["remaining_validation"] = remaining_validation()
+    except (OSError, UnicodeError, ValueError) as error:
+        report.update(status="refused_command", error=str(error))
+        if args.json:
+            print_json(report)
+        else:
+            print("validate-changes: refused early selection", file=sys.stderr)
+        return 1
+    if not args.json:
+        for reason in reasons:
+            print(f"{shlex.join(reason['argv'])}: {reason['reason']}")
+        print(f"uncovered paths requiring full validation: {json.dumps(uncovered)}")
+        print("Declared full validation remains required; diagnostic results grant no acceptance.")
+        print("Remaining full validation: " + json.dumps(report["remaining_validation"], sort_keys=True))
+    exit_code = 0
+    results = []
+    if not args.print_only:
+        for command in commands:
+            command_started = time.monotonic()
+            env = os.environ.copy()
+            env["PYTHONPYCACHEPREFIX"] = tempfile.gettempdir() + "/project-agent-workflow-pycache"
+            try:
+                result = subprocess.run(
+                    command, cwd=ROOT, env=env, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                )
+                result_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+            except OSError:
+                result_code, stdout, stderr = 127, "", "Selected existing check could not start."
+            results.append({
+                "argv": command, "raw": shlex.join(command), "returncode": result_code,
+                "stdout_tail": output_tail(stdout), "stderr_tail": output_tail(stderr),
+                "elapsed_seconds": time.monotonic() - command_started,
+            })
+            if not args.json:
+                print(stdout, end="")
+                print(stderr, end="", file=sys.stderr)
+            if result_code:
+                exit_code = result_code
+                break
+        report["results"] = results
+        report["status"] = "early_diagnostic_failed" if exit_code else "early_diagnostics_only"
+        if not exit_code and report["remaining_validation"]["unresolved"]:
+            report["status"] = "full_validation_unresolved"
+            exit_code = 2
+    report["elapsed_seconds"] = time.monotonic() - started
+    if args.json:
+        print_json(report)
+    return exit_code
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="inspect staged, unstaged, and untracked files")
     parser.add_argument("--staged", action="store_true", help="inspect staged files only")
     parser.add_argument("--print-only", action="store_true", help="print selected commands without running them")
     parser.add_argument("--json", action="store_true", help="print machine-readable validation selection and results")
+    parser.add_argument("--early", action="store_true", help="select existing early diagnostics; never replace formal validation")
     args = parser.parse_args(argv)
 
     if args.all and args.staged:
@@ -376,6 +539,8 @@ def main(argv: list[str]) -> int:
         else:
             print(f"validate-changes: {error}", file=sys.stderr)
         return 1
+    if args.early:
+        return run_early(paths, diff_mode, args)
     if not paths:
         if args.json:
             print_json({"changed_files": [], "commands": [], "diff_mode": diff_mode, "status": "no_changes"})

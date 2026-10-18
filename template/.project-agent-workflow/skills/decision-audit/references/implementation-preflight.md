@@ -120,6 +120,23 @@ A missing counterpart, an unregistered test file, or an acceptance item with no
 witness is a preflight failure. Fix the manifest first. Do not open a numbered
 feasibility plan to answer a preflight question.
 
+## Select Existing Checks Before Broad Validation
+
+First use the maintained startup/resume view and the existing effect-facing
+operation gate. A stop or diagnosis_required permits no extra validation or
+correction through this reference.
+When diagnostic execution is permitted, run `python3 .project-agent-workflow/scripts/validate-changes.py --early --all --print-only --json`.
+Use its selected existing commands, source/path reasons, uncovered paths and
+remaining validation declarations rather than reconstructing them from memory.
+Run the same CLI without `--print-only` for actual early results.
+Unavailable or unproven correspondence stays with conservative full validation;
+an unresolved declaration is not a no-check result or permission to invent one.
+Keep actual command duration, detection stage and later formal failures in the
+existing results and task evidence. Do not infer efficiency from selection alone.
+These are diagnostic results, never focused/authoritative receipts, acceptance,
+an exemption from declared checks or authority to resume a stopped execution.
+
+
 ## Optional Mechanical Native Review Preparation
 
 After the existing parent-owned preflight and review reservation, an adopted
