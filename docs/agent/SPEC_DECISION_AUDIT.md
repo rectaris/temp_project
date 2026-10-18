@@ -107,6 +107,22 @@ and a hold or formal failure still follows its existing diagnosis gates.
 Keep actual detection stage, late formal outcomes and added diagnostic burden
 in ordinary results; selection completion alone establishes no efficiency gain.
 
+Before admitting a plan, run the existing root `create-root-plan.py check` or
+generated `create-plan.sh --check`, as applicable, with
+`--input <authoring-input.json> --scope-candidates` after the same maintained-state
+and operation checks permit diagnostic work.
+Compare its candidate paths, registered source locations and covered or unknown
+relations with the explicit write_scope; review any necessary manifest change
+through checked authoring before writing. Candidates never expand authority,
+require every suggested edit, decide Tier or prove complete runtime coverage.
+Missing registrations and actual updated-consumer behavior still need review;
+the ordinary structural check, independent review and mandatory validation remain.
+Literal Python declarations may suggest possible paths, but imports, calls,
+functions or any other executable source keep effective membership and pins
+unknown. Only a whole module of literal name assignments and inert string
+expressions supports covered Python membership; never execute it to promote
+evidence. Explicit root-only declarations stay tentative and root-only.
+
 ### Evidence For Implementation Assumptions
 
 Connect each design-critical assumption to the existing processing, its owners and consumers, the adopted tool version, and the intended end-to-end behavior.

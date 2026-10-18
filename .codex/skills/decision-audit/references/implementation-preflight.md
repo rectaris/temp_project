@@ -107,6 +107,18 @@ Use the repository's existing shared plan authoring check rather than a new
 form. Both the root and the generated plan creation commands route into
 `plan_authoring.py`, which derives the correspondence and the digests.
 
+After maintained-state restoration and the existing operation gate permit
+diagnostic work, run the existing root `create-root-plan.py check` or generated
+`create-plan.sh --check`, as applicable, with
+`--input <authoring-input.json> --scope-candidates`.
+Compare the ordinary report's candidate paths and source locations with the
+explicit write_scope before admitting the plan. Existing wildcard coverage
+needs no extra literal entry; absent, unsupported and dynamic correspondence
+stays unknown. Candidates grant no write permission, require no automatic edit,
+decide no Tier and prove no complete scope. Review the actual updated consumer
+and use checked authoring for any necessary scope change; never bypass a hold,
+structural admission, independent review or mandatory validation.
+
 Confirm each of the following before the prose grows.
 
 - Requirement: every user requirement maps to one acceptance item.

@@ -1,0 +1,334 @@
+"""Advisory scope correspondence from existing registrations, never write authority."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import stat
+import time
+from pathlib import Path
+from typing import Any
+
+
+MAX_SOURCE_BYTES = 512 * 1024
+UPDATE_INVENTORY = "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+
+
+class Source:
+    def __init__(self, root: Path, path: str, *, limit: int = MAX_SOURCE_BYTES):
+        self.path = path
+        self.text: str | None = None
+        self.digest: str | None = None
+        descriptor = -1
+        directory = -1
+        try:
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            for part in Path(path).parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            descriptor = os.open(Path(path).name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+                return
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                raw = stream.read(limit + 1)
+            after = os.fstat(descriptor)
+            live = os.stat(Path(path).name, dir_fd=directory, follow_symlinks=False)
+            def identity(item: os.stat_result) -> tuple[int, ...]:
+                return (item.st_dev, item.st_ino, item.st_size, item.st_ctime_ns, item.st_mtime_ns)
+            if len(raw) > limit or identity(before) != identity(after) or identity(after) != identity(live):
+                return
+            self.text = raw.decode("utf-8")
+            self.digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        except (OSError, UnicodeError):
+            pass
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+            if directory >= 0:
+                os.close(directory)
+
+    def evidence(self, line: int | None = None) -> dict[str, Any]:
+        return {"path": self.path, "line": line, "sha256": self.digest}
+
+    def literal(self, name: str, *, function: str | None = None) -> tuple[Any, int | None, bool]:
+        """Return a declaration; only a wholly data-only module proves its value."""
+        if self.text is None:
+            return None, None, False
+        try:
+            tree = ast.parse(self.text)
+            scope: ast.Module | ast.FunctionDef = tree
+            if function is not None:
+                functions = [node for node in tree.body
+                             if isinstance(node, ast.FunctionDef) and node.name == function]
+                if len(functions) != 1:
+                    return None, None, False
+                scope = functions[0]
+            matches = [node for node in scope.body if isinstance(node, ast.Assign)
+                       and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                       and node.targets[0].id == name]
+            if len(matches) != 1:
+                return None, None, False
+            definition = matches[0]
+            value = ast.literal_eval(definition.value)
+            data_only = function is None
+            for statement in tree.body:
+                if (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+                        and isinstance(statement.value.value, str)):
+                    continue
+                if (not isinstance(statement, ast.Assign) or len(statement.targets) != 1
+                        or not isinstance(statement.targets[0], ast.Name)):
+                    data_only = False
+                    break
+                if any(isinstance(node, ast.Call) for node in ast.walk(statement.value)):
+                    data_only = False
+                    break
+                try:
+                    ast.literal_eval(statement.value)
+                except (ValueError, TypeError, RecursionError):
+                    data_only = False
+                    break
+            return value, definition.lineno, data_only
+        except (SyntaxError, ValueError, TypeError, RecursionError):
+            return None, None, False
+
+    def line_for(self, value: str) -> int | None:
+        if self.text is not None:
+            for number, line in enumerate(self.text.splitlines(), 1):
+                if value in line:
+                    return number
+        return None
+
+
+def pattern_matches(path: str, pattern: str) -> bool:
+    # Same path grammar as the existing Copier ownership validator, not shell globbing.
+    if pattern.endswith("/**"):
+        prefix = pattern[:-3].rstrip("/")
+        return path == prefix or path.startswith(prefix + "/")
+    return re.fullmatch(re.escape(pattern).replace(r"\*", "[^/]*"), path) is not None
+
+
+def render_candidates(root: Path, paths: list[str], profile: str) -> str:
+    """Return diagnostic rows without changing input, reservations, files or scope."""
+    started = time.monotonic()
+    sources: dict[tuple[str, int], Source] = {}
+    rows: list[dict[str, Any]] = []
+    declared = set(paths)
+
+    def source(path: str, *, limit: int = MAX_SOURCE_BYTES) -> Source:
+        key = (path, limit)
+        if key not in sources:
+            sources[key] = Source(root, path, limit=limit)
+        return sources[key]
+
+    def add(path: str, related: str, relation: str, status: str, reason: str,
+            evidence: list[dict[str, Any]]) -> None:
+        row = {"path": path, "related_path": related, "relation": relation,
+               "status": status, "declared": path in declared, "reason": reason,
+               "evidence": evidence}
+        if row not in rows:
+            rows.append(row)
+
+    def candidate(path: str, related: str, reason: str, evidence: list[dict[str, Any]]) -> None:
+        add(path, related, "counterpart", "review_required", reason, evidence)
+
+    def membership(values: set[str] | None, related: str, proven: bool) -> str:
+        if values is None or not proven:
+            return "unknown"
+        if related not in values:
+            return "review_required"
+        return "covered"
+
+    is_root = profile == "root"
+    inventory = source("scripts/project_workflow/copier_inventory.py") if is_root else None
+    source_paths, source_line, source_proven = inventory.literal("SOURCE_REQUIRED") if inventory else (None, None, False)
+    generated_paths, generated_line, generated_proven = inventory.literal("GENERATED_REQUIRED") if inventory else (None, None, False)
+    registered_sources = set(source_paths) if isinstance(source_paths, (list, tuple)) and all(isinstance(p, str) for p in source_paths) else None
+    registered_generated = set(generated_paths) if isinstance(generated_paths, (list, tuple)) and all(isinstance(p, str) for p in generated_paths) else None
+    policy = source("scripts/check-root-agent-policy.py") if is_root else None
+    reusable, reusable_line, reusable_proven = policy.literal("REUSABLE_SKILLS") if policy else (None, None, False)
+    reusable = set(reusable) if isinstance(reusable, (list, tuple)) and all(isinstance(p, str) for p in reusable) else None
+    # Same 64 KiB ownership admission boundary as the real update validator.
+    ownership = source("template/.project-agent-workflow/ownership.yaml" if is_root else
+                       ".project-agent-workflow/ownership.yaml", limit=64 * 1024)
+    copier = source("copier.yml") if is_root else None
+    def patterns(src: Source, key: str) -> list[str] | None:
+        if src.text is None:
+            return None
+        try:
+            import yaml
+        except ImportError:
+            return None
+        try:
+            node = yaml.compose(src.text, Loader=yaml.SafeLoader)
+        except (yaml.YAMLError, ValueError, RecursionError):
+            return None
+        if not isinstance(node, yaml.MappingNode) or node.tag != "tag:yaml.org,2002:map":
+            return None
+        fields = {}
+        for field, value in node.value:
+            if (not isinstance(field, yaml.ScalarNode) or field.tag != "tag:yaml.org,2002:str"
+                    or field.value in fields):
+                return None
+            fields[field.value] = value
+        if src is ownership:
+            version = fields.get("version")
+            if not isinstance(version, yaml.ScalarNode) or version.tag != "tag:yaml.org,2002:int" or version.value != "1":
+                return None
+            # The update validator consumes a restricted line grammar, not
+            # normalized YAML. Unsupported representations must stay unknown.
+            if not re.search(r"^version:\s*1\s*$", src.text, re.MULTILINE):
+                return None
+            consumed: dict[str, list[str]] = {
+                field: [] for field in ("copier_managed", "seeded_project_owned", "metadata", "migration_backup")
+            }
+            current = None
+            for line in src.text.splitlines():
+                heading = re.fullmatch(r"([a-z_]+):(?:\s.*)?", line)
+                if heading is not None:
+                    current = heading.group(1) if heading.group(1) in consumed else None
+                elif current is not None and (item := re.fullmatch(r"  - (\S.*)", line)) is not None:
+                    consumed[current].append(item.group(1))
+            if not consumed["copier_managed"] or not consumed["seeded_project_owned"]:
+                return None
+            for field, entries in consumed.items():
+                normalized = fields.get(field)
+                if normalized is None:
+                    if entries:
+                        return None
+                elif (not isinstance(normalized, yaml.SequenceNode)
+                      or any(not isinstance(item, yaml.ScalarNode) or item.tag != "tag:yaml.org,2002:str"
+                             for item in normalized.value)
+                      or entries != [item.value for item in normalized.value]):
+                    return None
+        value = fields.get(key)
+        if not isinstance(value, yaml.SequenceNode) or value.tag != "tag:yaml.org,2002:seq":
+            return None
+        if not all(isinstance(item, yaml.ScalarNode) and item.tag == "tag:yaml.org,2002:str"
+                   and "[%" not in item.value for item in value.value):
+            return None
+        return [item.value for item in value.value]
+
+    managed_patterns = patterns(ownership, "copier_managed")
+    skip_patterns = patterns(copier, "_skip_if_exists") if copier else None
+
+    def coverage(path: str, related: str, src: Source, values: list[str] | None,
+                 reason: str, *, leading_slash: bool = False) -> str:
+        if values is None:
+            status, matching = "unknown", None
+        else:
+            matching = next((item for item in values if pattern_matches(related, item.lstrip("/") if leading_slash else item)), None)
+            status = "covered" if matching else "review_required"
+        add(path, related, "registration", status,
+            reason + (f" Existing pattern: {matching}." if matching else " No proven matching registration."),
+            [src.evidence(src.line_for(matching) if matching else None)])
+        return status
+
+    update_shell = source("tests/copier-update.sh") if is_root else None
+    update_entries: list[str] | None = None
+    update_source = source(UPDATE_INVENTORY) if is_root else None
+    if update_shell is not None and update_shell.text is not None:
+        declarations = re.findall(r'^copier_update_inventory="\$root/([^"\n]+)"$', update_shell.text, re.MULTILINE)
+        if declarations == [UPDATE_INVENTORY] and update_source is not None and update_source.text is not None:
+            entries = update_source.text.splitlines()
+            if entries and len(entries) == len(set(entries)) and all(
+                re.fullmatch(r"[A-Za-z0-9_.@/-]+", p) and not p.startswith("/")
+                and all(part not in {"", ".", ".."} for part in p.split("/")) for p in entries
+            ):
+                update_entries = entries
+
+    source_roots: dict[str, tuple[str, ...]] = {}
+    if is_root:
+        for registered in sorted(registered_sources or ()):
+            if not registered.startswith("template/"):
+                continue
+            output = registered.removeprefix("template/").removesuffix(".jinja")
+            if output.startswith(".project-agent-workflow/scripts/"):
+                tail = output.removeprefix(".project-agent-workflow/scripts/")
+                roots = ("scripts/project_workflow/" + tail, "scripts/" + tail)
+            elif output.startswith(".project-agent-workflow/skills/"):
+                roots = (".codex/skills/" + output.removeprefix(".project-agent-workflow/skills/"),)
+            else:
+                roots = (output.removeprefix(".project-agent-workflow/"),)
+            source_roots[registered] = tuple(dict.fromkeys((output, *roots)))
+
+    expanded = set(paths)
+    skills: dict[str, set[str]] = {}
+    prefixes = ((".codex/skills/", "template/.project-agent-workflow/skills/", "template/.agents/skills/")
+                if is_root else (".project-agent-workflow/skills/", ".agents/skills/"))
+    for path in paths:
+        for prefix in prefixes:
+            if path.startswith(prefix):
+                tail = path[len(prefix):].split("/", 1)
+                if len(tail) == 2 and re.fullmatch(r"[a-z0-9][a-z0-9-]*", tail[0]):
+                    skills.setdefault(tail[0], set()).add(tail[1])
+                break
+        for registered, roots in source_roots.items():
+            if path in roots:
+                expanded.add(registered)
+                candidate(registered, path, "Literal source declarations suggest this possible normalized counterpart; effective Python registration and semantic necessity remain unverified.", [inventory.evidence(inventory.line_for(registered))])
+            if path == registered:
+                for related in roots:
+                    if related in registered_sources:
+                        expanded.add(related)
+                        candidate(related, path, "Both paths have literal source declarations; review this possible reverse counterpart without assuming execution effects or an editing obligation.", [inventory.evidence(inventory.line_for(related)), inventory.evidence(inventory.line_for(path))])
+
+    for skill, relatives in sorted(skills.items()):
+        if is_root:
+            root_only_source = source("scripts/check-copier-template.py")
+            root_only, root_only_line, root_only_proven = root_only_source.literal("root_only_skills", function="require_decision_reuse_alignment")
+            if isinstance(root_only, set) and skill in root_only:
+                add("scripts/check-copier-template.py", skill, "root_only", "covered" if root_only_proven else "unknown", "An explicit literal root-only declaration keeps these suggestions root-only; checker execution effects remain unverified.", [root_only_source.evidence(root_only_line)])
+                continue
+            status = membership(reusable, skill, reusable_proven)
+            add(policy.path, skill, "reusable_skill", status, "Literal reusable-skill declaration only; executable Python remains unknown and a missing declaration asks review, not a mandatory edit.", [policy.evidence(reusable_line)])
+        for relative in sorted(relatives | {"SKILL.md", "agents/openai.yaml"}):
+            counterpart_paths = ([f".codex/skills/{skill}/{relative}", f"template/.project-agent-workflow/skills/{skill}/{relative}"]
+                                 if is_root else [f".project-agent-workflow/skills/{skill}/{relative}"])
+            for path in counterpart_paths:
+                expanded.add(path)
+                candidate(path, skill, "Review the existing reusable skill body/metadata or the declared resource counterpart; optional resources and dynamic callers remain unknown.", [policy.evidence(reusable_line)] if policy else [ownership.evidence()])
+        bridge = ("template/" if is_root else "") + f".agents/skills/{skill}/SKILL.md"
+        expanded.add(bridge)
+        candidate(bridge, skill, "Review the discovery bridge and its intended collision/ownership behavior; this suggestion grants no write permission.", [ownership.evidence()])
+        bridge_output = bridge.removeprefix("template/")
+        bridge_status = coverage(ownership.path, bridge_output, ownership, managed_patterns, "Review discovery bridge ownership.")
+        if copier is not None:
+            coverage(copier.path, bridge_output, copier, skip_patterns, "Review project-owned discovery bridge preservation where that behavior is intended.", leading_slash=True)
+        for path in sorted(p for p in expanded if p.startswith(("template/.project-agent-workflow/skills/" if is_root else ".project-agent-workflow/skills/") + skill + "/")):
+            coverage(ownership.path, path.removeprefix("template/"), ownership, managed_patterns, "Existing broad ownership coverage needs no additional literal path entry.")
+        for validator_path in (["scripts/validate-copier-update.py", "template/.project-agent-workflow/scripts/validate-copier-update.py"] if is_root else [".project-agent-workflow/scripts/validate-copier-update.py"]):
+            validator = source(validator_path)
+            fingerprint, line, fingerprint_proven = validator.literal("CURRENT_OWNERSHIP_SHA256")
+            matches = ownership.digest is not None and fingerprint == ownership.digest.removeprefix("sha256:")
+            status = "unknown" if not fingerprint_proven or not isinstance(fingerprint, str) or ownership.digest is None else "covered" if matches and bridge_status == "covered" else "review_required"
+            add(validator_path, ownership.path, "ownership_fingerprint", status, "Literal fingerprint reference only; executable validator effects remain unknown. Review both counterparts for any necessary ownership change.", [validator.evidence(line), ownership.evidence()])
+
+    for path in sorted(expanded):
+        if not is_root:
+            add(path, path, "project_consumer", "unknown", "Installed projects have no template-development inventory or proven dynamic-caller graph; retain project-specific scope review.", [])
+            continue
+        registrations = [(registered_sources, source_line, source_proven, path, "SOURCE_REQUIRED")]
+        if path.startswith("template/"):
+            registrations.append((registered_generated, generated_line, generated_proven,
+                                  path.removeprefix("template/").removesuffix(".jinja"), "GENERATED_REQUIRED"))
+        for values, line, proven, related, label in registrations:
+            status = membership(values, related, proven)
+            add(inventory.path, related, label, status, "Literal Python declaration only; executable sources remain unknown. An omitted literal asks review without asserting effective absence or an editing obligation.", [inventory.evidence(line)])
+        if path.startswith("template/"):
+            status = "unknown" if update_entries is None else "covered" if path in update_entries else "review_required"
+            evidence = [update_shell.evidence(update_shell.line_for("copier_update_inventory=")),
+                        update_source.evidence(update_source.line_for(path) if update_entries and path in update_entries else None)]
+            add(UPDATE_INVENTORY, path, "update_registration", status,
+                "Declared inventory membership only, not proof of the active loop, file admission or installed delivery.", evidence)
+            add(UPDATE_INVENTORY, path, "update_consumer", "review_required" if status == "review_required" else "unknown",
+                "An omitted registration can leave an old consumer. Membership alone cannot prove the actual loop input, missing/symlink source admission or delivery; verify the actual updated consumer.", evidence)
+    add("", "", "dynamic_consumers", "unknown", "Static candidates cannot prove arbitrary runtime callers, complete change scope, semantic necessity, Tier, acceptance or authority; parent review remains required.", [])
+    lines = ["scope-candidates-purpose: advisory only; no scope expansion, required edit, Tier decision or acceptance"]
+    lines.extend("scope-candidate: " + json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows)
+    lines.append(f"scope-diagnostic-elapsed-seconds: {time.monotonic() - started:.6f}")
+    return "\n".join(lines) + "\n"

@@ -1072,7 +1072,7 @@ def locate_validation_commands() -> Any:
             continue
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        exec(compile(candidate.read_bytes(), str(candidate), "exec"), module.__dict__)
         return module
     raise AuthoringError("could not locate plan_validation_commands.py beside this command")
 
@@ -1432,7 +1432,8 @@ def reject_symlinked_declared_paths(root: Path, document: dict[str, Any]) -> Non
 
 
 def check_authoring_input(
-    root: Path, input_path: Path, *, profile: str, interface: str = STRUCTURED_INTERFACE
+    root: Path, input_path: Path, *, profile: str, interface: str = STRUCTURED_INTERFACE,
+    scope_candidates: bool = False,
 ) -> tuple[str, str]:
     """Report the checked correspondence and derived digest without writing."""
 
@@ -1446,7 +1447,16 @@ def check_authoring_input(
     if (root / relative).exists():
         raise AuthoringError(f"plan target is already occupied: {relative}")
     render_plan(document, plan_id)
-    return digest, render_report(document, digest, next_plan_id=plan_id, plan_path=relative)
+    report = render_report(document, digest, next_plan_id=plan_id, plan_path=relative)
+    if scope_candidates:
+        helper = Path(__file__).resolve().with_name("plan_scope_candidates.py")
+        spec = importlib.util.spec_from_file_location("plan_authoring_scope_candidates", helper)
+        if spec is None or spec.loader is None or not helper.is_file() or helper.is_symlink():
+            raise AuthoringError("scope candidate helper is unavailable")
+        module = importlib.util.module_from_spec(spec)
+        exec(compile(helper.read_bytes(), str(helper), "exec"), module.__dict__)
+        report += module.render_candidates(root, document["write_scope"], profile)
+    return digest, report
 
 
 def write_authoring_input(
@@ -1620,6 +1630,8 @@ def main(argv: list[str] | None = None, *, default_profile: str | None = None) -
     check = commands.add_parser("check", help="report the checked correspondence without writing")
     check.add_argument("--input", required=True)
     check.add_argument("--print-digest", action="store_true")
+    check.add_argument("--scope-candidates", action="store_true",
+                       help="report advisory scope candidates from existing registrations; no write authority")
 
     write = commands.add_parser("write", help="render the plan from the exact checked bytes")
     write.add_argument("--input", required=True)
@@ -1658,6 +1670,7 @@ def main(argv: list[str] | None = None, *, default_profile: str | None = None) -
                 Path(args.input),
                 profile=args.profile,
                 interface=getattr(args, "authoring_interface", STRUCTURED_INTERFACE),
+                scope_candidates=args.scope_candidates and not args.print_digest,
             )
             if args.print_digest:
                 print(digest)

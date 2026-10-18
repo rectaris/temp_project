@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,10 +46,511 @@ class PlanAuthoringTest(unittest.TestCase):
         path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
-    def test_root_and_template_libraries_are_byte_identical(self):
-        root_bytes = PLAN_AUTHORING_MODULES[0].read_bytes()
-        template_bytes = PLAN_AUTHORING_MODULES[1].read_bytes()
-        self.assertEqual(root_bytes, template_bytes)
+    def scope_fixture(self, directory: Path, path: str, profile: str = "root"):
+        self.make_repository(directory)
+        document = next(
+            case["input"] for case in self.load_cases("cases.json")["cases"]
+            if case["expect"] == "accept" and case["input"]["profile"] == profile
+        )
+        document["write_paths"] = [{"id": "scope-path", "path": path}]
+        document["requirements"] = [{
+            "id": "scope", "text": "Keep the declared consumer available.",
+            "write_paths": ["scope-path"],
+            "completion_conditions": [item["id"] for item in document["completion_conditions"]],
+            "acceptance_items": [item["id"] for item in document["acceptance_items"]],
+        }]
+        if profile == "root":
+            sources = [
+                "scripts/project_workflow/copier_inventory.py",
+                "scripts/check-root-agent-policy.py", "scripts/check-copier-template.py",
+                "copier.yml", "template/.project-agent-workflow/ownership.yaml",
+                "scripts/validate-copier-update.py",
+                "template/.project-agent-workflow/scripts/validate-copier-update.py",
+                "tests/copier-update.sh",
+                "tests/fixtures/orchestration/copier-update-source-inventory.txt",
+            ]
+        else:
+            sources = [".project-agent-workflow/ownership.yaml",
+                       ".project-agent-workflow/scripts/validate-copier-update.py"]
+        for relative in sources:
+            target = directory / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = ROOT / (relative if profile == "root" else "template/" + relative)
+            shutil.copyfile(source, target)
+        return document, self.write_input(directory, document)
+
+    @staticmethod
+    def scope_rows(report: str) -> list[dict]:
+        return [json.loads(line.removeprefix("scope-candidate: "))
+                for line in report.splitlines() if line.startswith("scope-candidate: ")]
+
+    def test_installed_scope_check_does_not_write_even_ignored_bytecode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, source = self.scope_fixture(
+                root, ".project-agent-workflow/skills/inspect-agent-session/SKILL.md", "generated"
+            )
+            scripts = root / ".project-agent-workflow/scripts"
+            for name in ("plan_authoring.py", "plan_scope_candidates.py",
+                         "plan_validation_commands.py", "create-plan.sh"):
+                shutil.copyfile(ROOT / "template/.project-agent-workflow/scripts" / name, scripts / name)
+            (root / ".gitignore").write_text("__pycache__/\n*.pyc\n")
+            before = {str(path.relative_to(root)): (
+                None if path.is_dir() else path.read_bytes()
+            ) for path in root.rglob("*")}
+            environment = os.environ.copy()
+            for key in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH"):
+                environment.pop(key, None)
+            environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment.get("PATH", "")
+            result = subprocess.run(
+                ["sh", str(scripts / "create-plan.sh"), "--check", "--scope-candidates",
+                 "--input", str(source)],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(any(item["relation"] == "registration"
+                                for item in self.scope_rows(result.stdout)))
+            after = {str(path.relative_to(root)): (
+                None if path.is_dir() else path.read_bytes()
+            ) for path in root.rglob("*")}
+            self.assertEqual(before, after)
+
+    def test_scope_candidates_expose_omitted_skill_distribution_without_granting_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = ".codex/skills/synthetic-scope/SKILL.md"
+            document, source = self.scope_fixture(root, path)
+            before = source.read_bytes()
+            module = self.module()
+            digest, ordinary = module.check_authoring_input(root, source, profile="root")
+            same_digest, report = module.check_authoring_input(
+                root, source, profile="root", scope_candidates=True
+            )
+            rows = self.scope_rows(report)
+            candidates = {item["path"] for item in rows}
+            self.assertTrue({
+                "copier.yml", "template/.project-agent-workflow/ownership.yaml",
+                "scripts/validate-copier-update.py",
+                "template/.project-agent-workflow/scripts/validate-copier-update.py",
+                "scripts/project_workflow/copier_inventory.py",
+                "scripts/check-root-agent-policy.py",
+                "template/.agents/skills/synthetic-scope/SKILL.md",
+            } <= candidates)
+            for validator in ("scripts/validate-copier-update.py",
+                              "template/.project-agent-workflow/scripts/validate-copier-update.py"):
+                pin = next(item for item in rows if item["path"] == validator
+                           and item["relation"] == "ownership_fingerprint")
+                self.assertEqual("unknown", pin["status"])
+            self.assertEqual([path], module.build_document(document, profile="root")["write_scope"])
+            self.assertEqual(digest, same_digest)
+            self.assertEqual(before, source.read_bytes())
+            self.assertFalse(self.scope_rows(ordinary))
+            self.assertEqual(list((root / "docs/plan/active").iterdir()), [])
+            self.assertTrue(any(item["status"] == "unknown" for item in rows))
+            self.assertTrue(any(evidence["line"] and evidence["sha256"]
+                                for item in rows for evidence in item["evidence"]))
+
+    def test_scope_candidates_keep_existing_wildcard_coverage_and_installed_unknowns(self):
+        for index, profile in enumerate(("root", "generated")):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                path = (".codex/skills/" if profile == "root" else
+                        ".project-agent-workflow/skills/") + "inspect-agent-session/SKILL.md"
+                _, source = self.scope_fixture(root, path, profile)
+                module = load_module(PLAN_AUTHORING_MODULES[index], f"scope_wildcard_{index}")
+                _, report = module.check_authoring_input(
+                    root, source, profile=profile, scope_candidates=True
+                )
+                rows = self.scope_rows(report)
+                body = ".project-agent-workflow/skills/inspect-agent-session/SKILL.md"
+                ownership_rows = [item for item in rows
+                                  if item["relation"] == "registration" and item["related_path"] == body]
+                self.assertTrue(ownership_rows)
+                self.assertTrue(all(item["status"] == "covered" for item in ownership_rows))
+                if profile == "generated":
+                    self.assertFalse(any(item["path"].startswith(("scripts/", "tests/", "template/"))
+                                         for item in rows))
+                    self.assertTrue(any(item["relation"] == "project_consumer"
+                                        and item["status"] == "unknown" for item in rows))
+
+    def test_scope_candidates_expose_changed_cli_missing_from_actual_update_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, source = self.scope_fixture(root, "scripts/project_workflow/plan_authoring.py")
+            module = self.module()
+            related = "template/.project-agent-workflow/scripts/plan_authoring.py"
+            inventory = root / "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+            _, report = module.check_authoring_input(root, source, profile="root", scope_candidates=True)
+            def matching(text):
+                return [item for item in self.scope_rows(text)
+                        if item["relation"] == "update_consumer" and item["related_path"] == related]
+            self.assertEqual(["unknown"], [item["status"] for item in matching(report)])
+            registration = [item for item in self.scope_rows(report)
+                            if item["relation"] == "update_registration" and item["related_path"] == related]
+            self.assertEqual(["covered"], [item["status"] for item in registration])
+            inventory.write_text("".join(line + "\n" for line in inventory.read_text().splitlines()
+                                         if line != related))
+            _, report = module.check_authoring_input(root, source, profile="root", scope_candidates=True)
+            self.assertEqual(["review_required"], [item["status"] for item in matching(report)])
+            self.assertTrue(all(item["path"] == str(inventory.relative_to(root))
+                                for item in matching(report)))
+
+    def test_scope_candidates_do_not_execute_computed_registration_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, source = self.scope_fixture(root, ".codex/skills/synthetic-scope/SKILL.md")
+            inventory = root / "scripts/project_workflow/copier_inventory.py"
+            inventory.write_text(
+                "raise RuntimeError('Registration source must never execute')\n"
+                "SOURCE_REQUIRED = dynamic_paths()\nGENERATED_REQUIRED = []\n"
+            )
+            _, report = self.module().check_authoring_input(
+                root, source, profile="root", scope_candidates=True
+            )
+            rows = [item for item in self.scope_rows(report) if item["relation"] == "SOURCE_REQUIRED"]
+            self.assertTrue(rows)
+            self.assertTrue(all(item["status"] == "unknown" for item in rows))
+
+    def test_scope_candidates_keep_conditional_nested_and_mutated_literals_unknown(self):
+        related = ".codex/skills/synthetic-scope/SKILL.md"
+        definitions = [
+            f"if False:\n    SOURCE_REQUIRED = [{related!r}]\n",
+            f"def never_called():\n    SOURCE_REQUIRED = [{related!r}]\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nSOURCE_REQUIRED += dynamic_paths()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nSOURCE_REQUIRED.clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nSOURCE_REQUIRED[0] = 'other'\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ndel SOURCE_REQUIRED[:]\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nalias = SOURCE_REQUIRED\nalias.clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ndef expose():\n    return SOURCE_REQUIRED\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nalias = [SOURCE_REQUIRED for _ in range(1)]\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nalias: list[str] = SOURCE_REQUIRED\nalias.clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\n(alias := SOURCE_REQUIRED).clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nfor alias in [SOURCE_REQUIRED]:\n    alias.clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ndef mutate(alias=SOURCE_REQUIRED):\n    alias.clear()\nmutate()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nmatch SOURCE_REQUIRED:\n    case alias:\n        alias.clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nclass Escape:\n"
+            "    def __radd__(self, values):\n        values.clear()\n        return []\n"
+            "other = SOURCE_REQUIRED + Escape()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ndef SOURCE_REQUIRED():\n    return []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nasync def SOURCE_REQUIRED():\n    return []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nclass SOURCE_REQUIRED:\n    pass\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ntry:\n    raise ValueError()\n"
+            "except ValueError as SOURCE_REQUIRED:\n    pass\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nmatch []:\n    case SOURCE_REQUIRED:\n        pass\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nmatch {{}}:\n    case {{**SOURCE_REQUIRED}}:\n        pass\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nmatch []:\n    case [*SOURCE_REQUIRED]:\n        pass\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nfrom builtins import *\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nexec('SOURCE_REQUIRED = []')\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nglobals()['SOURCE_REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport __main__\n__main__.SOURCE_REQUIRED = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport __main__\nsetattr(__main__, 'SOURCE_REQUIRED', [])\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nnamespace = globals\nnamespace()['SOURCE_REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nfrom builtins import globals as namespace\n"
+            "namespace()['SOURCE_REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ndef helper():\n    pass\n"
+            "helper.__globals__['SOURCE_REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport sys\nnamespace = sys._getframe().f_globals\n"
+            "namespace['SOURCE_REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nnamespace = globals\nnamespace()['SOURCE_' + 'REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nfrom builtins import globals as namespace\n"
+            "namespace()['SOURCE_' + 'REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport builtins\nnamespace = builtins.globals\n"
+            "namespace()['SOURCE_' + 'REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\ndef helper():\n    pass\n"
+            "helper.__globals__['SOURCE_' + 'REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport sys\nnamespace = sys._getframe().f_globals\n"
+            "namespace['SOURCE_' + 'REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nfrom __main__ import SOURCE_REQUIRED as alias\nalias.clear()\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport builtins, operator\n"
+            "namespace = operator.attrgetter('glo' + 'bals')(builtins)\n"
+            "namespace()['SOURCE_' + 'REQUIRED'] = []\n",
+            f"SOURCE_REQUIRED = [{related!r}]\nimport __main__\n"
+            "__main__.__setattr__('SOURCE_' + 'REQUIRED', [])\n",
+        ]
+        escape = ("class Escape:\n    def __radd__(self, values):\n"
+                  "        values.clear()\n        return []\n"
+                  "    def __eq__(self, values):\n        values.clear()\n        return False\n")
+        definitions.extend(f"SOURCE_REQUIRED = [{related!r}]\n" + escape + expression
+                           for expression in (
+                               "SOURCE_REQUIRED + Escape()\n",
+                               "if SOURCE_REQUIRED + Escape():\n    pass\n",
+                               "while SOURCE_REQUIRED + Escape():\n    break\n",
+                               "assert not (SOURCE_REQUIRED + Escape())\n",
+                               "SOURCE_REQUIRED == Escape()\n",
+                               "if SOURCE_REQUIRED == Escape():\n    pass\n",
+                               "match 0:\n    case 0 if SOURCE_REQUIRED + Escape():\n        pass\n",
+                               "def helper(value: SOURCE_REQUIRED + Escape()):\n    pass\n",
+                               'f"{SOURCE_REQUIRED + Escape()}"\n',
+                           ))
+        definitions.append(
+            f"SOURCE_REQUIRED = [{related!r}]\n"
+            "class Escape:\n    def __radd__(self, values):\n"
+            "        values.clear()\n        return ValueError\n"
+            "try:\n    raise ValueError()\nexcept SOURCE_REQUIRED + Escape():\n    pass\n"
+        )
+        for definition in definitions:
+            with self.subTest(definition=definition), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, related)
+                (root / "scripts/project_workflow/copier_inventory.py").write_text(
+                    definition + "GENERATED_REQUIRED = []\n"
+                )
+                _, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                rows = [item for item in self.scope_rows(report) if item["relation"] == "SOURCE_REQUIRED"]
+                self.assertTrue(rows)
+                self.assertTrue(all(item["status"] == "unknown" for item in rows))
+
+    def test_scope_candidates_keep_consumer_incompatible_ownership_unknown(self):
+        for index, profile in enumerate(("root", "generated")):
+            for representation in ("quoted", "commented", "flow"):
+                with self.subTest(profile=profile, representation=representation), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    path = (".codex/skills/" if profile == "root" else
+                            ".project-agent-workflow/skills/") + "inspect-agent-session/SKILL.md"
+                    _, source = self.scope_fixture(root, path, profile)
+                    inventory = root / (("template/" if profile == "root" else "") +
+                                        ".project-agent-workflow/ownership.yaml")
+                    original = inventory.read_text()
+                    entry = "  - .project-agent-workflow/**"
+                    replacement = {
+                        "quoted": '  - ".project-agent-workflow/**"',
+                        "commented": entry + " # not part of the validator pattern",
+                        "flow": 'copier_managed: [".project-agent-workflow/**"]\nunused_paths:\n  - unused',
+                    }[representation]
+                    inventory.write_text(original.replace(
+                        "copier_managed:\n" + entry if representation == "flow" else entry,
+                        replacement, 1,
+                    ))
+                    module = load_module(PLAN_AUTHORING_MODULES[index], f"scope_ownership_{index}")
+                    _, report = module.check_authoring_input(
+                        root, source, profile=profile, scope_candidates=True
+                    )
+                    rows = [item for item in self.scope_rows(report)
+                            if item["relation"] == "registration"
+                            and item["related_path"] == ".project-agent-workflow/skills/inspect-agent-session/SKILL.md"]
+                    self.assertTrue(rows)
+                    self.assertTrue(all(item["status"] == "unknown" for item in rows))
+
+    def test_scope_candidates_find_reverse_registered_counterparts_without_expanding_scope(self):
+        declared = "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
+        counterpart = "scripts/project_workflow/plan_scope_candidates.py"
+        for registered in (True, False):
+            with self.subTest(registered=registered), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                document, source = self.scope_fixture(root, declared)
+                if not registered:
+                    inventory = root / "scripts/project_workflow/copier_inventory.py"
+                    inventory.write_text(inventory.read_text().replace(
+                        '    "' + counterpart + '",\n', "", 1
+                    ))
+                before = source.read_bytes()
+                digest, ordinary = self.module().check_authoring_input(root, source, profile="root")
+                same_digest, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                matches = [item for item in self.scope_rows(report)
+                           if item["relation"] == "counterpart" and item["path"] == counterpart]
+                self.assertEqual(["review_required"] if registered else [],
+                                 [item["status"] for item in matches])
+                self.assertFalse(self.scope_rows(ordinary))
+                self.assertEqual(digest, same_digest)
+                self.assertEqual(before, source.read_bytes())
+                self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
+
+    def test_scope_candidates_find_jinja_source_and_missing_generated_membership(self):
+        declared = "docs/agent/spec-index.yaml"
+        counterpart = "template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja"
+        output = ".project-agent-workflow/docs/agent/spec-index.yaml"
+        for registered in (True, False):
+            with self.subTest(registered=registered), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                document, source = self.scope_fixture(root, declared)
+                inventory = root / "scripts/project_workflow/copier_inventory.py"
+                inventory.write_text(
+                    f"SOURCE_REQUIRED = {[declared, counterpart]!r}\n"
+                    f"GENERATED_REQUIRED = {([output] if registered else [])!r}\n"
+                )
+                before = source.read_bytes()
+                digest, _ = self.module().check_authoring_input(root, source, profile="root")
+                same_digest, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                rows = self.scope_rows(report)
+                candidate = next(item for item in rows if item["relation"] == "counterpart"
+                                 and item["path"] == counterpart)
+                self.assertEqual("review_required", candidate["status"])
+                source_registration = next(item for item in rows if item["relation"] == "update_registration"
+                                           and item["related_path"] == counterpart)
+                self.assertEqual("covered", source_registration["status"])
+                consumer = next(item for item in rows if item["relation"] == "update_consumer"
+                                and item["related_path"] == counterpart)
+                self.assertEqual("unknown", consumer["status"])
+                generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
+                                 and item["related_path"] == output)
+                self.assertEqual("covered" if registered else "review_required", generated["status"])
+                self.assertEqual(digest, same_digest)
+                self.assertEqual(before, source.read_bytes())
+                self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
+
+    def test_scope_candidates_find_project_owned_seed_counterparts_in_both_directions(self):
+        root_path = "docs/agent/opencode-go.json"
+        template_path = "template/docs/agent/opencode-go.json.jinja"
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                declared, counterpart = ((template_path, root_path) if reverse else
+                                         (root_path, template_path))
+                document, source = self.scope_fixture(root, declared)
+                before = source.read_bytes()
+                digest, _ = self.module().check_authoring_input(root, source, profile="root")
+                same_digest, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                rows = self.scope_rows(report)
+                candidate = next(item for item in rows if item["relation"] == "counterpart"
+                                 and item["path"] == counterpart)
+                self.assertEqual("review_required", candidate["status"])
+                generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
+                                 and item["related_path"] == root_path)
+                self.assertEqual("unknown", generated["status"])
+                registration = next(item for item in rows if item["relation"] == "update_registration"
+                                    and item["related_path"] == template_path)
+                self.assertEqual("covered", registration["status"])
+                consumer = next(item for item in rows if item["relation"] == "update_consumer"
+                                and item["related_path"] == template_path)
+                self.assertEqual("unknown", consumer["status"])
+                self.assertEqual(digest, same_digest)
+                self.assertEqual(before, source.read_bytes())
+                self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
+
+    def test_scope_candidates_respect_actual_ownership_byte_boundary(self):
+        for index, profile in enumerate(("root", "generated")):
+            for size in (64 * 1024, 64 * 1024 + 1):
+                with self.subTest(profile=profile, size=size), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    path = (".codex/skills/" if profile == "root" else
+                            ".project-agent-workflow/skills/") + "inspect-agent-session/SKILL.md"
+                    _, source = self.scope_fixture(root, path, profile)
+                    inventory = root / (("template/" if profile == "root" else "") +
+                                        ".project-agent-workflow/ownership.yaml")
+                    original = inventory.read_bytes()
+                    padded = original + b"\n#" + b"x" * (size - len(original) - 2)
+                    inventory.write_bytes(padded)
+                    validators = (["scripts/validate-copier-update.py",
+                                   "template/.project-agent-workflow/scripts/validate-copier-update.py"]
+                                  if profile == "root" else
+                                  [".project-agent-workflow/scripts/validate-copier-update.py"])
+                    for relative in validators:
+                        validator = root / relative
+                        validator.write_text(validator.read_text().replace(
+                            'CURRENT_OWNERSHIP_SHA256 = "' + hashlib.sha256(original).hexdigest() + '"',
+                            'CURRENT_OWNERSHIP_SHA256 = "' + hashlib.sha256(padded).hexdigest() + '"', 1,
+                        ))
+                    module = load_module(PLAN_AUTHORING_MODULES[index], f"scope_ownership_bound_{index}")
+                    _, report = module.check_authoring_input(
+                        root, source, profile=profile, scope_candidates=True
+                    )
+                    rows = self.scope_rows(report)
+                    expected = "covered" if size == 64 * 1024 else "unknown"
+                    registration = next(item for item in rows if item["relation"] == "registration"
+                                        and item["related_path"] == ".project-agent-workflow/skills/inspect-agent-session/SKILL.md")
+                    self.assertEqual(expected, registration["status"])
+                    for relative in validators:
+                        fingerprint = next(item for item in rows
+                                           if item["relation"] == "ownership_fingerprint"
+                                           and item["path"] == relative)
+                        self.assertEqual("unknown", fingerprint["status"])
+
+    def test_scope_candidates_cover_only_data_only_python_not_executable_declarations(self):
+        related = ".codex/skills/synthetic-scope/SKILL.md"
+        for form in ("data_only", "opaque_call", "import_callback", "multiple_target_binding", "shadowed_set_call"):
+            with self.subTest(form=form), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, related)
+                code = f"SOURCE_REQUIRED = [{related!r}]\nGENERATED_REQUIRED = []\n"
+                if form == "opaque_call":
+                    code += "rewrite()\n"
+                elif form == "import_callback":
+                    code = "from unobserved_callback import rewrite\n" + code + "rewrite()\n"
+                elif form == "multiple_target_binding":
+                    code += "SOURCE_REQUIRED = alias = []\n"
+                elif form == "shadowed_set_call":
+                    code += "set = 0\nmarker = set()\n"
+                (root / "scripts/project_workflow/copier_inventory.py").write_text(code)
+                _, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                row = next(item for item in self.scope_rows(report)
+                           if item["relation"] == "SOURCE_REQUIRED" and item["related_path"] == related)
+                self.assertEqual("covered" if form == "data_only" else "unknown", row["status"])
+
+    def test_scope_candidates_preserve_direct_generated_hook_and_tentative_root_only(self):
+        for path in (".project-agent-workflow/hooks/stop_review_gate.py",
+                     ".codex/skills/release-project/SKILL.md"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, path)
+                _, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                rows = self.scope_rows(report)
+                if path.startswith(".project-agent-workflow/"):
+                    row = next(item for item in rows if item["relation"] == "counterpart"
+                               and item["path"] == "template/" + path)
+                    self.assertEqual("review_required", row["status"])
+                else:
+                    row = next(item for item in rows if item["relation"] == "root_only")
+                    self.assertEqual("unknown", row["status"])
+                    self.assertFalse(any(item["path"].startswith("template/") for item in rows))
+
+    def test_scope_candidates_do_not_equate_update_membership_with_delivery(self):
+        related = "template/.project-agent-workflow/scripts/plan_authoring.py"
+        for failure in ("other_inventory", "missing", "symlink"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, "scripts/project_workflow/plan_authoring.py")
+                if failure == "other_inventory":
+                    shell = root / "tests/copier-update.sh"
+                    shell.write_text(shell.read_text().replace(
+                        'done < "$copier_update_inventory"', 'done < "$unrelated_inventory"', 1
+                    ))
+                elif failure == "symlink":
+                    target = root / related
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.symlink_to(ROOT / related)
+                _, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                rows = [item for item in self.scope_rows(report)
+                        if item["relation"] == "update_consumer" and item["related_path"] == related]
+                self.assertEqual(["unknown"], [item["status"] for item in rows])
+
+    def test_scope_candidates_preserve_unknown_unsafe_and_ambiguous_sources(self):
+        for failure in ("missing", "symlink", "duplicate"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, ".codex/skills/inspect-agent-session/SKILL.md")
+                ownership = root / "template/.project-agent-workflow/ownership.yaml"
+                original = ownership.read_bytes()
+                if failure == "missing":
+                    ownership.unlink()
+                elif failure == "symlink":
+                    target = root / "untrusted.yaml"
+                    target.write_bytes(original)
+                    ownership.unlink()
+                    ownership.symlink_to(target)
+                else:
+                    ownership.write_bytes(original + b"\ncopier_managed:\n  - .project-agent-workflow/**\n")
+                _, report = self.module().check_authoring_input(
+                    root, source, profile="root", scope_candidates=True
+                )
+                rows = [item for item in self.scope_rows(report)
+                        if item["path"] == str(ownership.relative_to(root))
+                        and item["relation"] == "registration"]
+                self.assertTrue(rows)
+                self.assertTrue(all(item["status"] == "unknown" for item in rows))
 
     def test_fixture_cases_decide_as_recorded(self):
         module = self.module()

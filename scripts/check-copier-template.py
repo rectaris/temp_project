@@ -1827,6 +1827,12 @@ def require_sandboxed_plan_worker_alignment() -> None:
         fail("plan authoring root/template libraries differ")
     if (root_authoring.stat().st_mode & 0o777) != (template_authoring.stat().st_mode & 0o777):
         fail("plan authoring root/template library modes differ")
+    root_scope = ROOT / "scripts/project_workflow/plan_scope_candidates.py"
+    template_scope = ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
+    if root_scope.read_bytes() != template_scope.read_bytes():
+        fail("plan scope candidate root/template helpers differ")
+    if (root_scope.stat().st_mode & 0o777) != (template_scope.stat().st_mode & 0o777):
+        fail("plan scope candidate root/template helper modes differ")
     root_repair = ROOT / "scripts/project_workflow/repair_validation.py"
     template_repair = ROOT / "template/.project-agent-workflow/scripts/repair_validation.py"
     if root_repair.read_bytes() != template_repair.read_bytes():
