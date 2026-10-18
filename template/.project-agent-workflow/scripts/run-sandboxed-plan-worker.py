@@ -6289,36 +6289,48 @@ def run_self_test(args: argparse.Namespace) -> int:
     return 0
 
 
-def prepare_native_review(args: argparse.Namespace) -> int:
-    """Format a verified reserved review without acquiring an execution lease."""
+def native_review_module(filename: str):
+    """Load the same mirrored common module in either installed layout."""
     sys.dont_write_bytecode = True
     sys.pycache_prefix = os.devnull
     scripts = Path(__file__).resolve().parent
-    module_path = scripts / "project_workflow" / "native_review_inputs.py"
+    module_path = scripts / "project_workflow" / filename
     if not module_path.parent.is_dir():
-        module_path = scripts / "native_review_inputs.py"
-    spec = importlib.util.spec_from_file_location("sandboxed_native_review_inputs", module_path)
-    if spec is None or spec.loader is None:
-        raise RunnerError("native review input formatter is unavailable")
+        module_path = scripts / filename
+    spec = importlib.util.spec_from_file_location("sandboxed_" + Path(filename).stem, module_path)
+    if spec is None or spec.loader is None or not module_path.is_file() or module_path.is_symlink():
+        raise RunnerError("native review common module is unavailable")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
     except OSError as exc:
-        raise RunnerError("native review input formatter is unavailable") from exc
+        raise RunnerError("native review common module is unavailable") from exc
+    return module
+
+
+def native_review(args: argparse.Namespace) -> int:
+    """Keep actual native effects distinct from formatting and admission."""
+    inputs = native_review_module("native_review_inputs.py")
+    effects = native_review_module("native_review_execution.py") if args.command != "prepare-native-review" else None
     try:
-        request = module.prepare(
-            state_path=args.plan_execution_state,
-            run_id=args.orchestration_run_id,
-            lifecycle_state=args.lifecycle_state,
-            before_evidence=args.before_evidence,
-            after_evidence=args.after_evidence,
-            authoring_input=args.authoring_input,
-        )
-    except module.PreparationError as exc:
+        if args.command == "prepare-native-review":
+            request = inputs.prepare(
+                state_path=args.plan_execution_state, run_id=args.orchestration_run_id,
+                lifecycle_state=args.lifecycle_state, purpose=args.purpose,
+                before_evidence=args.before_evidence, after_evidence=args.after_evidence,
+                authoring_input=args.authoring_input,
+            )
+            sys.stdout.buffer.write(request.encode("utf-8"))
+            return 0
+        try:
+            return effects.dispatch(args, inputs) if args.command == "dispatch-native-review" else effects.collect(args, inputs)
+        except effects.ExecutionError as exc:
+            raise RunnerError(str(exc)) from exc
+    except inputs.PreparationError as exc:
         raise RunnerError(str(exc)) from exc
-    sys.stdout.buffer.write(request.encode("utf-8"))
-    return 0
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RunnerError("native evidence is unavailable or inconsistent; retain originals and inspect local diagnostics") from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -6329,6 +6341,8 @@ def build_parser() -> argparse.ArgumentParser:
             """\
             Commands:
               prepare-native-review format existing verified native review inputs; never invoke a model
+              dispatch-native-review invoke the existing parent-authorized read-only native route once
+              collect-native-review compare actual runtime evidence and produce an unadmitted receipt
               prepare-dependencies copy a lock-matched npm tree outside the repository
               run      execute a writable worker inside Bubblewrap and emit a candidate patch manifest
               correct  repair a verified candidate in a fresh isolated clone and emit an aggregate patch
@@ -6340,16 +6354,34 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    prepare_review = subparsers.add_parser(
-        "prepare-native-review", help="format the current reserved native review without changing execution state"
+    for name, description in (
+        ("prepare-native-review", "format existing native inputs without dispatch or state writes"),
+        ("dispatch-native-review", "invoke the existing ordinary native route; never admit its result"),
+    ):
+        native = subparsers.add_parser(name, help=description)
+        native.add_argument("--plan-execution-state", required=True)
+        native.add_argument("--orchestration-run-id", required=True)
+        native.add_argument("--lifecycle-state")
+        native.add_argument("--purpose", choices=("route", "review", "diagnosis"),
+                            required=name == "dispatch-native-review")
+        native.add_argument("--before-evidence", action="append", default=[])
+        native.add_argument("--after-evidence", action="append", default=[])
+        native.add_argument("--authoring-input")
+        if name == "dispatch-native-review":
+            native.add_argument("--native-run-id", required=True)
+            native.add_argument("--evidence-directory", required=True)
+            native.add_argument("--native-executable")
+            native.add_argument("--native-executable-digest")
+            native.add_argument("--native-account-home")
+            native.add_argument("--provider-configured", action="store_true")
+            native.add_argument("--task-authorized", action="store_true")
+        native.set_defaults(handler=native_review)
+    intake = subparsers.add_parser(
+        "collect-native-review", help="compare exact native evidence; the parent still owns canonical admission"
     )
-    prepare_review.add_argument("--plan-execution-state", required=True)
-    prepare_review.add_argument("--orchestration-run-id", required=True)
-    prepare_review.add_argument("--lifecycle-state", required=True)
-    prepare_review.add_argument("--before-evidence", action="append", default=[])
-    prepare_review.add_argument("--after-evidence", action="append", default=[])
-    prepare_review.add_argument("--authoring-input")
-    prepare_review.set_defaults(handler=prepare_native_review)
+    intake.add_argument("--evidence-directory", required=True)
+    intake.add_argument("--event-id", required=True)
+    intake.set_defaults(handler=native_review)
 
 
     dependency_parser = subparsers.add_parser(
@@ -6560,7 +6592,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.command == "prepare-native-review":
+        if args.command in {"prepare-native-review", "dispatch-native-review", "collect-native-review"}:
             return int(args.handler(args))
         if args.command in {"run", "correct"}:
             enforce_parallel_group_gate(

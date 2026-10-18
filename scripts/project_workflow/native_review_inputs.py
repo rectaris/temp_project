@@ -5,6 +5,7 @@ Private evidence bodies and caller-authored witness claims are not reproduced.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -207,16 +208,14 @@ def authoring_correspondence(scripts: Path, controller: ModuleType, reader: Modu
     return lines
 
 
-def prepare(*, state_path: str, run_id: str, lifecycle_state: str,
-            before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
-            authoring_input: str | None = None) -> str:
-    """Return ordinary instructions followed by the existing canonical packet."""
+@contextmanager
+def current_inputs(*, state_path: str, run_id: str, lifecycle_state: str | None,
+                   purpose: str | None = None):
+    """Share the existing read-only gates; never reserve, dispatch or admit."""
     sys.dont_write_bytecode = True
     sys.pycache_prefix = os.devnull
     scripts = scripts_directory()
     controller = source_module(scripts / "plan-execution-state.py", "native_review_controller")
-    # Compose the existing sanitizer with child-I/O constraints, not replacement
-    # verification predicates. Git's otherwise-read-only diff refreshes its index.
     original_environment = controller.sanitized_git_environment
 
     def read_only_environment() -> dict[str, str]:
@@ -237,8 +236,6 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str,
                 controller.necessity_read_lock(path) as state_lock:
             fcntl.flock(index_lock.fileno(), fcntl.LOCK_SH)
             fcntl.flock(state_lock.fileno(), fcntl.LOCK_SH)
-            # Route formats only; the unchanged reader still verifies the full
-            # projection/journal. Do not invoke historical readers as a fallback.
             projection = controller.cloud_json(controller.necessity_private_read(path))
             if (not isinstance(projection, dict)
                     or projection.get("schema_version") != controller.NECESSITY_SCHEMA_VERSION
@@ -253,123 +250,173 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str,
             work = state["current_work"]
             if state["state"] not in {"active", "diagnosis_required"} or work["hold"] or work["open_correction"]:
                 raise PreparationError("current phase, actual hold or open correction cannot prepare a new review")
-            if controller.lifecycle_identity_digest(run_id, Path(lifecycle_state)) != state["candidate_lifecycle_identity_digest"]:
+            kind = purpose or ("diagnosis" if state["state"] == "diagnosis_required" else "review")
+            if kind not in {"route", "review", "diagnosis"}:
+                raise PreparationError("unsupported native purpose")
+            if (kind in {"route", "review"} and state["state"] != "active"
+                    or kind == "diagnosis" and state["state"] != "diagnosis_required"):
+                raise PreparationError("native purpose differs from the retained execution phase")
+            if lifecycle_state is None:
+                if kind != "route":
+                    raise PreparationError("original lifecycle path is required; its digest is not a snapshot")
+            elif controller.lifecycle_identity_digest(run_id, Path(lifecycle_state)) != state["candidate_lifecycle_identity_digest"]:
                 raise PreparationError("parent lifecycle identity changed")
             scope = controller.plan_write_scope(state)
             refuse_git_effects(controller, root, scope)
-            # The adopted snapshot uses a creating append-open for its real
-            # shared lock. Require that lock to exist; never bootstrap it here.
             with controller.necessity_read_lock(Path(state["reviewer_registry_path"])):
                 pass
-            target = controller.necessity_context(state, target=True, runnable=state["state"] == "active")
-            reservation, preflight = work["open_review"], work["preflight"]
-            if not reservation or reservation["target_digest"] != target:
-                raise PreparationError("current review reservation is missing or stale")
+            target = controller.necessity_context(state, target=kind != "route",
+                                                 runnable=state["state"] == "active")
             specs = controller.applicable_specification_digests(state)
-            identity = controller.canonical_digest({"implementation_mode": "parent_direct",
-                "source_head": state["source_head"], "admitted_diff_digest": target})
-            if not preflight or preflight["target_digest"] != target or (
-                    preflight["evidence"]["review_identity_digest"] != identity or
-                    preflight["evidence"]["applicable_specification_digests"] != specs):
-                raise PreparationError("current review preflight or specification binding is missing or stale")
-            if work["review"]:
-                review = work["review"]["evidence"]
-                controller.necessity_resolve_manifest(review["manifest_reference"], review["manifest_digest"], state)
-            reconstruction = controller.necessity_reconstruction_module()
-            source = controller.git_output(root, "show", f"{state['source_head']}:{state['plan_path']}").decode("utf-8")
-            try:
-                manifest = reconstruction.parse_manifest(source)
-                if reconstruction.scalar(manifest, "plan_purpose"):
-                    reconstruction.validate_created_plan_admission(manifest, "admitted review plan")
-                witnesses = reconstruction.witness_records(manifest, "admitted review plan")
-            except reconstruction.RestructureError as exc:
-                raise PreparationError("admitted plan correspondence failed existing checks") from exc
-            reader = shared_module(scripts, "parent_authority.py", "native_review_owned_reads")
-            selected: list[tuple[str, str]] = []
-            if len(before_evidence) + len(after_evidence) > MAX_EVIDENCE_FILES:
-                raise PreparationError("too many explicit evidence files for one bounded request")
-            for role, files in (("before", before_evidence), ("after", after_evidence)):
-                for filename in files:
-                    raw = evidence_bytes(reader, filename, MAX_EVIDENCE_BYTES, role + " evidence")
-                    digest = controller.digest(raw)
-                    if (role, digest) in selected:
-                        raise PreparationError("duplicate explicit evidence reference")
-                    selected.append((role, digest))
-            references = journal_references(controller, reader, state, {digest for _, digest in selected}, target)
-            lines = ["Read-only preparation; formatting is not a review, receipt, execution permission or acceptance.",
-                     "Read the original admitted plan, every required specification and the complete exact scoped diff directly.",
-                     "Do not replace normative sources with this prologue or copy private logs, evidence bodies or credentials.",
-                     "Use the existing independently authorized native review route; this command calls no model.",
-                     f"Run: {run_id}; source: {state['source_head']}; plan: {state['plan_path']}",
-                     f"Invariant reference: {state['primary_invariant_digest']}; target: {target}",
-                     f"Execution genesis: {state['genesis_digest']}; policy: {state['execution_policy']['digest']}",
-                     f"Unknown historical consumption: {state['execution_policy']['value']['unknown_historical_consumption']}",
-                     "Observed counts are retained history, never repetition ceilings.",
-                     "Write scope:"]
-            lines.extend("- " + relative for relative in scope)
-            lines.append("Required specification references, in admitted order:")
-            lines.extend(f"- {relative}: {digest}" for relative, digest in
-                         zip(controller.plan_list_field(state, "required_specs"), specs, strict=True))
-            lines.extend(authoring_correspondence(scripts, controller, reader, reconstruction,
-                                                 state, source, manifest, authoring_input))
-            lines.append("Rendered condition/witness declarations (semantic sufficiency not assessed):")
-            conditions = reconstruction.items(manifest, "completion_witness_map")
-            lines.extend("- " + entry for entry in conditions)
-            if not conditions:
-                lines.append("- not_observed")
-            lines.append("Rendered acceptance/witness declarations (not observed results):")
-            lines.extend("- " + json.dumps(record, sort_keys=True) for record in witnesses)
-            if not witnesses:
-                lines.append("- not_observed")
-            for slot in ("failure", "diagnosis", "classification", "review"):
-                retained = work[slot]
-                if retained:
-                    lines.append(f"Retained {slot}: event {retained['sequence']} {retained['event_digest']}; target {retained['target_digest']}")
-                    if slot == "review":
-                        lines.append("Recorded finding severities: " + ",".join(retained["evidence"]["finding_severities"]) +
-                                     "; receipt " + retained["evidence"]["receipt_digest"])
-            for slot in ("focused", "authoritative"):
-                capture = work[slot]
-                if not capture:
-                    lines.append(f"{slot} command observations: not_observed")
-                    continue
-                qualification = "current target" if capture["target_digest"] == target else "historical, not current proof"
-                lines.append(f"{slot} capture: event {capture['sequence']} {capture['event_digest']}; {qualification}")
-                for command in capture["evidence"]["commands"]:
-                    lines.append(f"- parent-recorded command {command['command']!r}; exit {command['exit_status']}; output {command['output_digest']}")
-            for role in ("before", "after"):
-                chosen = [digest for selected_role, digest in selected if selected_role == role]
-                if not chosen:
-                    lines.append(role + " explicit originals: not_observed")
-                for digest in chosen:
-                    count, details = references[digest]
-                    if not count:
-                        raise PreparationError(role + " evidence has no retained execution binding")
-                    if role == "after" and not any(row["target_digest"] == target for row in details):
-                        raise PreparationError("after evidence is historical, not bound to the current target")
-                    lines.append(f"{role} explicit bytes: {digest}; matching retained references {count}; file origin and semantic sufficiency not_observed")
-                    for reference in details:
-                        context = "current" if reference["target_digest"] == target else "historical"
-                        lines.append(f"- {context} event {reference['sequence']} {reference['event_digest']}; target {reference['target_digest']}; {reference['relation']}")
-                        if "exit_status" in reference:
-                            lines.append(f"  parent-recorded exit {reference['exit_status']}; command {reference['command']!r}; genesis {reference['execution_genesis_digest']}")
-                    if count > len(details):
-                        lines.append(f"- additional metadata references omitted: {count - len(details)}; no observation or count is reset")
-            lines.extend(("Before/after labels are parent selections, not a machine finding that a failure was repaired.",
-                          "Missing originals, semantic sufficiency and provider/runtime provenance are never inferred.",
-                          "Preparation never clears retained findings. Genuine runtime evidence, reviewer uniqueness, the latest clearing exact-target verdict and all declared validations remain mandatory.",
-                          controller.REVIEW_VERDICT_INSTRUCTIONS.rstrip()))
-            packet = {"plan_digest": state["plan_digest"], "review_target_digest": target,
-                      "admitted_diff_digest": target, "worker_receipt_digests": [],
-                      "applicable_specification_digests": specs,
-                      "execution_genesis_digest": state["genesis_digest"],
-                      "execution_policy_digest": state["execution_policy"]["digest"],
-                      "review_reservation_digest": reservation["event_digest"]}
-            lines.extend(("", "ReviewPacket: " + controller.canonical_digest(packet),
-                          json.dumps(packet, sort_keys=True, separators=(",", ":"))))
-            result = "\n".join(lines) + "\n"
-            if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
-                raise PreparationError("prepared request exceeds its output resource bound; no required source is omitted")
-            return result
+            if kind == "route":
+                if work["route"] or work["open_review"] or work["review_requests"]:
+                    raise PreparationError("native route is already checked or a review remains reserved")
+            else:
+                reservation, preflight = work["open_review"], work["preflight"]
+                if not reservation or reservation["target_digest"] != target:
+                    raise PreparationError("current review reservation is missing or stale")
+                identity = controller.canonical_digest({"implementation_mode": "parent_direct",
+                    "source_head": state["source_head"], "admitted_diff_digest": target})
+                if not preflight or preflight["target_digest"] != target or (
+                        preflight["evidence"]["review_identity_digest"] != identity or
+                        preflight["evidence"]["applicable_specification_digests"] != specs):
+                    raise PreparationError("current review preflight or specification binding is missing or stale")
+                if kind == "diagnosis":
+                    failure = work["failure"]
+                    if (not failure or failure["target_digest"] != target
+                            or reservation["sequence"] <= failure["sequence"]):
+                        raise PreparationError("diagnosis requires a fresh reservation for the exact retained failure")
+                if work["review"]:
+                    review = work["review"]["evidence"]
+                    controller.necessity_resolve_manifest(review["manifest_reference"], review["manifest_digest"], state)
+            yield controller, state, target, specs, scope, kind
     except (controller.StateError, OSError, ValueError, KeyError, TypeError) as exc:
         raise PreparationError("current verified review input unavailable; use existing local controller diagnostics") from exc
+
+
+def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
+            before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
+            authoring_input: str | None = None, purpose: str | None = None) -> str:
+    """Return ordinary instructions followed by the unchanged canonical packet."""
+    with current_inputs(state_path=state_path, run_id=run_id,
+                        lifecycle_state=lifecycle_state, purpose=purpose) as inputs:
+        controller, state, target, specs, scope, kind = inputs
+        if kind == "route":
+            if before_evidence or after_evidence or authoring_input:
+                raise PreparationError("route preparation uses no product or private evidence inputs")
+            packet = controller.review_route_probe_packet(state)
+            lines = ["Fresh independent read-only native route probe; this is not a product review or diagnosis.",
+                     f"Perform one bounded noninteractive read of the admitted plan {state['plan_path']} and return exactly ROUTE-READY.",
+                     "Do not run repository code, tests, builds, network calls, extra agents or writes. Read no credentials, private settings, symlinks or logs.",
+                     "Automatically loaded governing context remains governing; no finding, review acceptance or provider-resolved claim is requested.",
+                     "", "ReviewPacket: " + controller.canonical_digest(packet),
+                     json.dumps(packet, sort_keys=True, separators=(",", ":"))]
+            return "\n".join(lines) + "\n"
+        scripts = scripts_directory()
+        root = controller.repository_root()
+        work = state["current_work"]
+        reservation = work["open_review"]
+        reconstruction = controller.necessity_reconstruction_module()
+        source = controller.git_output(root, "show", f"{state['source_head']}:{state['plan_path']}").decode("utf-8")
+        try:
+            manifest = reconstruction.parse_manifest(source)
+            if reconstruction.scalar(manifest, "plan_purpose"):
+                reconstruction.validate_created_plan_admission(manifest, "admitted review plan")
+            witnesses = reconstruction.witness_records(manifest, "admitted review plan")
+        except reconstruction.RestructureError as exc:
+            raise PreparationError("admitted plan correspondence failed existing checks") from exc
+        reader = shared_module(scripts, "parent_authority.py", "native_review_owned_reads")
+        selected: list[tuple[str, str]] = []
+        if len(before_evidence) + len(after_evidence) > MAX_EVIDENCE_FILES:
+            raise PreparationError("too many explicit evidence files for one bounded request")
+        for role, files in (("before", before_evidence), ("after", after_evidence)):
+            for filename in files:
+                raw = evidence_bytes(reader, filename, MAX_EVIDENCE_BYTES, role + " evidence")
+                digest = controller.digest(raw)
+                if (role, digest) in selected:
+                    raise PreparationError("duplicate explicit evidence reference")
+                selected.append((role, digest))
+        references = journal_references(controller, reader, state, {digest for _, digest in selected}, target)
+        lines = ["Read-only preparation; formatting is not a review, receipt, execution permission or acceptance.",
+                 "Read the original admitted plan, every required specification and the complete exact scoped diff directly.",
+                 "Do not replace normative sources with this prologue or copy private logs, evidence bodies or credentials.",
+                 "Use the existing independently authorized native review route; this command calls no model.",
+                 f"Run: {run_id}; source: {state['source_head']}; plan: {state['plan_path']}",
+                 f"Invariant reference: {state['primary_invariant_digest']}; target: {target}",
+                 f"Execution genesis: {state['genesis_digest']}; policy: {state['execution_policy']['digest']}",
+                 f"Unknown historical consumption: {state['execution_policy']['value']['unknown_historical_consumption']}",
+                 "Observed counts are retained history, never repetition ceilings.",
+                 "Write scope:"]
+        lines.extend("- " + relative for relative in scope)
+        lines.append("Required specification references, in admitted order:")
+        lines.extend(f"- {relative}: {digest}" for relative, digest in
+                     zip(controller.plan_list_field(state, "required_specs"), specs, strict=True))
+        lines.extend(authoring_correspondence(scripts, controller, reader, reconstruction,
+                                             state, source, manifest, authoring_input))
+        lines.append("Rendered condition/witness declarations (semantic sufficiency not assessed):")
+        conditions = reconstruction.items(manifest, "completion_witness_map")
+        lines.extend("- " + entry for entry in conditions)
+        if not conditions:
+            lines.append("- not_observed")
+        lines.append("Rendered acceptance/witness declarations (not observed results):")
+        lines.extend("- " + json.dumps(record, sort_keys=True) for record in witnesses)
+        if not witnesses:
+            lines.append("- not_observed")
+        for slot in ("failure", "diagnosis", "classification", "review"):
+            retained = work[slot]
+            if retained:
+                lines.append(f"Retained {slot}: event {retained['sequence']} {retained['event_digest']}; target {retained['target_digest']}")
+                if slot == "review":
+                    lines.append("Recorded finding severities: " + ",".join(retained["evidence"]["finding_severities"]) +
+                                 "; receipt " + retained["evidence"]["receipt_digest"])
+        for slot in ("focused", "authoritative"):
+            capture = work[slot]
+            if not capture:
+                lines.append(f"{slot} command observations: not_observed")
+                continue
+            qualification = "current target" if capture["target_digest"] == target else "historical, not current proof"
+            lines.append(f"{slot} capture: event {capture['sequence']} {capture['event_digest']}; {qualification}")
+            for command in capture["evidence"]["commands"]:
+                lines.append(f"- parent-recorded command {command['command']!r}; exit {command['exit_status']}; output {command['output_digest']}")
+        for role in ("before", "after"):
+            chosen = [digest for selected_role, digest in selected if selected_role == role]
+            if not chosen:
+                lines.append(role + " explicit originals: not_observed")
+            for digest in chosen:
+                count, details = references[digest]
+                if not count:
+                    raise PreparationError(role + " evidence has no retained execution binding")
+                if role == "after" and not any(row["target_digest"] == target for row in details):
+                    raise PreparationError("after evidence is historical, not bound to the current target")
+                lines.append(f"{role} explicit bytes: {digest}; matching retained references {count}; file origin and semantic sufficiency not_observed")
+                for reference in details:
+                    context = "current" if reference["target_digest"] == target else "historical"
+                    lines.append(f"- {context} event {reference['sequence']} {reference['event_digest']}; target {reference['target_digest']}; {reference['relation']}")
+                    if "exit_status" in reference:
+                        lines.append(f"  parent-recorded exit {reference['exit_status']}; command {reference['command']!r}; genesis {reference['execution_genesis_digest']}")
+                if count > len(details):
+                    lines.append(f"- additional metadata references omitted: {count - len(details)}; no observation or count is reset")
+        lines.extend(("Before/after labels are parent selections, not a machine finding that a failure was repaired.",
+                      "Missing originals, semantic sufficiency and provider/runtime provenance are never inferred.",
+                      "Preparation never clears retained findings. Genuine runtime evidence, reviewer uniqueness, the latest clearing exact-target verdict and all declared validations remain mandatory.",
+                      controller.REVIEW_VERDICT_INSTRUCTIONS.rstrip()))
+        packet = {"plan_digest": state["plan_digest"], "review_target_digest": target,
+                  "admitted_diff_digest": target, "worker_receipt_digests": [],
+                  "applicable_specification_digests": specs,
+                  "execution_genesis_digest": state["genesis_digest"],
+                  "execution_policy_digest": state["execution_policy"]["digest"],
+                  "review_reservation_digest": reservation["event_digest"]}
+        if kind == "diagnosis":
+            failure = work["failure"]
+            command = failure["evidence"]["commands"][-1]
+            lines.extend(("Purpose: independent diagnosis of the exact retained validation failure, not product acceptance.",
+                          f"Failure event: {failure['event_digest']}; affected invariant: {state['primary_invariant_digest']}",
+                          f"Parent-recorded failed operation: {command['command']!r}; exit {command['exit_status']}; output {command['output_digest']}",
+                          "Inspect source and supplied metadata only. Do not run repository code, change state or infer confirmed diagnosis from this request.",
+                          "Explain the cause, counterexamples and uncertainty. The parent alone records diagnosis and classification through the existing controller."))
+        lines.extend(("", "ReviewPacket: " + controller.canonical_digest(packet),
+                      json.dumps(packet, sort_keys=True, separators=(",", ":"))))
+        result = "\n".join(lines) + "\n"
+        if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
+            raise PreparationError("prepared request exceeds its output resource bound; no required source is omitted")
+        return result

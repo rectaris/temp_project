@@ -175,6 +175,51 @@ evidence directly. The parent still checks the produced packet independently.
 Genuine independent runtime evidence, turn zero, reviewer uniqueness, verdict,
 all declared validation and final acceptance keep their existing owners/gates.
 
+When the installed runner also exposes `dispatch-native-review`, choose
+`--purpose route|review|diagnosis` explicitly and keep each existing phase gate.
+Supply exact `--plan-execution-state`, `--orchestration-run-id` and, for review
+or diagnosis, the original `--lifecycle-state`; do not guess a snapshot from its
+identity hash. An unchecked route can use `prepare-native-review --purpose route`
+without a lifecycle file or product review reservation.
+
+Only the parent invokes `dispatch-native-review`, with the existing
+`--provider-configured --task-authorized` conditions, a fresh `--native-run-id`
+and an explicit new private external `--evidence-directory`. Supply the existing
+native Codex ELF's exact absolute `--native-executable` and parent-authorized
+SHA-256 `--native-executable-digest`; inherited `PATH` selects no executable.
+`--native-account-home` names only the original configured `CODEX_HOME`.
+It cannot switch accounts or silently discard a nondefault authenticated route.
+Dispatch resolves the existing built-in OpenAI subscription route using bounded
+local app-server metadata and an ephemeral thread with no model turn. It binds
+provider/model metadata and endpoint/account-metadata digests without retaining
+private bodies or overriding configuration, and rechecks before inference.
+An unavailable protocol or unsupported route stays unavailable; do not switch
+provider/account, supply a fabricated result or infer actual model execution.
+This uses the ordinary native profile and read-only sandbox, creates private bytes as0600,
+and records actual outcomes without retries, account/backend changes or old-file
+normalization. It does not reserve or admit a review or confirm a diagnosis.
+Dispatch claims the exact existing reservation and native run before inference,
+uses a minimal original-account environment and bounds output/process-group life.
+An occupied claim or missing terminal record remains unresolved; no automatic
+resend, new directory or rewritten evidence releases it. Collection compares
+the original claim/start/runtime evidence; only the unchanged parent controller
+admits a result.
+For a route, the marker binds the immutable execution genesis and probe packet;
+an unrelated journal event cannot create another dispatch identity.
+
+Run `collect-native-review --evidence-directory "$native_evidence" --event-id "$event"`
+to compare the stored request and exact references against current canonical
+state, packet and real runtime evidence. It returns an existing receipt candidate
+and the exact parent command. Inspect that command and use the unchanged
+controller for admission; reviewer uniqueness, verdict acceptance, diagnosis
+confirmation/classification, mandatory validation and publication stay separate.
+Under `diagnosis_required`, first admit its fresh receipt through the returned
+dedicated `review` command, not a generic `record parent_review` event. That
+receipt leaves the failure and hold intact; parent cause judgment and the
+existing `failure_diagnosis`/classification transitions remain separate.
+Retain missing evidence, unknown provenance and every real refusal or interrupted
+attempt. Neither dispatch nor collection clears a hold or grants product success.
+
 Preparation changes no canonical state, journal, registry, pointer, counter,
 Git metadata or artifacts. Its child-only Git settings disable automatic index
 refresh and optional locks; Python children use source without bytecode caches.
@@ -188,7 +233,7 @@ supplies the current source; keep any later unavailable result and let the
 parent recheck unchanged inputs without resetting history or reservations.
 A hold, changed target/specification, unsupported mode, unresolved binding or
 unadopted controller cannot become successful evidence through formatting.
-This optional operation creates no new checklist, evidence schema or authority.
+Read-only preparation creates no new checklist, evidence schema or authority.
 
 ## Check Material Assumptions Before Integration
 

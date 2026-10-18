@@ -5,6 +5,7 @@ operational controller adoption. This task's genuine review remains separate.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -12,8 +13,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from .support import ROOT, load_module
 
@@ -32,14 +35,14 @@ class NativeReviewInputsTest(unittest.TestCase):
         return result
 
     def fixture(self, *, generated=False, attributes=False, installed=False, declaration=False, nested=False,
-                attribute_path="allowed.txt", attribute_driver="review-input"):
+                attribute_path="allowed.txt", attribute_driver="review-input", route=True, validation=None):
         fixture = self.execution.NecessityExecutionTest()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
         prefix = Path(".project-agent-workflow/scripts") if generated else Path("scripts")
         if not installed:
             for name in ("run-sandboxed-plan-worker.py", "native_review_inputs.py",
-                         "parent_authority.py", "plan_authoring.py"):
+                         "native_review_execution.py", "parent_authority.py", "plan_authoring.py"):
                 source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
                           else ROOT / "scripts" / (Path(name) if name.startswith("run-")
                                                     else Path("project_workflow") / name))
@@ -52,7 +55,7 @@ class NativeReviewInputsTest(unittest.TestCase):
                 f"{attribute_path} diff={attribute_driver} filter={attribute_driver}\n")
             if attribute_path != "allowed.txt":
                 (fixture.repo / attribute_path).write_text("Original tracked product\n")
-        fixture.setup_policy(generated=generated)
+        fixture.setup_policy(generated=generated, validation=validation)
         if installed:
             self.assertTrue(generated)
             # Remove fixture-supplied managed code before actual copy/update.
@@ -97,7 +100,8 @@ class NativeReviewInputsTest(unittest.TestCase):
             original = fixture.file("authoring-original", data)
         fixture.initialize()
         (fixture.repo / "allowed.txt").write_text("PRIVATE_PRODUCT_BODY_SENTINEL\n")
-        fixture.route()
+        if route:
+            fixture.route()
         return fixture, fixture.repo / prefix / "run-sandboxed-plan-worker.py", original
 
     def prepare(self, fixture, runner, *extra, check=True):
@@ -115,16 +119,318 @@ class NativeReviewInputsTest(unittest.TestCase):
                  hashlib.sha256(path.read_bytes()).hexdigest())
                 for path in fixture.base.rglob("*") if path.is_file()}
 
-    def admit_through_existing_consumers(self, fixture, prompt, *, generated=False, installed=False):
+    @staticmethod
+    def effect_module(generated=False):
+        path = (ROOT / "template/.project-agent-workflow/scripts/native_review_execution.py"
+                if generated else ROOT / "scripts/project_workflow/native_review_execution.py")
+        return load_module(path, "native_effects_fixture_" + str(generated))
+
+    def test_native_environment_does_not_expose_parent_secrets_or_redirect_the_account(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                module = self.effect_module(generated)
+                secret_keys = ("GITHUB_TOKEN", "SSH_AUTH_SOCK", "LD_PRELOAD", "LD_LIBRARY_PATH",
+                               "NODE_OPTIONS", "UNRELATED_PRIVATE_ENV")
+                with patch.dict(os.environ, {**{key: "PRIVATE_ENV_SENTINEL" for key in secret_keys},
+                                             "PATH": "/untrusted-native-tools"}, clear=True):
+                    child = module.process_environment("isolated-native-environment")
+                    self.assertTrue(set(secret_keys).isdisjoint(child))
+                    self.assertEqual(child["PATH"], os.defpath)
+                    self.assertNotIn("PRIVATE_ENV_SENTINEL", child.values())
+                    with patch.dict(os.environ, {"CODEX_HOME": "/another-account"}):
+                        with self.assertRaises(module.ExecutionError):
+                            module.process_environment("isolated-native-environment")
+                with tempfile.TemporaryDirectory() as existing:
+                    with patch.dict(os.environ, {"CODEX_HOME": existing}, clear=True):
+                        with self.assertRaises(module.ExecutionError):
+                            module.process_environment("no-silent-default-account")
+                        child = module.process_environment("existing-configured-account", existing)
+                        self.assertEqual(child["CODEX_HOME"], existing)
+                        with self.assertRaises(module.ExecutionError):
+                            module.process_environment("no-account-switch", str(Path(existing) / "other"))
+
+    def test_native_descriptor_executes_authorized_image_despite_path_shadow_and_rejects_wrong_digest(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "native_runtime_reader")
+        binary = Path(sys.executable).resolve()
+        with binary.open("rb") as stream:
+            digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        for generated in (False, True):
+            with self.subTest(generated=generated), tempfile.TemporaryDirectory() as temporary:
+                module = self.effect_module(generated)
+                directory = Path(temporary)
+                shadow = directory / "codex"
+                shadow.write_text("#!/bin/sh\nexit 93\n")
+                shadow.chmod(0o755)
+                with module._authorized_runtime(reader, str(binary), digest) as (fd, identity):
+                    environment = {"PATH": str(directory), "PYTHONDONTWRITEBYTECODE": "1"}
+                    result = module._run_native(
+                        reader, [str(binary), "-c", "import os;print(os.stat('/proc/self/exe').st_ino)"],
+                        runtime_fd=fd, runtime=identity, directory=directory,
+                        claim_digest="sha256:" + "a" * 64, env=environment, payload=b"", cwd=directory,
+                        timeout_seconds=5)
+                self.assertEqual(result["outcome"], "completed")
+                self.assertEqual(result["exit_status"], 0)
+                self.assertEqual(int((directory / "stdout.jsonl").read_text()), binary.stat().st_ino)
+                with self.assertRaises(module.ExecutionError):
+                    with module._authorized_runtime(reader, str(binary), "sha256:" + "0" * 64):
+                        self.fail("an unapproved executable digest reached execution")
+
+    def test_one_canonical_reservation_cannot_dispatch_twice_even_when_first_attempt_has_no_terminal_record(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "native_claim_reader")
+        controller = load_module(ROOT / "scripts/plan-execution-state.py", "native_claim_control")
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                fixture.reserve_review()
+                prepared = self.prepare(fixture, runner).stdout
+                packet = json.loads(prepared.splitlines()[-1])
+                state = fixture.snapshot()
+                before = fixture.state.read_bytes()
+                module = self.effect_module(generated)
+                base = {"repository_root": str(fixture.repo), "state_path": str(fixture.state),
+                        "run_id": fixture.run_id, "purpose": "review", "packet": packet,
+                        "packet_digest": controller.canonical_digest(packet),
+                        "request_digest": controller.digest(prepared),
+                        "preparation_digest": controller.digest(prepared), "runtime": {"fixture": "no process"}}
+                def attempt(number):
+                    directory = fixture.base / ("private-dispatch-" + str(number))
+                    directory.mkdir(mode=0o700)
+                    record = {**base, "native_run_id": "concurrent-dispatch-" + str(number)}
+                    try:
+                        return module._claim_dispatch(reader, controller, state, record, directory)
+                    except (OSError, ValueError):
+                        return None
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    outcomes = list(pool.map(attempt, (1, 2)))
+                accepted = [item for item in outcomes if item is not None]
+                self.assertEqual(len(accepted), 1)
+                path, _, run_directory = accepted[0]
+                original_claim = path.read_bytes()
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertFalse((run_directory / "manifest.json").exists())
+                self.assertIsNone(attempt(3), "missing terminal evidence must not free a spent effect")
+                self.assertEqual(path.read_bytes(), original_claim)
+                self.assertEqual(fixture.state.read_bytes(), before)
+
+    def test_native_output_overflow_is_not_success_and_timeout_kills_the_owned_descendant_group(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "bounded_native_reader")
+        binary = Path(sys.executable).resolve()
+        with binary.open("rb") as stream:
+            digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        for generated in (False, True):
+            for case in ("overflow", "descendant-timeout"):
+                with self.subTest(generated=generated, case=case), tempfile.TemporaryDirectory() as temporary:
+                    module = self.effect_module(generated)
+                    directory = Path(temporary)
+                    code = ("import os;os.write(1,b'x'*65536)" if case == "overflow" else
+                            "import os,time\nchild=os.fork()\n"
+                            "if child==0:\n time.sleep(30)\nelse:\n"
+                            " print(str(child)+' '+open('/proc/'+str(child)+'/stat').read().split()[21],flush=True)\n"
+                            " time.sleep(30)\n")
+                    with module._authorized_runtime(reader, str(binary), digest) as (fd, identity):
+                        result = module._run_native(
+                            reader, [str(binary), "-c", code], runtime_fd=fd, runtime=identity,
+                            directory=directory, claim_digest="sha256:" + "b" * 64,
+                            env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}, payload=b"", cwd=directory,
+                            timeout_seconds=5 if case == "overflow" else 2, stdout_limit=1024)
+                    if case == "overflow":
+                        self.assertEqual(result["outcome"], "output_limit")
+                        self.assertEqual((directory / "stdout.jsonl").stat().st_size, 1024)
+                    else:
+                        self.assertEqual(result["outcome"], "timeout")
+                        child, start = map(int, (directory / "stdout.jsonl").read_text().split())
+                        deadline = time.monotonic() + 2
+                        while True:
+                            try:
+                                info = Path("/proc") / str(child) / "stat"
+                                fields = info.read_text().split()
+                            except FileNotFoundError:
+                                break
+                            if int(fields[21]) != start or fields[2] in {"Z", "X"}:
+                                break
+                            if time.monotonic() >= deadline:
+                                os.kill(child, 9)
+                                self.fail("a child of the owned process group survived timeout cleanup")
+                            time.sleep(0.01)
+                    self.assertNotEqual(result["outcome"], "completed")
+
+    def test_public_profile_uses_exact_committed_readonly_source_not_private_file_permissions(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py",
+                             "review_public_source_reader")
+        for generated in (False, True):
+            with self.subTest(generated=generated), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.command(["git", "init", "-q"], root)
+                profile_path = root / ".codex/agents/change_reviewer.toml"
+                profile_path.parent.mkdir(parents=True)
+                readonly = ('name="change_reviewer"\nmodel="committed-native-reviewer"\n'
+                            'model_reasoning_effort="high"\nsandbox_mode="read-only"\n')
+                profile_path.write_text(readonly)
+                profile_path.chmod(0o664)
+                self.command(["git", "add", "."], root)
+                commit = ["git", "-c", "user.name=Offline fixture", "-c",
+                          "user.email=fixture@example.invalid", "commit", "-qm"]
+                self.command([*commit, "Accepted public review source"], root)
+                accepted = self.command(["git", "rev-parse", "HEAD"], root).stdout.strip()
+                module_path = (ROOT / "template/.project-agent-workflow/scripts/native_review_execution.py"
+                               if generated else ROOT / "scripts/project_workflow/native_review_execution.py")
+                module = load_module(module_path, "exact_native_public_profile_" + str(generated))
+                profile, _ = module.native_profile(reader, root, accepted)
+                self.assertEqual(profile["model"], "committed-native-reviewer")
+                self.assertEqual(profile["sandbox_mode"], "read-only")
+                unsafe = readonly.replace("committed-native-reviewer", "unaccepted-reviewer").replace(
+                    'sandbox_mode="read-only"', 'sandbox_mode="danger-full-access"')
+                profile_path.write_text(unsafe)
+                selected, _ = module.native_profile(reader, root, accepted)
+                self.assertEqual(selected["model"], "committed-native-reviewer")
+                self.assertEqual(selected["sandbox_mode"], "read-only")
+                self.assertEqual(profile_path.read_text(), unsafe)
+                self.assertEqual(profile_path.stat().st_mode & 0o777, 0o664)
+                self.command(["git", "add", "."], root)
+                self.command([*commit, "Distinct unsafe profile source"], root)
+                rejected = self.command(["git", "rev-parse", "HEAD"], root).stdout.strip()
+                with self.assertRaises(module.ExecutionError):
+                    module.native_profile(reader, root, rejected)
+
+    def test_route_preparation_needs_no_guessed_lifecycle_and_cannot_repeat_checked_route(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated, route=False)
+                before = self.snapshot(fixture)
+                result = self.command(
+                    [sys.executable, runner, "prepare-native-review", "--purpose", "route",
+                     "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id],
+                    fixture.repo,
+                )
+                packet = json.loads(result.stdout.splitlines()[-1])
+                self.assertEqual("review_route_probe", packet["record_type"])
+                self.assertEqual(fixture.snapshot()["genesis_digest"], packet["execution_genesis_digest"])
+                self.assertEqual(before, self.snapshot(fixture))
+                fixture.route()
+                before = self.snapshot(fixture)
+                refused = self.prepare(fixture, runner, "--purpose", "route", check=False)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                self.assertEqual(before, self.snapshot(fixture))
+
+    def test_route_dispatch_cannot_be_repeated_by_appending_unrelated_telemetry(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "route_claim_reader")
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated, route=False)
+                module = self.effect_module(generated)
+                prompt = self.prepare(fixture, runner, "--purpose", "route").stdout
+                packet = json.loads(prompt.splitlines()[-1])
+                state = fixture.snapshot()
+                directory = fixture.base / "original-route"
+                directory.mkdir(mode=0o700)
+                record = {"repository_root": str(fixture.repo), "state_path": str(fixture.state),
+                          "run_id": fixture.run_id, "purpose": "route", "packet": packet,
+                          "packet_digest": self.execution.canonical_digest(packet),
+                          "request_digest": self.execution.digest(prompt),
+                          "preparation_digest": self.execution.digest(prompt),
+                          "runtime": {"fixture": "no process"}, "native_run_id": "original-route"}
+                marker, _, _ = module._claim_dispatch(reader, self.execution, state, record, directory)
+                original = marker.read_bytes()
+                fixture.record("elapsed_checkpoint", {})
+                current = fixture.snapshot()
+                self.assertNotEqual(state["event_chain_digest"], current["event_chain_digest"])
+                later = self.prepare(fixture, runner, "--purpose", "route").stdout
+                self.assertEqual(packet, json.loads(later.splitlines()[-1]))
+                before = fixture.state.read_bytes()
+                alternative = fixture.base / "later-route"
+                alternative.mkdir(mode=0o700)
+                with self.assertRaises(FileExistsError):
+                    module._claim_dispatch(reader, self.execution, current,
+                                           {**record, "native_run_id": "later-route"}, alternative)
+                self.assertEqual(original, marker.read_bytes())
+                self.assertEqual(before, fixture.state.read_bytes())
+
+    def test_diagnosis_preparation_binds_real_failure_without_confirming_or_resuming_it(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated, validation=["false"])
+                fixture.reserve_review()
+                normal = self.prepare(fixture, runner, "--purpose", "review")
+                self.admit_through_existing_consumers(fixture, normal.stdout, generated=generated)
+                capture = fixture.capture("authoritative_validation")
+                self.assertEqual(1, capture["commands"][-1]["exit_status"])
+                fixture.record("authoritative_validation", capture)
+                failure = fixture.snapshot()["current_work"]["failure"]
+                fixture.reserve_review()
+                before = self.snapshot(fixture)
+                refused = self.prepare(fixture, runner, "--purpose", "review", check=False)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                result = self.prepare(fixture, runner, "--purpose", "diagnosis")
+                self.assertIn(failure["event_digest"], result.stdout)
+                packet = json.loads(result.stdout.splitlines()[-1])
+                self.assertEqual(failure["target_digest"], packet["review_target_digest"])
+                state = fixture.snapshot()
+                self.assertEqual("diagnosis_required", state["state"])
+                self.assertEqual(failure, state["current_work"]["failure"])
+                self.assertIsNone(state["current_work"]["diagnosis"])
+                self.assertIsNone(state["current_work"]["classification"])
+                self.assertEqual(before, self.snapshot(fixture))
+                self.admit_through_existing_consumers(
+                    fixture, result.stdout, generated=generated, identity="post-failure-diagnosis")
+                state = fixture.snapshot()
+                self.assertGreater(state["current_work"]["review"]["sequence"], failure["sequence"])
+                self.assertEqual("diagnosis_required", state["state"])
+                self.assertEqual(failure, state["current_work"]["failure"])
+                self.assertIsNone(state["current_work"]["diagnosis"])
+                self.assertIsNone(state["current_work"]["classification"])
+
+    def test_dispatch_without_existing_effect_authority_creates_no_native_evidence(self):
+        fixture, runner, _ = self.fixture()
+        fixture.reserve_review()
+        destination = fixture.base / "not-dispatched"
+        before = self.snapshot(fixture)
+        result = self.command(
+            [sys.executable, runner, "dispatch-native-review", "--purpose", "review",
+             "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
+             "--lifecycle-state", fixture.lifecycle, "--native-run-id", "offline-no-authority",
+             "--evidence-directory", destination],
+            fixture.repo, check=False,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse(destination.exists())
+        self.assertEqual(before, self.snapshot(fixture))
+
+    def test_failed_or_group_writable_native_evidence_is_never_normalized_or_admitted(self):
+        for mode in (0o600, 0o664):
+            with self.subTest(mode=oct(mode)):
+                fixture, runner, _ = self.fixture()
+                destination = fixture.base / "failed-native"
+                destination.mkdir(mode=0o700)
+                source = destination / "process.json"
+                source.write_text(json.dumps({"schema_version": 1, "outcome": "failed", "exit_status": 9}))
+                source.chmod(mode)
+                before = self.snapshot(fixture)
+                result = self.command(
+                    [sys.executable, runner, "collect-native-review", "--evidence-directory", destination,
+                     "--event-id", "never-admitted"],
+                    fixture.repo, check=False,
+                )
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse((destination / "receipt.json").exists())
+                self.assertFalse((destination / "route-evidence.json").exists())
+                self.assertEqual(mode, source.stat().st_mode & 0o777)
+                self.assertEqual(before, self.snapshot(fixture))
+
+    def admit_through_existing_consumers(self, fixture, prompt, *, generated=False, installed=False,
+                                         identity="prepared-consumer"):
         packet = json.loads(prompt.splitlines()[-1])
+        session = identity + "-offline-session"
+        run_id = identity + "-hook"
         hook = (fixture.repo / ".project-agent-workflow/hooks/agent_log_event.py" if installed else
                 ROOT / "template/.project-agent-workflow/hooks/agent_log_event.py" if generated else
                 ROOT / ".codex/hooks/agent_log_event.py")
         self.command([sys.executable, hook, "--event", "UserPromptSubmit"], fixture.repo,
-                     input=json.dumps({"prompt": prompt, "session_id": "prepared-consumer-offline-session"}),
-                     env={**os.environ, "CODEX_AGENT_LOG_RUN_ID": "prepared-input-hook",
+                     input=json.dumps({"prompt": prompt, "session_id": session}),
+                     env={**os.environ, "CODEX_AGENT_LOG_RUN_ID": run_id,
                           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": os.devnull})
-        events = fixture.repo / ".agent-logs/prepared-input-hook/raw/events.jsonl"
+        events = fixture.repo / ".agent-logs" / run_id / "raw/events.jsonl"
         records = [json.loads(line) for line in events.read_text().splitlines()]
         starts = [row for row in records if row["event"] == "ReviewPacketStart"]
         self.assertEqual([row["payload"]["inherited_turns"] for row in starts], [0])
@@ -133,7 +439,7 @@ class NativeReviewInputsTest(unittest.TestCase):
         self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", events.read_text())
         # Only the runtime/verdict remain explicitly synthetic offline evidence.
         # Formal admission must consume the real hook's exact packet-start bytes.
-        receipt, manifest = fixture.receipt(session="prepared-consumer-offline-session")
+        receipt, manifest = fixture.receipt(session=session)
         value = json.loads(receipt.read_text())
         self.assertEqual({key: value[key] for key in packet}, packet)
         observed_bytes = events.read_bytes()
@@ -145,7 +451,7 @@ class NativeReviewInputsTest(unittest.TestCase):
         value["inheritance_evidence_digest"] = hook_digest
         receipt.write_text(json.dumps(value))
         fixture.cli("review", fixture.state, "--run-id", fixture.run_id,
-                    "--event-id", "prepared-consumer-review", "--implementation-mode", "parent_direct",
+                    "--event-id", identity + "-review", "--implementation-mode", "parent_direct",
                     "--review-receipt", receipt, "--review-resource-manifest", manifest,
                     "--reviewer-registry", fixture.f.registry, "--lifecycle-state", fixture.lifecycle,
                     "--invariant-digest", fixture.snapshot()["primary_invariant_digest"])
