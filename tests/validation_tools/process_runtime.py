@@ -1,4 +1,8 @@
-"""Offline consumer boundaries; no real provider credentials or requests."""
+"""Offline consumer boundaries; no real provider credentials or requests.
+
+The update fixture creates its obsolete companion in the disposable source,
+so committed and dirty checkouts exercise the same real delivery transition.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -442,14 +446,24 @@ print(json.dumps({'allowed':allowed,'after_policy_change':denied}))
         self.assertEqual(cloned.returncode, 0, cloned.stderr)
         self.git(source, "config", "user.name", "Offline template fixture")
         self.git(source, "config", "user.email", "fixture@example.invalid")
-        self.git(source, "tag", "v90.468.0")
         inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py", "runtime_consumer_inventory")
-        for relative in inventory.SOURCE_REQUIRED:
-            origin = ROOT / relative
-            destination = source / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(origin, destination)
-        self.commit(source, "Current uncommitted product bytes in disposable source only")
+
+        def overlay_current_source():
+            for relative in inventory.SOURCE_REQUIRED:
+                origin = ROOT / relative
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(origin, destination)
+
+        overlay_current_source()
+        # HEAD may already contain the complete current implementation. Give the
+        # old tag an explicit obsolete companion, never an unrelated commit delta.
+        obsolete = source / "template/.project-agent-workflow/scripts/process_runtime.py"
+        obsolete.write_text('raise RuntimeError("Explicit obsolete fixture companion; update required")\n')
+        self.commit(source, "Explicit obsolete runtime fixture predecessor")
+        self.git(source, "tag", "v90.468.0")
+        overlay_current_source()
+        self.commit(source, "Current exact source inventory in disposable source only")
         self.git(source, "tag", "v90.468.1")
         marker = self.base / "installed-consumer-credential-leak"
         interpreter = observing_ruff_interpreter(self.base / "consumer-runtime", marker)
@@ -472,7 +486,16 @@ print(json.dumps({'allowed':allowed,'after_policy_change':denied}))
             protected = {path: path.read_bytes() for path in (product, config, policy, history)}
             self.initialize(project)
             self.commit(project, "Project-owned product configuration policy and history")
+            environment = self.adversarial_environment()
+            environment["PATH"] = "/no-git-or-authentication-tools"
             if name == "update":
+                obsolete_result = self.command(
+                    [interpreter, "-I", "-B",
+                     project / ".project-agent-workflow/scripts/lint-python.py"],
+                    cwd=project, env=environment)
+                self.assertNotEqual(obsolete_result.returncode, 0,
+                                    obsolete_result.stdout + obsolete_result.stderr)
+                self.assertFalse(marker.exists())
                 updated = self.command([sys.executable, "-m", "copier", "update", "--trust", "--defaults",
                                         "--vcs-ref", "v90.468.1"], cwd=project, timeout=120)
                 self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
@@ -481,8 +504,6 @@ print(json.dumps({'allowed':allowed,'after_policy_change':denied}))
             validated = self.command([sys.executable, "-I", "-S", "-B",
                                       source / "scripts/validate-copier-update.py", "--destination", project])
             self.assertEqual(validated.returncode, 0, validated.stdout + validated.stderr)
-            environment = self.adversarial_environment()
-            environment["PATH"] = "/no-git-or-authentication-tools"
             linted = self.command([interpreter, "-I", "-B",
                                    project / ".project-agent-workflow/scripts/lint-python.py"],
                                   cwd=project, env=environment)
