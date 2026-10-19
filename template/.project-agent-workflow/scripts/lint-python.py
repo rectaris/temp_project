@@ -11,6 +11,7 @@ import subprocess
 import sys
 import sysconfig
 import tomllib
+from types import ModuleType
 
 
 RUFF_VERSION = "0.15.7"
@@ -18,6 +19,7 @@ RULES = ["E9", "F541", "F631", "F634", "F821", "F822", "F823"]
 EXCLUDED_DIRECTORIES = {
     ".git", ".venv", ".uv-cache", ".ruff_cache", "__pycache__", "node_modules",
 }
+LOCAL_PROCESSES: ModuleType | None = None
 
 
 class LintError(ValueError):
@@ -78,10 +80,44 @@ def read_configuration(root: Path, workflow: Path) -> Path:
     return config
 
 
-def ruff_environment() -> dict[str, str]:
-    return {
-        key: value for key, value in os.environ.items() if not key.startswith("RUFF_")
-    }
+def _local_processes() -> ModuleType:
+    global LOCAL_PROCESSES
+    if LOCAL_PROCESSES is None:
+        root, workflow, _ = layout()
+        relative = (
+            "scripts/project_workflow/process_runtime.py" if workflow == root
+            else ".project-agent-workflow/scripts/process_runtime.py"
+        )
+        path = regular_path(root, relative)
+        with path.open("rb") as stream:
+            source = stream.read(2 * 1024 * 1024 + 1)
+        if len(source) > 2 * 1024 * 1024:
+            raise LintError("local process support exceeds its resource bound")
+        module = ModuleType(__name__ + "_local_processes")
+        module.__file__ = str(path)
+        sys.modules[module.__name__] = module
+        exec(compile(source, str(path), "exec"), module.__dict__)
+        LOCAL_PROCESSES = module
+    return LOCAL_PROCESSES
+
+
+def _query(argv: list[str], *, cwd=None, workflow_context=False) -> subprocess.CompletedProcess[str]:
+    processes = _local_processes()
+    environment = processes.workflow_environment() if workflow_context else processes.local_environment()
+    try:
+        if os.name == "posix" and hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
+            result = processes.capture(
+                argv, cwd=cwd, env=environment, description="Python lint prerequisite")
+            return subprocess.CompletedProcess(
+                argv, result.returncode, result.stdout.decode("utf-8"),
+                (result.stderr or b"").decode("utf-8"))
+        # Preserve the standalone tool's existing non-POSIX process model.
+        # It does not claim the POSIX workflow supervisor's group ownership.
+        return subprocess.run(
+            argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=60)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        raise LintError("Python lint prerequisite could not finish") from error
 
 
 def ruff_executable() -> Path:
@@ -102,11 +138,7 @@ def ruff_executable() -> Path:
 
 
 def check_version(executable: Path) -> None:
-    result = subprocess.run(
-        [str(executable), "--version"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-        env=ruff_environment(),
-    )
+    result = _query([str(executable), "--version"])
     if result.returncode:
         raise LintError(
             "the installed Ruff did not report its version: " + result.stderr.strip()
@@ -165,9 +197,9 @@ def require_fix_worktree(root: Path, workflow: Path) -> None:
     # The guard's verdict authorizes writes, so its interpreter is isolated too.
     # Inherited startup code could otherwise print a forged enforced result and
     # exit 0 before the guard reproduces the binding. The guard is stdlib-only.
-    result = subprocess.run(
-        [sys.executable, "-I", str(guard), "require", "--action", "applying Python lint fixes"],
-        cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    result = _query(
+        [sys.executable, "-I", "-S", "-B", str(guard), "require", "--action", "applying Python lint fixes"],
+        cwd=root, workflow_context=True,
     )
     if result.returncode:
         raise LintError(result.stderr.strip() or "task worktree guard refused lint fixes")
@@ -199,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
             "--no-cache", "--no-unsafe-fixes", "--fix" if args.fix else "--no-fix",
             "--", *targets,
         ]
-        return subprocess.run(command, cwd=root, env=ruff_environment(), check=False).returncode
+        return subprocess.run(command, cwd=root, env=_local_processes().local_environment(), check=False).returncode
     except (LintError, OSError, UnicodeError, tomllib.TOMLDecodeError, json.JSONDecodeError) as exc:
         print(f"Python lint failed: {exc}", file=sys.stderr)
         return 2

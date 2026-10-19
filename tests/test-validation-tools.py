@@ -19,6 +19,7 @@ from validation_tools.member_snapshots import MemberSnapshotsTest
 from validation_tools.native_request_frames import NativeRequestFramesTest
 from validation_tools.native_review_inputs import NativeReviewInputsTest
 from validation_tools.publication_preflight import PublicationPreflightTest
+from validation_tools.process_runtime import ProcessRuntimeTest
 from validation_tools.python_lint import PythonLintTest
 from validation_tools.question_set import CommittedQuestionCasesTest, QuestionSetBuilderTest
 from validation_tools.plan_authoring import PlanAuthoringInRepositoryTest, PlanAuthoringTest

@@ -2124,7 +2124,6 @@ def check_external_service_policy() -> None:
         "release.publish",
         "rectaris/temp_project",
         "check-ref-format",
-        "subprocess.run",
         'TYPESAFE_SERVICE = "typesafe"',
         'TYPESAFE_OPERATION = "decision.evaluate"',
         'r"https://api\\.typesafe\\.ai/v1/systemone#model=jev-"',
@@ -2139,7 +2138,6 @@ def check_external_service_policy() -> None:
         "def command_line_host(target: str) -> str | None:",
         "CANONICAL_HOST.fullmatch(guessed)",
         "class SingleValueAction(argparse.Action):",
-        "env=maintained_checker_environment()",
         "class RootArgumentParser(argparse.ArgumentParser):",
     )
     for marker in entrypoint_markers:

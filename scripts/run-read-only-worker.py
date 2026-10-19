@@ -128,12 +128,16 @@ def read_backend_header(path: Path) -> str:
 def policy_authorizer(checker: Path) -> Any:
     """Authorize each relayed request through the project's per-call gate."""
 
+    processes = load_managed_module("process_runtime.py", "project_agent_workflow_local_processes")
+
     def authorize(request: Any) -> bool:
         try:
-            completed = subprocess.run(
+            completed = processes.capture(
                 [
                     sys.executable,
                     "-I",
+                    "-S",
+                    "-B",
                     str(checker),
                     "authorize",
                     request.service,
@@ -146,14 +150,12 @@ def policy_authorizer(checker: Path) -> Any:
                     "--effect",
                     request.effect,
                 ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+                cwd=None,
+                env=processes.local_environment(),
                 timeout=AUTHORIZATION_TIMEOUT_SECONDS,
-                check=False,
+                keep_stderr=False,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, RuntimeError):
             return False
         return completed.returncode == 0
 

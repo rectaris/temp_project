@@ -1568,6 +1568,7 @@ PLAN_WORKFLOW_ALIGNED_SECTIONS = (
     "Review-Finding Budgets",
     "Successor Backlog Deferral",
     "Owner-approved development boundaries",
+    "Maintaining pinned controls for an owner-approved caller audit",
 )
 
 PLAN_ADMISSION_CONSTANT_SOURCES = (
@@ -4169,6 +4170,8 @@ def require_publication_preflight() -> None:
          "template/.project-agent-workflow/scripts/check-publication-preflight.py"),
         ("scripts/project_workflow/publication_preflight.py",
          "template/.project-agent-workflow/scripts/publication_preflight.py"),
+        ("scripts/project_workflow/process_runtime.py",
+         "template/.project-agent-workflow/scripts/process_runtime.py"),
     )
     for root_path, template_path in pairs:
         for relative in (root_path, template_path):
@@ -4182,8 +4185,11 @@ def require_publication_preflight() -> None:
             fail(f"publication preflight root/template bytes or executable mode differ: {root_path}")
         if root_path.endswith("check-publication-preflight.py") and not root.stat().st_mode & 0o111:
             fail("publication preflight entrypoint must be executable")
-    if SOURCE_REQUIRED.count("tests/validation_tools/publication_preflight.py") != 1:
-        fail("publication preflight consumer regression domain must be in the source inventory")
+    if inventory.count("scripts/project_workflow/process_runtime.py") != 1:
+        fail("source-side update validator process runtime must be in the update inventory")
+    for path in ("tests/validation_tools/publication_preflight.py", "tests/validation_tools/process_runtime.py"):
+        if SOURCE_REQUIRED.count(path) != 1:
+            fail(f"local process consumer regression domain must be in the source inventory: {path}")
     heading = "## GitHub publication prerequisites\n"
     policies = (read("references/orchestration.md"),
                 normalized_template_core("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"))

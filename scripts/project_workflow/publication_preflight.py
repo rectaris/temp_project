@@ -9,21 +9,17 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import selectors
 import shutil
-import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from urllib.parse import quote, urlsplit
 
 MAX_PATHS = 64
@@ -68,65 +64,10 @@ def _git_env():
 
 
 def _run(argv, *, cwd, env, data=None, limit=MAX_CAPTURE_BYTES):
-    """Bound both pipes and the process group, including inherited open pipes."""
-    source = tempfile.TemporaryFile() if data is not None else nullcontext(subprocess.DEVNULL)
-    with source as stdin:
-        if data is not None:
-            stdin.write(data)
-            stdin.seek(0)
-        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   start_new_session=True)
-        selector = selectors.DefaultSelector()
-        reaped = False
-        output = bytearray()
-        stderr_hash = hashlib.sha256()
-        stderr_size = 0
-        deadline = time.monotonic() + COMMAND_SECONDS
-        try:
-            for pipe in (process.stdout, process.stderr):
-                os.set_blocking(pipe.fileno(), False)
-                selector.register(pipe, selectors.EVENT_READ)
-            while selector.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError("read-only command exceeded its deadline")
-                for key, _ in selector.select(remaining):
-                    is_stdout = key.fileobj is process.stdout
-                    size = len(output) if is_stdout else stderr_size
-                    try:
-                        chunk = os.read(key.fd, min(65536, limit + 1 - size))
-                    except BlockingIOError:
-                        continue
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        continue
-                    if size + len(chunk) > limit:
-                        raise RuntimeError("read-only command exceeded its output bound")
-                    if is_stdout:
-                        output.extend(chunk)
-                    else:
-                        stderr_size += len(chunk)
-                        stderr_hash.update(chunk)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError("read-only command exceeded its deadline")
-            status = process.wait(timeout=remaining)
-            reaped = True
-            return status, bytes(output), "sha256:" + stderr_hash.hexdigest()
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError("read-only command exceeded its deadline") from error
-        finally:
-            if not reaped:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            for pipe in (process.stdout, process.stderr):
-                pipe.close()
-            selector.close()
-            if not reaped:
-                process.wait(timeout=5)
+    result = _support("process_runtime").capture(
+        argv, cwd=cwd, env=env, data=data, limit=limit, timeout=COMMAND_SECONDS,
+        keep_stderr=False, description="read-only command")
+    return result.returncode, result.stdout, result.stderr_digest
 
 
 def _git(repo, *args):

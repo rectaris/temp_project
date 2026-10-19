@@ -3,6 +3,7 @@ scripts/migrate-sequential-plan-worker.py
 scripts/snapshot-validation-witness-provenance.py
 scripts/update_agent_model_profiles.py
 scripts/validate-copier-update.py
+scripts/project_workflow/process_runtime.py
 template/AGENTS.md.jinja
 template/README.md.jinja
 template/.githooks/pre-commit
@@ -90,4 +91,5 @@ template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml
 template/.project-agent-workflow/scripts/native_review_inputs.py
 template/.project-agent-workflow/scripts/native_review_execution.py
 template/.project-agent-workflow/scripts/publication_preflight.py
+template/.project-agent-workflow/scripts/process_runtime.py
 template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md

@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
-import os
 from pathlib import Path
 import re
 import subprocess
 import stringprep
 import sys
+from types import ModuleType
 from typing import NoReturn
 import unicodedata
 from urllib.parse import unquote
@@ -60,7 +60,6 @@ CANONICAL_AUTHORITY = re.compile(
     r"(?::[0-9]{1,5})?"
 )
 URL_STRIPPED_WHITESPACE = frozenset({"\t", "\n", "\r"})
-CREDENTIAL_ENVIRONMENT_PREFIX = "TYPESAFE_"
 PARSE_ERROR = "root external-service policy error: invalid arguments\n"
 
 
@@ -400,27 +399,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def maintained_checker_environment() -> dict[str, str]:
-    """Pass the parent environment without any TypeSafe credential variable."""
-
-    return {
-        name: value
-        for name, value in os.environ.items()
-        if not name.upper().startswith(CREDENTIAL_ENVIRONMENT_PREFIX)
-    }
+def _local_processes() -> ModuleType:
+    path = ROOT / "scripts/project_workflow/process_runtime.py"
+    if path.is_symlink() or not path.is_file():
+        raise RootPolicyError("required local process support is unavailable")
+    with path.open("rb") as stream:
+        source = stream.read(2 * 1024 * 1024 + 1)
+    if len(source) > 2 * 1024 * 1024:
+        raise RootPolicyError("local process support exceeds its resource bound")
+    module = ModuleType(__name__ + "_local_processes")
+    module.__file__ = str(path)
+    sys.modules[module.__name__] = module
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    return module
 
 
 def delegate(argv: list[str]) -> int:
+    processes = _local_processes()
     delegated = [
-        sys.executable,
-        str(MAINTAINED_CHECKER),
-        "--policy",
-        str(POLICY),
-        *argv,
+        sys.executable, "-I", "-S", "-B",
+        str(MAINTAINED_CHECKER), "--policy", str(POLICY), *argv,
     ]
-    result = subprocess.run(
-        delegated, cwd=ROOT, env=maintained_checker_environment(), check=False
-    )
+    try:
+        result = processes.capture(delegated, cwd=ROOT, env=processes.local_environment())
+    except RuntimeError as error:
+        raise RootPolicyError("maintained policy checker could not finish") from error
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr or b"")
     return result.returncode
 
 

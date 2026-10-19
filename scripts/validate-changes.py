@@ -377,11 +377,43 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         "scripts/validate-changes.py",
         "template/.project-agent-workflow/scripts/validate-changes.py",
         "tests/validation_tools/changes.py", "tests/validation_tools/support.py",
+        "scripts/project_workflow/process_runtime.py",
+        "template/.project-agent-workflow/scripts/process_runtime.py",
+        "scripts/project_workflow/publication_preflight.py",
+        "template/.project-agent-workflow/scripts/publication_preflight.py",
+        "scripts/project_workflow/native_review_execution.py",
+        "template/.project-agent-workflow/scripts/native_review_execution.py",
+        "scripts/run-read-only-worker.py",
+        "template/.project-agent-workflow/scripts/run-read-only-worker.py",
+        "scripts/check-external-service-policy.py",
+        "scripts/validate-copier-update.py",
+        "template/.project-agent-workflow/scripts/validate-copier-update.py",
+        "scripts/lint-python.py",
+        "template/.project-agent-workflow/scripts/lint-python.py",
+        "tests/validation_tools/process_runtime.py",
+        "tests/validation_tools/publication_preflight.py",
+        "tests/validation_tools/native_review_inputs.py",
+        "tests/validation_tools/external.py",
+        "tests/validation_tools/python_lint.py",
+        "tests/validation_tools/generated.py",
+        "tests/test-validation-tools.py",
     }]
     choose(
         ["python3", "tests/test-validation-tools.py"], callers,
-        "Existing validation-tools caller tests register both changed-path CLI implementations.",
-        "tests/validation_tools/support.py:VALIDATE_CHANGE_MODULES",
+        "Existing local-child, policy, native/publication and generated-consumer regression tests.",
+        "tests/test-validation-tools.py:registered behavioral domains",
+    )
+    backend_fixtures = [path for path in paths if path in {
+        "tests/opencode_go_helpers.py",
+        "scripts/run-read-only-worker.py",
+        "template/.project-agent-workflow/scripts/run-read-only-worker.py",
+        "scripts/project_workflow/process_runtime.py",
+        "template/.project-agent-workflow/scripts/process_runtime.py",
+    }]
+    choose(
+        ["python3", "tests/test-sandboxed-plan-worker.py"], backend_fixtures,
+        "Existing read-only invocation/backend consumers; full validation and unresolved correspondence remain required.",
+        "tests/test-sandboxed-plan-worker.py:read-only invocation test classes", covers=False,
     )
     defaults = select_commands(paths, diff_mode)
     validate_selected_commands(defaults)

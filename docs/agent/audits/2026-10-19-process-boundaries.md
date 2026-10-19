@@ -1,0 +1,269 @@
+# 起動・子プロセス・Git・外部サービスの利用箇所
+
+## この記録の範囲と現在地
+
+対象は `temp_project` と生成テンプレート。別プロジェクトの更新、無関係なホームディレクトリの探索、remote push、PR・Issue操作、課金、アカウント変更は対象にしていない。
+
+調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。その後のfixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。この文書はPlan468の候補実装段階の調査票であり、全体適用済み、正式レビュー済み、正式検証済みを意味しない。各実装の受入れ状態は、その計画と完了保管記録で確認する。
+
+元のPlan467実行、current-work、journal、reviewer registry、採用pinを変更していない。既知の累積観測はreview43、request49、correction35、diagnosis3、reconstruction2。未知の過去消費は未知のまま保持する。補助調査は読取り専用で、親が呼出し関係と重要な根拠を照合した。汎用helperの返答を、指定native profileやproviderの実行証明、正式receiptにはしていない。
+
+### 判定の読み方
+
+同じファイルでも、起動、環境、Git、認証、終了処理の判定は異なる。
+
+| 表記 | 判定 | 意味 |
+|---|---|---|
+| S | 必要な保証を満たす | 記載した処理・性質についてのみ。ファイル全体や全hostの安全宣言ではない |
+| N | 同等の対策が必要 | 根拠のある不足。改修完了まで残件とする |
+| D | 用途が異なるため維持 | 認証、書込み、通常の製品検証、長時間監督などの意味を維持する。不要な環境継承まで正当化しない |
+| U | まだ判断できない | 対象外・安全・検査不要にはしない。適用判断に不足する事実を併記する |
+| C468 | Plan468の候補で改修 | 実装した範囲。独立した最終差分レビューと正式検証による受入れは別 |
+
+以下の略記は正確な物理配置を表す。
+
+- `R/` = `scripts/`
+- `W/` = `scripts/project_workflow/`
+- `T/` = `template/.project-agent-workflow/scripts/`
+- `RH/` = `.project-agent-workflow/hooks/`
+- `TH/` = `template/.project-agent-workflow/hooks/`
+- `V/` = `.codex/skills/verify-copier-update/scripts/`
+- `TV/` = `template/.project-agent-workflow/skills/verify-copier-update/scripts/`
+
+`R/name ↔ T/name`、`W/name ↔ T/name` は両方を調べた対象。通常の配布先は `.project-agent-workflow/scripts/name`。同名でもrootとtemplateの意図的な差は残す。root専用と記したものに架空のtemplate対応物を追加しない。
+
+## 1. Plan467の保証とPlan468の変更
+
+| 利用箇所・実際の経路 | 判定と根拠 |
+|---|---|
+| `R/check-publication-preflight.py ↔ T/check-publication-preflight.py` → 隣接するpublication共通module | S：入口で隔離Python、package footprint、一意な配置、symlink、通常ファイル、上限と安定したsourceを確認してから実行する。rootのディレクトリ名を配置判定に使わない。入口検査は共通moduleへ移さない |
+| publication `main --goal local` | S：Git、認証、provider、使い捨て適用へ進む前に返る。ローカル完成にGitHubの新しい必須条件を加えない |
+| publication `_git_env/_git/_base_blob/_apply` | S：信頼するGit、暗黙fetch禁止、置換・設定・optional lockの抑制、immutable object読取り、外部diff/textconvを使わない比較。適用は非repositoryの使い捨て環境。live index/refへの適用ではない |
+| publication `_run` | N→C468：成功時にleaderを先に回収して、閉じたstdioを持つ同groupの子孫を残せた。`process_runtime.capture` へ移し、各stream・期限・stderr digestを維持してgroup終了をleader回収より先にした |
+| publication `_support` とcustody childのmodule読込み | N：入口の強いsource検査は、importlibや既存cacheを使う全support読込みへ自動伝播しない。local goalの早期returnを維持して後続の起動改修で扱う |
+| publication GitHub client | S/D：認可済みreadごとのpolicy確認、既存account、正確なref/object/PR、page完全性、再読取りと元のcapture照合を維持する。`HOME/GH_CONFIG_DIR/XDG_CONFIG_HOME/GH_TOKEN/GITHUB_TOKEN` と既存proxy設定は用途のある選択済みcontext。ローカル環境で一律に置換しない。成功は公開許可ではない |
+| `W/native_review_execution.py ↔ T/native_review_execution.py` のresolver・policy child | N→C468：正確な `sys.executable -I -S -B`、認証不要の環境、有限captureへ移行。実際のmetadata/inference用account環境とは分離 |
+| 同module `_configured_route` の取得・解放 | N→C468：Popen後のselector作成・登録の失敗もcleanup内へ入れた。元のaccount/runtime binding、RPC、no-model-turn、signal復元を維持。RPCの応答照合は次節の別残件 |
+| `R/run-read-only-worker.py ↔ T/run-read-only-worker.py` の `policy_authorizer` | N→C468は起動・終了処理と有限capture。従来もchildの環境は最小で、認証環境の再実装ではない。実際のprocess backendが作るcallbackのcwd、30秒とboolean拒否を維持する。主スレッド以外でもglobal signal handlerを設置しない。native resolutionの早期returnはこのcallbackを起動しない |
+| `R/check-external-service-policy.py` → template-owned checker | N→C468：旧TypeSafe-onlyの除去では他provider情報を引き継いだ。狭いlocal環境と隔離childへ移行。旧builder/prefixとmock forwarding、実装名・process APIの固定検査を削除。TypeSafeの実際のpolicy・拒否規則は維持。root固有bridgeであり、生成側checkerは直接のleaf |
+| `R/validate-copier-update.py ↔ T/validate-copier-update.py` のv2 policy確認 | N→C468：own distributionの共通処理を使い、認証不要の隔離checkerへ。更新先のcodeを補修して試験を通す経路は作らない。Git読取りは別残件 |
+| `T/validate-changes.py` の既知のpolicy check | N→C468：通常・JSON・earlyの全実行枝で、当該の定数commandだけをown Pythonへ解決する。選択一覧は元のcommand、実行結果argvは実際のcommand。root selectorにはこのpolicy選択がない。他の製品検証を一律に無認証化しない |
+| `R/lint-python.py ↔ T/lint-python.py` | N→C468はchild環境・有限照会。S/Dはown interpreterのRuff選択、0.15.7、固定設定、no-cache、safe F541 fix、通常scanのstreaming。通常scanに64KiB/60秒の新しい上限を加えない。guard childだけ既存のenforcement/session 3変数を保持する |
+| `R/lint-project-workflow.sh` のpolicy check | C468：選択済みPythonを使う当該childを `env -i` と `-I -S -B` で起動。他のtest/toolchain起動を改修済みとは扱わない |
+| `W/process_runtime.py ↔ T/process_runtime.py` | 新規の狭い処理。明示環境、stream別上限、期限、未回収leaderの所有確認、group終了後の回収。任意の認証選択・権限付与・状態台帳は持たない。groupを離れた子孫は保証しない |
+
+### 実際に確認した初回の経路
+
+私的な実行原本はtask-bound artifactとして保存し、managed publish時の退避対象にする。ここでは原本の代わりになるreceiptを作らない。
+
+- own task `.venv` の実Pythonから、実root policy CLIをGit・認証toolのないPATHで実行し、exit0を観測した。渡したcanaryは全て非秘密。
+- 実root Ruff CLIのsafe fix経路で、実worktree guardとpinned Ruffを通し、exit0と対象sourceのbytes不変を観測した。
+- 再現済みのpublication成功時漏れを、同じ30秒の子孫・閉じたstdioの場面でrootとflatの両方から確認した。SIGKILL完了の観測に最大1秒だけ待ち、両方でleader exit0、子孫非生存、fixture自身による回収、終了signal9を観測した。
+- 最初のprobeの `actual_provider_calls: 0` は計測値ではなく意図を表す定数だった。原本を変更せず解釈訂正を保存した。外部call数を実測した証拠には使わない。
+
+`waitid(WNOWAIT)` のない環境では新しいowned captureは子を起動する前に利用不可を返す。Ruffの既存standalone direct-process profileは維持する。実測hostはLinux。この記録を他hostの動作証明にしない。host全体の機能保証や任意の同一userによる置換耐性を追加したわけではない。
+
+初回のclass限定診断では、新しい実consumerと既存Ruffの27件が成功した。これは宣言したfocused/full検証ではない。freshと使い捨てupdateは実Copierとinstalled CLIを使い、更新先のファイルを手で補修していない。
+
+`opencode_go_helpers.py` の既存native resolution用copy listは変更しない。実際の経路はauthorizer作成より前に返るため、新runtimeを配布する必要がない。既存のroot/flat CLI classは追加の診断対象にし、early選択はruntime/worker変更にも対応付ける。profileの解決だけでbackendやproviderが実行されたことにはしない。
+
+## 2. 終了処理・環境で残る製品側の全呼出し系統
+
+以下はDの意味を保ちながらNの不足を改修する対象。共有helperを変えるだけで直接呼出しまで済んだことにはしない。
+
+| 実際の呼出し元・helper | 判定・残す意味・必要な対応 |
+|---|---|
+| `R/run-sandboxed-plan-worker.py ↔ T/…` の `run_subprocess/run_bounded_subprocess` | N：既定env継承、reader取得前のcleanup不足、wait/poll後のgroup終了。D：combined出力予算、正式validationの無上限streaming、custom worker/inferenceの長時間監督を区別する |
+| 同runnerのNode/npm version、自立性確認、Bubblewrap probe | N：auth不要のhost childと有限capture。D：選択済みNode/npm tree、private runtime PATH。system Nodeへの置換はしない |
+| 同runnerのcollection、worker、validationのhost Bubblewrap起動 | N：outerに非Gitの全環境を渡している。S/D：innerのclearenv、scratch HOME/cache、browser snapshot、明示worker-env、必要なstaged CODEX_HOME。outerとinnerを別に扱う |
+| 同runner → controllerのcheck/start、selftest init、直接apply類 | N：helper外の無制限・全環境childもある。D：checkと状態変更、private index/object、最終applyの権限は同じではない |
+| `W/agent_eval_execution.py` のbounded helper | N：reap前後とreader失敗時の所有・終了。S/D：version照会のPATHだけのouter env、無認証scratch account、networkless sandbox、stdout超過は中断・stderr超過はdrain。root専用 |
+| `W/agent_eval_verification.py` のcomparison | N：比較だけなのに全環境・無制限capture。S/D：verifierの既存scratch/networkless環境、case別timeout、再構成candidateをagentが変更したGit configから分離する設計。root専用 |
+| `W/opencode_go_backend.py ↔ T/…` のprobe/client | N：取得失敗・poll/reap後のgroup処理。S/D：probeの最小outer env、scratch設定、別のtruncation/cancel/nonce/history protocol。認証が必要なserve/request用secret relayを削除しない |
+| `R/manage-plan-worktrees.py ↔ T/…` のUV cache query | N：無認証のlocation照会を独立させ有限出力・group処理へ。D：default user cacheを返す意味。選択Linux uvでHOME/XDG_CACHE_HOMEの挙動は観測済み。scratch cacheへ勝手に変えない |
+| 同managerのUV sync/check | N：所有中のwait/cleanupが必要な範囲を確認。D：600秒、通常のUV設定・必要なregistry/build/toolchain認証、明示cache、syncとresume `--check`、retry commandの等価性。既にBaseExceptionを捕捉するため再実装しない |
+| `R/orca-coordinator.py ↔ T/…` のtransport | N/U：versionとconnected status/show/createを分け、後者の必要contextを確定する。既存CLI選択は正しい。実installed CLI docsで `ORCA_PAIRING_CODE/ORCA_ENVIRONMENT` がconnection入力と分かったが値は調べていない。任意のprovider情報を保持する根拠にはならない |
+| 同Orca → adapter、`R/run-parallel-plans.py ↔ T/…` の4種類のchild | N：finite authority/retirementと長いworker/provisioningを分ける。D：terminalの持続、handoff、group/session、workerへの正規認証。transportの15秒をworker全体へ適用しない |
+| `T/lint-plan-docs.py` → restructure verify、root checker → owner-boundary projection | N：auth不要のfinite local Python。D：既存のhistory/parser/validation authority |
+| `T/check-harness-profile.py` → comparison | N：auth不要の明示file比較。D：凍結した入力/digestと採用判定 |
+| `T/template-feedback.py` → guard | N：auth不要のguard childとroot lookup。D：OS-account-owned state、session/enforcement、拒否後に書かない振舞い。root entryもこの実装へ届く |
+| `RH/agent_log_event.py ↔ TH/…` → transcript importer | N：全環境、20秒のdirect-childだけの監督。D：明示source/run-id、local log書込み、best-effort。明示run-idがあるchildへfallback用環境を丸ごと渡さない |
+| `RH/semantic_guard_advisory.py ↔ TH/…` → current-work/referent pending | N：全環境、無制限captureの枝。D：advisoryと復元の意味。早い成功で受入れや停止解除をしない |
+| `RH/stop_review_gate.py ↔ TH/…` → outstanding/completion | N：bare Python/shell、全環境、direct timeout。D：Stop/advisoryのnonblocking性。未知を退役済みにしない |
+| `R/check-copier-template.py` のhook parity child | N：fixture run-id以外の実環境は不要。D：一時log出力・選択済みPython。root専用 |
+| `R/restructure-plan.py ↔ T/…` のprospective verify | N：disposable overlayの認証不要child。D：意図したclone/overlay/verification、元履歴とinvariant境界 |
+| `R/snapshot-validation-witness-provenance.py` のguardian起動 | N：失敗した取得のteardownと不要env。D：valid ready後は最大1時間存続する正規guardian。10秒のready期限とdetach/socket/capability/consumeを維持。root専用 |
+| `R/adopt-to-namespaced-layout.py` のrecopyとhook wiring | N：local wiringをauth不要childとして分離。D/U：Copier recopyは通常toolchain、trust/force、必要なsource認証が別用途。forceを通常updateへ広げない |
+| `R/verify-downstream-baselines.py` のverifierとtriage | N：frontend startupとfinite triageの不要env。D：長い互換検証、own依存、PyYAML/fallback。root専用 |
+| `V/verify-copier-update.py ↔ TV/…` のRecorder children | S：私的HOME/TMPと明示env。N/D：file checkerの有限captureと任意の製品validation/Copierの長い処理を分ける。既存の私的検証契約を通常製品validationへ強制しない |
+| `R/plan_validation_commands.py ↔ T/…` と汎用selector実行枝 | D：宣言済みPython/pytest/UV/npmや製品検証の正常なtoolchain、設定、cache、必要な認証を保持。allowlistに載ることは無認証の証明ではない。既知のfinite内部検査だけを個別に分ける |
+| adoption生成bridge、`T/plan_validation_commands.py` の互換exec | D：汎用commandのprocess replacement。全用途へ一律query上限・環境除去を入れない。実際の最終commandで分類する |
+
+## 3. Gitの実際の呼出し元
+
+metadata/object読取り、worktreeの正規化比較、意図した書込み、単なる診断を分ける。`--no-ext-diff --no-textconv` やprivate indexだけではclean/process filter、fsmonitor、nested Git、暗黙fetch、index refreshを全て防げない。raw-state比較は保持の証拠であり、Gitの意味に沿った比較結果の代用品ではない。
+
+| 実際の利用先 | 判定と用途 |
+|---|---|
+| `W/worktree_guard.py ↔ T/…` とそれをaliasするmanager、authoring、restructure、controller | N：bare Git・非Git認証環境・有限監督。既存のGIT変数除去、no-lazy-fetch、設定・置換・lock・hook/fsmonitor抑制は既にあるので作り直さない。helperには正規writerもあり、全callをimmutableにしない |
+| `W/parent_authority.py ↔ T/…` → member snapshots・native accepted profile | N：信頼Gitと非認証captureはあるが、immutable readerの暗黙fetch・設定抑制が不足。metadata/object専用なので無関係なfilter付きrepositoryを一律拒否しない |
+| `R/plan-execution-state.py ↔ T/…` | N：helper、直接ancestry/HEAD/plan/origin照会、immutable pair diff、live target/scope diffを全て対象にする。live比較は正規化やfilterの意味を勝手に変えない |
+| `W/native_review_inputs.py ↔ T/…` | Nはexecutable/offline環境。S/Dは既存のexecutor/gitlink拒否、literal driver名を含む全read-set検査、optional-lock抑制、target identity。既存対策を消して環境helperだけにしない |
+| `W/repair_validation.py ↔ T/…` | controller経由のNを引き継ぐ。既存のprivate evidence、frozen patch/index/custody、明示lock/diff抑制を維持 |
+| `R/parallel-plan-state.py ↔ T/…` | N：helper外の直接Git、status、target ref、committed blobも含む。既定のexec-path/CA継承を無認証readerの根拠にしない |
+| `R/restructure-plan.py ↔ T/…` | N：history/tree/blob証明とstatus/index、直接照会を分ける。disposable clone/overlayはDのwriter |
+| `T/planlib.py` のhistory evidence | N：metadata/object読取り。rootに同名実装はない。新しい全repository filter拒否は不要 |
+| `W/worker_backends.py ↔ T/…` のtracked input、read-only worker root lookup | S：実際の狭いindex-only query/root queryは明示最小envと有限処理。object/worktree read全般へ拡大解釈しない |
+| `R/verify-parallel-plan-sessions.py ↔ T/…` | N：offline provenance、immutable patch再構成。既存digestの意味は維持 |
+| `R/build-plan-question-set.py` | N：root専用offline history。metadata/objectだけでworktree全体のfilter拒否は不要 |
+| `R/validate-copier-update.py ↔ T/…` | N：root/unmerged/deletion/ownership/profile/clean-start。worktree読取りの前に必要な保持条件を確認し、Gitの正規化結果を維持する |
+| `R/snapshot-validation-witness-provenance.py` | N：元sourceのclean/recovery読取り、逐次stream読取りの「bounded」helper。guardianの意図したwriter/supervisionは別 |
+| `R/verify-downstream-baselines.py`、adoptionの歴史読取り | N：immutable metadata/objectとdestination worktreeの区別。root専用 |
+| `V/verify-copier-update.py ↔ TV/…` のoriginal snapshot/tag selector | N：executable/offline環境と直接tag照会。S/D：既存のclean/process/gitlink事前拒否、raw tracked/ignored/index/ref保持、明示的なdisposable clone/commit/update |
+| root/generated change selector、`T/security-static-check.py`、`R/check-text-hygiene.py` | Nは不要env/trusted executable。Dは通常diff/status/whitespace診断。診断を新しい必須filter拒否へ変更しない。`hash-object` に `-w` がないempty-tree計算をobject書込みと誤認しない |
+| `R/check-copier-template.py` と `R/check-root-agent-policy.py` のcommitted evidence照会 | N：root専用immutable reader。別にあるselftestのGit init/add/commitはD |
+| Orca lookup、feedback guard discovery、human-report HEAD | Nは狭いmetadata lookup。Dはunavailable/advisory、通常transport選択。新しいrepository全体の拒否条件を加えない |
+| completion/workflow-statusのstatus、embedded Python | Nは呼出し環境。Dは通常診断でありno-effect保証ではない。filter/indexの影響を未対応のまま安全扱いしない |
+| `R/check-external-service-policy.py` の `check-ref-format` | N：syntax-onlyのauth不要Git。C468のPython child改修とは別。Gitの実際のref意味は維持 |
+| manager create/publish/retire、parallel adapter、retire-merged-worktrees | D：worktree add/remove/repair、stage/write-tree、CAS ref更新、ff-only、branch削除。N：trusted環境、nested submodule dirtiness検査。親所有reference-transaction hookを無効化せず、そのembedded Gitも対象にする |
+| sandbox runnerのhost source/private index/object/alternate、直接apply | N/D：host clean filterはprivate indexだけでは防げない。正規のprivate Git上書き、source reconciliation、最終apply権限を保持。sandbox内collectionとは別 |
+| evaluationのbyte再構成fixture | S/D：親所有bare repository、fast-import、private indexとdisposable applyを保つ。選択Git/PATHのNだけを別に解消。agentが変更したconfigを再利用しない |
+| test・shell fixtureのGit | 次節の全producerを対象。init/add/commit/tag/local fetch/checkoutは必要なD。実sourceの読取りはN。故意のfake Git/filter/hook注入を削除しない |
+
+### 親が実行して確定した追加の不具合
+
+- guard `require_task_worktree` はroot照会失敗を捕捉してunenforcedへ返せる。使い捨てのcanonical-origin repositoryとexit128のfake Gitで、`PROJECT_AGENT_WORKFLOW_REQUIRE_TASK_WORKTREE=1` でもCLI exit0・`enforced:false` と不要canaryの到達を観測した。trusted Gitと環境だけでなく、明示enforcement時の失敗保持も最終のpinned-control改修対象。canonical originのない本来の対象外は別に維持する。
+- shellの最初のroot lookupが失敗して `return 0` する入口も同じ経路の上流。guard本体だけで完了とはしない。
+- これらは非秘密のfixtureによる確認であり、実credential流出や実侵害を観測した記録ではない。
+
+## 4. 起動と共通Pythonの読込み
+
+`-B` は書込み抑制であり、古いpycの選択を排除しない。`resolve()` はsymlink拒否ではない。同じ `__file__` やname-only cacheは安定したsource bytesの証明にならない。一方、guardを二重実行するとprocess-local lockが二重になりdeadlockし得るため、cacheを全部捨てる案も採らない。
+
+| 実際の入口・読込み経路 | 判定と残す意味 |
+|---|---|
+| read-only worker → backend siblings → transport/worker_backends | N：ディレクトリ名によるroot/flat判定、importlib、同path cache、推移するimports。D：native skill UIのPyYAML、選択済み環境。全体へ `-S` は使わない |
+| manager、stale-record retirement → shared guard | N：top-levelとname-only cache、first-existing。D：一つのguardとlock state。managerのrestructure readerも対象 |
+| runnerのplanlib/guard/parser/backends/group/native module loader、parallel adapter、Orca adapter | N：自分のdistributionと対象repositoryのguardを区別してcanonical sourceを確認。D：target guardと本来のno-guard動作を常に隣接moduleへ置換しない |
+| parallel-state → parser/manager、execution-state → worker/group/guard、restructure → guard/parser/control reader | N：名前cache・live bootstrapと推移したsource。D：採用済みclosureとの交差。単なるhelper変更としてpinを迂回しない |
+| authoring → guard/parser/scope candidates、template planlib、validation parser → planlib、template plan lint → parser/group | Nはauthority closure。Dは一つのguard、root/templateの意図した配置差、scope-candidatesのadvisory/unknown。依存不足を安全な解析済みにしない |
+| `R/parent-authority.py`、`R/member-snapshots.py` とflat counterparts | Sはdirect shellの固定隔離Pythonだけ。Nは明示非隔離Python、entry/ancestor、bounded stable sourceの読込み |
+| parent-authority `launch_contract`、member snapshots `fixed_module/expected_manifest`、controller `necessity_published_module` | S/D：accepted bundle/commit、inventory digest、固定parserの検証済みbytesを実行する別の保証。live helperや一般cacheへ置換しない。contractは実行許可を与えない |
+| native inputs `source_module/current_inputs` | N：live controllerを最初に実行するbootstrap。D：その後のadopted/published照合。後段の検証では実行済みbootstrapを保護できない |
+| rootのharness/feedback/collector/direction/comparison/summary wrapper群、overviewとplan_overview | U/N：通常のtemplate delegationをcanonical-source済みとはしない。D：cwd非依存のparserや既存report/advisoryの意味 |
+| manifest/import-transcript wrapper、agent-log-event → template hook bridge | U/N：多段のrunpyとsibling importを実際のproducerまで扱う。D：best-effort logとroot/templateの差 |
+| agent-eval entryと `load_tool_module`、score-plan-featuresのquestion-set load | U/N：no-bytecodeだけではstartup/cache sourceを保証しない。D：offline/file-only、選択toolchain、既存module再利用 |
+| rootのCopier/policy checker、copier fixture parser chain | D：own locked PyYAMLと維持済みparserを使う。入力shellは解析するdataであり実行しない。内部tool-source loaderのsource保証は別に確認する |
+| `T/security_rules.py` → policy reader → report/security/pre-tool consumer | N/U：選択するmanaged scriptsをimports前に確定。D：既存のmissing-policy扱いを勝手に全体fail-closedへ変えない |
+| 実hook producer `.codex/hooks.json` とtemplate jinja | N：12個のcommandがmanaged hookを直接呼ぶ。standalone `.codex/hooks/*.py` bridgeだけを直しても保護されない。`copier.yml` は既存hook JSONをskipし、通常taskはmodel-profile更新だけ。versioned hook wiringはv1.1.1向けであり、template変更だけでは既存利用先へ届かない |
+| pre-tool → security_rules/tool_command_context → target guard | N：canonical selectionを先に行う。D：対象repositoryのguard、load失敗と本来のno-guardの区別。Stop/logger/advisoryはnonblockingのまま |
+| shell、CI、docs、Copier task/migrationのPython producer | Nは必要なstartup隔離。D：Ruffはown環境の `-I`、PyYAML/Copierを使う入口を無条件 `-S` にしない。入口のチェックは最初の共通moduleより前に残す |
+| skill scripts | `natural-japanese/scripts/check-japanese-prose.py` はstdlib advisory。`V/verify-copier-update.py` とtriageは通常toolchain/optional YAML。`check-triage-coverage.py` のSourceFileLoaderはresolver sourceを実行し、検査対象verifierはAST data。D/Uとして区別し、rootとgenerated skill配布の両方を対象にする |
+
+その他のordinary startupも棚卸しした。rootの `build-plan-question-set.py`、text/YAML/TOML checker、model-profile/hook-wiring updater、baseline verifier、natural-japanese evaluation、snapshot/adoption/migration、生成側のformat/referent/retire/migrate/structure/search各ツール。追加のdynamic loaderが見つからないことを、外側のproducerや環境が安全という判定には使わない。
+
+## 5. shellの全producer
+
+baselineはroot10 shell、template17 shell、pre-commit2、polyglot header6の計35物理ファイル。
+
+| 利用先 | 判定と必要な保持 |
+|---|---|
+| root/template `check-agent-completion.sh` | N：inline Python、verifier require、Git status。D：inspection/evidenceの意味 |
+| root/template `complete-plan.sh`、`finalize-active-plan.sh`、`shelve-plan.sh` | N：root/guard/verifier/group/referent/inline Python。D：正規のlock、atomic plan/index更新、archive、context rebinding、timezone/date、session/enforcement |
+| template `promote-plan.sh`、`create-plan.sh` | N：local authoring/validation child。D：意図したwrite、rollback、TMPDIR。createの9個の明示PLAN_AUTHORING/PLAN_ADMISSION変数はproducerとして保持 |
+| template `lint-plan-docs.sh`、`format-plan-docs.sh`、`next-plan-id.sh`、`select-task-context.sh` | N：選択Pythonとlocal helper。D：各query/writeの意味。provider環境は不要 |
+| template `workflow-status.sh`、`clean-handoffs.sh` | N：text/JSON双方のchild。D：通常status、dry-run/applyのlocal削除。診断を権限ゲートへ変えない |
+| root/template `.githooks/pre-commit` | N：guardとstaged materialization/completion。D：TMPDIR、既存filter無効化、stageの正確な意味。周囲の正規git commitの認証や親hookまで一律に除去しない |
+| root `lint-project-workflow.sh`、`lint-github-actions.sh` | N：auth不要のvalidation children。D：own .venv、selected tools、CI/TMPDIR/PYTHONPYCACHEPREFIX/REQUIRE_COPIER、REQUIRE_ACTIONLINT。hooksPath診断の値を取得前に上書きしない |
+| root `install-actionlint.sh` | D/U：明示downloadは許されたTLS/proxy等を要し得る。固定1.7.12/SHA検証・extract/versionのlocal childとは分ける。任意のprovider鍵を渡す根拠はない |
+| root `init-project-workflow.sh` | D/U：選択Copier、local source copy、trust、明示forceとtasks。通常toolchain/configurationの実要件を先に確定する |
+| template `update-from-copier.sh`、`run-copier-update.sh` | Nはlocal pre/post validator。D/Uは認可済みsourceからの通常Copier更新。successful exec後の古いpostcheckは実行されない。認証付きGit/Copierをlocal validatorと同一視しない |
+| root/template `context-compress.sh` | Nはlocal excerpt/hash/path/manifest。Dは明示outputとCONTEXT_COMPRESS/HEADROOM_DISABLED設定。Headroomの正確なbackend/version/authはU。unknownを無認証・通信なしにしない |
+| template `skillspector-scan.sh` | D/U：既定no-LLMと明示LLMを分離。LLMの正規認証を削除しない。既定flagだけで外部CLI内部のoffline性を証明しない。未導入を新しい必須gateにしない |
+| root/template `sync-plan-to-linear.sh` | Nは起動env。D：現在はstdlib local draft/dry-runと未接続時の拒否だけ。未実装のproject adapterに必要なtokenを今のchildへ推定継承しない |
+| publication/member-snapshots/parent-authorityのroot/template header6個 | Sは固定 `/usr/bin/python3 -I -S -B`。これはenv除去の証明ではない。各bodyの実要件とproducerを扱い、無関係なown-venv toolへ固定system Pythonを広げない |
+
+## 6. testとfixtureの全利用箇所
+
+baselineの `tests/` 非fixture Python66ファイルを全て棚卸しし、直接launch47、直接launchなし19を区別した。Plan468はprocess runtime domainを1ファイル追加する。temporary repository、fake HOME、fake providerだけでは実credentialやPython/Git設定の継承を防げない。
+
+次表のNは通常のouter test child。故意に注入する非秘密の攻撃環境、fixture writer、loopback、toolchainのDを削除して通してはならない。aggregateだけ、supportだけ、`run_hook`だけの変更では直接の迂回経路が残る。
+
+| 全47 launchファイル | 根拠となる実経路と判定 |
+|---|---|
+| `prepare-smoke-source.py`、`select-copier-fixture-validator-tests.py` | N：直接Git、clone/stage/commit/tagとJSON/plain test dispatch。D：source readerとdestination writerは別 |
+| `test-agent-eval.py`、`test-sandboxed-plan-worker.py` | N：独立wrapper、direct Popen、embedded worker/session、in-process bounded-helper呼出し。D：fake CODEX_HOME/PATH/PYTHON、private object/index、npm offline postinstall hardlink、selected node/venv、cancel/escape/flood |
+| `test-plan-execution-state.py`、`test-plan-restructure.py` | N：各class固有CLI、並行Popen、nested session、実shell validation、manager/lifecycleの直接呼出し。D：installed-scripts route、synthetic cloud records、ledgerと履歴保持 |
+| `test-copier-adoption.py`、`test-copier-migration.py` | N：Git、migration/provenance children。D：failpoint、Git redirect、Unix socket guardian/recoveryと意図したlocal writer |
+| `test-development-direction.py`、`test-harness-comparison.py`、`test-harness-profiles.py`、`test-human-report.py` | N：root/generated CLIのstartup/env、比較FIFO、minimum Python選択。D：必要なPyYAML/selected Python、明示pycache。report URLはdata |
+| `test-git-retirement.py`、`test-stale-record-retirement.py` | N：普通のwrapperと直接CLI。D：明示no-lazy解除、fake Git、redirect/lock/fsmonitor/transaction-hook、scan refusal。過去の拒否されたpromisor再現を再送しない |
+| `test-natural-japanese.py`、`test-referent-contract.py`、`test-text-hygiene.py` | N：ordinary CLIとdirect hook/relocation。D：advisory、fixture-owned Git変換。本文のprocess-free性とouter startupは別 |
+| `test-orca-coordinator.py` | N：fixture Gitとfake monitorのouter env。D：選択済みfake orca、monitor寿命、race、FAKE_ORCA設定。実Orca createを呼ばない |
+| `test-template-feedback.py`、`test-template-feedback-collection.py`、`test-template-feedback-pipeline.py` | N：CLI、Git、実local Copierとgenerated child。D：own dependencies、既存policy/report/candidate/decision/directionのbytes保持 |
+| `test-verify-copier-update.py` | N：normal run/source read/direct refusal。D：fake Copier/argv、明示的なoriginal ignored-file変更テスト、source/target保持 |
+| `opencode_go_helpers.py`、`opencode_go_transport.py` | N：outer Git/Python/Bubblewrap/owner。S/D：inner clearenv、loopback sentinel、pinned real CLIのconformance、hostile binary、credential-file negatives。実provider推論の証拠ではない |
+| `validation_tools/changes.py`、`generated.py` | N：Git、selector、completion、formatter/security/legacy、direct clone。D：invalid GIT_DIR、生成・更新の実consumer。C468のroot fixture copyは依存が増えない。template実行は新domainで扱う |
+| `validation_tools/external.py`、`native_review_inputs.py` | N：outer CLI/Git/manager/installed-update。D：TypeSafe sentinel、explicit native fake runtime/env。C468は内側のbridgeであり、outer全体を完了扱いしない |
+| `validation_tools/feature_scoring.py`、`question_set.py` | N：history helperとdirect probe。D：socket-denial bootstrap、deterministic author/committer date。Python socket拒否は別Gitの通信拒否ではない |
+| `validation_tools/member_snapshots.py`、`parent_authority.py` | N：fixture Gitと普通のwrapper。D：launch contractの明示env、startup poison、fixed bundle/snapshot。mount fixture修復は別途受入れ済み |
+| `validation_tools/plan.py`、`plan_authoring.py` | N：各local/installed/shell/managerの直接経路。D：Git poisoning、bytecode抑制の故意解除、missing-Copier PATH、selected own interpreter |
+| `validation_tools/publication_preflight.py` | S：outer明示非秘密env、fake GitHub、local goalと隔離起動。N：fixture Git自体の暗黙fetch/選択。D：故意の非隔離拒否case。C468でGitHub fixtureだけに新runtimeを配布し、local-goal fixtureに不要依存を足さない |
+| `validation_tools/python_lint.py` | Nは残るordinary outer/manager/Git/UV。C468は実Ruff privacy/大きいstreamと新runtime fixture。D：RUFF設定、hostile startup/PATH、通常scan、real own-uv環境。旧globals・private environment builderの固定検査は維持しない |
+| `validation_tools/release_skill.py`、`selector_agreement.py`、`smoke_source.py` | N：Git/実emit argv/selector/Python/shell replay。D：tag等のlocal例、明示sibling PYTHONPATH、copy mutation。push例はdataとして検査するだけ |
+| `validation_tools/worktrees.py` | N：classごとのwrapper、direct Git/manager/session/crash/retry/lock-holder。D：fake UV/config污染、session ownership、OS-account state。fake HOMEで実account stateが置換されたと扱わない |
+| `hooks/support.py`、`context.py`、`gates.py`、`logging.py`、`resource_summary.py`、`semantic.py` | N：run_hookとそれを迂回する全Git/Python/shell。D：Noneで明示unset、log/run/session、HEADROOM_DISABLED、concurrency、file race、installed Copier、skill bytes、pre-commit/filter fixture |
+| `copier_fixture_validator/contract.py` | N：validator childのouter env。D：supplied shellは解析dataであり実行しない |
+
+### 直接launchなしの19ファイル
+
+- process-free body：`assert-generated-semantics.py`、`test-agent-model-profiles.py`、`test-copier-fixture.py`、`test-shell-lexical.py`、`test-shell-functions.py`、`test-shell-execution.py`。
+- aggregate：`test-validation-tools.py`、`test-hooks.py`、`test-copier-fixture-validator.py`。bodyにPopenがなくてもimport後のdomainは実行する。startupのNは残る。
+- loader/support：`validation_tools/support.py`、`copier_fixture_validator/support.py`。前者はprocess環境の共通wrapperではない。
+- pure protocol/parser：`validation_tools/native_request_frames.py`、`copier_fixture_validator/{execution,grammar,inventory,placement}.py`。compile/execする選択済みmoduleと、解析対象shell dataを区別する。
+- docstringだけ：`validation_tools/__init__.py`、`hooks/__init__.py`、`copier_fixture_validator/__init__.py`。
+
+### shell test全5ファイルとstatic fixture全68ファイル
+
+| 利用先 | 判定と実consumer |
+|---|---|
+| `tests/lib-copier.sh` | N：ambient Copier/UV。D：own selected tool/dependency preparation。共有helperだけではinstalled wrapperの直呼びまで覆えない |
+| `tests/smoke.sh` | N：startup、実source Git before/after、generated CLI、inline Python。D：fixture init/add/commit/checkout/update、実mutation、native no-process resolution、local policy、Linear拒否、HEADROOM_DISABLED |
+| `tests/copier-update.sh` | N：outer env、direct source Git、embedded HEAD、hash-objectの2本目、installed wrapper。S/D：既存のbounded fixture path、explicit inventory overlay、sourceからのlocal fetch、fake Git failure lane、guardianのready/release/consume |
+| `tests/copier-minimum.sh` | Nはfixture child。D：明示minimum PythonとCopier9.6.0、uvx package取得。全体offlineへ変更してsetupを壊さない |
+| `tests/root-plan-lifecycle.sh` | N：outer env、embedded Git/Python、実account証拠への接触。D：private index、local ref、実hook/filter/autocrlf/linked worktree、意図したlifecycle |
+| private evidence試験 | N：updateは実OS-account evidence directoryのJSONを列挙する。既存resolver seamでsynthetic account fixtureへ限定する必要がある。HOMEだけを変える案は不十分。既存stateを削除・再作成しない |
+| `fixtures/*.answers.yml` 5個、`copier-pairwise.tsv` | D：Copier/smoke/minimum/updateのdata。sourceとして実行しない |
+| `fixtures/orchestration/copier-update-source-inventory.txt` | S/D：正確なoverlay対象の既存登録。C468でrootとflatのruntimeを追加。二番目のinventoryを作らない |
+| orchestration worker/receipt/failure/review/restructure/staged JSONとprotocol、paired-artifacts20個 | D：既存consumerが読むscenarioとsynthetic record。指示文・command欄だけでprovider実行や権限としない。故意のhostile write・escapeはdataとして保持 |
+| plan-authoring、agent-eval、feature-scoring、question-set、routing、harness、natural-japanese、git-retirement、mcp/browser/write-for-reader、referent fixture群 | D：全てconsumer/protocolを照合済みのstatic data。JSON54、Markdown7、YAML5、TSV1、TXT1の計68。dataであることを理由にconsumerの起動検査を省略しない |
+
+## 7. 外部サービスの対象と応答
+
+| 利用箇所 | 判定と根拠 |
+|---|---|
+| publication GitHub read | S/D：既存の認可・対象・account・freshness・pagination・original capture。CLIのnonzeroやshape不整合は成功ではない。未試験のshapeを理由に全面parser交換をしない |
+| native route metadata | N：実fixtureでJSONの `false/true` がPythonの `0/1` と一致し、別typeのresponse idを受理した。別fixtureでは将来のaccount成功をthread応答と同時に先送りすると、後の実account拒否より古い成功を使えた。応答の型・対応・freshnessを独立した後続改修で直す。実account/providerは使っていない |
+| native/OpenCode/evaluationの正規認証実行 | S/D：選択runtime、account、credential source、policy、target/effect、sandbox/relay/nonceの既存境界を維持。Nは既述のhost・取得/終了処理。別account/backendへfallbackしない |
+| root/template `codex-ci-autofix.yml` | N：手動の明示failed_run_idは、そのrunが同repo・対象PRのfailed CI/PR-eventか確認していない。D：明示した同PRの古いfailureは現行docsで禁止されていない。新たに全branchでcurrent HEAD一致を必須にせず、未照合の対応関係を補う |
+| CI自動workflow_run、手動id省略 | S/Dは既存branchのfailed/PR-event/same-repoやcurrent-head fallback選択。30件で見つからなければ停止するのは不完全な探索であり、不正成功とは別。実jobのGitHub/OpenAI認証は正規用途として維持 |
+| MCP/Linear等の案内とscenario | D/U：文書やscenarioを実adapter・実認可の証明にしない。現行Linearはlocal dry-run/拒否。実装されていない接続を安全な外部callとしない |
+| Headroom、SkillSpector、Copier/UV/Orcaの設定依存部分 | U：選択version、必要な接続/認証/loader/configをsource・実installed metadataから確定してから境界を決める。optionalを必須化せず、必要な正規認証も無断で除去しない |
+
+## 8. 配布・検査への接続と残件の所有
+
+Plan468は既存の `copier_inventory.py`、`check-copier-template.py`、update-fixture source inventory、`test-validation-tools.py`、root `validate-changes.py --early` を使う。新しい包括controller、第二の台帳、汎用Python effect解析器は作らない。新moduleのroot/flat一致、source/generated-required、update overlay、実consumerを区別して登録する。wildcardに既に含まれるパスへ同じ登録を増やさない。
+
+正確な早期選択と実行結果、fresh-current・disposable updateの挙動、project-owned product/config/policy/history、独立した最終差分レビュー、宣言したfocused/full検証は別々の証拠。既存native installed fixtureの期待された拒否を、新しい版のfresh成功へ読み替えない。更新先へhelperを手でコピーして成功扱いしない。v1.4.5の移行を行う前には `references/orchestration.md` のguardian規則全体を直接読む。
+
+残件は親が直列の正規計画で完了させる。次の区分は順序と範囲の保持用であり、未採番の調査を実装開始許可にはしない。
+
+1. metadata/object用Git、worktree保持用Git、正規writer・診断の区別と全直接呼出し。
+2. 残るlocal child、sandbox host、UV/Orcaの用途別環境と取得・終了。guardianの正規持続とfailed-start解放。
+3. 入口producerから推移するmanaged sourceまでの起動・読込み。既存guardの単一lock identity、dependency、target guard、hook wiring/update配送。
+4. 全Python/shell test producer、embedded/direct呼出し、synthetic account evidence、意図した攻撃とtool setup。
+5. native応答照合とCIの明示run関連確認。既存正規認証と手動の古いrun選択を維持。
+6. 最後にpinned control closureを含む統合。`necessity_control_paths()` にあるcontroller、manifest、parser、restructure、parallel authority、guard、repair、spec-indexと新たな実依存を既存の規則で扱う。元pin変更や運用採用はこのローカル受入れの権限ではない。
+
+raw調査出力と失敗・追加probeは `.agent-artifacts/retired-tasks/` および当該taskの私的artifactに保持する。source censusの一つだけで未調査だったhook/CIは、別のstartup・shell・service調査と親の実producer読取りで補った。最新service追記は元の全報告の代わりにせず、親のboolean/stale応答の実再現も独立した根拠として残す。
+
+この表のN/U、後続計画、未解消指摘が残っている間は全体完了ではない。Plan468だけの完了、調査の終了、早期検査の成功を理由に停止しない。

@@ -149,7 +149,7 @@ class PublicationPreflightTest(unittest.TestCase):
         common.mkdir(parents=True, exist_ok=True)
         source_scripts = ROOT / "template/.project-agent-workflow/scripts" if generated else ROOT / "scripts"
         shutil.copy2(source_scripts / "check-publication-preflight.py", scripts / "check-publication-preflight.py")
-        for name in ("publication_preflight.py", "worktree_guard.py", "parent_authority.py"):
+        for name in ("publication_preflight.py", "process_runtime.py", "worktree_guard.py", "parent_authority.py"):
             source = source_scripts / name if generated else source_scripts / "project_workflow" / name
             shutil.copy2(source, common / name)
         shutil.copy2(source_scripts / "check-external-service-policy.py", scripts / "check-external-service-policy.py")

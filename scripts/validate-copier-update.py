@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import ModuleType
 
 
 ALLOWED_TRACKED_DELETIONS = {
@@ -585,6 +586,28 @@ def inspect_filesystem(repository: Path) -> None:
         raise UpdateValidationError("Copier update left " + "; ".join(findings))
 
 
+def _local_processes() -> ModuleType:
+    scripts = Path(__file__).resolve().parent
+    candidates = [
+        path for path in (scripts / "project_workflow/process_runtime.py", scripts / "process_runtime.py")
+        if path.exists() or path.is_symlink()
+    ]
+    if len(candidates) != 1:
+        raise UpdateValidationError("required local process support is unavailable or ambiguous")
+    path = candidates[0]
+    if path.is_symlink() or not path.is_file():
+        raise UpdateValidationError("required local process support is not a regular source file")
+    with path.open("rb") as stream:
+        source = stream.read(2 * 1024 * 1024 + 1)
+    if len(source) > 2 * 1024 * 1024:
+        raise UpdateValidationError("local process support exceeds its resource bound")
+    module = ModuleType(__name__ + "_local_processes")
+    module.__file__ = str(path)
+    sys.modules[module.__name__] = module
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    return module
+
+
 def inspect_external_access_profile(repository: Path) -> None:
     answers_path = repository / ".copier-answers.yml"
     policy_path = repository / "docs/agent/external-services.yaml"
@@ -617,14 +640,12 @@ def inspect_external_access_profile(repository: Path) -> None:
         / ".project-agent-workflow/scripts/check-external-service-policy.py"
     )
     try:
-        result = subprocess.run(
-            [sys.executable, str(checker_path), "--policy", str(policy_path), "check"],
-            cwd=repository,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        processes = _local_processes()
+        result = processes.capture(
+            [sys.executable, "-I", "-S", "-B", str(checker_path), "--policy", str(policy_path), "check"],
+            cwd=repository, env=processes.local_environment(),
         )
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise UpdateValidationError(
             f"could not run the version 2 external-service policy checker: {exc}"
         ) from exc

@@ -150,12 +150,8 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
             or _runtime_stat(Path(runtime["path"]).stat(follow_symlinks=False)) != runtime["stat"]
             or _account_identity(reader, environment["CODEX_HOME"]) != runtime["account_home"]):
         raise ExecutionError("native runtime or original account changed before route resolution")
-    process = subprocess.Popen(
-        [runtime["path"], "app-server", "--listen", "stdio://"],
-        executable="/proc/self/fd/" + str(runtime_fd), pass_fds=(runtime_fd,),
-        cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, start_new_session=True, umask=0o077)
-    selector = selectors.DefaultSelector()
+    process = None
+    selector = None
     buffer = bytearray()
     received = 0
     next_id = 0
@@ -193,6 +189,12 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
                         return value["result"]
         raise ExecutionError("native route metadata is unavailable within its deadline")
     try:
+        process = subprocess.Popen(
+            [runtime["path"], "app-server", "--listen", "stdio://"],
+            executable="/proc/self/fd/" + str(runtime_fd), pass_fds=(runtime_fd,),
+            cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True, umask=0o077)
+        selector = selectors.DefaultSelector()
         for number in (signal.SIGINT, signal.SIGTERM):
             old_handlers[number] = signal.signal(number, interrupted)
         for stream, name in ((process.stdout, "stdout"), (process.stderr, "stderr")):
@@ -233,15 +235,24 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
         raise ExecutionError("native route metadata is unavailable; no model request was sent") from error
     finally:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait(timeout=5)
-        selector.close()
-        for stream in (process.stdin, process.stdout, process.stderr):
-            stream.close()
-        for number, handler in old_handlers.items():
-            signal.signal(number, handler)
+            if process is not None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+        finally:
+            try:
+                if selector is not None:
+                    selector.close()
+            finally:
+                try:
+                    if process is not None:
+                        for stream in (process.stdin, process.stdout, process.stderr):
+                            stream.close()
+                finally:
+                    for number, handler in old_handlers.items():
+                        signal.signal(number, handler)
 
 
 def _claim_record(controller: Any, state: dict[str, Any], record: dict[str, Any], directory: Path):
@@ -388,6 +399,15 @@ def _run_native(reader: Any, argv: list[str], *, runtime_fd: int, runtime: dict[
 
 
 
+def _local_python(processes: Any, argv: list[str], root: Path):
+    try:
+        return processes.capture(
+            [sys.executable, "-I", "-S", "-B", *argv], cwd=root,
+            env=processes.local_environment(), timeout=60, keep_stderr=False)
+    except (OSError, RuntimeError) as error:
+        raise ExecutionError("native-review local prerequisite could not finish") from error
+
+
 def dispatch(args: Any, inputs: Any) -> int:
     if not args.provider_configured or not args.task_authorized:
         raise ExecutionError("existing provider configuration and task authorization must be explicit")
@@ -395,6 +415,8 @@ def dispatch(args: Any, inputs: Any) -> int:
         raise ExecutionError("native run id must preserve the existing hook's exact identifier")
     environment = process_environment(args.native_run_id, args.native_account_home)
     reader = inputs.shared_module(inputs.scripts_directory(), "parent_authority.py", "native_execution_owned_io")
+    local_processes = inputs.shared_module(
+        inputs.scripts_directory(), "process_runtime.py", "native_execution_local_processes")
     with _authorized_runtime(reader, args.native_executable, args.native_executable_digest) as (runtime_fd, runtime):
         runtime["account_home"] = _account_identity(reader, environment["CODEX_HOME"])
         with inputs.current_inputs(state_path=args.plan_execution_state,
@@ -423,10 +445,10 @@ def dispatch(args: Any, inputs: Any) -> int:
             expected = binding(controller, state, purpose, args.plan_execution_state, args.lifecycle_state, packet)
             scripts = inputs.scripts_directory()
             task = "Read-only native route probe only." if purpose == "route" else "Independently inspect the admitted exact native source request; no execution or writes."
-            resolution = subprocess.run([sys.executable, str(scripts / "run-read-only-worker.py"), "deep_review",
-                                         "--task", task, "--model", profile["model"], "--task-authorized",
-                                         "--input", state["plan_path"]], cwd=root, env=environment,
-                                        capture_output=True, check=False, timeout=60)
+            resolution = _local_python(
+                local_processes, [str(scripts / "run-read-only-worker.py"), "deep_review",
+                                  "--task", task, "--model", profile["model"], "--task-authorized",
+                                  "--input", state["plan_path"]], root)
             if resolution.returncode:
                 raise ExecutionError("existing native capability selection refused")
             selected = controller.cloud_json(resolution.stdout)
@@ -439,10 +461,10 @@ def dispatch(args: Any, inputs: Any) -> int:
             runtime_digest = controller.canonical_digest(runtime)
             operation = "inference.native_route" if purpose == "route" else "inference.native_review"
             target = f"codex-native:{profile['model']}:{profile['model_reasoning_effort']}:{args.native_run_id}:packet:{expected['packet_digest']}:payload:{request_digest}:runtime:{runtime_digest}"
-            gate = subprocess.run([sys.executable, str(scripts / "check-external-service-policy.py"), "authorize",
-                                   "openai", "read", operation, "--provider-configured", "--task-authorized",
-                                   "--target", target, "--effect", "ordinary"], cwd=root, env=environment,
-                                  capture_output=True, check=False, timeout=60)
+            gate = _local_python(
+                local_processes, [str(scripts / "check-external-service-policy.py"), "authorize",
+                                  "openai", "read", operation, "--provider-configured", "--task-authorized",
+                                  "--target", target, "--effect", "ordinary"], root)
             if gate.returncode:
                 raise ExecutionError("existing ordinary external-effect policy refused")
             destination = Path(args.evidence_directory)

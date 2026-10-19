@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import ModuleType
 
 import plan_validation_commands
 
@@ -20,6 +21,37 @@ import plan_validation_commands
 ROOT = Path.cwd()
 OUTPUT_LIMIT = 4000
 EXCLUDED_CHANGE_PREFIXES = (".project-agent-workflow-migration/",)
+
+
+def _run_validation_command(command: list[str], *, capture_output=False, env=None):
+    policy = ["python3", ".project-agent-workflow/scripts/check-external-service-policy.py", "check"]
+    if command != policy:
+        options = {"text": True, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture_output else {}
+        return subprocess.run(command, cwd=ROOT, env=env, check=False, **options)
+    effective = [sys.executable, "-I", "-S", "-B", *command[1:]]
+    try:
+        path = Path(__file__).resolve().with_name("process_runtime.py")
+        if path.is_symlink() or not path.is_file():
+            raise OSError("required local process support is unavailable")
+        with path.open("rb") as stream:
+            source = stream.read(2 * 1024 * 1024 + 1)
+        if len(source) > 2 * 1024 * 1024:
+            raise OSError("local process support exceeds its resource bound")
+        processes = ModuleType(__name__ + "_local_processes")
+        processes.__file__ = str(path)
+        sys.modules[processes.__name__] = processes
+        exec(compile(source, str(path), "exec"), processes.__dict__)
+        result = processes.capture(effective, cwd=ROOT, env=processes.local_environment())
+        code = result.returncode
+        stdout = result.stdout.decode("utf-8")
+        stderr = (result.stderr or b"").decode("utf-8")
+    except (OSError, RuntimeError) as error:
+        code, stdout, stderr = 1, "", f"Selected local policy check unavailable: {error}\n"
+    if not capture_output:
+        sys.stdout.write(stdout)
+        sys.stderr.write(stderr)
+        return subprocess.CompletedProcess(effective, code)
+    return subprocess.CompletedProcess(effective, code, stdout, stderr)
 
 
 class GitQueryError(RuntimeError):
@@ -481,15 +513,14 @@ def run_early(paths: list[str], diff_mode: str, args: argparse.Namespace) -> int
             env = os.environ.copy()
             env["PYTHONPYCACHEPREFIX"] = tempfile.gettempdir() + "/project-agent-workflow-pycache"
             try:
-                result = subprocess.run(
-                    command, cwd=ROOT, env=env, text=True,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                )
+                result = _run_validation_command(command, capture_output=True, env=env)
                 result_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+                executed = result.args
             except OSError:
                 result_code, stdout, stderr = 127, "", "Selected existing check could not start."
+                executed = command
             results.append({
-                "argv": command, "raw": shlex.join(command), "returncode": result_code,
+                "argv": executed, "raw": shlex.join(executed), "returncode": result_code,
                 "stdout_tail": output_tail(stdout), "stderr_tail": output_tail(stderr),
                 "elapsed_seconds": time.monotonic() - command_started,
             })
@@ -589,21 +620,14 @@ def main(argv: list[str]) -> int:
         status = "passed"
         exit_code = 0
         for command in commands:
-            result = subprocess.run(
-                command,
-                cwd=ROOT,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            result = _run_validation_command(command, capture_output=True)
             if result.returncode != 0 and status == "passed":
                 status = "failed"
                 exit_code = result.returncode
             results.append(
                 {
-                    "argv": command,
-                    "raw": shlex.join(command),
+                    "argv": result.args,
+                    "raw": shlex.join(result.args),
                     "returncode": result.returncode,
                     "stdout_tail": output_tail(result.stdout),
                     "stderr_tail": output_tail(result.stderr),
@@ -627,7 +651,7 @@ def main(argv: list[str]) -> int:
     if args.print_only:
         return 0
     for command in commands:
-        result = subprocess.run(command, cwd=ROOT, check=False)
+        result = _run_validation_command(command)
         if result.returncode != 0:
             return result.returncode
     return 0

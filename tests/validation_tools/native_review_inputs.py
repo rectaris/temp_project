@@ -42,7 +42,7 @@ class NativeReviewInputsTest(unittest.TestCase):
         prefix = Path(".project-agent-workflow/scripts") if generated else Path("scripts")
         if not installed:
             for name in ("run-sandboxed-plan-worker.py", "native_review_inputs.py",
-                         "native_review_execution.py", "parent_authority.py", "plan_authoring.py"):
+                         "native_review_execution.py", "process_runtime.py", "parent_authority.py", "plan_authoring.py"):
                 source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
                           else ROOT / "scripts" / (Path(name) if name.startswith("run-")
                                                     else Path("project_workflow") / name))
