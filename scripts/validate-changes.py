@@ -362,7 +362,11 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         normative, "Existing normative, routing and preflight-reference prose checks.",
         "scripts/check-root-agent-policy.py:literal path registrations",
     )
-    distribution = [path for path in paths if path.startswith("template/") or path == "copier.yml"]
+    distribution = [
+        path for path in paths if path.startswith("template/") or path in {
+            "copier.yml", "tests/fixtures/orchestration/copier-update-source-inventory.txt",
+        }
+    ]
     choose(
         ["python3", "scripts/check-copier-template.py"], distribution,
         "Existing distribution inventory and alignment checks; unregistered content/caller coverage remains required.",
@@ -374,6 +378,8 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         "tests/copier-update.sh", covers=False,
     )
     callers = [path for path in paths if path in {
+        ".github/workflows/codex-ci-autofix.yml",
+        "template/.github/workflows/codex-ci-autofix.yml.jinja",
         "scripts/validate-changes.py",
         "template/.project-agent-workflow/scripts/validate-changes.py",
         "tests/validation_tools/changes.py", "tests/validation_tools/support.py",

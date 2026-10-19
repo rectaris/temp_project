@@ -4,7 +4,7 @@
 
 対象は `temp_project` と生成テンプレート。別プロジェクトの更新、無関係なホームディレクトリの探索、remote push、PR・Issue操作、課金、アカウント変更は対象にしていない。
 
-調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。その後のfixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。Plan468の製品 `5340837` は `56a069d` でローカル反映済み。コミット後のsourceでも動くfixture補修 `3cfa411` を別taskで受入れ、Plan469を `9cd1a40` で公開してから応答照合を実装した。各単位の受入れ状態は、その計画・完了保管記録と私的な実行原本で確認する。この文書は全体適用済みの宣言ではない。
+調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。その後のfixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。Plan468の製品 `5340837` は `56a069d` でローカル反映済み。コミット後のsourceでも動くfixture補修 `3cfa411` を別taskで受入れ、Plan469の製品 `2132f4b` を完了保管 `9b38375` としてローカル反映した。Plan470は `d679234` で公開してからCI照合を改修している。各単位の受入れ状態は、その計画・完了保管記録と私的な実行原本で確認する。この文書は全体適用済みの宣言ではない。
 
 元のPlan467実行、current-work、journal、reviewer registry、採用pinを変更していない。既知の累積観測はreview43、request49、correction35、diagnosis3、reconstruction2。未知の過去消費は未知のまま保持する。補助調査は読取り専用で、親が呼出し関係と重要な根拠を照合した。汎用helperの返答を、指定native profileやproviderの実行証明、正式receiptにはしていない。
 
@@ -19,7 +19,8 @@
 | D | 用途が異なるため維持 | 認証、書込み、通常の製品検証、長時間監督などの意味を維持する。不要な環境継承まで正当化しない |
 | U | まだ判断できない | 対象外・安全・検査不要にはしない。適用判断に不足する事実を併記する |
 | C468 | Plan468で改修 | 対象範囲は受入れ・ローカル反映済み。運用採用や他の利用先の保証には広げない |
-| C469 | Plan469で改修 | この実装単位の対象。実CLIの観測と、独立レビュー・正式検証による最終受入れは分けて記録する |
+| C469 | Plan469で改修 | 対象範囲は受入れ・ローカル反映済み。native metadata照合の結果を他の利用先や運用採用へ広げない |
+| C470 | Plan470で改修 | この実装単位の対象。ローカルCLIの観測と、独立レビュー・正式検証による最終受入れを分ける |
 
 以下の略記は正確な物理配置を表す。
 
@@ -245,8 +246,8 @@ baselineの `tests/` 非fixture Python66ファイルを全て棚卸しし、直�
 | publication GitHub read | S/D：既存の認可・対象・account・freshness・pagination・original capture。CLIのnonzeroやshape不整合は成功ではない。未試験のshapeを理由に全面parser交換をしない |
 | native route metadata | N→C469：実root/flat CLIでもBoolean IDと、後のaccount拒否より先に届いた成功を受理することを再現した。要求ごとの新しい文字列IDと型・値・応答種別で照合し、別要求、先送り成功、不整合なobjectを成功に使わない。元の認証contextと返却metadataは維持する。実account/providerは使っていない |
 | native/OpenCode/evaluationの正規認証実行 | S/D：選択runtime、account、credential source、policy、target/effect、sandbox/relay/nonceの既存境界を維持。Nは既述のhost・取得/終了処理。別account/backendへfallbackしない |
-| root/template `codex-ci-autofix.yml` | N：手動の明示failed_run_idは、そのrunが同repo・対象PRのfailed CI/PR-eventか確認していない。D：明示した同PRの古いfailureは現行docsで禁止されていない。新たに全branchでcurrent HEAD一致を必須にせず、未照合の対応関係を補う |
-| CI自動workflow_run、手動id省略 | S/Dは既存branchのfailed/PR-event/same-repoやcurrent-head fallback選択。30件で見つからなければ停止するのは不完全な探索であり、不正成功とは別。実jobのGitHub/OpenAI認証は正規用途として維持 |
+| root/template `codex-ci-autofix.yml` の手動明示run | N→C470：workflow eventの入力元を修正し、既存read権限で明示runを取得して要求ID・repo/head repo・対象PR・failed CI/PR-event/completedを照合する。初期の入力源と未照合の選択経路は別に再現し、診断用bridgeを実hosted配送の証明にしない |
+| CI自動workflow_run、手動id省略 | N/S/D→C470：同じ狭いrun条件を既存payload/listにも適用し、fallbackの別PR・同branch/SHA受理を防ぐ。D：古い同PRの明示run・自動trigger、fallbackだけのcurrent HEAD・30件の上限、実jobのGitHub/OpenAI認証は維持。30件で候補なしは全履歴の不存在ではない |
 | MCP/Linear等の案内とscenario | D/U：文書やscenarioを実adapter・実認可の証明にしない。現行Linearはlocal dry-run/拒否。実装されていない接続を安全な外部callとしない |
 | Headroom、SkillSpector、Copier/UV/Orcaの設定依存部分 | U：選択version、必要な接続/認証/loader/configをsource・実installed metadataから確定してから境界を決める。optionalを必須化せず、必要な正規認証も無断で除去しない |
 
@@ -258,7 +259,16 @@ baselineの `tests/` 非fixture Python66ファイルを全て棚卸しし、直�
 - 選択済みinstalled Codex 0.162.1で、[公式のapp-server手順](https://learn.chatgpt.com/docs/app-server)にあるローカルschema生成を実行した。生成された `RequestId` はstring/int64を定義する。これは当該版のwire型の根拠であり、account、provider、model、全版互換の証明ではない。
 - 恒久試験は既存の `NativeReviewInputsTest` に追加した。親が明示した既存Bash ELFからown Pythonを `-I -S -B` で起動する使い捨てpeerを使い、実runner CLI、実pipe、既存policyとruntime検査を通す。root/flatで通知・正常応答・別型ID・不整合object・先送り/古い成功・後のnull/errorを確認した。正常系は初回と再取得の両方を通り、account本文が変わるとsynthetic execとstart証拠を作らず停止する。
 - fresh-currentと実Copier更新の両方からinstalled CLIへ到達し、先送り成功を拒否した。明示した旧metadata consumerは使い捨てsource内だけに置き、現在版も同じsource inventoryから作る。更新先のmanaged fileへ後からコピーしない。製品、設定、project-owned policy、計画履歴のbytesを保持する。従来のoptional producer欠落baselineは別の試験として残し、fresh成功には読み替えない。
-- これらは認証情報を必要としないローカル試験。実native provider/model/指定profileの実行やOSによるreviewerのread-only性は観測していない。実装の全focused/full検証、正確な最終差分の独立レビュー、commit・保管・managed publishは別の受入れ条件として残す。
+- これらは認証情報を必要としないローカル試験。実native provider/model/指定profileの実行やOSによるreviewerのread-only性は観測していない。正確な製品差分の二つの独立レビュー、own focusedの593件とalignment、正式lint/smoke、コミット後の実installed consumerを通過した。通常の完了保管・managed publish後、親がsource `9b38375` とtask/一時branchの不在を確認した。製品は `2132f4b`。元の採用pinは変えていない。
+
+### CIの対象照合で変更した範囲と残した処理
+
+- 旧root/templateのprepare本文を、選択済み既存Nodeの実CLIで実行した。event入力だけの手動要求はAPI呼出し前に拒否された。`core.getInput` はaction側の `INPUT_*` を読むが、このstepにはPR/run入力のbridgeがない。公開v7 action定義とworkflow入力の説明も確認した。明示した診断用action-input bridgeでは、別PRの明示runと、別PRの同branch/SHAのfallbackを受理した。これは実GitHub workflow上の入力配送や攻撃成立を観測したものではない。
+- 手動入力を `context.payload.inputs` から読み、PRの要求・返却番号、repo/head/base、checkoutに使うSHAとrefを確認する。明示runだけは同repoの `getWorkflowRun` で返却IDとの一致を確かめる。CI・PR-event・completed/failure・repo/head repo・関連PRの条件は一つの狭いinline helperへ集め、自動payloadとfallback listにも使う。旧action入力経路や重複したrun条件は残さない。
+- 明示runと自動triggerには、新たなcurrent HEAD一致を課さない。修正対象は取得時のPR HEADのまま。ID省略だけは、先頭30件内の対象PR・current HEADの候補を選ぶ。別PR、古いSHA、31件目、欠落・別型・不整合なid、取得失敗を成功にしない。retry、pagination、別account/backend、包括的なcontrollerを追加しない。
+- GitHub/OpenAIの既存認証、jobの読取り権限、patch-only、PR checkout前の判定、base由来prompt、dependencyの変更検査、artifact出力は維持する。PRコードから判定helperを読み込まない。CIのplatform管理と実認証を、認証不要のローカル検査へ置換する改修ではない。
+- 恒久試験は既存 `GeneratedCiTest` に追加し、実YAMLのprepare本文を実Node childで実行する。client/context/coreはsyntheticで、実サービスへは接続しない。既存 `process_runtime` の環境・有限capture・回収を再利用し、childのPATHにはGit/認証ツールがなく、HOMEや認証情報、NODE_OPTIONSを渡さない。Nodeがない汎用環境を新しい必須依存で停止させず、親の受入れでは実行済みでskipでないことを確認する。
+- 実root/template、正常・不整合な応答、古いrun、30件境界、API失敗、新規生成・通常の使い捨てCopier更新を通した五つの試験が通過した。old/currentの差分はCI consumer自身に作り、両sourceへcurrent inventoryを配る。更新先のmanaged codeへ後からコピーせず、製品・設定・policy・履歴のbytesを保持した。追加の実installed smokeで、新規patch_onlyと更新後の旧direct_push回答の両方がpatch-onlyを返し、配布manualが現在版のbytesと一致することも確認した。既存Node24.14.1での観測であり、hosted Node20、実GitHub token/account、provider/modelの実行証明ではない。正確な最終製品差分の独立レビューと全focused/full検証、コミット・完了保管・managed publishは別の受入れ条件として残る。
 
 ### 検証の前提で見つかった独立した問題
 
@@ -270,8 +280,12 @@ Plan469の未公開authoring時に、親が全Python起動へ追加した `PYTHO
 
 Plan468は既存の `copier_inventory.py`、`check-copier-template.py`、update-fixture source inventory、`test-validation-tools.py`、root `validate-changes.py --early` を使う。新しい包括controller、第二の台帳、汎用Python effect解析器は作らない。新moduleのroot/flat一致、source/generated-required、update overlay、実consumerを区別して登録する。wildcardに既に含まれるパスへ同じ登録を増やさない。
 Plan469は同じnative module・既存test domainを使うため、`validate-changes.py` の両module/test対応、root/flat parity、source/generated inventory、update overlay、aggregate importをそのまま再利用する。登録の書換え自体を目的にせず、実際のfresh/update consumerと早期選択の結果を別に確認する。不明な静的対応は引き続き不明とする。
+Plan470は既存 `GeneratedCiTest` とaggregate importを再利用する。rootの早期behavioral対応にworkflow二パスを加え、既存source overlayに欠けていた生成側 `CODEX_CI_AUTOFIX.md` を一度だけ登録する。実loopはこのinventoryだけをコピー・stageするので、登録なしではHEADの古いmanualが残り得る。workflow自身の重複登録はしない。生成側selectorの `early_commands` はroot専用suiteを配布しない契約なので、その役割差とuncoveredを維持する。動的Pythonの静的candidateは有効な全membershipの証明にはしない。
+実CLIのprint-onlyでは、workflow二パス・既存test domain・root selectorからaggregateが選ばれた。source-overlay inventory自身にも既存distribution診断との対応を付けたが、`covers=False` は維持した。変更したmanual二本、audit、changelog、inventoryのsubstantiveな対応はuncoveredのままで、宣言した正式二コマンドはstill_required。選択だけで実行や網羅を主張せず、個別の実consumer・source review・focused/full検証を受ける。
 
 正確な早期選択と実行結果、fresh-current・disposable updateの挙動、project-owned product/config/policy/history、独立した最終差分レビュー、宣言したfocused/full検証は別々の証拠。既存native installed fixtureの期待された拒否を、新しい版のfresh成功へ読み替えない。更新先へhelperを手でコピーして成功扱いしない。v1.4.5の移行を行う前には `references/orchestration.md` のguardian規則全体を直接読む。
+
+Plan469で既存の全変更向け早期診断を実行すると、alignmentは0、続く `tests/copier-update.sh --require-copier` は1で停止し、後続の選択コマンドは実行されなかった。捕捉したexit128にはnon-repository診断とfilesystem-boundary行があり、validatorの厳密な一行定数とは一致しない。どのshell scenarioかは未追跡で、initial-copy箇所はsourceからの候補にとどまる。Gitの残件として両判定と実callerを調べ、任意のGit失敗を非repoとして通さずに改修する。この停止を再送・免除せず、独立した合法なfixtureと宣言済みfocused/full検証を別に実行する。全体完了前には、必要なGit改修とこの実更新診断の再確認が必要。
 
 残件は親が直列の正規計画で完了させる。次の区分は順序と範囲の保持用であり、未採番の調査を実装開始許可にはしない。
 
@@ -279,9 +293,9 @@ Plan469は同じnative module・既存test domainを使うため、`validate-cha
 2. 残るlocal child、sandbox host、UV/Orcaの用途別環境と取得・終了。guardianの正規持続とfailed-start解放。
 3. 入口producerから推移するmanaged sourceまでの起動・読込み。既存guardの単一lock identity、dependency、target guard、hook wiring/update配送。
 4. 全Python/shell test producer、embedded/direct呼出し、synthetic account evidence、意図した攻撃とtool setup。
-5. Plan469のnative応答照合の最終受入れと、未改修のCI明示run関連確認。既存正規認証と手動の古いrun選択を維持する。
+5. Plan470のCI対象照合の最終受入れと、設定・version・正規認証が未確認のservice利用先。既存正規認証と手動の古いrun選択を維持する。
 6. 最後にpinned control closureを含む統合。`necessity_control_paths()` にあるcontroller、manifest、parser、restructure、parallel authority、guard、repair、spec-indexと新たな実依存を既存の規則で扱う。元pin変更や運用採用はこのローカル受入れの権限ではない。
 
 raw調査出力と失敗・追加probeは `.agent-artifacts/retired-tasks/` および当該taskの私的artifactに保持する。source censusの一つだけで未調査だったhook/CIは、別のstartup・shell・service調査と親の実producer読取りで補った。最新service追記は元の全報告の代わりにせず、親のboolean/stale応答の実再現も独立した根拠として残す。
 
-この表のN/U、後続計画、未解消指摘が残っている間は全体完了ではない。Plan468だけの完了、調査の終了、早期検査の成功を理由に停止しない。
+この表のN/U、後続計画、未解消指摘が残っている間は全体完了ではない。個別計画の完了、調査の終了、早期検査の成功を理由に停止しない。

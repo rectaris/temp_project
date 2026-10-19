@@ -2,6 +2,12 @@
 
 ## 未リリース
 
+- CI autofix の手動値を workflow event から読み、PR と失敗 run の ID・repository・関連 PR を照合するようにした。
+  明示 ID・自動 trigger・ID 省略の利用先を狭い共通処理へ移し、元の認証、読取り権限、patch-only の生成と保護を維持する。
+  同じ PR の古い明示 run と自動 trigger は使えるままにし、省略時だけ既存の 30 件・current HEAD 条件を使う。別 PR の同 branch・SHA や、不整合な返答を成功に使わない。
+  root・生成側の実 prepare 本文を、認証情報や Git・認証ツールを必要としない Node CLI で確認した。通常の Copier 新規生成・使い捨て更新でも、製品・設定・方針・履歴を保持した。
+  生成側 manual の更新用登録も補い、workflow だけの変更から既存の動作検査を選べるようにした。実 GitHub、hosted Node20、provider・account・model の実行証明にはしない。
+
 - native metadataの応答を、要求ごとに新しく作る文字列IDと厳密に照合するようにした。
   Boolean・floatなど別の型、別要求や先送りされた成功、応答と要求が混在するobjectを成功に使わない。正当な通知は応答と分けて扱う。
   rootと生成側で同じ処理を使い、元の認証context、返却metadata、runtime/accountの束縛と実行直前の再確認は維持する。

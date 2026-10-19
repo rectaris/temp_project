@@ -4,7 +4,7 @@
 
 この仕組みは同一リポジトリ内の PR ブランチだけを対象にします。
 
-fork PR では write token と `OPENAI_API_KEY` を使いません。
+fork PR では Codex を起動せず、`OPENAI_API_KEY` を PR コードへ渡しません。
 
 ## Why This Exists
 
@@ -23,6 +23,8 @@ fork PR では write token と `OPENAI_API_KEY` を使いません。
 `.github/workflows/codex-ci-autofix.yml` は `CI` workflow の完了を監視します。
 
 `CI` が PR イベントで失敗し、PR ブランチが同一リポジトリにある場合だけ Codex を起動します。
+
+`prepare` は PR の checkout 前に、取得した PR 番号と repository、run の ID・repository・head repository・関連 PR を照合します。run が `CI` の `pull_request` 実行で、`completed`・`failure` であることも確認します。情報の欠落、不一致、取得失敗がある場合は修正生成へ進みません。
 
 Codex は `.github/codex/prompts/ci-autofix.md` の指示を受け取り、`gh run view "$FAILED_RUN_ID" --log-failed` で失敗ログを確認します。
 
@@ -72,7 +74,13 @@ GitHub Actions の `Codex CI Autofix` から `Run workflow` を選びます。
 
 `pr_number` に同一リポジトリ PR の番号を指定します。
 
-`failed_run_id` を省略した場合、workflow はその PR HEAD に紐づく最新の失敗した `CI` run を探します。
+手動値は [workflow event の入力](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)から読みます。`github-script` action の独自入力や、未宣言の `INPUT_*` 環境変数への受渡しには依存しません。
+
+`failed_run_id` を明示した場合、同じ repository の run を取得し、指定 ID と返却 ID、対象 PR との関連を確認します。同じ PR の古い commit で失敗した run も選べます。
+
+明示 ID と自動実行では、失敗後に PR が進んでいても、その run を理由に除外しません。修正対象の checkout は、PR を取得した時点の HEAD であり、失敗 run の古い SHA ではありません。
+
+`failed_run_id` を省略した場合だけ、先頭 30 件の取得結果から、対象 PR に関連し、取得時の PR HEAD と一致する失敗 `CI` run を探します。同じ branch・SHA の別 PR の run は使いません。見つからなければ停止し、全履歴に候補がないとは判定しません。
 
 workflow は patch artifact を生成し、branch や pull request を変更しません。
 
