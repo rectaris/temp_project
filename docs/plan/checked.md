@@ -336,3 +336,4 @@ id	path
 466	docs/plan/checked/2026/10/16-31/466-connect-native-review-dispatch-and-evidence-intake.md
 467	docs/plan/checked/2026/10/16-31/467-check-github-publication-prerequisites-before-implementation.md
 468	docs/plan/checked/2026/10/16-31/468-separate-noncredential-local-policy-children.md
+469	docs/plan/checked/2026/10/16-31/469-match-native-metadata-responses-to-fresh-requests.md
