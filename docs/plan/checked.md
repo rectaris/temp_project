@@ -337,3 +337,4 @@ id	path
 467	docs/plan/checked/2026/10/16-31/467-check-github-publication-prerequisites-before-implementation.md
 468	docs/plan/checked/2026/10/16-31/468-separate-noncredential-local-policy-children.md
 469	docs/plan/checked/2026/10/16-31/469-match-native-metadata-responses-to-fresh-requests.md
+470	docs/plan/checked/2026/10/16-31/470-associate-failed-ci-runs-with-selected-pull-requests.md
