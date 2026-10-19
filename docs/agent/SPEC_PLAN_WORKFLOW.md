@@ -712,6 +712,31 @@ Use the effective adopted Review-Finding Budgets policy for prospective executio
 
 Keep existing scope, independent-review, mandatory-validation, external-service, task-worktree and publication gates. Recheck the actual current target and complete effects at their supported effect-facing entries; this definition creates no replacement gate or evidence ledger. Local acceptance grants no push, PR, merge, release or production authority. Complete only on exact-target runtime evidence, applicable independent clearing review, every mandatory check and normal managed publication; no missing result is a pass.
 
+### Maintaining pinned controls for an owner-approved caller audit
+
+An explicit owner approval may authorize one named maintenance transaction to audit and repair existing callers of an accepted startup, subprocess, Git or external-service boundary when the ordinary execution gate cannot accept changes to its own pinned dependencies.
+First publish the exact mirrored policy-only procedure through the existing owner-directed policy transaction; bind the actual approval and complete proposal, original source commit, retained execution and adoption identity, and exact maintenance scope in existing parent-owned local evidence.
+The generated specification carries this conditional procedure, never the template repository owner's approval.
+
+Keep investigation outside numbered plans.
+Publish each checked, exact-scope implementation plan before implementation and use its own managed task worktree.
+The parent retains the original execution pointer, ledger, journal, reviewer registry, failures, findings, observed consumption and explicit historical unknowns unchanged; create no replacement execution ledger, controller or synthetic receipt.
+Record actual source, diff, attempts, failures, review provenance and validation captures in the existing task notes and local evidence locations.
+
+Confine changed control code to declared offline fixtures before independent exact-target clearance and all unchanged declared focused and authoritative validation in that task worktree's own locked environment.
+Keep necessary authenticated operations separate from noncredential local children, immutable offline Git reads separate from authorized writes, and entry-side checks before managed imports.
+Retain every required caller in the audit and implementation correspondence, including root/generated and fresh/disposable-update consumers; unknown coverage never means safe or exempt.
+Resolve every High or Medium finding before acceptance and retain every failed attempt beside subsequent results.
+
+For this explicitly approved transaction only, parent-owned actual evidence supplies local implementation acceptance and the completion/archive evidence instead of prospective execution events that would require the changed control closure to authorize itself.
+Use the unchanged supported completion, finalization and managed publication commands; their actual custody, hook and publication refusals still stop the affected operation.
+Publish only the exact independently cleared and validated scoped product commit, archive its plan and retire its task checkout and temporary branch.
+This changes no mandatory validation or independent-review guarantee, historical acceptance, external-effect authority or existing adopted-control comparison.
+
+Local acceptance and managed publication do not authorize operational use of changed execution controls or change the adoption pin.
+Keep production and execution-controller adoption reserved for a separate owner decision; an equivalent native read-mechanism maintenance delegation covers only its explicitly accepted scope.
+Grant no remote push, PR or Issue mutation, merge, payment, account/permission change, other-project update, fallback after a refusal, or permission to resend an unsettled effect.
+
 ### One owner-approved migration bootstrap
 
 When the owner explicitly approves a migration proposal, first record the approved procedure through the policy-document-only transaction above. Bind the verbatim approval and complete proposal to the source commit, exact policy diff and one named controller component. The migration contract must distinguish the unchanged template defaults, each historical task-specific exception, preserved consumption, the newly permitted increment and one absolute deadline. A cumulative exception changes no template default. An expired old deadline stays expired; the new deadline applies only to the expressly authorized prospective work.
