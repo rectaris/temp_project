@@ -334,3 +334,4 @@ id	path
 464	docs/plan/checked/2026/10/16-31/464-select-existing-checks-before-formal-validation.md
 465	docs/plan/checked/2026/10/16-31/465-derive-advisory-scope-from-existing-registrations.md
 466	docs/plan/checked/2026/10/16-31/466-connect-native-review-dispatch-and-evidence-intake.md
+467	docs/plan/checked/2026/10/16-31/467-check-github-publication-prerequisites-before-implementation.md

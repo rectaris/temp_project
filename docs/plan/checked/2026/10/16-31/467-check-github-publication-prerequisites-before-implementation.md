@@ -1,6 +1,6 @@
 # Check GitHub publication prerequisites before implementation and recheck exact targets before publication
 
-status: in_progress
+status: checked
 primary_invariant: Only fresh authorized read-only observations and actual disposable checks describe the exact selected target and declared prerequisites; a local goal has no network dependency, and no observation or prior local acceptance grants publication authority, adapted-target acceptance or permission to change history.
 task_types:
   - planning_docs
@@ -125,10 +125,10 @@ checked_summary_ja: GitHub反映の開始前提と公開直前の対象を、ロ
 
 ## Tasks
 
-- [ ] Implement mirrored goal-aware startup and fresh prepublication read-only CLI/module using existing task ownership, external policy and bounded immutable Git data without new authority or history mutation.
-- [ ] Prove actual missing-dependency/apply/ref-movement and local-no-network behavior, preserve unknown future artifacts and ownership, add consumer-visible regression cases and exercise exact-source fresh and disposable updated consumers.
-- [ ] Obtain genuine exact-final-target native independent review through the original canonical registry, then run every declared focused and unchanged mandatory command in this task worktree own locked environment.
-- [ ] Record all six original acceptance outcomes, commit the exact accepted scope, complete/archive and managed-publish locally with the task checkout and branch removed; preserve remaining authorized obligations without external publication.
+- [x] Implement mirrored goal-aware startup and fresh prepublication read-only CLI/module using existing task ownership, external policy and bounded immutable Git data without new authority or history mutation.
+- [x] Prove actual missing-dependency/apply/ref-movement and local-no-network behavior, preserve unknown future artifacts and ownership, add consumer-visible regression cases and exercise exact-source fresh and disposable updated consumers.
+- [x] Obtain genuine exact-final-target native independent review through the original canonical registry, then run every declared focused and unchanged mandatory command in this task worktree own locked environment.
+- [x] Record all six original acceptance outcomes, commit the exact accepted scope, complete/archive and managed-publish locally with the task checkout and branch removed; preserve remaining authorized obligations without external publication.
 
 ## Validation Notes
 
@@ -143,3 +143,21 @@ checked_summary_ja: GitHub反映の開始前提と公開直前の対象を、ロ
 - Additional authoring probes observed a successful empty exact matching-ref result for an uncreated head, real line-wrapped GitHub base64 decoding with verified blob header/hash and size13212, and trusted local `git cat-file --batch` distinguishing the present blob from a successful explicit missing-object header. Raw blob bodies were neither printed nor persisted; these observations grant no publication or acceptance authority.
 - The advisory naming CLI's local working contract was observed mode0664; its ordinary writer uses `Path.write_text` without an explicit creation mode. Preserve original bytes and mode, bound in the private permission observation; do not chmod, copy or admit it as canonical private evidence, independent review or acceptance. Fresh working contracts use child-only umask077 before first creation. The owned0600 source audit and checked authoring declaration remain distinct from this unsuitable advisory original.
 - Advisory scope candidates were reviewed: existing broad managed ownership already covers the new runtime paths; discovery/metadata/ownership suggestions do not require unrelated edits. Effective executable registration and dynamic consumers remain unknown until the declared actual fresh/update consumer proof. No Copier question, ownership fingerprint, protected validator authority or adopted controller is changed.
+
+- Product commit `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab` was accepted through the original execution ledger against exact reviewed target `sha256:1ef84b4e08ddadb68d8f5d65346b336c1b63a0750f8276fa5c8a37a74c841187`; all fourteen product paths and every original acceptance/safety condition remain in scope.
+- Execution `issue38-publication-preflight-467-20261019` retains genesis `sha256:d1fedfb6b44b0b56d1c0e9a17d97b6dde90570af222e51d83d70e713325f1d2e`, the original Issue31 canonical reviewer registry, six actual formal reviews, seven observed requests and five completed corrections, with earlier failures/findings and unknown historical consumption preserved.
+- Latest exact-target independent native review is `REVIEW-VERDICT: none`, admitted from `.agent-logs/issue38-review-467-20261019-v6/manifest.json` through the original registry and controller; earlier High/Medium findings were not erased or reclassified as service refusals.
+- Parent-owned focused validation passed in this task worktree through `uv run --locked`: `python3 tests/test-validation-tools.py` (319.974s), `python3 scripts/check-copier-template.py` (50.370s), and `python3 scripts/check-root-agent-policy.py --include-holdout` (2.090s).
+- The unchanged authoritative commands passed through the same own locked environment: `scripts/lint-project-workflow.sh` (925.069s) and `tests/smoke.sh` (143.085s); both complete captures bind the same execution genesis and reviewed target in the original external execution directory.
+- Acceptance1: local CLI exits before Git/authentication/provider work; the GitHub goal separately requires declared exact targets, independently established context and current task custody, and exposes missing prerequisites without creating generation settings.
+- Acceptance2: real disposable regular/binary Git cases distinguish an applying selected patch with an absent unselected dependency from changed-preimage failure; ancestor collisions, unavailable future artifacts and semantic dependency unknowns remain explicit rather than rewriting historical Issue31 outcomes.
+- Acceptance3: actual production root/generated CLI and GitHub parsing/policy/custody paths run through credential-free local subprocess fixtures; successful startup, changed-base recheck, wrong account, denied read, ambiguous ref frames and truncated trees exercise fresh observations and prevent stale-success reuse.
+- Acceptance4: selected artifacts exclude unrelated paths/history; source refs/index/product bytes stay unchanged, object reads prohibit implicit Git lazy fetch, and this feature implements no push, force, PR, merge, release, account or permission mutation.
+- Acceptance5: previous captures must be original private stable successful startup records; artifact, base, actor or context changes block reuse, while task custody/push capability never accept an adapted product or grant an exclusive remote writer or publication authority.
+- Acceptance6: actual local CLI smoke runs outside Git with unavailable tools and no authentication home, including a legitimate root checkout named `.project-agent-workflow`; current-source fresh and updated installations preserve project-owned policy/configuration/history, exact installed bytes and original product output `30`.
+- Current diagnostics include twenty-six passing offline consumer cases, eight selected early checks and actual fresh/update preservation; these remain distinct from the formal focused/authoritative witnesses above.
+- Root/template bootstrap uses isolated canonical source, rejects competing layouts/symlinks and preserves safe policy children; existing guard reads now run in an isolated bounded noncredential child with trusted Git selection, without changing shared guard/control authority.
+- The owner-reported past cyber refusal remains separate from the development ledger; no refused request, Python-shadow/promisor experiment or real-credential reproduction was repeated, and no model/account fallback, credential/private-data review payload or remote publication was authorized.
+- Parent-added offline mode initially prevented a pre-formal Copier diagnostic from filling its deliberately new dependency cache; that local failure and cause remain preserved, and the unchanged checks passed in the normal project environment without modifying tests, lockfiles or provider/account settings.
+- Native named-profile execution and provider-resolved model remain `not_observed`; source-review receipts verify the actual retained fresh session, tools and verdict, not stronger runtime or provider guarantees.
+- Completion checkboxes form one unpublished local lifecycle transaction after committed product acceptance; managed local publication and exact task checkout/branch removal are established only by the manager's terminal publication record, not by these notes or any external write.
