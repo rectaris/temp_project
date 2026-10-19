@@ -16,12 +16,21 @@ from .support import ROOT, load_module
 
 
 class SyntheticPhysicalView:
-    """Fixture kernel namespace/descriptor model; never a production fallback."""
+    """Model declared mount identities without borrowing the host mount layout.
 
-    def __init__(self, real_class, rows, *, real=True, fold=False, missing=(), errors=(), equivalents=None):
+    Host observations supply existence, types and inode equivalence only. Their
+    device/inode pairs are interned within the independently declared fixture
+    device, so separate host filesystems cannot create false inode aliases.
+    """
+
+    def __init__(self, real_class, rows, *, real=True, backing_device=None,
+                 fold=False, missing=(), errors=(), equivalents=None):
         self.error_type = real_class.__init__.__globals__["AuthorityError"]
         self.rows, self.nodes, self.missing = rows, {}, set()
         self.real, self.fold = real, fold
+        if real and backing_device is None:
+            raise ValueError("host-backed fixtures require an independent device")
+        self.backing_device = backing_device
         self.absent, self.errors = {Path(p) for p in missing}, {Path(p) for p in errors}
         self.equivalents = equivalents or {}
         self.opened, self.inodes = [], {}
@@ -53,17 +62,19 @@ class SyntheticPhysicalView:
         row = max(candidates, key=lambda r: (len(r["point"].parts), int(r["id"])))
         coordinate = self.canonical(row["root"] / canonical.relative_to(self.canonical(row["point"]))) if row["root"] is not None else Path("/opaque") / row["id"]
         device = os.makedev(*row["device"])
-        inode = self.inodes.setdefault((row["device"], str(coordinate)), len(self.inodes) + 1)
         kind = stat.S_IFDIR
         if row["filesystem"] == "nsfs" or path.name.endswith(".txt"):
             kind = stat.S_IFREG
         if self.real and row["root"] is not None:
             info = coordinate.stat(follow_symlinks=False)
-            device = info.st_dev
-            inode = getattr(info, "st_ino", inode)
-            kind = stat.S_IFMT(getattr(info, "st_mode", kind))
+            device = self.backing_device
+            inode = self.inodes.setdefault(
+                ("host", info.st_dev, info.st_ino), len(self.inodes) + 1)
+            kind = stat.S_IFMT(info.st_mode)
             if kind == stat.S_IFLNK:
                 raise self.error_type("synthetic symlink path")
+        else:
+            inode = self.inodes.setdefault((row["device"], str(coordinate)), len(self.inodes) + 1)
         node = {"fd": -1, "info": SimpleNamespace(st_dev=device, st_ino=inode, st_mode=kind | 0o700),
                 "mount_id": row["id"], "path": path}
         self.nodes[path] = node
@@ -104,7 +115,8 @@ class ParentAuthorityTest(unittest.TestCase):
         self.real_view = self.module.PhysicalView
         def view(rows):
             if any(row.get("source") == "fixture" for row in rows):
-                result = SyntheticPhysicalView(self.real_view, rows)
+                result = SyntheticPhysicalView(
+                    self.real_view, rows, backing_device=self.base.stat().st_dev)
                 result.error_type = self.module.AuthorityError
                 return result
             return self.real_view(rows)
@@ -484,6 +496,28 @@ class ParentAuthorityTest(unittest.TestCase):
                         with self.assertRaises(self.module.AuthorityError):
                             entry()
         self.verify(result)
+
+    def test_host_inode_collisions_preserve_synthetic_alias_decisions(self) -> None:
+        from types import SimpleNamespace
+        rows = self.module.parse_mount_view(b"1 0 0:42 / / rw - ext4 fixture rw\n")
+        for alias in (False, True):
+            observations = {
+                Path("/"): SimpleNamespace(st_dev=1, st_ino=7, st_mode=stat.S_IFDIR),
+                Path("/work"): SimpleNamespace(st_dev=2, st_ino=7, st_mode=stat.S_IFDIR),
+                Path("/authority"): SimpleNamespace(
+                    st_dev=2, st_ino=7 if alias else 8, st_mode=stat.S_IFDIR),
+            }
+            factory = lambda snapshot: SyntheticPhysicalView(
+                self.real_view, snapshot, backing_device=os.makedev(0, 42))
+            with self.subTest(alias=alias), \
+                    patch.object(Path, "stat", lambda path, **kwargs: observations[path]), \
+                    patch.object(self.module, "PhysicalView", side_effect=factory), \
+                    patch.object(self.module, "mount_view", return_value=rows):
+                if alias:
+                    with self.assertRaises(self.module.AuthorityError):
+                        self.module.reject_mount_alias(Path("/work"), Path("/authority"), rows)
+                else:
+                    self.module.reject_mount_alias(Path("/work"), Path("/authority"), rows)
 
     def test_mount_parser_and_physical_projection_fail_closed(self) -> None:
         device = f"{os.major(self.base.stat().st_dev)}:{os.minor(self.base.stat().st_dev)}"
