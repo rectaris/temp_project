@@ -6,10 +6,13 @@ operational controller adoption. This task's genuine review remains separate.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,12 +38,13 @@ class NativeReviewInputsTest(unittest.TestCase):
         return result
 
     def fixture(self, *, generated=False, attributes=False, installed=False, declaration=False, nested=False,
-                attribute_path="allowed.txt", attribute_driver="review-input", route=True, validation=None):
+                attribute_path="allowed.txt", attribute_driver="review-input", route=True, validation=None,
+                metadata_scenario=None, installed_metadata=None):
         fixture = self.execution.NecessityExecutionTest()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
         prefix = Path(".project-agent-workflow/scripts") if generated else Path("scripts")
-        if not installed:
+        if not installed and installed_metadata is None:
             for name in ("run-sandboxed-plan-worker.py", "native_review_inputs.py",
                          "native_review_execution.py", "process_runtime.py", "parent_authority.py", "plan_authoring.py"):
                 source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
@@ -55,13 +59,20 @@ class NativeReviewInputsTest(unittest.TestCase):
                 f"{attribute_path} diff={attribute_driver} filter={attribute_driver}\n")
             if attribute_path != "allowed.txt":
                 (fixture.repo / attribute_path).write_text("Original tracked product\n")
+        if metadata_scenario is not None:
+            self.prepare_metadata_fixture(
+                fixture, generated=generated, installed=installed_metadata is not None,
+                scenario=metadata_scenario)
         fixture.setup_policy(generated=generated, validation=validation)
-        if installed:
+        if installed or installed_metadata is not None:
             self.assertTrue(generated)
             # Remove fixture-supplied managed code before actual copy/update.
             # Never repair an incomplete distribution with source-tree copies.
             shutil.rmtree(fixture.repo / ".project-agent-workflow")
-            self.install_updated_template(fixture)
+            if installed_metadata is None:
+                self.install_updated_template(fixture)
+            else:
+                self.install_metadata_template(fixture, update=installed_metadata == "updated")
             self.command(["git", "add", "."], fixture.repo)
             self.command(["git", "commit", "-qm", "Exact installed update"], fixture.repo)
             fixture.policy["controller_adoption_commit"] = self.command(
@@ -124,6 +135,270 @@ class NativeReviewInputsTest(unittest.TestCase):
         path = (ROOT / "template/.project-agent-workflow/scripts/native_review_execution.py"
                 if generated else ROOT / "scripts/project_workflow/native_review_execution.py")
         return load_module(path, "native_effects_fixture_" + str(generated))
+
+    @contextmanager
+    def metadata_case(self, *, generated=False, scenario="notifications", installed=None):
+        with tempfile.TemporaryDirectory() as home:
+            environment = {
+                "HOME": home, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+                "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                "HEADROOM_DISABLED": "1",
+            }
+            with patch.dict(os.environ, environment, clear=True):
+                fixture, runner, _ = self.fixture(
+                    generated=generated, route=False, metadata_scenario=scenario,
+                    installed_metadata=installed)
+                yield fixture, runner
+
+    def prepare_metadata_fixture(self, fixture, *, generated, installed, scenario):
+        inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py",
+                                "native_metadata_fixture_inventory")
+        for relative in inventory.SOURCE_REQUIRED:
+            origin = ROOT / relative
+            if relative.startswith(("scripts/", "template/.project-agent-workflow/scripts/", "docs/agent/")):
+                destination = fixture.repo / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(origin, destination)
+            if (generated and not installed and relative.startswith((
+                    "template/.project-agent-workflow/scripts/",
+                    "template/.project-agent-workflow/docs/agent/")) and origin.suffix != ".jinja"):
+                destination = fixture.repo / Path(relative).relative_to("template")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(origin, destination)
+        # Root-only producer/configuration is not an installed inventory entry.
+        for relative in ("scripts/check-external-service-policy.py",
+                         ".codex/agents/change_reviewer.toml", "docs/agent/external-services.yaml"):
+            destination = fixture.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        (fixture.repo / "metadata-peer.py").write_text(self.metadata_peer_source())
+        (fixture.repo / "metadata-exec.py").write_text(
+            "from pathlib import Path\nimport sys\n"
+            "sys.stdin.read()\n"
+            "Path('.agent-artifacts/synthetic-exec-reached').write_text('LOCAL_FIXTURE_ONLY')\n"
+            "print('{}')\n")
+        python = shlex.quote(str(Path(sys.executable).resolve()))
+        for entry, script in (("app-server", "metadata-peer.py"), ("exec", "metadata-exec.py")):
+            target = shlex.quote(str(fixture.repo / script))
+            (fixture.repo / entry).write_text(f'exec {python} -I -S -B {target} "$@"\n')
+        (fixture.repo / "metadata-scenario.txt").write_text(scenario)
+        product = fixture.repo / "src/metadata-product.txt"
+        product.parent.mkdir(parents=True, exist_ok=True)
+        product.write_text("Preserve the existing product bytes.\n")
+        configuration = fixture.repo / "project-settings.toml"
+        configuration.write_text("[product]\nkeep = true\n")
+        policy = fixture.repo / "docs/agent/external-services.yaml"
+        policy.write_bytes(policy.read_bytes() + b"\n# Preserve the project-owned metadata fixture policy.\n")
+        history = fixture.repo / "docs/plan/checked/950-metadata-history.md"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        history.write_text("# Synthetic project-owned history\n\nNo operational acceptance is claimed.\n")
+        fixture.metadata_protected = {path: path.read_bytes()
+                                      for path in (product, configuration, policy, history)}
+
+    @staticmethod
+    def metadata_peer_source():
+        return r'''
+import json
+from pathlib import Path
+import sys
+
+directory = Path(".agent-artifacts")
+directory.mkdir(mode=0o700, exist_ok=True)
+counter = directory / "metadata-connections"
+connection = int(counter.read_text()) + 1 if counter.exists() else 1
+counter.write_text(str(connection))
+scenario = Path("metadata-scenario.txt").read_text()
+methods = ["initialize", "config/read", "thread/start", "account/read"]
+first_id = None
+def authentication():
+    account = "PRIVATE_ACCOUNT_BODY_A"
+    if scenario == "account-change" and connection > 1:
+        account = "PRIVATE_ACCOUNT_BODY_B"
+    return {"account": {"type": "chatgpt", "id": account}, "requiresOpenaiAuth": True}
+def emit(*values):
+    sys.stdout.write("".join(json.dumps(value) + "\n" for value in values))
+    sys.stdout.flush()
+for line in sys.stdin:
+    request = json.loads(line)
+    with (directory / "metadata-requests.jsonl").open("a") as trace:
+        trace.write(json.dumps(request) + "\n")
+    method = request["method"]
+    if method == "initialized":
+        continue
+    index = methods.index(method)
+    request_id = request["id"]
+    if first_id is None:
+        first_id = request_id
+    if method == "initialize":
+        result = {}
+    elif method == "config/read":
+        result = {"config": {"model_provider": "openai",
+                  "chatgpt_base_url": "https://chatgpt.com/backend-api/", "model_providers": {}}}
+    elif method == "thread/start":
+        parameters = request["params"]
+        if (parameters.get("ephemeral") is not True
+                or parameters.get("sandbox") != "read-only"
+                or parameters.get("allowProviderModelFallback") is not False):
+            raise RuntimeError("The fixture never permits a persistent or fallback thread")
+        result = {"modelProvider": "openai", "model": parameters["model"],
+                  "thread": {"modelProvider": "openai", "ephemeral": True,
+                             "path": None, "turns": []}}
+    else:
+        if request["params"].get("refreshToken") is not False:
+            raise RuntimeError("The fixture never refreshes authentication")
+        result = authentication()
+        if scenario in ("future-account-null", "account-null"):
+            result = {"account": None, "requiresOpenaiAuth": True}
+    response = {"id": request_id, "result": result}
+    if scenario == "boolean-id":
+        response["id"] = index == 1
+    elif scenario == "float-id":
+        response["id"] = float(index)
+    elif scenario == "coerced-id":
+        response["id"] = str(index)
+    elif scenario == "unrelated-id":
+        response["id"] = "another-outstanding-request"
+    elif scenario == "missing-id":
+        del response["id"]
+    elif scenario == "result-and-error":
+        response["error"] = {"code": 403, "message": "Synthetic refusal"}
+    elif scenario == "response-and-request":
+        response["method"] = "account/updated"
+    elif scenario == "notification-result":
+        del response["id"]
+        response["method"] = "account/updated"
+    if scenario == "notifications":
+        emit({"method": "account/updated", "params": {"authMode": "chatgpt"}})
+    if method == "thread/start" and scenario.startswith("future-account-"):
+        # Predict a next counter while reusing the last observed nonce, if any.
+        # This also challenges a session-only nonce; opaque IDs remain opaque.
+        predicted = 3 if type(request_id) is int else ":".join(
+            "3" if part == "2" else part for part in request_id.split(":"))
+        emit(response, {"id": predicted, "result": authentication()})
+    elif method == "config/read" and scenario == "stale-success":
+        emit(response, {"id": first_id, "result": authentication()})
+    elif method == "account/read" and scenario == "future-account-error":
+        emit({"id": request_id, "error": {"code": 403, "message": "Synthetic current refusal"}})
+    else:
+        emit(response)
+'''
+
+    def dispatch_metadata(self, fixture, runner):
+        selected = shutil.which("bash", path=os.defpath)
+        if selected is None:
+            self.skipTest("The offline native CLI fixture requires an existing Bash ELF")
+        binary = Path(selected).resolve()
+        with binary.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                self.skipTest("The native executable boundary requires an existing ELF")
+            stream.seek(0)
+            binary_digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        account = fixture.base / "synthetic-metadata-account"
+        account.mkdir(mode=0o700)
+        environment = dict(os.environ)  # Only the isolated fixture context and its existing state seams.
+        environment.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, CODEX_HOME=str(account))
+        destination = fixture.base / "synthetic-metadata-effect"
+        result = self.command([
+            sys.executable, "-I", "-B", runner, "dispatch-native-review", "--purpose", "route",
+            "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
+            "--native-run-id", "offline-metadata-fixture", "--native-executable", binary,
+            "--native-executable-digest", binary_digest, "--native-account-home", account,
+            "--evidence-directory", destination, "--provider-configured", "--task-authorized"],
+            fixture.repo, env=environment, check=False, timeout=40)
+        trace = fixture.repo / ".agent-artifacts/metadata-requests.jsonl"
+        requests = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+        process_path = destination / "process.json"
+        process = json.loads(process_path.read_text()) if process_path.exists() else None
+        return result, process, requests, destination
+
+    def test_native_metadata_cli_preserves_notifications_and_fresh_internal_identity(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated), self.metadata_case(generated=generated) as (fixture, runner):
+                result, process, requests, _ = self.dispatch_metadata(fixture, runner)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue((fixture.repo / ".agent-artifacts/synthetic-exec-reached").is_file())
+                expected = ["initialize", "initialized", "config/read", "thread/start", "account/read"] * 2
+                self.assertEqual([request["method"] for request in requests], expected)
+                identities = [request["id"] for request in requests if "id" in request]
+                self.assertTrue(all(type(identity) is str for identity in identities))
+                self.assertEqual(len(set(identities)), len(identities))
+                self.assertEqual(process["outcome"], "completed")
+                route = process["runtime"]["provider_route"]
+                self.assertEqual(route["model_metadata"], process["profile"]["model"])
+                reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py",
+                                     "metadata_expected_account_digest")
+                account = {"type": "chatgpt", "id": "PRIVATE_ACCOUNT_BODY_A"}
+                self.assertEqual(route["account_metadata_digest"], reader.digest(reader.canonical(account)))
+                self.assertNotIn("PRIVATE_ACCOUNT_BODY_A", json.dumps(process))
+                self.assertFalse(json.loads(result.stdout)["product_accepted"])
+
+    def test_native_metadata_cli_refuses_incoherent_or_unrelated_responses(self):
+        scenarios = ("boolean-id", "float-id", "coerced-id", "unrelated-id", "missing-id",
+                     "result-and-error", "response-and-request", "notification-result",
+                     "future-account-null", "future-account-error", "stale-success", "account-null")
+        for generated in (False, True):
+            for scenario in scenarios:
+                with self.subTest(generated=generated, scenario=scenario), self.metadata_case(
+                        generated=generated, scenario=scenario) as (fixture, runner):
+                    result, process, _, destination = self.dispatch_metadata(fixture, runner)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((fixture.repo / ".agent-artifacts/synthetic-exec-reached").exists())
+                    self.assertIsNone(process)
+                    self.assertFalse(destination.exists())
+
+    def test_native_metadata_account_recheck_refuses_change_before_synthetic_execution(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated), self.metadata_case(
+                    generated=generated, scenario="account-change") as (fixture, runner):
+                result, process, requests, destination = self.dispatch_metadata(fixture, runner)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([request["method"] for request in requests].count("account/read"), 2)
+                self.assertIsNone(process["exit_status"])
+                self.assertFalse((fixture.repo / ".agent-artifacts/synthetic-exec-reached").exists())
+                self.assertFalse((destination / "started.json").exists())
+
+    def install_metadata_template(self, fixture, *, update):
+        source = fixture.base / "metadata-template-source"
+        self.command(["git", "clone", "--quiet", "--no-hardlinks", ROOT, source], fixture.base)
+        self.command(["git", "config", "user.email", "fixture@example.invalid"], source)
+        self.command(["git", "config", "user.name", "Offline metadata fixture"], source)
+        self.overlay_current_template(source)
+        obsolete = source / "template/.project-agent-workflow/scripts/native_review_execution.py"
+        obsolete.write_text('raise RuntimeError("Explicit obsolete offline metadata consumer")\n')
+        self.command(["git", "add", "."], source)
+        self.command(["git", "commit", "-qm", "Explicit obsolete metadata source"], source)
+        self.command(["git", "tag", "v90.469.0"], source)
+        self.overlay_current_template(source)
+        self.command(["git", "add", "."], source)
+        self.command(["git", "commit", "-qm", "Current exact metadata consumer"], source)
+        self.command(["git", "tag", "v90.469.1"], source)
+        self.command([sys.executable, "-m", "copier", "copy", "--trust", "--defaults",
+                      "--vcs-ref", "v90.469.0" if update else "v90.469.1",
+                      "-d", "external_access_profile=task_scoped_default_allow",
+                      source, fixture.repo], fixture.base)
+        if update:
+            self.command(["git", "add", "."], fixture.repo)
+            self.command(["git", "commit", "-qm", "Actual old metadata installation"], fixture.repo)
+            self.command([sys.executable, "-m", "copier", "update", "--trust", "--defaults",
+                          "--vcs-ref", "v90.469.1"], fixture.repo)
+        self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
+                         fixture.metadata_protected)
+
+    def test_fresh_and_updated_metadata_consumers_preserve_files_and_refuse_early_success(self):
+        for installation in ("fresh", "updated"):
+            for scenario in ("notifications", "future-account-null"):
+                with self.subTest(installation=installation, scenario=scenario), self.metadata_case(
+                        generated=True, scenario=scenario, installed=installation) as (fixture, runner):
+                    result, process, _, _ = self.dispatch_metadata(fixture, runner)
+                    self.assertEqual(result.returncode == 0, scenario == "notifications",
+                                     result.stdout + result.stderr)
+                    reached = (fixture.repo / ".agent-artifacts/synthetic-exec-reached").is_file()
+                    self.assertEqual(reached, scenario == "notifications")
+                    if process is not None:
+                        self.assertEqual(process["outcome"], "completed")
+                    self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
+                                     fixture.metadata_protected)
 
     def test_native_environment_does_not_expose_parent_secrets_or_redirect_the_account(self):
         for generated in (False, True):

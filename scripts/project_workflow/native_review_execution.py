@@ -6,6 +6,7 @@ import grp
 import hashlib
 import pwd
 import selectors
+import secrets
 import signal
 import stat
 import json
@@ -164,7 +165,7 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
         process.stdin.flush()
     def rpc(method, params):
         nonlocal next_id, received
-        request_id = next_id
+        request_id = f"{next_id}:{secrets.token_hex(16)}"
         next_id += 1
         send({"id": request_id, "method": method, "params": params})
         while time.monotonic() < deadline and selector.get_map():
@@ -183,10 +184,17 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
                     line, _, remaining = buffer.partition(b"\n")
                     buffer[:] = remaining
                     value = reader.parse_record(bytes(line))
-                    if value.get("id") == request_id:
-                        if "error" in value or not isinstance(value.get("result"), dict):
-                            raise ExecutionError("native route metadata request was refused")
-                        return value["result"]
+                    if "id" not in value:
+                        if (isinstance(value.get("method"), str)
+                                and "result" not in value and "error" not in value):
+                            continue
+                        raise ExecutionError("native route metadata has no response identity")
+                    if type(value["id"]) is not str or value["id"] != request_id:
+                        raise ExecutionError("native route metadata does not match its outstanding request")
+                    if ("method" in value or "error" in value
+                            or not isinstance(value.get("result"), dict)):
+                        raise ExecutionError("native route metadata request was refused")
+                    return value["result"]
         raise ExecutionError("native route metadata is unavailable within its deadline")
     try:
         process = subprocess.Popen(
