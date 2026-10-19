@@ -99,6 +99,28 @@ A development-procedure request authorizes only the work it actually covers,
 not an unrelated product feature or the candidate's own acceptance or adoption.
 Keep normal implementation admission and every separately reserved decision.
 
+## Local Completion And GitHub Targets
+
+Before implementation, resolve local completion versus GitHub reflection from
+the actual request and policy, and record it in the existing plan decisions.
+Use `GitHub publication prerequisites` in the routed orchestration policy.
+The installed `check-publication-preflight.py --goal local` needs no Git,
+credentials, provider calls or heavy separation trial; existing validation stays.
+
+Only for a GitHub goal, establish the exact existing authenticated provider
+context and read authority first, then use `--goal github --phase startup`
+with explicit refs, source commits, selected files and declared required assets.
+Flags attest existing proof, not bootstrap or publication permission. Keep task
+custody, GitHub repository ownership, push capability and exclusive writer
+authority distinct; preserve missing dependencies and unknown final artifacts.
+
+Compare independently accepted/published prerequisites with an independently
+reviewed and validated adaptation. Before a separately authorized publication,
+use `--phase prepublication --previous-check` with the original safe private
+capture and fresh context. Changed base/head, artifact or ownership cannot reuse
+old observations or source acceptance. The parent still checks exact external
+authority, branch rules and conflicts; add no push, fallback, registry or budget.
+
 ## Requirement, Scope, Condition, And Witness Preflight
 
 Run this preflight before writing long plan prose, not after.

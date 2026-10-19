@@ -4161,6 +4161,41 @@ def require_native_review_inputs() -> None:
         fail("native review input test domain must be registered exactly once")
 
 
+def require_publication_preflight() -> None:
+    """Enforce delivered runtime bytes/modes and the paired operational rule."""
+    inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
+    pairs = (
+        ("scripts/check-publication-preflight.py",
+         "template/.project-agent-workflow/scripts/check-publication-preflight.py"),
+        ("scripts/project_workflow/publication_preflight.py",
+         "template/.project-agent-workflow/scripts/publication_preflight.py"),
+    )
+    for root_path, template_path in pairs:
+        for relative in (root_path, template_path):
+            if SOURCE_REQUIRED.count(relative) != 1:
+                fail(f"publication preflight source inventory missing/duplicated: {relative}")
+        generated = template_path.removeprefix("template/")
+        if GENERATED_REQUIRED.count(generated) != 1 or inventory.count(template_path) != 1:
+            fail(f"publication preflight installation/update inventory missing/duplicated: {generated}")
+        root, template = ROOT / root_path, ROOT / template_path
+        if root.read_bytes() != template.read_bytes() or (root.stat().st_mode & 0o111) != (template.stat().st_mode & 0o111):
+            fail(f"publication preflight root/template bytes or executable mode differ: {root_path}")
+        if root_path.endswith("check-publication-preflight.py") and not root.stat().st_mode & 0o111:
+            fail("publication preflight entrypoint must be executable")
+    if SOURCE_REQUIRED.count("tests/validation_tools/publication_preflight.py") != 1:
+        fail("publication preflight consumer regression domain must be in the source inventory")
+    heading = "## GitHub publication prerequisites\n"
+    policies = (read("references/orchestration.md"),
+                normalized_template_core("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"))
+    sections = []
+    for text in policies:
+        if text.count(heading) != 1:
+            fail("publication prerequisite policy must have one complete root/generated section")
+        sections.append(text.split(heading, 1)[1].split("\n## ", 1)[0])
+    if sections[0] != sections[1]:
+        fail("publication prerequisite root/generated policy differs after the existing path rewrite")
+
+
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--print-source-required":
         print("\n".join(SOURCE_REQUIRED))
@@ -4205,6 +4240,7 @@ def main() -> int:
     require_python_lint_alignment()
     require_native_request_frames()
     require_native_review_inputs()
+    require_publication_preflight()
     require_namespaced_reference_paths()
     require_mcp_execution_context_contract()
     require_browser_automation_contract()

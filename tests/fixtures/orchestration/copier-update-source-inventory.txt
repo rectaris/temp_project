@@ -27,6 +27,7 @@ template/.project-agent-workflow/scripts/migrate-sequential-plan-worker.py
 template/.project-agent-workflow/scripts/validate-copier-update.py
 template/.project-agent-workflow/docs/agent/SPEC_SECURITY.md
 template/.project-agent-workflow/scripts/check-external-service-policy.py
+template/.project-agent-workflow/scripts/check-publication-preflight.py
 template/.project-agent-workflow/scripts/sync-plan-to-linear.sh
 template/.project-agent-workflow/scripts/plan_authoring.py
 template/.project-agent-workflow/scripts/plan_scope_candidates.py
@@ -88,4 +89,5 @@ template/.project-agent-workflow/skills/inspect-agent-session/SKILL.md
 template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml
 template/.project-agent-workflow/scripts/native_review_inputs.py
 template/.project-agent-workflow/scripts/native_review_execution.py
+template/.project-agent-workflow/scripts/publication_preflight.py
 template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md
