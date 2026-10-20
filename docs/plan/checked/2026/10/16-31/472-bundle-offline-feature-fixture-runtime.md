@@ -1,6 +1,6 @@
 # Bundle the offline feature fixture runtime
 
-status: in_progress
+status: checked
 primary_invariant: The committed offline feature-scoring fixture carries the local runtime from the same question-set CLI source, without a live-checkout fallback, socket access or repository/cache mutation during its actual fit/score/report cycle.
 task_types:
   - planning_docs
@@ -70,9 +70,9 @@ checked_summary_ja: offline fixtureへCLIのruntime依存を同梱する。
 
 ## Tasks
 
-- [ ] Add the exact nested same-source runtime to the existing committed offline tool fixture and document the bounded fixture prerequisite in CHANGELOG.md; preserve all original semantic, offline, duplicate and tree-digest assertions.
-- [ ] Exercise the actual existing fixture CLI cycle both with current source and retained471 candidate source in private fixtures; get independent exact-patch native source review and run declared focused/full validation unchanged.
-- [ ] Commit the accepted fixture preparation, complete/archive and locally managed-publish it; resume the same preserved471 task only after this prerequisite is checked, with no dropped acceptance or history reset.
+- [x] Add the exact nested same-source runtime to the existing committed offline tool fixture and document the bounded fixture prerequisite in CHANGELOG.md; preserve all original semantic, offline, duplicate and tree-digest assertions.
+- [x] Exercise the actual existing fixture CLI cycle both with current source and retained471 candidate source in private fixtures; get independent exact-patch native source review and run declared focused/full validation unchanged.
+- [x] Commit the accepted fixture preparation after clearance and focused/full validation. Keep the unchanged completion/archive/local managed publication required by Decisions; resume the same preserved471 task only after this prerequisite is checked, without dropping acceptance or resetting history.
 
 ## Validation Notes
 
@@ -82,3 +82,10 @@ checked_summary_ja: offline fixtureへCLIのruntime依存を同梱する。
 - Original early Copier alignment success followed by tests/copier-update.sh --require-copier failure remains unresolved. Bounded topology/corrupt-marker diagnosis, all other Git/worktree/writer and child/startup/test/optional-CLI paths, and final pinned closure remain required.
 - Native authoring reviewers raised Medium because the former mapped public test did not exercise the new runtime dependency. This unpublished revision replaces that insufficient witness with the exact digest-bound two-source actual-consumer driver and explicit invocation/outcomes. Keep both reviews and final exact-target re-review required.
 - Authoring full lint then failed at the tracked-source clone fixture because new472 was not staged although the copied live index named it. Diagnosis_required was recorded, two fresh native reviewers independently confirmed one input-coherence cause, and normal exact-three-file staging plus the unchanged real positive/negative fixture test passed. Original execution467 records/pin remain unchanged; no product repair plan or synthetic ledger exists. This bounded preparation result is not full validation; the failed full capture remains beside the next exact-target results.
+- The actual mapped private command passed both current-source and digest-bound unaccepted471 CLI stages with the unchanged semantic fixture. Evidence: .agent-artifacts/offline-feature-fixture-472/focused-actual-cli-witness.json and its stdout/stderr captures; no fallback, mocked result, socket permission or generated-output repair.
+- Final exact-two-file source review: native root01a157bc-fe59-71a1-af44-125dacc1f5a2, change_reviewer child01a157bd-9738-7d33-865a-ce1cd4bfb2f3. Actual native transcript reports gpt-5.6-sol/high, read-only/never, fork none, no model/effort override; actual source requests and unchanged account/provider/endpoint metadata were checked. No source findings. This is advisory source review, not provider-resolved execution identity, OS isolation proof or a formal ledger receipt.
+- Own locked-environment authoritative command uv run --locked scripts/lint-project-workflow.sh && uv run --locked tests/smoke.sh completed as bg_14, capture artifact138. Observed workflow package lint passed,598 validation-tool tests OK and smoke test passed. The first suite necessarily succeeded before the && successor; no separately rendered numeric process status is invented. Exact retained capture SHA-256: e81eb1a9dba16d300e8ab04e0beccbf4e7f18d4dde25aece5e5398e9167238a5.
+- The otherwise successful smoke emitted two generated lint-plan-docs.py print-context BrokenPipe tracebacks. Retain these as unresolved test-producer findings for the whole caller audit; this fixture-only acceptance does not suppress them or close the historical Copier update failure.
+- Parent accepted only this fixture-producer unit under the published pinned-maintenance procedure and committed the two scoped product files as1a08f2b with normal Git hooks. Completion/archive/local publication use the unchanged supported commands and their actual custody records; a checked plan is not controller adoption.
+- The task checklist's final item records product commitment and preserves the subsequent required lifecycle instructions; it does not claim a future publication or task removal already happened. All original requirements, sole acceptance, completion digests, witness command, product scope and authoritative suites remain unchanged.
+- A separate preliminary471 native review found missing authority alignment enforcement. A faithful private checker control passed, and adding a comment only to its private template authority counterpart still passed; the missing static predicate is confirmed. The alleged duplicate inventory entries were independently rejected: parent-authority.py CLI and parent_authority.py module are distinct legitimate paths. Keep471 unaccepted pending a separately admitted preparation, not a scope expansion or witness relabeling.
