@@ -2,6 +2,12 @@
 
 ## 未リリース
 
+- authority と質問集合の immutable Git 読取りを、認証不要の明示環境と既存の owned capture へ移した。
+  caller の PATH、認証情報、global/system 設定、置換 object、暗黙 fetch を使わず、無関係な worktree filter だけでは metadata 読取りを拒否しない。
+  authority の 60 秒・stream ごとの 32 MiB を維持し、質問集合は入力準備込み 300 秒、metadata/stderr 64 MiB、事前 size 照会から導く blob 本文の上限を使う。
+  超過は部分成功にせず、oversized 計画の除外、ancestry の 0/1、committed label と正規 writer の用途を維持する。
+  root と配布側の authority、root 専用質問集合を扱う変更であり、残る Git、起動、子プロセス、test producer と Copier 診断失敗の全体完了ではない。
+
 - authorityを含むnative依存3組について、既存のCopier検査でroot・生成側のbyte・実行bitと配布登録の整合を確認するようにした。
   使い捨て更新のsourceにも両側を同じ版から渡し、不一致・欠落・重複を拒否する。既存CLI・native機能と、source/generated inventoryの既存登録は維持した。
   checker・fixtureの準備であり、native機能の再実装、471の受入れ、controller採用、残るcallerやCopier診断失敗の解消を意味しない。

@@ -10,6 +10,7 @@ import hashlib
 import os
 import selectors
 import signal
+import shutil
 import subprocess
 import tempfile
 import time
@@ -45,6 +46,35 @@ def workflow_environment() -> dict[str, str]:
     return environment
 
 
+def immutable_git_capture(repository, *arguments, timeout=60, data=None,
+                          limit=64 * 1024, stderr_limit=None, keep_stderr=True) -> Captured:
+    """Read local metadata/objects, not worktrees, writers or authenticated remotes.
+
+    The caller owns the command semantics and explicit output budget. Repository
+    filters are not rejected here: metadata reads must not depend on unrelated
+    worktree attributes. This profile must not be used for normalized comparisons.
+    """
+    executable = shutil.which("git", path=os.defpath)
+    if executable is None:
+        raise CommandError("trusted system Git is unavailable")
+    environment = local_environment()
+    environment.update({
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_GRAFT_FILE": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    return capture(
+        [executable, "--no-lazy-fetch", "-c", "core.fsmonitor=false",
+         "-c", f"core.hooksPath={os.devnull}", "-c", "credential.helper=",
+         "-c", "core.askPass=", "-c", "protocol.allow=never",
+         "-C", str(repository), *arguments],
+        cwd=repository, env=environment, timeout=timeout, data=data,
+        limit=limit, stderr_limit=stderr_limit, keep_stderr=keep_stderr,
+        description="immutable Git query")
+
+
 def wait_unreaped(process: subprocess.Popen, deadline: float) -> None:
     """Observe our child without releasing the PID that owns its process group.
 
@@ -77,7 +107,7 @@ def terminate_owned_group(process: subprocess.Popen) -> int:
 
 
 def capture(argv, *, cwd, env, timeout=60, data=None, limit=64 * 1024,
-            keep_stderr=True, description="local command") -> Captured:
+            stderr_limit=None, keep_stderr=True, description="local command") -> Captured:
     """Bound each pipe and the deadline, including inherited-open-pipe hangs.
 
     Keep the leader unreaped until its group has been terminated on success and
@@ -90,6 +120,7 @@ def capture(argv, *, cwd, env, timeout=60, data=None, limit=64 * 1024,
     errors = bytearray() if keep_stderr else None
     stderr_hash = hashlib.sha256()
     stderr_size = 0
+    error_limit = limit if stderr_limit is None else stderr_limit
     deadline = time.monotonic() + timeout
     source = tempfile.TemporaryFile() if data is not None else nullcontext(subprocess.DEVNULL)
     with source as stdin:
@@ -99,6 +130,8 @@ def capture(argv, *, cwd, env, timeout=60, data=None, limit=64 * 1024,
         process = None
         selector = None
         try:
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(argv, timeout)
             process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        start_new_session=True)
@@ -113,14 +146,15 @@ def capture(argv, *, cwd, env, timeout=60, data=None, limit=64 * 1024,
                 for key, _ in selector.select(remaining):
                     is_stdout = key.fileobj is process.stdout
                     size = len(output) if is_stdout else stderr_size
+                    stream_limit = limit if is_stdout else error_limit
                     try:
-                        chunk = os.read(key.fd, min(65536, limit + 1 - size))
+                        chunk = os.read(key.fd, min(65536, stream_limit + 1 - size))
                     except BlockingIOError:
                         continue
                     if not chunk:
                         selector.unregister(key.fileobj)
                         continue
-                    if size + len(chunk) > limit:
+                    if size + len(chunk) > stream_limit:
                         raise CommandError(f"{description} exceeded its output bound")
                     if is_stdout:
                         output.extend(chunk)

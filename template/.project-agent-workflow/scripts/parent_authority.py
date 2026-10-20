@@ -15,17 +15,16 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-import selectors
-import signal
-import time
 import stat
 import subprocess
 import sys
+from types import ModuleType
 from urllib.parse import urlsplit, urlunsplit
 
 
 SCHEMA = 1
 MAX_FILE = 32 * 1024 * 1024
+LOCAL_PROCESSES: ModuleType | None = None
 MAX_TOTAL = 256 * 1024 * 1024
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -174,77 +173,33 @@ def relative_path(value: str) -> str:
     return value
 
 
+def _local_processes() -> ModuleType:
+    global LOCAL_PROCESSES
+    if LOCAL_PROCESSES is None:
+        path = Path(__file__).resolve().with_name("process_runtime.py")
+        if path.is_symlink() or not path.is_file():
+            raise AuthorityError("required local process support is unavailable")
+        with path.open("rb") as stream:
+            source = stream.read(2 * 1024 * 1024 + 1)
+        if len(source) > 2 * 1024 * 1024:
+            raise AuthorityError("local process support exceeds its resource bound")
+        module = ModuleType(__name__ + "_local_processes")
+        module.__file__ = str(path)
+        sys.modules[module.__name__] = module
+        exec(compile(source, str(path), "exec"), module.__dict__)
+        LOCAL_PROCESSES = module
+    return LOCAL_PROCESSES
+
+
 def git(repo: Path, *args: str) -> bytes:
-    executable = shutil.which("git", path=os.defpath)
-    if executable is None:
-        raise AuthorityError("Git runtime is unavailable")
-    env = {"PATH": os.defpath, "LANG": "C", "LC_ALL": "C", "GIT_NO_REPLACE_OBJECTS": "1"}
-    deadline = time.monotonic() + 60
-    process = subprocess.Popen(
-        [executable, "-C", str(repo), *args], env=env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-    )
-    selector = None
-    reaped = False
-    output = bytearray()
-    stderr_size = 0
     try:
-        selector = selectors.DefaultSelector()
-        for pipe in (process.stdout, process.stderr):
-            os.set_blocking(pipe.fileno(), False)
-            selector.register(pipe, selectors.EVENT_READ)
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AuthorityError("Git query exceeded its deadline")
-            for key, _ in selector.select(remaining):
-                is_stdout = key.fileobj is process.stdout
-                size = len(output) if is_stdout else stderr_size
-                try:
-                    chunk = os.read(key.fd, min(65536, MAX_FILE + 1 - size))
-                except BlockingIOError:
-                    continue
-                if not chunk:
-                    selector.unregister(key.fileobj)
-                    continue
-                if size + len(chunk) > MAX_FILE:
-                    raise AuthorityError("Git output exceeds its byte bound")
-                if is_stdout:
-                    output.extend(chunk)
-                else:
-                    stderr_size += len(chunk)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise AuthorityError("Git query exceeded its deadline")
-        status = process.wait(timeout=remaining)
-        reaped = True
-        if status:
-            raise AuthorityError("accepted repository Git query refused")
-        return bytes(output)
-    except (OSError, subprocess.TimeoutExpired) as error:
+        completed = _local_processes().immutable_git_capture(
+            repo, *args, timeout=60, limit=MAX_FILE, keep_stderr=False)
+    except (OSError, RuntimeError) as error:
         raise AuthorityError("accepted repository Git query refused") from error
-    finally:
-        # Do not reap the session leader before signalling its owned group:
-        # inherited pipes may remain open after the leader has exited.
-        if not reaped:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            finally:
-                for pipe in (process.stdout, process.stderr):
-                    pipe.close()
-                if selector is not None:
-                    selector.close()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired as error:
-                raise AuthorityError("Git child cleanup did not complete") from error
-        else:
-            for pipe in (process.stdout, process.stderr):
-                pipe.close()
-            if selector is not None:
-                selector.close()
+    if completed.returncode:
+        raise AuthorityError("accepted repository Git query refused")
+    return completed.stdout
 
 
 def repository_identity(repo: Path) -> dict:

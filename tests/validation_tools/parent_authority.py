@@ -141,6 +141,27 @@ class ParentAuthorityTest(unittest.TestCase):
         self.assertEqual(self.materialize(), result)
         self.assertEqual((self.bundle / "tree/policy.txt").read_text(), "fixed policy\n")
 
+    def test_immutable_inventory_ignores_replacements_and_unrelated_worktree_executors(self) -> None:
+        original = self.git("rev-parse", f"{self.commit}:policy.txt")
+        replacement = self.base / "replacement"
+        replacement.write_text("not the accepted policy\n")
+        replaced = self.git("hash-object", "-w", str(replacement))
+        self.git("replace", original, replaced)
+        marker = self.base / "worktree-executor-started"
+        executor = self.base / "worktree-executor"
+        executor.write_text(f"#!/bin/sh\nprintf started > '{marker}'\nexit 23\n")
+        executor.chmod(0o700)
+        for setting in ("core.fsmonitor", "filter.offline.clean", "filter.offline.process",
+                        "diff.offline.textconv", "diff.external"):
+            self.git("config", setting, str(executor))
+        (self.repo / ".gitattributes").write_text("* filter=offline diff=offline\n")
+        inventory = self.module.accepted_inventory(self.repo, self.commit, "refs/heads/dev")
+        policy = next(entry for entry in inventory if entry["path"] == "policy.txt")
+        self.assertEqual(policy["sha256"], self.module.digest(b"fixed policy\n"))
+        self.assertFalse(marker.exists())
+        with self.assertRaises(self.module.AuthorityError):
+            self.module.git(self.repo, "cat-file", "blob", "0" * 40)
+
     def test_unaccepted_candidate_and_dirty_product_do_not_supply_authority(self) -> None:
         self.git("switch", "-qc", "candidate")
         (self.repo / "scripts/helper.py").write_text("MARKER = 'candidate'\n")
@@ -1014,11 +1035,6 @@ class ParentAuthorityTest(unittest.TestCase):
                     with self.assertRaises(self.module.AuthorityError):
                         self.module.git(self.repo, "status")
             self.assertEqual(len(list(Path('/proc/self/fd').iterdir())), baseline)
-        executable.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
-        with patch.object(self.module.shutil, "which", return_value=str(executable)), patch.object(self.module.time, "monotonic", side_effect=[0, 61]):
-            with self.assertRaises(self.module.AuthorityError):
-                self.module.git(self.repo, "status")
-        self.assertEqual(len(list(Path('/proc/self/fd').iterdir())), baseline)
 
     def test_runtime_regular_sparse_growth_and_fifo_bounds(self) -> None:
         executable = self.base / "executable"

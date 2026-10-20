@@ -9,6 +9,31 @@ history, calls no provider, needs no network, and writes no file. The report is
 printed to stdout. Save a durable copy under `.agent-artifacts/`, outside the
 repository index.
 
+## Local Git query boundary
+
+Git metadata and object reads use the existing system Git selected without the
+caller's `PATH`, account environment, global/system configuration, replacement
+objects, lazy fetching, hooks or filesystem monitor.
+Unrelated worktree filters do not make an immutable history read unavailable.
+This is not the environment for worktree-normalized comparisons or authorized
+Git writers.
+
+Each query has a 300-second whole-operation deadline, including temporary stdin
+staging, and a 64 MiB metadata/stderr bound.
+Exceeding a query bound fails without emitting a partial question-set report;
+the previous unbounded intermediate history capture is not retained.
+Blob sizes are inspected first, and excluded oversized sources are not requested
+as batch bodies.
+For admitted bodies, the stdout budget is the sum of their declared sizes and
+exact Git framing, rather than a smaller generic capture limit.
+The existing 4096-plan, 256 KiB source and 64 MiB final-report bounds still apply.
+
+Owned process-group cleanup requires POSIX `waitid(WNOWAIT)` and refuses before
+launch on an unsupported host.
+The command creates no durable product or report file; bounded process capture
+may use a temporary stdin file.
+
+
 ## Label
 
 - The label is the `implementation_risk` value the author declared when the plan

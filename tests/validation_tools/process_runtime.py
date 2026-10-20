@@ -114,6 +114,33 @@ print(p.pid, flush=True)
 '''
 
 
+GIT_PRIVACY_DRIVER = r'''
+import os, runpy, shutil, sys
+expected = shutil.which("git", path=os.defpath)
+observed = set()
+def audit(event, args):
+    if event != "subprocess.Popen":
+        return
+    executable, _argv, _cwd, environment = args
+    if os.path.realpath(executable) != os.path.realpath(expected):
+        raise AssertionError("metadata consumer selected an ambient executable")
+    forbidden = {"HOME", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "PYTHONPATH",
+                 "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "LD_PRELOAD", "NODE_OPTIONS"}
+    if environment is None or forbidden.intersection(environment):
+        raise AssertionError("metadata child received unrelated account or loader context")
+    observed.add(os.path.realpath(executable))
+sys.addaudithook(audit)
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit as error:
+    if error.code not in (None, 0):
+        raise
+if observed != {os.path.realpath(expected)}:
+    raise AssertionError("actual Git subprocess boundary was not observed")
+'''
+
+
 class ProcessRuntimeTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="local-process-consumers-")
@@ -180,6 +207,64 @@ class ProcessRuntimeTest(unittest.TestCase):
                             [sys.executable, "-I", "-S", "-B", "-c",
                              f"import os; os.write({descriptor}, b'x' * 65)"],
                             cwd=self.base, env=module.local_environment(), limit=64)
+
+    def test_capture_keeps_independent_stdout_and_stderr_budgets(self):
+        for index, path in enumerate(self.runtime_paths()):
+            module = load_module(path, f"capture_asymmetric_{index}")
+            result = module.capture(
+                [sys.executable, "-I", "-S", "-B", "-c",
+                 "import os; os.write(1,b'x'*70000); os.write(2,b'y'*64)"],
+                cwd=self.base, env=module.local_environment(), limit=70000, stderr_limit=64)
+            self.assertEqual(result.stdout, b"x" * 70000)
+            self.assertEqual(result.stderr, b"y" * 64)
+            with self.assertRaises(module.CommandError):
+                module.capture(
+                    [sys.executable, "-I", "-S", "-B", "-c",
+                     "import os; os.write(1,b'x'); os.write(2,b'y'*65)"],
+                    cwd=self.base, env=module.local_environment(), limit=70000, stderr_limit=64)
+
+    @unittest.skipUnless(os.name == "posix", "owned Git subprocesses use POSIX custody")
+    def test_actual_history_and_authority_clis_keep_credentials_and_ambient_git_out(self):
+        from .question_set import JANUARY, HistoryRepository, plan_text
+        repository = HistoryRepository(self.base / "privacy-repository")
+        plans = {f"docs/plan/backlog/00{index}-{label}.md": plan_text(label, label=label)
+                 for index, label in enumerate(("low", "ordinary", "high"), 1)}
+        head = repository.commit(JANUARY, plans)
+        self.git(repository.root, "remote", "add", "origin", "https://example.invalid/offline.git")
+        hostile_bin = self.base / "caller-bin"
+        hostile_bin.mkdir()
+        fake_git = hostile_bin / "git"
+        fake_git.write_text("#!/bin/sh\nexit 23\n")
+        fake_git.chmod(0o700)
+        global_config = self.base / "invalid-global-config"
+        global_config.write_text("INVALID NONSECRET CONFIG\n")
+        environment = self.adversarial_environment()
+        environment.update({
+            "PATH": str(hostile_bin), "GIT_CONFIG_GLOBAL": str(global_config),
+            "GIT_DIR": "/nonexistent/ambient-git-directory",
+            "GH_TOKEN": "NONSECRET_LOCAL_CHILD_CANARY",
+            "GITHUB_TOKEN": "NONSECRET_LOCAL_CHILD_CANARY",
+            "OPENAI_API_KEY": "NONSECRET_LOCAL_CHILD_CANARY",
+            "SSH_AUTH_SOCK": "/nonexistent/ambient-agent",
+        })
+        built = self.command(
+            [sys.executable, "-I", "-S", "-B", "-c", GIT_PRIVACY_DRIVER,
+             ROOT / "scripts/build-plan-question-set.py", "build", "--repo", repository.root,
+             "--min-class-count", "1"], env=environment)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        self.assertEqual(sorted(item["label"] for item in json.loads(built.stdout)["questions"]),
+                         ["high", "low", "ordinary"])
+        for layout, entry in (("root", ROOT / "scripts/parent-authority.py"),
+                              ("flat", ROOT / "template/.project-agent-workflow/scripts/parent-authority.py")):
+            bundle = self.base / (layout + "-private-bundle")
+            materialized = self.command(
+                [sys.executable, "-I", "-S", "-B", "-c", GIT_PRIVACY_DRIVER, entry,
+                 "materialize", "--repository", repository.root, "--bundle", bundle,
+                 "--accepted-commit", head, "--accepted-ref", "refs/heads/main",
+                 "--operation-id", "privacy-boundary"], env=environment)
+            self.assertEqual(materialized.returncode, 0, materialized.stdout + materialized.stderr)
+            self.assertEqual({relative: (bundle / "tree" / relative).read_text() for relative in plans},
+                             plans)
 
     @unittest.skipUnless(sys.platform == "linux", "isolated Linux subreaper fixture")
     def test_success_terminates_closed_stream_descendant_before_releasing_ownership(self):
@@ -485,6 +570,7 @@ print(json.dumps({'allowed':allowed,'after_policy_change':denied}))
             history.write_text("# Explicit synthetic project history fixture\n\nNo operational acceptance is claimed.\n")
             protected = {path: path.read_bytes() for path in (product, config, policy, history)}
             self.initialize(project)
+            self.git(project, "remote", "add", "origin", "https://example.invalid/installed-authority.git")
             self.commit(project, "Project-owned product configuration policy and history")
             environment = self.adversarial_environment()
             environment["PATH"] = "/no-git-or-authentication-tools"
@@ -513,4 +599,16 @@ print(json.dumps({'allowed':allowed,'after_policy_change':denied}))
                                     project / ".project-agent-workflow/scripts/check-external-service-policy.py", "check"],
                                    cwd=project, env=environment)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            accepted = self.git(project, "rev-parse", "HEAD")
+            bundle = self.base / (name + "-authority-bundle")
+            materialized = self.command(
+                [sys.executable, "-I", "-S", "-B", "-c", GIT_PRIVACY_DRIVER,
+                 project / ".project-agent-workflow/scripts/parent-authority.py",
+                 "materialize", "--repository", project, "--bundle", bundle,
+                 "--accepted-commit", accepted, "--accepted-ref", "refs/heads/main",
+                 "--operation-id", "installed-authority"], cwd=project, env=environment)
+            self.assertEqual(materialized.returncode, 0, materialized.stdout + materialized.stderr)
+            self.assertEqual(
+                {path: (bundle / "tree" / path.relative_to(project)).read_bytes() for path in protected},
+                protected)
             self.assertEqual({path: path.read_bytes() for path in protected}, protected)

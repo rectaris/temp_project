@@ -4,9 +4,9 @@
 
 対象は `temp_project` と生成テンプレート。別プロジェクトの更新、無関係なホームディレクトリの探索、remote push、PR・Issue操作、課金、アカウント変更は対象にしていない。
 
-調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。その後のfixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。Plan468の製品 `5340837` は `56a069d` でローカル反映済み。コミット後のsourceでも動くfixture補修 `3cfa411` を別taskで受入れ、Plan469の製品 `2132f4b` を完了保管 `9b38375` としてローカル反映した。Plan470は `d679234` で公開してからCI照合を改修している。各単位の受入れ状態は、その計画・完了保管記録と私的な実行原本で確認する。この文書は全体適用済みの宣言ではない。
+調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。その後のfixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。Plan468の製品 `5340837` は `56a069d` でローカル反映済み。コミット後のsourceでも動くfixture補修 `3cfa411` を別taskで受入れ、Plan469の製品 `2132f4b` を完了保管 `9b38375` としてローカル反映した。Plan470の製品 `860857b` も完了保管 `1be54b8` としてローカル反映済み。保持した未採番Git調査taskからPlan471を `1b1966a` で公開し、authorityと質問集合のimmutable readerを改修する。各単位の受入れ状態は、その計画・完了保管記録と私的な実行原本で確認する。この文書は全体適用済みの宣言ではない。
 
-元のPlan467実行、current-work、journal、reviewer registry、採用pinを変更していない。既知の累積観測はreview43、request49、correction35、diagnosis3、reconstruction2。未知の過去消費は未知のまま保持する。補助調査は読取り専用で、親が呼出し関係と重要な根拠を照合した。汎用helperの返答を、指定native profileやproviderの実行証明、正式receiptにはしていない。
+元のPlan467実行、current-work、journal、reviewer registry、採用pinを変更していない。元実行の既知の累積観測はreview43、request49、correction35、diagnosis3、reconstruction2。未知の過去消費は未知のまま保持する。補助調査の返答は親が重要なsourceと照合する。過去の汎用helperの返答を、指定native profileやproviderの実行証明、正式receiptにはしていない。今回の実native起動と追加source assessmentは当該taskの原本で別に保持し、過去成果の保証へ転用しない。
 
 ### 判定の読み方
 
@@ -20,7 +20,8 @@
 | U | まだ判断できない | 対象外・安全・検査不要にはしない。適用判断に不足する事実を併記する |
 | C468 | Plan468で改修 | 対象範囲は受入れ・ローカル反映済み。運用採用や他の利用先の保証には広げない |
 | C469 | Plan469で改修 | 対象範囲は受入れ・ローカル反映済み。native metadata照合の結果を他の利用先や運用採用へ広げない |
-| C470 | Plan470で改修 | この実装単位の対象。ローカルCLIの観測と、独立レビュー・正式検証による最終受入れを分ける |
+| C470 | Plan470で改修 | 対象範囲は受入れ・ローカル反映済み。CI対象照合の保証を他の利用先や実providerへ広げない |
+| C471 | Plan471で移行するreader | authorityと質問集合のimmutable Gitだけ。実CLI観測と、独立レビュー・正式検証・ローカル反映による受入れは別の証拠 |
 
 以下の略記は正確な物理配置を表す。
 
@@ -108,7 +109,7 @@ metadata/object読取り、worktreeの正規化比較、意図した書込み、
 | 実際の利用先 | 判定と用途 |
 |---|---|
 | `W/worktree_guard.py ↔ T/…` とそれをaliasするmanager、authoring、restructure、controller | N：bare Git・非Git認証環境・有限監督。既存のGIT変数除去、no-lazy-fetch、設定・置換・lock・hook/fsmonitor抑制は既にあるので作り直さない。helperには正規writerもあり、全callをimmutableにしない |
-| `W/parent_authority.py ↔ T/…` → member snapshots・native accepted profile | N：信頼Gitと非認証captureはあるが、immutable readerの暗黙fetch・設定抑制が不足。metadata/object専用なので無関係なfilter付きrepositoryを一律拒否しない |
+| `W/parent_authority.py ↔ T/…` → member snapshots・native accepted profile | N→C471：信頼するsystem Gitと認証不要環境、暗黙fetch・置換・global/system設定の抑制、既存owned captureへ移す。60秒・各stream 32 MiBを維持する。metadata/object専用なので無関係なworktree filterを一律拒否しない |
 | `R/plan-execution-state.py ↔ T/…` | N：helper、直接ancestry/HEAD/plan/origin照会、immutable pair diff、live target/scope diffを全て対象にする。live比較は正規化やfilterの意味を勝手に変えない |
 | `W/native_review_inputs.py ↔ T/…` | Nはexecutable/offline環境。S/Dは既存のexecutor/gitlink拒否、literal driver名を含む全read-set検査、optional-lock抑制、target identity。既存対策を消して環境helperだけにしない |
 | `W/repair_validation.py ↔ T/…` | controller経由のNを引き継ぐ。既存のprivate evidence、frozen patch/index/custody、明示lock/diff抑制を維持 |
@@ -117,7 +118,7 @@ metadata/object読取り、worktreeの正規化比較、意図した書込み、
 | `T/planlib.py` のhistory evidence | N：metadata/object読取り。rootに同名実装はない。新しい全repository filter拒否は不要 |
 | `W/worker_backends.py ↔ T/…` のtracked input、read-only worker root lookup | S：実際の狭いindex-only query/root queryは明示最小envと有限処理。object/worktree read全般へ拡大解釈しない |
 | `R/verify-parallel-plan-sessions.py ↔ T/…` | N：offline provenance、immutable patch再構成。既存digestの意味は維持 |
-| `R/build-plan-question-set.py` | N：root専用offline history。metadata/objectだけでworktree全体のfilter拒否は不要 |
+| `R/build-plan-question-set.py` | N→C471：root専用offline historyと直接ancestryを同じimmutable queryへ移す。metadata/stderr 64 MiB、入力準備込み300秒を明示し、超過を部分成功にしない。blobのsizeを先に読み、既存oversized除外と受入れる本文のsize由来予算を分ける。rootに対応する架空の生成側CLIは追加しない |
 | `R/validate-copier-update.py ↔ T/…` | N：root/unmerged/deletion/ownership/profile/clean-start。worktree読取りの前に必要な保持条件を確認し、Gitの正規化結果を維持する |
 | `R/snapshot-validation-witness-provenance.py` | N：元sourceのclean/recovery読取り、逐次stream読取りの「bounded」helper。guardianの意図したwriter/supervisionは別 |
 | `R/verify-downstream-baselines.py`、adoptionの歴史読取り | N：immutable metadata/objectとdestination worktreeの区別。root専用 |
@@ -268,7 +269,7 @@ baselineの `tests/` 非fixture Python66ファイルを全て棚卸しし、直�
 - 明示runと自動triggerには、新たなcurrent HEAD一致を課さない。修正対象は取得時のPR HEADのまま。ID省略だけは、先頭30件内の対象PR・current HEADの候補を選ぶ。別PR、古いSHA、31件目、欠落・別型・不整合なid、取得失敗を成功にしない。retry、pagination、別account/backend、包括的なcontrollerを追加しない。
 - GitHub/OpenAIの既存認証、jobの読取り権限、patch-only、PR checkout前の判定、base由来prompt、dependencyの変更検査、artifact出力は維持する。PRコードから判定helperを読み込まない。CIのplatform管理と実認証を、認証不要のローカル検査へ置換する改修ではない。
 - 恒久試験は既存 `GeneratedCiTest` に追加し、実YAMLのprepare本文を実Node childで実行する。client/context/coreはsyntheticで、実サービスへは接続しない。既存 `process_runtime` の環境・有限capture・回収を再利用し、childのPATHにはGit/認証ツールがなく、HOMEや認証情報、NODE_OPTIONSを渡さない。Nodeがない汎用環境を新しい必須依存で停止させず、親の受入れでは実行済みでskipでないことを確認する。
-- 実root/template、正常・不整合な応答、古いrun、30件境界、API失敗、新規生成・通常の使い捨てCopier更新を通した五つの試験が通過した。old/currentの差分はCI consumer自身に作り、両sourceへcurrent inventoryを配る。更新先のmanaged codeへ後からコピーせず、製品・設定・policy・履歴のbytesを保持した。追加の実installed smokeで、新規patch_onlyと更新後の旧direct_push回答の両方がpatch-onlyを返し、配布manualが現在版のbytesと一致することも確認した。既存Node24.14.1での観測であり、hosted Node20、実GitHub token/account、provider/modelの実行証明ではない。正確な最終製品差分の独立レビューと全focused/full検証、コミット・完了保管・managed publishは別の受入れ条件として残る。
+- 実root/template、正常・不整合な応答、古いrun、30件境界、API失敗、新規生成・通常の使い捨てCopier更新を通した五つの試験が通過した。old/currentの差分はCI consumer自身に作り、両sourceへcurrent inventoryを配る。更新先のmanaged codeへ後からコピーせず、製品・設定・policy・履歴のbytesを保持した。追加の実installed smokeで、新規patch_onlyと更新後の旧direct_push回答の両方がpatch-onlyを返し、配布manualが現在版のbytesと一致することも確認した。既存Node24.14.1での観測であり、hosted Node20、実GitHub token/account、provider/modelの実行証明ではない。Plan470の正確な製品差分の独立sourceレビュー、focused598件/alignment、own正式lint/smoke、コミット・完了保管・managed publishは完了記録 `1be54b8` に反映済み。元のsourceレビューを指定native profileやmodelの実起動証明にはしない。
 
 ### 検証の前提で見つかった独立した問題
 
@@ -287,13 +288,28 @@ Plan470は既存 `GeneratedCiTest` とaggregate importを再利用する。root�
 
 Plan469で既存の全変更向け早期診断を実行すると、alignmentは0、続く `tests/copier-update.sh --require-copier` は1で停止し、後続の選択コマンドは実行されなかった。捕捉したexit128にはnon-repository診断とfilesystem-boundary行があり、validatorの厳密な一行定数とは一致しない。どのshell scenarioかは未追跡で、initial-copy箇所はsourceからの候補にとどまる。Gitの残件として両判定と実callerを調べ、任意のGit失敗を非repoとして通さずに改修する。この停止を再送・免除せず、独立した合法なfixtureと宣言済みfocused/full検証を別に実行する。全体完了前には、必要なGit改修とこの実更新診断の再確認が必要。
 
+Plan471の公開前調査で、変更なしの全scenarioを再送せず、root/flatの実validator CLIだけを合成コピーへ実行した。
+通常filesystemの `/var/tmp` では非Gitコピーがexit0になり、別filesystemの `/tmp` では保持ログと同じ二行診断でexit1になった。
+exact診断文字列とfilesystem境界の組合せは再現できたが、過去のshell内発生箇所そのものはtraceがなく未確定。
+同じ限定診断では、空の `.git` directoryを持つ壊れたコピーが通常filesystemでexit0になることも確認した。
+壊れたgitfileとenclosing repositoryは拒否された。
+単に二行診断を許容するだけではmarkerの誤受理を残すため、両方を後続のGit改修対象に保持する。
+この実診断は、更新scenarioの修復、再確認、正式な失敗解除の証拠ではない。
+
+Plan471の最初の実CLI smokeでは、caller側のGitと不要な非秘密canary、壊れたglobal設定、無関係なGIT_DIRを与えても、質問集合が正しい三labelを返し、root/flat authorityがcommitted sourceのbytesを保持したbundleを作った。
+新規生成と通常の使い捨て更新、恒久試験、最終差分の独立レビュー、focused/full結果とローカル反映は、別に実施・受入れする。
+既存のsource/generated一覧、aggregate、単一update overlayを使い、authorityのroot/flatをoverlayへ登録する。
+生成側selectorにはroot専用suiteを配らない既存の役割差を維持する。
+後続のpinned closure確認では、このruntime依存も含め、元pinと運用採用の非変更を確認する。
+
+
 残件は親が直列の正規計画で完了させる。次の区分は順序と範囲の保持用であり、未採番の調査を実装開始許可にはしない。
 
 1. metadata/object用Git、worktree保持用Git、正規writer・診断の区別と全直接呼出し。
 2. 残るlocal child、sandbox host、UV/Orcaの用途別環境と取得・終了。guardianの正規持続とfailed-start解放。
 3. 入口producerから推移するmanaged sourceまでの起動・読込み。既存guardの単一lock identity、dependency、target guard、hook wiring/update配送。
 4. 全Python/shell test producer、embedded/direct呼出し、synthetic account evidence、意図した攻撃とtool setup。
-5. Plan470のCI対象照合の最終受入れと、設定・version・正規認証が未確認のservice利用先。既存正規認証と手動の古いrun選択を維持する。
+5. Plan470で受入れ済みのCI対象照合は再実装せず、設定・version・正規認証が未確認のservice利用先を確定する。既存正規認証と手動の古いrun選択を維持する。
 6. 最後にpinned control closureを含む統合。`necessity_control_paths()` にあるcontroller、manifest、parser、restructure、parallel authority、guard、repair、spec-indexと新たな実依存を既存の規則で扱う。元pin変更や運用採用はこのローカル受入れの権限ではない。
 
 raw調査出力と失敗・追加probeは `.agent-artifacts/retired-tasks/` および当該taskの私的artifactに保持する。source censusの一つだけで未調査だったhook/CIは、別のstartup・shell・service調査と親の実producer読取りで補った。最新service追記は元の全報告の代わりにせず、親のboolean/stale応答の実再現も独立した根拠として残す。
