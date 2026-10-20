@@ -340,3 +340,4 @@ id	path
 470	docs/plan/checked/2026/10/16-31/470-associate-failed-ci-runs-with-selected-pull-requests.md
 472	docs/plan/checked/2026/10/16-31/472-bundle-offline-feature-fixture-runtime.md
 473	docs/plan/checked/2026/10/16-31/473-enforce-native-authority-delivery-alignment.md
+471	docs/plan/checked/2026/10/16-31/471-isolate-authority-and-question-history-git-readers.md
