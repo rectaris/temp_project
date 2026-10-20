@@ -341,3 +341,4 @@ id	path
 472	docs/plan/checked/2026/10/16-31/472-bundle-offline-feature-fixture-runtime.md
 473	docs/plan/checked/2026/10/16-31/473-enforce-native-authority-delivery-alignment.md
 471	docs/plan/checked/2026/10/16-31/471-isolate-authority-and-question-history-git-readers.md
+474	docs/plan/checked/2026/10/16-31/474-separate-copy-and-update-repository-validation.md
