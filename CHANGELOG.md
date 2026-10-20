@@ -2,6 +2,10 @@
 
 ## 未リリース
 
+- feature-scoringのoffline fixtureへ、同じ質問集合CLIに属するruntimeを元の相対pathで同梱するようにした。
+  fit・holdout・reportの既存判定、socket拒否とGit・bytecodeを含む全treeの保持条件は変更していない。
+  root専用fixtureの依存準備であり、471の製品受入れ、controller採用、残るcallerの完了を意味しない。
+
 - CI autofix の手動値を workflow event から読み、PR と失敗 run の ID・repository・関連 PR を照合するようにした。
   明示 ID・自動 trigger・ID 省略の利用先を狭い共通処理へ移し、元の認証、読取り権限、patch-only の生成と保護を維持する。
   同じ PR の古い明示 run と自動 trigger は使えるままにし、省略時だけ既存の 30 件・current HEAD 条件を使う。別 PR の同 branch・SHA や、不整合な返答を成功に使わない。
