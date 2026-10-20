@@ -2,6 +2,11 @@
 
 ## 未リリース
 
+- Copierの初回コピー検証を明示的な `--initial-copy` に分け、通常の結果検証ではGit rootとcommitted ownershipを必須にした。
+  コピー指定だけが、既知の完全なGit不在応答と、canonicalな祖先を含む `.git` markerの不在を確認して進む。壊れたmarkerや未知の失敗を通さず、途中のGit消失によるownership検査の省略もなくした。
+  初回コピーの四つの呼出しは同じmode・destinationを持つ処理へ移し、正例とpolicy拒否例で使う。通常更新、既存wrapperと保護されたlegacy suffixは変えていない。
+  Gitの実行環境・捕捉、残るcaller、起動経路と固定された制御コードの最終統合は残件。採用pinは変更せず、この変更を全体完了や運用採用にはしない。
+
 - authority と質問集合の immutable Git 読取りを、認証不要の明示環境と既存の owned capture へ移した。
   caller の PATH、認証情報、global/system 設定、置換 object、暗黙 fetch を使わず、無関係な worktree filter だけでは metadata 読取りを拒否しない。
   authority の 60 秒・stream ごとの 32 MiB を維持し、質問集合は入力準備込み 300 秒、metadata/stderr 64 MiB、事前 size 照会から導く blob 本文の上限を使う。

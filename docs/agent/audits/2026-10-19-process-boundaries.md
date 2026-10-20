@@ -4,7 +4,11 @@
 
 対象は `temp_project` と生成テンプレート。別プロジェクトの更新、無関係なホームディレクトリの探索、remote push、PR・Issue操作、課金、アカウント変更は対象にしていない。
 
-調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。その後のfixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。Plan468の製品 `5340837` は `56a069d` でローカル反映済み。コミット後のsourceでも動くfixture補修 `3cfa411` を別taskで受入れ、Plan469の製品 `2132f4b` を完了保管 `9b38375` としてローカル反映した。Plan470の製品 `860857b` も完了保管 `1be54b8` としてローカル反映済み。保持した未採番Git調査taskからPlan471を `1b1966a` で公開し、authorityと質問集合のimmutable readerを改修する。各単位の受入れ状態は、その計画・完了保管記録と私的な実行原本で確認する。この文書は全体適用済みの宣言ではない。
+調査基準は受入れ済みPlan467の製品版 `a3a3ec156a8a710ee7215b994806a4efb8b7b2ab`。fixture修復、保守方針、Plan468の公開を含む開始点は `1508886fbc18b25a7bc32b44f5a5d34f5f8afe12`。Plan468は製品 `5340837`・完了反映 `56a069d`、コミット済みsourceのfixture補修は `3cfa411`、Plan469は製品 `2132f4b`・完了反映 `9b38375`、Plan470は製品 `860857b`・完了反映 `1be54b8` としてローカル反映済み。
+
+保持したGit調査から公開したPlan471は、製品 `df8df54`・完了反映 `146d0f4` として受入れ・反映・task撤去済み。前提となるPlan472は製品 `1a08f2b`・完了反映 `3471b26`、Plan473は製品 `7a8777e`・完了反映 `8b79b58` として完了した。既存機能や過去の受入れを再実装しない。
+
+Plan474の正確な実装計画は `43d92b3` で公開した。root/templateのコピーと更新の判別を扱う単位であり、Git transportや他callerの完了には広げない。製品の受入れ・反映は計画完了記録と私的な原本で確認する。計画の公開、source reviewや早期診断だけを全体適用済みの宣言にはしない。
 
 元のPlan467実行、current-work、journal、reviewer registry、採用pinを変更していない。元実行の既知の累積観測はreview43、request49、correction35、diagnosis3、reconstruction2。未知の過去消費は未知のまま保持する。補助調査の返答は親が重要なsourceと照合する。過去の汎用helperの返答を、指定native profileやproviderの実行証明、正式receiptにはしていない。今回の実native起動と追加source assessmentは当該taskの原本で別に保持し、過去成果の保証へ転用しない。
 
@@ -21,7 +25,7 @@
 | C468 | Plan468で改修 | 対象範囲は受入れ・ローカル反映済み。運用採用や他の利用先の保証には広げない |
 | C469 | Plan469で改修 | 対象範囲は受入れ・ローカル反映済み。native metadata照合の結果を他の利用先や運用採用へ広げない |
 | C470 | Plan470で改修 | 対象範囲は受入れ・ローカル反映済み。CI対象照合の保証を他の利用先や実providerへ広げない |
-| C471 | Plan471で移行するreader | authorityと質問集合のimmutable Gitだけ。実CLI観測と、独立レビュー・正式検証・ローカル反映による受入れは別の証拠 |
+| C471 | Plan471で改修・受入れ済みのreader | authorityと質問集合のimmutable Gitだけ。実CLI、独立レビュー、focused/full、製品・完了反映の証拠を保持。他のcallerや運用採用の保証にはしない |
 
 以下の略記は正確な物理配置を表す。
 
@@ -109,17 +113,17 @@ metadata/object読取り、worktreeの正規化比較、意図した書込み、
 | 実際の利用先 | 判定と用途 |
 |---|---|
 | `W/worktree_guard.py ↔ T/…` とそれをaliasするmanager、authoring、restructure、controller | N：bare Git・非Git認証環境・有限監督。既存のGIT変数除去、no-lazy-fetch、設定・置換・lock・hook/fsmonitor抑制は既にあるので作り直さない。helperには正規writerもあり、全callをimmutableにしない |
-| `W/parent_authority.py ↔ T/…` → member snapshots・native accepted profile | N→C471：信頼するsystem Gitと認証不要環境、暗黙fetch・置換・global/system設定の抑制、既存owned captureへ移す。60秒・各stream 32 MiBを維持する。metadata/object専用なので無関係なworktree filterを一律拒否しない |
+| `W/parent_authority.py ↔ T/…` → member snapshots・native accepted profile | N→C471：信頼するsystem Gitと認証不要環境、暗黙fetch・置換・global/system設定の抑制、既存owned captureへ移した。60秒・各stream 32 MiBを維持。metadata/object専用なので無関係なworktree filterを一律拒否しない |
 | `R/plan-execution-state.py ↔ T/…` | N：helper、直接ancestry/HEAD/plan/origin照会、immutable pair diff、live target/scope diffを全て対象にする。live比較は正規化やfilterの意味を勝手に変えない |
 | `W/native_review_inputs.py ↔ T/…` | Nはexecutable/offline環境。S/Dは既存のexecutor/gitlink拒否、literal driver名を含む全read-set検査、optional-lock抑制、target identity。既存対策を消して環境helperだけにしない |
 | `W/repair_validation.py ↔ T/…` | controller経由のNを引き継ぐ。既存のprivate evidence、frozen patch/index/custody、明示lock/diff抑制を維持 |
 | `R/parallel-plan-state.py ↔ T/…` | N：helper外の直接Git、status、target ref、committed blobも含む。既定のexec-path/CA継承を無認証readerの根拠にしない |
 | `R/restructure-plan.py ↔ T/…` | N：history/tree/blob証明とstatus/index、直接照会を分ける。disposable clone/overlayはDのwriter |
 | `T/planlib.py` のhistory evidence | N：metadata/object読取り。rootに同名実装はない。新しい全repository filter拒否は不要 |
-| `W/worker_backends.py ↔ T/…` のtracked input、read-only worker root lookup | S：実際の狭いindex-only query/root queryは明示最小envと有限処理。object/worktree read全般へ拡大解釈しない |
+| `W/worker_backends.py ↔ T/…` のtracked input、read-only workerのroot lookup | Sは狭い環境・fsmonitor抑制・literal index queryなど、確認済みの個別性質だけ。少なくとも両側のtracked inputはPIPE捕捉にbyte上限とowned group回収がなくN。60秒のtimeoutだけで有限capture済みとはしない。object/worktree全般へ保証を広げない |
 | `R/verify-parallel-plan-sessions.py ↔ T/…` | N：offline provenance、immutable patch再構成。既存digestの意味は維持 |
-| `R/build-plan-question-set.py` | N→C471：root専用offline historyと直接ancestryを同じimmutable queryへ移す。metadata/stderr 64 MiB、入力準備込み300秒を明示し、超過を部分成功にしない。blobのsizeを先に読み、既存oversized除外と受入れる本文のsize由来予算を分ける。rootに対応する架空の生成側CLIは追加しない |
-| `R/validate-copier-update.py ↔ T/…` | N：root/unmerged/deletion/ownership/profile/clean-start。worktree読取りの前に必要な保持条件を確認し、Gitの正規化結果を維持する |
+| `R/build-plan-question-set.py` | N→C471：root専用offline historyと直接ancestryを同じimmutable queryへ移した。metadata/stderr 64 MiB、入力準備込み300秒で超過を部分成功にしない。blobは先にsizeを読み、既存oversized除外と本文のsize由来予算を分ける。架空の生成側CLIは追加していない |
+| `R/validate-copier-update.py ↔ T/…` | Git executable・環境・captureはNのまま。Plan474が扱うのは通常更新と明示コピーの判別、root確認後のownership省略防止。unmerged/deletion/ownership/profile/clean-startの意味とGitの正規化結果を維持し、判別の改修をtransport全体の保証にしない |
 | `R/snapshot-validation-witness-provenance.py` | N：元sourceのclean/recovery読取り、逐次stream読取りの「bounded」helper。guardianの意図したwriter/supervisionは別 |
 | `R/verify-downstream-baselines.py`、adoptionの歴史読取り | N：immutable metadata/objectとdestination worktreeの区別。root専用 |
 | `V/verify-copier-update.py ↔ TV/…` のoriginal snapshot/tag selector | N：executable/offline環境と直接tag照会。S/D：既存のclean/process/gitlink事前拒否、raw tracked/ignored/index/ref保持、明示的なdisposable clone/commit/update |
@@ -296,9 +300,24 @@ exact診断文字列とfilesystem境界の組合せは再現できたが、過�
 単に二行診断を許容するだけではmarkerの誤受理を残すため、両方を後続のGit改修対象に保持する。
 この実診断は、更新scenarioの修復、再確認、正式な失敗解除の証拠ではない。
 
+Plan474は、通常の結果検証とbefore-updateをGit必須に保ち、Git未初期化の初回コピーだけを明示flagへ分ける。
+完全な既知の不在応答とcanonicalな祖先を含むmarker不在の両方を確認し、Git確認後の二度目の不在免除を削除する。
+`tests/copier-update.sh` の四つのコピー呼出しは同じmode・destinationの関数を使い、正例がpolicy検査へ到達する経路で負例も実行する。
+既存parserの恒久試験は与えた合成shellだけを扱い、現在のproducerを読んだり実行したりしない。alignmentもbyte・登録・ownership digest・legacy suffixの指定条件だけの根拠とする。
+実装差分v2のnative source reviewは、指定の `change_reviewer` を `fork_turns="none"` で二つ実起動して受けた。親は原本の `gpt-5.6-sol/high/read-only/never`、実際のsource表示と終了を確認し、High/Mediumなしの意見を当該差分だけに受理した。profile名だけの解決、provider内部のweight、OSによる隔離の証明ではない。
+
+修正後に、元の `uv run --locked python3 scripts/validate-changes.py --early --all --json` を当該taskで実行した。alignmentはexit0、実 `tests/copier-update.sh --require-copier` は約199.77秒でexit0、後続を含む八コマンド全てがexit0になった。
+この既存fixtureは現在のproducer、新規生成と使い捨て更新、製品・設定・policy・履歴の保持を確認して末尾へ到達した。更新先へhelperを手で補修していない。合成parser成功からの推測でも、同じ全scenarioを二度実行した結果でもない。
+返却された `early_diagnostics_only` と正式二コマンドの `still_required`、未対応pathはそのまま保持する。正式lint/smoke、最終差分の受入れ、通常の完了保管・ローカル反映は別の必須条件であり、省略しない。旧失敗原本と過去の正確なshell位置の未確定も維持する。
+
+別の限定smokeでは、own-taskの実root/flat CLIを `/var/tmp` とmount-backed `/tmp` の私的fixtureへ実行した。
+両側・両filesystemで、通常modeの非Gitはexit1、明示コピーはexit0、空の `.git` markerを追加したコピーはexit1になった。committed ownershipを持つ通常repoは両側ともexit0、コピー指定はexit1だった。
+Git確認後にmetadataを取り外す別の実Git fixtureでは、旧sourceがownership検査を省略して返り、修正版はcommitted inventory取得失敗を拒否した。これはCLIとlibraryの限定確認であり、元の全scenario再実行や正式検証の代わりではない。
+
 Plan471の最初の実CLI smokeでは、caller側のGitと不要な非秘密canary、壊れたglobal設定、無関係なGIT_DIRを与えても、質問集合が正しい三labelを返し、root/flat authorityがcommitted sourceのbytesを保持したbundleを作った。
-新規生成と通常の使い捨て更新、恒久試験、最終差分の独立レビュー、focused/full結果とローカル反映は、別に実施・受入れする。
-既存のsource/generated一覧、aggregate、単一update overlayを使い、authorityのroot/flatをoverlayへ登録する。
+その後、新規生成と通常の使い捨て更新、恒久試験、独立した最終source review、604件のfocusedとalignment、own-task正式lint/smokeを通し、製品 `df8df54`・完了反映 `146d0f4` をローカル反映した。taskと一時branchは撤去済み。
+既存source/generated一覧、aggregate、単一update overlayを使い、Plan473でauthorityのroot/flatを配布・整合検査へ接続した。
+正式smokeのgenerated `lint-plan-docs.py` には実BrokenPipeを観測した。shell exit0はproducerの修復でもCopier早期診断の解除でもなく、別の残件として保持する。
 生成側selectorにはroot専用suiteを配らない既存の役割差を維持する。
 後続のpinned closure確認では、このruntime依存も含め、元pinと運用採用の非変更を確認する。
 
