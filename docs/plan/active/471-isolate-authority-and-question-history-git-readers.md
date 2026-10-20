@@ -47,7 +47,8 @@ write_scope:
 preservation_scope:
   - none
 predecessor_plans:
-  - docs/plan/active/472-bundle-offline-feature-fixture-runtime.md
+  - docs/plan/checked/2026/10/16-31/472-bundle-offline-feature-fixture-runtime.md
+  - docs/plan/active/473-enforce-native-authority-delivery-alignment.md
 context_files:
   - docs/plan/checked/2026/10/16-31/468-separate-noncredential-local-policy-children.md
   - docs/plan/checked/2026/10/16-31/469-match-native-metadata-responses-to-fresh-requests.md
@@ -112,4 +113,6 @@ checked_summary_ja: authorityと質問集合のGit読取りを分離する。
 - Known469 early alignment0/update1 is retained. Exact historical shell scenario remains unobserved; current source348 is the first unguarded non-Git-copy validator invocation. No unchanged all-scenario rerun or failure waiver was performed.
 - Original parent transcript/hook sources for this outer task are unavailable; actual native root/child transcript originals and bounded process outputs are retained in authoring evidence. Local-only evidence contains no real credential material.
 - Initial native plan assessment: admission slice had no finding; dependency slice raised High on unbounded intermediate history versus finite capture, Medium on300second timeout staging, and Medium on absent canonical fixture origin. Keep actual results. This provisional revision explicitly selects fail-closed query budgets and documents their behavioral boundary; no product, historical accepted plan or owner requirement is changed.
-- Defer this same plan until the independent copied-tool fixture preparation472 is checked. Its producer omitted the new runtime in an actual83-case candidate diagnostic; preserve that failure and the separate obsolete-clock-subcase finding. No471 acceptance, write scope, witness, validation authority, task or historical consumption is removed or reset. Candidate code remains in its original task worktree and is not accepted or adopted.
+- The initial deferral was for the independent copied-tool fixture preparation472. Its producer omitted the new runtime in an actual83-case candidate diagnostic; preserve that failure and the separate obsolete-clock-subcase finding.472 is now checked and locally managed-published as product1a08f2b90f15f8f3c013292bcabbb71bd5b471c6/archive3471b26956deb4dd826cebb54cab34db15678c37, with its exact task/branch removed.
+- Keep this same plan deferred for473's missing static alignment enforcement. Independent preliminary source review and the actual private aligned0/drifted0 whole-checker probe establish the gap; a successful broad suite does not satisfy the named earlier predicate. Preserve every original471 requirement, thirteen paths, acceptance/completion digests, witness, validation authority, task and historical consumption. The retained candidate is neither accepted nor adopted; no successor, descope or fake reservation carrier.
+- Rebind the completed472 predecessor to its real checked path and add only the active473 prerequisite. The unchanged finalizer rebinds context_files, not predecessor_plans; this is normal parent-owned live-plan reference maintenance, not a past acceptance rewrite or product-scope change.
