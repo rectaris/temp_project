@@ -1,7 +1,6 @@
 # Collect and reconcile read-only PR review input without execution authority
 
-status: deferred
-completion_deferred_reason: Four Medium advisory findings remain; controlled parent remediation and independent clearing review lack admitted ledger and runtime receipt provenance. Retain the same candidate, requirements and observations without asserting formal budget exhaustion or creating a replacement execution.
+status: in_progress
 primary_invariant: Advisory PR review collection and sourced classification never grant code execution, GitHub write, acceptance, review clearance, budget or controller adoption authority.
 task_types:
   - planning_docs
@@ -93,3 +92,6 @@ checked_summary_ja: PRレビュー指摘を読取り取得し、編集と対象�
 - Plan448 is deferred only to serialize the owner-approved independent functional sequence. Its scope, acceptance, historical evidence, original deadline and consumption remain unchanged.
 - Decision audit and all local run evidence are kept under .agent-artifacts/autonomous-development-20261013/. No test, model invocation or final acceptance is claimed by authoring.
 - Source lifecycle alignment only: the preserved 447 checkout already records this deferred hold. The owner-approved independent review-trace feature is not a successor, repair, acceptance or continuation of 447. Preserve that checkout, its complete staged candidate, findings, source evidence and consumed budgets unchanged.
+- On 2026-10-21 the owner instructed: 「提案の方針で開発を進める。」 The attached directive explicitly requires preserving this Plan447 candidate, findings and stop history and completing its read-only scope through normal admission. This activation changes no requirement, acceptance, scope, Tier, validation or external authority. The four reproduced Medium findings and the earlier missing-remediation-admission hold remain unresolved evidence; activation is not their clearance.
+- Before any product correction, establish the first supported parent-direct admission under adopted necessity-1 and the existing canonical reviewer registry, then prove the actual independent route. The preserved 2026-10-13 artifact explicitly records that no execution ledger was initialized for447; do not manufacture historical receipts or zero advisory consumption. Keep the original two advisory sessions and all four counterexamples visible.
+- Retain the exact pre-adaptation staged candidate and originals before adopting current published source in the same managed447checkout. Reconcile the existing candidate against that source through ordinary Git without dropping files, findings or history; any actual custody, source, operation or provider refusal stops its affected operation. No new Plan, replacement ledger, controller adoption or external publication is authorized by this activation.
