@@ -985,3 +985,78 @@ for line in sys.stdin:
         fixture.reserve_review()
         result = self.prepare(fixture, runner)
         self.admit_through_existing_consumers(fixture, result.stdout, generated=True, installed=True)
+
+    def test_authority_delivery_alignment_rejects_drift(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            checker = load_module(ROOT / "scripts/check-copier-template.py",
+                                  "native_authority_delivery_checker")
+        finally:
+            sys.path.pop(0)
+        filenames = ("native_review_inputs.py", "native_review_execution.py",
+                     "parent_authority.py")
+        pairs = tuple(
+            (f"scripts/project_workflow/{name}",
+             f"template/.project-agent-workflow/scripts/{name}")
+            for name in filenames
+        )
+        inventory_path = "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryFile(mode="w+") as errors:
+            fixture_root = Path(directory)
+            required = [path for pair in pairs for path in pair]
+            required.extend((inventory_path, "tests/test-validation-tools.py"))
+            for relative in required:
+                target = fixture_root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, target)
+            inventory = fixture_root / inventory_path
+            original_update = inventory.read_text()
+            source_members = checker.SOURCE_REQUIRED
+            generated_members = checker.GENERATED_REQUIRED
+
+            def require_refusal():
+                with self.assertRaises(SystemExit) as rejected:
+                    checker.require_native_review_inputs()
+                self.assertEqual(rejected.exception.code, 1)
+
+            with patch.object(checker, "ROOT", fixture_root), patch("sys.stderr", errors):
+                checker.require_native_review_inputs()
+                for root_path, template_path in pairs:
+                    counterpart = fixture_root / template_path
+                    original_bytes = counterpart.read_bytes()
+                    original_mode = counterpart.stat().st_mode & 0o777
+                    for mutation in ("bytes", "executable"):
+                        with self.subTest(module=root_path, mutation=mutation):
+                            try:
+                                if mutation == "bytes":
+                                    counterpart.write_bytes(original_bytes + b"\n# private drift\n")
+                                else:
+                                    counterpart.chmod(original_mode ^ 0o100)
+                                require_refusal()
+                            finally:
+                                counterpart.write_bytes(original_bytes)
+                                counterpart.chmod(original_mode)
+                    memberships = (
+                        ("SOURCE_REQUIRED", source_members, (root_path, template_path)),
+                        ("GENERATED_REQUIRED", generated_members,
+                         (template_path.removeprefix("template/"),)),
+                        ("update", original_update.splitlines(), (root_path, template_path)),
+                    )
+                    for field, members, paths in memberships:
+                        for relative in paths:
+                            for mutation in ("missing", "duplicate"):
+                                with self.subTest(field=field, path=relative, mutation=mutation):
+                                    try:
+                                        changed = ([item for item in members if item != relative]
+                                                   if mutation == "missing" else [*members, relative])
+                                        if field == "update":
+                                            inventory.write_text("\n".join(changed) + "\n")
+                                        else:
+                                            setattr(checker, field, changed)
+                                        require_refusal()
+                                    finally:
+                                        checker.SOURCE_REQUIRED = source_members
+                                        checker.GENERATED_REQUIRED = generated_members
+                                        inventory.write_text(original_update)
+                checker.require_native_review_inputs()

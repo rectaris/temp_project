@@ -2,6 +2,10 @@
 
 ## 未リリース
 
+- authorityを含むnative依存3組について、既存のCopier検査でroot・生成側のbyte・実行bitと配布登録の整合を確認するようにした。
+  使い捨て更新のsourceにも両側を同じ版から渡し、不一致・欠落・重複を拒否する。既存CLI・native機能と、source/generated inventoryの既存登録は維持した。
+  checker・fixtureの準備であり、native機能の再実装、471の受入れ、controller採用、残るcallerやCopier診断失敗の解消を意味しない。
+
 - feature-scoringのoffline fixtureへ、同じ質問集合CLIに属するruntimeを元の相対pathで同梱するようにした。
   fit・holdout・reportの既存判定、socket拒否とGit・bytecodeを含む全treeの保持条件は変更していない。
   root専用fixtureの依存準備であり、471の製品受入れ、controller採用、残るcallerの完了を意味しない。

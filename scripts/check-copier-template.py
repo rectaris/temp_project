@@ -4138,7 +4138,7 @@ def require_native_review_inputs() -> None:
     if SOURCE_REQUIRED.count(test_path) != 1:
         fail(f"native review consumer test inventory missing/duplicated: {test_path}")
     inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
-    for filename in ("native_review_inputs.py", "native_review_execution.py"):
+    for filename in ("native_review_inputs.py", "native_review_execution.py", "parent_authority.py"):
         root_path = "scripts/project_workflow/" + filename
         template_path = "template/.project-agent-workflow/scripts/" + filename
         for relative in (root_path, template_path):
@@ -4149,8 +4149,9 @@ def require_native_review_inputs() -> None:
         root, template = ROOT / root_path, ROOT / template_path
         if root.read_bytes() != template.read_bytes() or (root.stat().st_mode & 0o111) != (template.stat().st_mode & 0o111):
             fail(f"native review root/template bytes or executable mode differ: {filename}")
-        if inventory.count(template_path) != 1:
-            fail(f"current Copier update fixture lacks native review module: {template_path}")
+        for relative in (root_path, template_path):
+            if inventory.count(relative) != 1:
+                fail(f"current Copier update fixture lacks a unique native review module: {relative}")
     for relative in (
                      "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
                      "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
