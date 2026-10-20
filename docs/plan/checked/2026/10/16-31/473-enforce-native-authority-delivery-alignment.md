@@ -1,6 +1,6 @@
 # Enforce paired native authority delivery alignment
 
-status: in_progress
+status: checked
 primary_invariant: The existing static Copier checker enforces byte/executable parity and unique source, generated and same-source update delivery for each native boundary module pair, including parent_authority, while correct delivery stays accepted.
 task_types:
   - planning_docs
@@ -76,13 +76,22 @@ checked_summary_ja: authorityを含むnative依存の配布整合を検証する
 
 ## Tasks
 
-- [ ] Extend the existing native dependency alignment loop, supply the four exact missing same-source update entries, and add a behavior regression plus CHANGELOG note without changing native product code or existing CLI/registry paths.
-- [ ] Exercise the real predicate in private positive/negative layouts, obtain exact-final independent native source clearance, and run both focused witnesses and unchanged full lint/smoke in the own locked task environment.
-- [ ] Commit only the accepted scoped product after actual review and validation; preserve all deferred471 requirements and the subsequent unchanged completion/archive/local publication required by Decisions.
+- [x] Extend the existing native dependency alignment loop, supply the four exact missing same-source update entries, and add a behavior regression plus CHANGELOG note without changing native product code or existing CLI/registry paths.
+- [x] Exercise the real predicate in private positive/negative layouts, obtain exact-final independent native source clearance, and run both focused witnesses and unchanged full lint/smoke in the own locked task environment.
+- [x] Commit only the accepted scoped product after actual review and validation; preserve all deferred471 requirements and the subsequent unchanged completion/archive/local publication required by Decisions.
 
 ## Validation Notes
 
 - Actual aligned-control0/drifted-counterpart0 private whole-checker evidence is retained at .agent-artifacts/retired-tasks/472-bundle-offline-feature-fixture-runtime/offline-feature-fixture-472/authority-static-parity-canonical-control.json and authority-static-parity-drift-diagnosis.json in the source checkout. This is a bounded diagnostic, not formal validation. The temporary clone was removed; source and retained471 were untouched.
 - Native preliminary471 review reported Medium for missing checker enforcement and an alleged duplicate. Parent confirmed only the first by the actual private program probe and rejected the second by distinct CLI/module paths. Keep both provenance and parent disposition; no false duplicate repair.
 - Plan472 product1a08f2b90f15f8f3c013292bcabbb71bd5b471c6 and archive3471b26956deb4dd826cebb54cab34db15678c37 are managed-published to local dev; its worktree/branch are removed. Do not reimplement its fixture preparation.
-- The historical tests/copier-update.sh --require-copier failure and successful-smoke generated print-context BrokenPipe traces remain unresolved in the whole audit. No other suite success closes them. No formal validation or final product review for this new unit has run yet.
+- The historical tests/copier-update.sh --require-copier failure and successful-smoke generated print-context BrokenPipe traces remain unresolved in the whole audit. No other suite success, or absence of those traces from this unit's capture, closes them.
+- Exact authoring was published as d111fe94c13d02d3b95c4307ac3b6d3bc91c25c1 before product work. The normal manager prepared this plan's own checkout and locked .venv; only the four declared product paths changed.
+- Actual changed whole CLI in an owned standalone offline source fixture: coherent layout exit0, then private template authority comment drift exit1 with no success output. The old control had accepted that drift0. The fixture was removed without touching product or retained471 source; captures are .agent-artifacts/native-authority-delivery-473/private-whole-cli-control.json and private-whole-cli-drift-refusal.json.
+- The real regression passed coherent controls and36 distinct byte/executable/source/generated/root-update/template-update refusal mutations across all three pairs. It restores actual fixture files and inventory data, uses no mocked checker result and preserves every pre-existing test assertion.
+- Final source review used genuine native root01a15825-afa0-7980-996d-a289763281d1 and change_reviewer children01a15826-5179-7100-9b9c-64bbbb000dd4 and01a15826-a20f-71e2-ad79-42c9c8282c87. Actual spawn requests and original child turn contexts confirm gpt-5.6-sol/high, read-only/never, fork none and no model/effort override. Actual source-read requests and unchanged account/provider/endpoint metadata were checked; both reported no findings. One child also used pwd and an internal context query; accept no blanket tool/OS conformance or provider-resolved model identity.
+- After final source clearance, both exact focused witnesses passed together with actual exit0 in this task's activated locked environment. Evidence: focused-final.json. The private pre-clearance smoke is separate, not a substitute for those focused commands.
+- Own-task authoritative uv run --locked scripts/lint-project-workflow.sh && uv run --locked tests/smoke.sh completed as bg_16, artifact183:599 validation-tool tests OK, workflow package lint passed and smoke test passed. Capture SHA-256: ddda754722136d1f16322dd5ca8d9e665c61ff81d6f3f19e2330fce63eb456fe. The tool did not separately render a numeric exit status; the && successor and final success markers are the actual observations.
+- Additional own locked command uv run --locked python3 tests/test-copier-fixture-validator.py completed as bg_17:563 tests OK. Its entry explicitly never executes tests/copier-update.sh; this is fixture-parser coverage, not resolution or a rerun of the retained failed all-scenario update.
+- Parent accepted only this preparation and committed the exact four scoped product files with normal hooks as7a8777e89e4c006b545b3406c13c16c43ef9ecb6. The confirmed static-witness gap is resolved; the alleged CLI/module duplicate was not repaired because it was false. SOURCE_REQUIRED/GENERATED_REQUIRED, native product code, original execution records and adoption pin remain unchanged.
+- Required completion/archive/local managed publication follow the unchanged supported commands and their actual custody records. This product acceptance does not itself claim future task removal, accept471, operationally adopt changed controls or close any other caller family.

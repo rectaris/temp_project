@@ -1,6 +1,6 @@
 # Isolate authority and question-history Git readers
 
-status: deferred
+status: in_progress
 primary_invariant: Immutable authority and committed-question history reads use trusted noncredential offline Git and owned bounded capture without changing history semantics, accepted control identity, normal writers or remaining whole-audit obligations.
 task_types:
   - planning_docs
@@ -48,7 +48,7 @@ preservation_scope:
   - none
 predecessor_plans:
   - docs/plan/checked/2026/10/16-31/472-bundle-offline-feature-fixture-runtime.md
-  - docs/plan/active/473-enforce-native-authority-delivery-alignment.md
+  - docs/plan/checked/2026/10/16-31/473-enforce-native-authority-delivery-alignment.md
 context_files:
   - docs/plan/checked/2026/10/16-31/468-separate-noncredential-local-policy-children.md
   - docs/plan/checked/2026/10/16-31/469-match-native-metadata-responses-to-fresh-requests.md
@@ -114,5 +114,7 @@ checked_summary_ja: authorityと質問集合のGit読取りを分離する。
 - Original parent transcript/hook sources for this outer task are unavailable; actual native root/child transcript originals and bounded process outputs are retained in authoring evidence. Local-only evidence contains no real credential material.
 - Initial native plan assessment: admission slice had no finding; dependency slice raised High on unbounded intermediate history versus finite capture, Medium on300second timeout staging, and Medium on absent canonical fixture origin. Keep actual results. This provisional revision explicitly selects fail-closed query budgets and documents their behavioral boundary; no product, historical accepted plan or owner requirement is changed.
 - The initial deferral was for the independent copied-tool fixture preparation472. Its producer omitted the new runtime in an actual83-case candidate diagnostic; preserve that failure and the separate obsolete-clock-subcase finding.472 is now checked and locally managed-published as product1a08f2b90f15f8f3c013292bcabbb71bd5b471c6/archive3471b26956deb4dd826cebb54cab34db15678c37, with its exact task/branch removed.
-- Keep this same plan deferred for473's missing static alignment enforcement. Independent preliminary source review and the actual private aligned0/drifted0 whole-checker probe establish the gap; a successful broad suite does not satisfy the named earlier predicate. Preserve every original471 requirement, thirteen paths, acceptance/completion digests, witness, validation authority, task and historical consumption. The retained candidate is neither accepted nor adopted; no successor, descope or fake reservation carrier.
-- Rebind the completed472 predecessor to its real checked path and add only the active473 prerequisite. The unchanged finalizer rebinds context_files, not predecessor_plans; this is normal parent-owned live-plan reference maintenance, not a past acceptance rewrite or product-scope change.
+- The second deferral was for473's missing static alignment enforcement, confirmed by independent preliminary review and actual aligned0/drifted0 whole-checker evidence. Its independently cleared four-file preparation is now product7a8777e89e4c006b545b3406c13c16c43ef9ecb6: actual changed private whole CLI coherent0/drift1, final focused0, own unchanged lint/smoke with599 tests OK and full563-case parser coverage. This resolves only that prerequisite, not471 acceptance.
+- Normalize both predecessor paths to their actual checked archives under ordinary Rules149-152 before activation. Publish this in_progress state atomically with473's checked archival transaction; these authored bytes stay provisional, and the canonical source keeps471 deferred until that publication. No471 product work resumes before the normal managed publication succeeds.
+- Normal manager inspect of the original471 task reports current_tip=accepted_tip=1b1966aa4c321703516df71176b37af5aa099247, the same boundary-parent-native-20261020 owner with inactive lease, and no pending resume. Renew that exact task through supported resume, preserve its actual dirty bytes before refreshing accepted prerequisite source, and rewrite no existing commit. Do not reset, clean, remove or recreate the retained candidate.
+- Every original471 requirement, thirteen paths, acceptance/completion digest, witness, full validation, task and observed/unknown history stays intact. This is normal continuation, not a successor, descope, scope reservation or new execution ledger. The candidate remains unaccepted and unadopted and still requires its own exact-final native source clearance, actual installed-consumer proof and all declared focused/full validation.
