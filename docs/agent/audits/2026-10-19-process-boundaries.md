@@ -8,7 +8,7 @@
 
 保持したGit調査から公開したPlan471は、製品 `df8df54`・完了反映 `146d0f4` として受入れ・反映・task撤去済み。前提となるPlan472は製品 `1a08f2b`・完了反映 `3471b26`、Plan473は製品 `7a8777e`・完了反映 `8b79b58` として完了した。既存機能や過去の受入れを再実装しない。
 
-Plan474の正確な実装計画は `43d92b3` で公開した。root/templateのコピーと更新の判別を扱う単位であり、Git transportや他callerの完了には広げない。製品の受入れ・反映は計画完了記録と私的な原本で確認する。計画の公開、source reviewや早期診断だけを全体適用済みの宣言にはしない。
+Plan474は製品 `b70fed2`・完了反映 `9fb5601` として受入れ・ローカル反映・task撤去済み。root/templateのコピーと更新の判別を扱う単位であり、Git transportや他callerの完了には広げない。次の独立単位Plan475は `0a9239c` で実装計画を公開した。root専用baseline verifierの全五箇所のGit読取りだけを扱い、受入れ・反映はその完了記録と私的な原本で照合する。
 
 元のPlan467実行、current-work、journal、reviewer registry、採用pinを変更していない。元実行の既知の累積観測はreview43、request49、correction35、diagnosis3、reconstruction2。未知の過去消費は未知のまま保持する。補助調査の返答は親が重要なsourceと照合する。過去の汎用helperの返答を、指定native profileやproviderの実行証明、正式receiptにはしていない。今回の実native起動と追加source assessmentは当該taskの原本で別に保持し、過去成果の保証へ転用しない。
 
@@ -26,6 +26,7 @@ Plan474の正確な実装計画は `43d92b3` で公開した。root/templateの�
 | C469 | Plan469で改修 | 対象範囲は受入れ・ローカル反映済み。native metadata照合の結果を他の利用先や運用採用へ広げない |
 | C470 | Plan470で改修 | 対象範囲は受入れ・ローカル反映済み。CI対象照合の保証を他の利用先や実providerへ広げない |
 | C471 | Plan471で改修・受入れ済みのreader | authorityと質問集合のimmutable Gitだけ。実CLI、独立レビュー、focused/full、製品・完了反映の証拠を保持。他のcallerや運用採用の保証にはしない |
+| C475 | Plan475の限定改修 | root専用baseline verifierのmain-root・origin・ref・committed answers読取りだけ。長いverifier、triage、startupや他callerの保証ではなく、受入れ・反映は完了記録で確認する |
 
 以下の略記は正確な物理配置を表す。
 
@@ -125,7 +126,8 @@ metadata/object読取り、worktreeの正規化比較、意図した書込み、
 | `R/build-plan-question-set.py` | N→C471：root専用offline historyと直接ancestryを同じimmutable queryへ移した。metadata/stderr 64 MiB、入力準備込み300秒で超過を部分成功にしない。blobは先にsizeを読み、既存oversized除外と本文のsize由来予算を分ける。架空の生成側CLIは追加していない |
 | `R/validate-copier-update.py ↔ T/…` | Git executable・環境・captureはNのまま。Plan474が扱うのは通常更新と明示コピーの判別、root確認後のownership省略防止。unmerged/deletion/ownership/profile/clean-startの意味とGitの正規化結果を維持し、判別の改修をtransport全体の保証にしない |
 | `R/snapshot-validation-witness-provenance.py` | N：元sourceのclean/recovery読取り、逐次stream読取りの「bounded」helper。guardianの意図したwriter/supervisionは別 |
-| `R/verify-downstream-baselines.py`、adoptionの歴史読取り | N：immutable metadata/objectとdestination worktreeの区別。root専用 |
+| `R/verify-downstream-baselines.py` の全五箇所のGit | N→C475：既存のimmutable captureへ移し、trusted Git、認証不要の環境、offline・置換・global/system設定の抑制、各query60秒・stdout4MiB・stderr64KiBを適用。linked main-root、origin照合、一度解決したcommitとanswers、既存のstage別拒否を維持。capture異常はsetup拒否またはbaselineごとのenvironment blockにし、別の読取りへ切り替えない。root専用 |
+| adoptionの歴史読取り | N：immutable metadata/objectとdestination worktreeの区別。root専用 |
 | `V/verify-copier-update.py ↔ TV/…` のoriginal snapshot/tag selector | N：executable/offline環境と直接tag照会。S/D：既存のclean/process/gitlink事前拒否、raw tracked/ignored/index/ref保持、明示的なdisposable clone/commit/update |
 | root/generated change selector、`T/security-static-check.py`、`R/check-text-hygiene.py` | Nは不要env/trusted executable。Dは通常diff/status/whitespace診断。診断を新しい必須filter拒否へ変更しない。`hash-object` に `-w` がないempty-tree計算をobject書込みと誤認しない |
 | `R/check-copier-template.py` と `R/check-root-agent-policy.py` のcommitted evidence照会 | N：root専用immutable reader。別にあるselftestのGit init/add/commitはD |
@@ -308,7 +310,7 @@ Plan474は、通常の結果検証とbefore-updateをGit必須に保ち、Git未
 
 修正後に、元の `uv run --locked python3 scripts/validate-changes.py --early --all --json` を当該taskで実行した。alignmentはexit0、実 `tests/copier-update.sh --require-copier` は約199.77秒でexit0、後続を含む八コマンド全てがexit0になった。
 この既存fixtureは現在のproducer、新規生成と使い捨て更新、製品・設定・policy・履歴の保持を確認して末尾へ到達した。更新先へhelperを手で補修していない。合成parser成功からの推測でも、同じ全scenarioを二度実行した結果でもない。
-返却された `early_diagnostics_only` と正式二コマンドの `still_required`、未対応pathはそのまま保持する。正式lint/smoke、最終差分の受入れ、通常の完了保管・ローカル反映は別の必須条件であり、省略しない。旧失敗原本と過去の正確なshell位置の未確定も維持する。
+返却された `early_diagnostics_only` と正式二コマンドの `still_required`、未対応pathは当時の記録として保持する。その後Plan474は独立した最終差分レビューとown-task正式lint/smokeを通し、製品 `b70fed2`・完了反映 `9fb5601` をローカル反映した。旧失敗原本と過去の正確なshell位置の未確定は維持し、後の成功で原本を上書きしない。
 
 別の限定smokeでは、own-taskの実root/flat CLIを `/var/tmp` とmount-backed `/tmp` の私的fixtureへ実行した。
 両側・両filesystemで、通常modeの非Gitはexit1、明示コピーはexit0、空の `.git` markerを追加したコピーはexit1になった。committed ownershipを持つ通常repoは両側ともexit0、コピー指定はexit1だった。
@@ -320,6 +322,17 @@ Plan471の最初の実CLI smokeでは、caller側のGitと不要な非秘密cana
 正式smokeのgenerated `lint-plan-docs.py` には実BrokenPipeを観測した。shell exit0はproducerの修復でもCopier早期診断の解除でもなく、別の残件として保持する。
 生成側selectorにはroot専用suiteを配らない既存の役割差を維持する。
 後続のpinned closure確認では、このruntime依存も含め、元pinと運用採用の非変更を確認する。
+
+### root専用baseline verifierのGit読取り
+
+Plan475は `R/verify-downstream-baselines.py` のmain checkout特定、candidate origin、baseline origin、ref、committed answersの全五箇所を、既存の `process_runtime.immutable_git_capture` へ移す単位。baseline専用の旧wrapperと二つの直接起動を残さず、repository pathを受ける一つの処理を使う。実Gitの非ゼロは従来のstage別拒否、captureの利用不可・期限・出力超過・decode異常は明示的な `BaselineError` とする。setupではexit2、個々の検証では `baseline_git_unavailable` / environmentとして報告し、後のbaselineを消さない。子のexit statusを捏造しない。
+
+私的な実Gitでは、旧版がcallerのGitを選んで非秘密canaryを渡した。新しい恒久regressionは旧readerで失敗し、修正後の限定domainは20件成功した。別の使い捨てsmokeでも、旧版がreplacementで誤ったanswersを読み、global rewriteで別candidateを受け入れたのに対し、修正版は元のcommitを読み、別candidateを拒否した。linked checkoutと実CLIの二baseline拒否も確認した。早期確認だけでは受け入れず、最終差分の独立レビュー、宣言済みfocused・alignmentとown-task正式二コマンドは完了記録で確認する。
+
+このscriptはroot専用で、生成側の同名利用先はない。既存domainは実root sourceを読み、runtimeも同じrootの既存配置から読めるため、copy listや新moduleの追加は不要だった。実CLIで依存へ到達し、旧版でのregression失敗、計画一覧の整合、実際のcopy対象を重い検証の前に確認した。既存のroot/generated runtimeのbyte・登録整合だけをalignmentへ帰属させ、動作や外部台帳の保持まで証明したことにしない。
+
+長い互換verifierとtriageの起動・環境、ordinary startup、生成側tool、正規writerは変更しない。これらのN/D、他のGit・worktree、child・sandbox・UV/Orca、hook・配布、全producerと既知BrokenPipe、設定依存CLI、pinned closure統合は未完のまま。元実行・未知の消費・採用pinを維持し、このローカル単位の受入れを運用採用にはしない。
+
 
 
 残件は親が直列の正規計画で完了させる。次の区分は順序と範囲の保持用であり、未採番の調査を実装開始許可にはしない。
@@ -333,4 +346,4 @@ Plan471の最初の実CLI smokeでは、caller側のGitと不要な非秘密cana
 
 raw調査出力と失敗・追加probeは `.agent-artifacts/retired-tasks/` および当該taskの私的artifactに保持する。source censusの一つだけで未調査だったhook/CIは、別のstartup・shell・service調査と親の実producer読取りで補った。最新service追記は元の全報告の代わりにせず、親のboolean/stale応答の実再現も独立した根拠として残す。
 
-この表のN/U、後続計画、未解消指摘が残っている間は全体完了ではない。個別計画の完了、調査の終了、早期検査の成功を理由に停止しない。
+この表のN/U、後続計画、未解消指摘が残っている間は全体完了ではない。今回のowner指示はPlan474と次の独立単位Plan475の完了までに実行範囲を限定した。その範囲を終えた後も、残件を削除・完了扱い・棚上げにせず、未完として保持する。

@@ -2,6 +2,11 @@
 
 ## 未リリース
 
+- root専用baseline verifierの全五箇所のGit読取りを、既存の認証不要・offlineの有限captureへ移した。
+  callerのPATHやglobal設定、replacementで固定commitやoriginの照合を変えず、queryごとの60秒・stdout4MiB・stderr64KiBと所有中のgroup回収を使う。
+  実Gitのstage別拒否は維持し、capture異常はsetupまたはbaselineごとの明示的な拒否にする。別経路へ切り替えず、後のbaselineも報告する。
+  長い互換検証・triage、生成側tool、残るcallerと採用pinは変更していない。既知BrokenPipeなど、監査表の他の残件は未完として保持する。
+
 - Copierの初回コピー検証を明示的な `--initial-copy` に分け、通常の結果検証ではGit rootとcommitted ownershipを必須にした。
   コピー指定だけが、既知の完全なGit不在応答と、canonicalな祖先を含む `.git` markerの不在を確認して進む。壊れたmarkerや未知の失敗を通さず、途中のGit消失によるownership検査の省略もなくした。
   初回コピーの四つの呼出しは同じmode・destinationを持つ処理へ移し、正例とpolicy拒否例で使う。通常更新、既存wrapperと保護されたlegacy suffixは変えていない。
