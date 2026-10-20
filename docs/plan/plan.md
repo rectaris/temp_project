@@ -10,4 +10,5 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 447	docs/plan/active/447-collect-and-reconcile-read-only-pr-review-input.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-471	docs/plan/active/471-isolate-authority-and-question-history-git-readers.md	in_progress
+471	docs/plan/active/471-isolate-authority-and-question-history-git-readers.md	deferred
+472	docs/plan/active/472-bundle-offline-feature-fixture-runtime.md	in_progress

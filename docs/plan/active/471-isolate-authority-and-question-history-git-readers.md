@@ -1,6 +1,6 @@
 # Isolate authority and question-history Git readers
 
-status: in_progress
+status: deferred
 primary_invariant: Immutable authority and committed-question history reads use trusted noncredential offline Git and owned bounded capture without changing history semantics, accepted control identity, normal writers or remaining whole-audit obligations.
 task_types:
   - planning_docs
@@ -46,6 +46,8 @@ write_scope:
   - tests/fixtures/question-set/construction-protocol.md
 preservation_scope:
   - none
+predecessor_plans:
+  - docs/plan/active/472-bundle-offline-feature-fixture-runtime.md
 context_files:
   - docs/plan/checked/2026/10/16-31/468-separate-noncredential-local-policy-children.md
   - docs/plan/checked/2026/10/16-31/469-match-native-metadata-responses-to-fresh-requests.md
@@ -110,3 +112,4 @@ checked_summary_ja: authorityと質問集合のGit読取りを分離する。
 - Known469 early alignment0/update1 is retained. Exact historical shell scenario remains unobserved; current source348 is the first unguarded non-Git-copy validator invocation. No unchanged all-scenario rerun or failure waiver was performed.
 - Original parent transcript/hook sources for this outer task are unavailable; actual native root/child transcript originals and bounded process outputs are retained in authoring evidence. Local-only evidence contains no real credential material.
 - Initial native plan assessment: admission slice had no finding; dependency slice raised High on unbounded intermediate history versus finite capture, Medium on300second timeout staging, and Medium on absent canonical fixture origin. Keep actual results. This provisional revision explicitly selects fail-closed query budgets and documents their behavioral boundary; no product, historical accepted plan or owner requirement is changed.
+- Defer this same plan until the independent copied-tool fixture preparation472 is checked. Its producer omitted the new runtime in an actual83-case candidate diagnostic; preserve that failure and the separate obsolete-clock-subcase finding. No471 acceptance, write scope, witness, validation authority, task or historical consumption is removed or reset. Candidate code remains in its original task worktree and is not accepted or adopted.
