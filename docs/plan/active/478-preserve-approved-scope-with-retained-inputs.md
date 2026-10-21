@@ -1,30 +1,6 @@
 # Preserve approved requirements through checked two-file scope additions
 
 primary_invariant: A same-requirement scope addition preserves every approved requirement, safety condition, validation obligation, authority boundary and retained execution fact; no authoring or advisory artifact grants implementation, review, acceptance or adoption authority.
-status: in_progress
-implementation_mode: parent_direct
-replan_sources:
-  - docs/plan/active/476-preserve-approved-requirements-in-scope-additions.md
-replan_contract: docs/plan/replanned/contracts/476-preserve-approved-scope-with-native-review-inputs.json
-successor_plans:
-  - docs/plan/active/477-preserve-approved-scope-with-native-review-inputs.md
-inherited_acceptance_digests:
-  - sha256:f7c76168a46c32683488c3a3048ea91cfac5090570c1be7d0c8c643a851f7a66
-  - sha256:774c5b80e9e66ca1b5af1fd9b7746c9adb66ca557f7a0805a01e6295a7caf4a7
-  - sha256:14176b2c9ca97277b0490702af187c9bbb9ad2b2d141d74706874e544ee2a370
-integration_source_ids:
-  - 476
-write_scope:
-  - scripts/project_workflow/plan_authoring.py
-  - template/.project-agent-workflow/scripts/plan_authoring.py
-  - template/.project-agent-workflow/scripts/create-plan.sh
-  - tests/validation_tools/plan_authoring.py
-  - docs/agent/SPEC_PLAN_WORKFLOW.md
-  - template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
-  - tests/smoke.sh
-  - CHANGELOG.md
-  - scripts/project_workflow/native_review_inputs.py
-  - template/.project-agent-workflow/scripts/native_review_inputs.py
 focused_validation:
   - python3 tests/test-validation-tools.py
 completion_witness_map:
@@ -36,6 +12,32 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:f7c76168a46c32683488c3a3048ea91cfac5090570c1be7d0c8c643a851f7a66","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:774c5b80e9e66ca1b5af1fd9b7746c9adb66ca557f7a0805a01e6295a7caf4a7","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:14176b2c9ca97277b0490702af187c9bbb9ad2b2d141d74706874e544ee2a370","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
+status: in_progress
+implementation_mode: parent_direct
+replan_sources:
+  - docs/plan/active/477-preserve-approved-scope-with-native-review-inputs.md
+replan_contract: docs/plan/replanned/contracts/477-preserve-approved-scope-with-retained-inputs.json
+successor_plans:
+  - docs/plan/active/478-preserve-approved-scope-with-retained-inputs.md
+inherited_acceptance_digests:
+  - sha256:f7c76168a46c32683488c3a3048ea91cfac5090570c1be7d0c8c643a851f7a66
+  - sha256:774c5b80e9e66ca1b5af1fd9b7746c9adb66ca557f7a0805a01e6295a7caf4a7
+  - sha256:14176b2c9ca97277b0490702af187c9bbb9ad2b2d141d74706874e544ee2a370
+integration_source_ids:
+  - 477
+write_scope:
+  - scripts/project_workflow/plan_authoring.py
+  - template/.project-agent-workflow/scripts/plan_authoring.py
+  - template/.project-agent-workflow/scripts/create-plan.sh
+  - tests/validation_tools/plan_authoring.py
+  - docs/agent/SPEC_PLAN_WORKFLOW.md
+  - template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
+  - tests/smoke.sh
+  - CHANGELOG.md
+  - scripts/project_workflow/native_review_inputs.py
+  - template/.project-agent-workflow/scripts/native_review_inputs.py
+  - tests/fixtures/plan-authoring/revision-source.json
+  - tests/fixtures/plan-authoring/revision-successor.json
 task_types:
   - planning_docs
   - template_workflow
@@ -111,3 +113,4 @@ checked_summary_ja: 要求を保った2ファイル追加を正式改訂から�
 - The initial scope is intentionally the pre-revision boundary of the requested live example, not a claim that its two extra files are already authorized or an accidental discovery. The future successor must retain these exact requirement, condition, acceptance and mandatory-validation bytes. The actual source/successor authoring inputs and private state, not a chat summary, will be retained.
 - Main outer transcript and hook originals are not observed. Native session manifests, exact source/contract bytes and parent-owned actual command captures must remain distinguishable from fixture observations. Plan counts, review counts and synthetic success are not productivity proof.
 - Parent-checked reconstruction inputs (correspondence only, not authority): {"necessity":"The native caller pair needs scope admission. Initial filtered focused syntax was refused by the existing reconstruction allowlist, so use its full test script including both original classes. Keep every requirement/condition/acceptance/safety byte and both authoritative commands; retain the refusal and old method as history.","owner_continuation_authorization":"\u63d0\u6848\u306e\u65b9\u91dd\u3067\u958b\u767a\u3092\u9032\u3081\u308b\u3002","schema_version":1,"source_authoring_input_digest":"sha256:ae95633b43e4caafb921acfe426a00a36308cdca8548f609b60ec85884a86eae","source_head":"214123d9d709f04f6603c06fb0fae500816a89b6","source_plan":"docs/plan/active/476-preserve-approved-requirements-in-scope-additions.md","source_plan_digest":"sha256:b78c1a1a6b20b68329e37dfdeade2fc3cc0e73d31dab08a01c2148f4c4424767","successor_authoring_input_digest":"sha256:c8d4ed17a256b51a5b367a7e510eca79582d0c423cb51833d051b804918a446b","validation_method":"stronger_full_suite_after_observed_allowlist_refusal"}
+- Checked scope revision inputs (correspondence only, not authority): {"necessity":"Retain the normal source and additive two-file declarations as root, generated and Copier consumer fixtures while preserving their approved requirement, commands, safety and execution history.","owner_continuation_authorization":"提案の方針で開発を進める。","schema_version":1,"source_authoring_input_digest":"sha256:c8d4ed17a256b51a5b367a7e510eca79582d0c423cb51833d051b804918a446b","source_head":"4aed2dc03beb20daaffa93a91df2de289510e7d7","source_plan":"docs/plan/active/477-preserve-approved-scope-with-native-review-inputs.md","source_plan_digest":"sha256:98b693b573690af6ea5c8333619890fb32ded065865b8cf664044394941b1cf0","successor_authoring_input_digest":"sha256:2fa9f561cb1c0aa36af5b2b282601de0458b38f503b0b34ef0dbb97e3dfa6bdf"}
