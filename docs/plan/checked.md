@@ -343,3 +343,4 @@ id	path
 471	docs/plan/checked/2026/10/16-31/471-isolate-authority-and-question-history-git-readers.md
 474	docs/plan/checked/2026/10/16-31/474-separate-copy-and-update-repository-validation.md
 475	docs/plan/checked/2026/10/16-31/475-isolate-downstream-baseline-git-readers.md
+447	docs/plan/checked/2026/10/16-31/447-collect-and-reconcile-read-only-pr-review-input.md
