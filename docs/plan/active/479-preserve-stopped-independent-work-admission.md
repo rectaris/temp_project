@@ -1,0 +1,104 @@
+# Admit independent approved work while preserving stopped execution originals
+
+status: deferred
+completion_deferred_reason: Named parent-owned offline first installation under accepted policy 3e54de64; this deferred metadata grants no ordinary execution, changes no retained source and requires separate exact-version operational adoption after acceptance.
+primary_invariant: An independent execution never resumes, clears, replaces or loses a retained stopped source; only exact approved new work gains supported authority while original evidence, findings, observations and unknowns remain verifiable.
+task_types:
+  - template_workflow
+  - planning_docs
+  - security
+review_class: B
+human_design_required: no
+human_approval_status: not_required
+implementation_tier: 2
+implementation_risk: high
+implementation_ambiguity: ordinary
+plan_purpose: implementation
+feasibility_evidence:
+  - {"evidence":"An actual installed-CLI offline fixture with an active predecessor and a distinct sole published runnable plan refused the final unfinished-execution gate; state/journal/registry/pointer stayed byte-identical and no new state or journal was created. No provider or source Plan478 operation ran.","kind":"reproduced_defect"}
+  - {"evidence":"Existing init, prior_execution, necessity_prior_states, canonical registry, context/product gates and current-work already own execution ancestry, exact source policy, cumulative observations and restoration. Extend these consumers rather than introduce a second ledger/controller.","kind":"existing_mechanism"}
+  - {"evidence":"Existing lifecycle verification accepts requirement-preserving backlog disposition, whereas the retained contract disallows in_progress-to-deferred. The named policy first-installation procedure supports a normally checked deferred maintenance plan and unpublished completion/archive without changing the held plan.","kind":"existing_mechanism"}
+  - {"evidence":"Two independent exact-policy SDK assessments found no High/Medium; lifecycle inspection verified deferred task custody and ordinary complete/finalize before publication without requiring the held source to change. Candidate control remains offline and operational adoption is separate.","kind":"existing_mechanism"}
+  - {"evidence":"Policy-only commit 3e54de64df871f793d8e8787317e1871eeb89124 was independently assessed with no findings, passed own locked lint/smoke, and was managed-published to dev with its task worktree/branch removed. It authorizes only this named offline first installation, not source resumption or operational adoption.","kind":"existing_mechanism"}
+completion_conditions:
+  - Existing serial CLI admission accepts only an explicitly evidenced, separately approved independent plan while retaining the exact unfinished source genesis, leaf, task custody and candidate; stale identity, policy/safety drift, substituted originals and unsupported pending effects refuse before execution effects.
+  - Every admitted history link preserves the original state/journal, canonical reviewer registry and cumulative known observations with unknown effects explicit; changed controller adoption is permitted only as the separately adopted compatible descendant, never retroactive source acceptance.
+  - Effect-facing gates reject the retained source as runnable product authority, including explicit old-state selection or stale pointer, and retain its unresolved findings; new work never supplies correction, review clearance, source acceptance or source resumption.
+  - Actual current-work restores the independent requirement and retained unfinished source separately after a new session/managed checkout, including original evidence references, outstanding findings, stop scope, consumption and unknowns without an inferred refusal release.
+  - The paired existing controller and policy/orchestration guidance remain aligned under the unchanged registered-source and generated-template checks; add no new generic ledger, controller, or validation-authority relaxation.
+  - Root, freshly generated and actual Copier-updated CLI consumers enforce the same independent-admission and refusal conditions while preserving project-owned product, policy, configuration, plan history and validation; generated seeds inherit no owner authority or operational controller adoption.
+completion_witness_map:
+  - {"condition_sha256":"sha256:0c5ecee7d34e91fa807dadaaf96b7f516fdf617d7d044f703bad391c63bf77d2","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"condition_sha256":"sha256:6af028b2121fb5e8d9bccd134a25a8471dc206a122fce482ffccfeb0f5c62ec7","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"condition_sha256":"sha256:cdb99c452553b8c6ac3995f61e75d94ca6d1e713dc7d7047b37efe678aafc311","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"condition_sha256":"sha256:41e0a0515f80ab05624a1e750d2bcfa21b99f2be1005aebe1eec4471bf4dc632","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"condition_sha256":"sha256:5dd32547b0ca1e3b9bfef7f432c9c6c12adca48c1fb4f1b8f1f11734e607519e","witness":"python3 scripts/check-copier-template.py"}
+  - {"condition_sha256":"sha256:caad385d77d4350a834a9d0099de3c3a485bcce8a7b056bb1bc50159cc74455c","witness":"tests/copier-update.sh --require-copier"}
+write_scope:
+  - scripts/plan-execution-state.py
+  - template/.project-agent-workflow/scripts/plan-execution-state.py
+  - tests/test-plan-execution-state.py
+  - tests/copier-update.sh
+  - docs/agent/SPEC_PLAN_WORKFLOW.md
+  - template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
+  - references/orchestration.md
+  - template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md
+  - CHANGELOG.md
+preservation_scope:
+  - none
+context_files:
+  - AGENTS.md
+  - docs/agent/delegation-policy.json
+  - scripts/project_workflow/worktree_guard.py
+  - scripts/complete-plan.sh
+  - scripts/finalize-active-plan.sh
+  - references/validation.md
+required_specs:
+  - docs/agent/SPEC_PLAN_WORKFLOW.md
+  - docs/agent/SPEC_SECURITY.md
+  - docs/agent/SPEC_AGENT_LOGGING.md
+  - docs/agent/SPEC_GIT_RETIREMENT.md
+  - docs/agent/SPEC_DECISION_AUDIT.md
+  - docs/agent/SPEC_REFERENT_FIRST.md
+  - docs/agent/SPEC_USER_COMMUNICATION.md
+  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
+focused_validation:
+  - python3 tests/test-plan-execution-state.py
+  - python3 scripts/check-copier-template.py
+  - tests/copier-update.sh --require-copier
+validation:
+  - scripts/lint-project-workflow.sh
+  - tests/smoke.sh
+acceptance:
+  - An operator can admit independently approved work through the existing serial path with exact bound source and new-plan evidence, while every old source byte, finding, observation and unknown remains preserved and no original operation is retried or accepted.
+  - Existing effect-facing gates and current-work retain the old stop and unresolved findings across task/session changes, refuse stale or substituted authority and forbidden source resumption, and expose actual cumulative observations without a new ledger or reset.
+  - Real root, generated and Copier-updated consumers provide the same checked independent-work path with unchanged independent-review, mandatory-validation, external-effect and separately reserved adoption boundaries.
+validation_witness_schema: 1
+validation_witness_map:
+  - {"acceptance_sha256":"sha256:e1b67301a0e95eb2b83a17d4d3a35d9b150754a5373536ccd3ffdfa6cd29dc21","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"acceptance_sha256":"sha256:cccd0f1bcb1aef80d9da9cae5d25c3ba352517285fe1002779b63b60f6c45616","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"acceptance_sha256":"sha256:4d8e481efe920dc9233ea04e063e8d88e546173a7318d3a87cd65f638413d519","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+checked_summary_ja: 停止原本を保持して独立作業を正規に開始する
+
+## Decisions
+
+- Use only the separately owner-authorized named parent-owned first installation in published policy 3e54de64df871f793d8e8787317e1871eeb89124. Before publication keep this normally checked plan and its active-index row deferred with the explicit bootstrap reason; initialize no replacement execution or reviewer registry.
+- Use actual parent-owned local evidence, exact independent SDK source assessments with unobserved properties explicit, and unchanged required checks. Do not claim native profile, formal receipt, provider identity or confinement not established.
+- Extend existing init/preparation, prior_execution ancestry, gates and current-work with bounded evidence; default admission and all source obligations stay unchanged without it. Keep candidate control confined to declared offline fixtures.
+- Preserve actual Plan478 source checkout, plan, candidate, original state/journal/pointer/registry, High/Medium, consumption and unknown effects unchanged throughout this installation. No source correction, review, acceptance, publication, real transition or service call is authorized.
+- Keep product acceptance, checked archival, managed local publication and separately reserved exact-version operational adoption distinct. The current controller adoption pin is outside write_scope; no push, App/runner installation, credentials, payment or comparison inference.
+
+## Tasks
+
+- [ ] Bind published named policy authority, exact source and declared scope, initial held-original hashes and candidate digest, owner instruction and actual effects before product writes.
+- [ ] Implement explicit independent admission and retained transition verification in the existing paired controller without replacing source execution or relaxing default and actual pending-effect gates.
+- [ ] Preserve compatible policy ancestry, canonical registry and known cumulative observations; enforce non-runnable retained-source authority and expose original stop/findings/unknowns through existing current-work.
+- [ ] Exercise actual normal/refusal root/generated CLI and authoring/lifecycle consumers in disposable fixtures with source-shaped conditions and no real provider/source operation. Add actual updated installation coverage through the existing Copier update test invocation.
+- [ ] Align root/template guidance and document actual behavior. Obtain exact final independent clearing assessment; run all focused and unchanged mandatory checks in this task worktree own locked environment.
+- [ ] Accept and commit only that exact cleared target; complete/archive in one unpublished lifecycle transaction and managed-publish with worktree/branch retirement, leaving operational adoption and source stop unchanged.
+
+## Validation Notes
+
+- Owner selected verbatim 限定的な切替経路の整合を追加する for the retained exact proposal in .agent-artifacts/retired-tasks/direct-preserve-stopped-independent-admission-policy/independent-admission/owner-context.json; provider message identity/time not_observed. Accepted mirrored policy commit 3e54de64df871f793d8e8787317e1871eeb89124 binds this named first installation. The current controller pin60761972217e4aa8686213d2fa00bef02d474fe6 remains unchanged; the source stop is not released.
+- Known smoke BrokenPipe display remains a separate retained audit observation. Do not weaken, delete or skip its existing checks or add that whole audit as a new universal prerequisite.
+- Policy-only evidence retained its exact diff6eb125362d37a5e4dc8321f841be4ac9c82b04c6b315721e24f6f10e00875fdd, two independent SDK assessments, own locked lint exit0 and smoke exit0, unchanged six held originals and source candidatecba2bf824cf42c78db65ed789e9192daf89bad702d3620a81a300be9411206eb. These are prerequisite policy facts, not validation or acceptance of this new product.
