@@ -91,3 +91,4 @@ id	path	contract
 450	docs/plan/replanned/2026/10/01-15/450-implement-owner-authorized-necessity-continuation.md	docs/plan/replanned/contracts/450-necessity-import-history-reconstruction.json
 452	docs/plan/replanned/2026/10/01-15/452-summarize-explicit-omp-session-observations.md	docs/plan/replanned/contracts/452-explicit-omp-session-distribution-scope.json
 462	docs/plan/replanned/2026/10/16-31/462-centralize-owner-return-conditions-in-existing-workflow.md	docs/plan/replanned/contracts/462-centralize-owner-return-conditions-in-existing-workflow.json
+476	docs/plan/replanned/2026/10/16-31/476-preserve-approved-requirements-in-scope-additions.md	docs/plan/replanned/contracts/476-preserve-approved-scope-with-native-review-inputs.json

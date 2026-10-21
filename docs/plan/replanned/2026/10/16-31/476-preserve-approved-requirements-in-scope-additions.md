@@ -1,7 +1,6 @@
 # Preserve approved requirements through checked two-file scope additions
 
-status: in_progress
-primary_invariant: A same-requirement scope addition preserves every approved requirement, safety condition, validation obligation, authority boundary and retained execution fact; no authoring or advisory artifact grants implementation, review, acceptance or adoption authority.
+status: replanned
 task_types:
   - planning_docs
   - template_workflow
@@ -63,11 +62,18 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:f7c76168a46c32683488c3a3048ea91cfac5090570c1be7d0c8c643a851f7a66","stage":"focused","witness":"python3 tests/test-validation-tools.py PlanAuthoringTest PlanAuthoringInRepositoryTest"}
   - {"acceptance_sha256":"sha256:774c5b80e9e66ca1b5af1fd9b7746c9adb66ca557f7a0805a01e6295a7caf4a7","stage":"focused","witness":"python3 tests/test-validation-tools.py PlanAuthoringTest PlanAuthoringInRepositoryTest"}
   - {"acceptance_sha256":"sha256:14176b2c9ca97277b0490702af187c9bbb9ad2b2d141d74706874e544ee2a370","stage":"focused","witness":"python3 tests/test-validation-tools.py PlanAuthoringTest PlanAuthoringInRepositoryTest"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/476-preserve-approved-requirements-in-scope-additions.md
+replan_contract: docs/plan/replanned/contracts/476-preserve-approved-scope-with-native-review-inputs.json
 integration_gates:
-  - Publish this checked active plan before implementation and admit it only after Plan447 is accepted, archived and locally published. Use serial parent-direct necessity-1 with the existing canonical reviewer registry and immutable adopted controller.
-  - Before either named extra fixture file is created, establish its necessity for real consumer inputs, record scope_drift, keep the source canonically stopped and preserve the dirty product snapshot; create and publish a fully promoted schema4 successor through existing adopted authority. Do not shrink any source condition.
-  - The successor owns final integration, exact-target independent review and unchanged focused/lint/smoke validation. No old successful capture, synthetic receipt or candidate control may clear the final target.
-  - After managed local publication, exercise the accepted entry and current-work in another managed checkout and a genuinely separate read-only session. Preserve missing sources and remaining global Issue40 obligations; this is not operational adoption or GitHub publication.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/477-preserve-approved-scope-with-native-review-inputs.md
+inherited_acceptance_digests:
+  - sha256:f7c76168a46c32683488c3a3048ea91cfac5090570c1be7d0c8c643a851f7a66
+  - sha256:774c5b80e9e66ca1b5af1fd9b7746c9adb66ca557f7a0805a01e6295a7caf4a7
+  - sha256:14176b2c9ca97277b0490702af187c9bbb9ad2b2d141d74706874e544ee2a370
 checked_summary_ja: 要求を保った2ファイル追加を正式改訂から復元まで通す。
 
 ## Decisions
