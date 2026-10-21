@@ -344,3 +344,4 @@ id	path
 474	docs/plan/checked/2026/10/16-31/474-separate-copy-and-update-repository-validation.md
 475	docs/plan/checked/2026/10/16-31/475-isolate-downstream-baseline-git-readers.md
 447	docs/plan/checked/2026/10/16-31/447-collect-and-reconcile-read-only-pr-review-input.md
+479	docs/plan/checked/2026/10/16-31/479-preserve-stopped-independent-work-admission.md
