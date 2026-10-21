@@ -20,6 +20,7 @@ feasibility_evidence:
   - {"evidence":"Existing lifecycle verification accepts requirement-preserving backlog disposition, whereas the retained contract disallows in_progress-to-deferred. The named policy first-installation procedure supports a normally checked deferred maintenance plan and unpublished completion/archive without changing the held plan.","kind":"existing_mechanism"}
   - {"evidence":"Two independent exact-policy SDK assessments found no High/Medium; lifecycle inspection verified deferred task custody and ordinary complete/finalize before publication without requiring the held source to change. Candidate control remains offline and operational adoption is separate.","kind":"existing_mechanism"}
   - {"evidence":"Policy-only commit 3e54de64df871f793d8e8787317e1871eeb89124 was independently assessed with no findings, passed own locked lint/smoke, and was managed-published to dev with its task worktree/branch removed. It authorizes only this named offline first installation, not source resumption or operational adoption.","kind":"existing_mechanism"}
+  - {"evidence":"The retained nine-case offline diagnostic exited1 against patchfd3d2bfa; a disposable source-fsmonitor marker traced the existing enrollment query to parallel-plan-state._git_path_set ls-files twice. Independent source assessment confirmed no safe-reader parameter exists. Add only that paired dependency to harden the real path without skipping membership.","kind":"reproduced_defect"}
 completion_conditions:
   - Existing serial CLI admission accepts only an explicitly evidenced, separately approved independent plan while retaining the exact unfinished source genesis, leaf, task custody and candidate; stale identity, policy/safety drift, substituted originals and unsupported pending effects refuse before execution effects.
   - Every admitted history link preserves the original state/journal, canonical reviewer registry and cumulative known observations with unknown effects explicit; changed controller adoption is permitted only as the separately adopted compatible descendant, never retroactive source acceptance.
@@ -44,6 +45,8 @@ write_scope:
   - references/orchestration.md
   - template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md
   - CHANGELOG.md
+  - scripts/parallel-plan-state.py
+  - template/.project-agent-workflow/scripts/parallel-plan-state.py
 preservation_scope:
   - none
 context_files:
@@ -102,3 +105,4 @@ checked_summary_ja: 停止原本を保持して独立作業を正規に開始す
 - Owner selected verbatim 限定的な切替経路の整合を追加する for the retained exact proposal in .agent-artifacts/retired-tasks/direct-preserve-stopped-independent-admission-policy/independent-admission/owner-context.json; provider message identity/time not_observed. Accepted mirrored policy commit 3e54de64df871f793d8e8787317e1871eeb89124 binds this named first installation. The current controller pin60761972217e4aa8686213d2fa00bef02d474fe6 remains unchanged; the source stop is not released.
 - Known smoke BrokenPipe display remains a separate retained audit observation. Do not weaken, delete or skip its existing checks or add that whole audit as a new universal prerequisite.
 - Policy-only evidence retained its exact diff6eb125362d37a5e4dc8321f841be4ac9c82b04c6b315721e24f6f10e00875fdd, two independent SDK assessments, own locked lint exit0 and smoke exit0, unchanged six held originals and source candidatecba2bf824cf42c78db65ed789e9192daf89bad702d3620a81a300be9411206eb. These are prerequisite policy facts, not validation or acceptance of this new product.
+- Same479 checked scope amendment after confirmed offline diagnostic: add only root/template parallel-plan-state.py before those product edits. Preserve the identical requirement, primary invariant, six completion conditions/digests, three acceptance items/digests, witness mappings, commands, source stop and separately reserved adoption. Retain failed targetfd3d2bfa, exit1, actual independent diagnosis and unknown original task-dirty paths; no new plan ID, execution, registry, source operation or reset.
