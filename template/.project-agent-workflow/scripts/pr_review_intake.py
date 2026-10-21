@@ -1,0 +1,745 @@
+"""Collect inert GitHub review input and reconcile private advisory decisions.
+
+No function executes PR content, changes GitHub, or admits execution/review state.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import selectors
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from typing import Any
+
+MAX_BYTES = 8 * 1024 * 1024
+API_MAX_BYTES = 2 * 1024 * 1024
+MAX_PAGES = 32
+MAX_ITEMS = 10000
+KINDS = {"review_comment", "review", "conversation_comment"}
+JUDGMENTS = ("valid", "partly_valid", "unsubstantiated", "specification_decision")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}(?:\[bot\])?")
+REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+_SECRET_VALIDATOR: Any = None
+
+
+class IntakeError(ValueError):
+    pass
+
+
+class IntakeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse's default diagnostics interpolate caller-supplied values.
+        raise IntakeError("invalid command arguments; use --help for syntax")
+
+
+def digest(raw: bytes) -> str:
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def canonical(value: Any) -> bytes:
+    try:
+        raw = (json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                          separators=(",", ":")) + "\n").encode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise IntakeError("input cannot be represented as bounded JSON") from exc
+    if len(raw) > MAX_BYTES:
+        raise IntakeError("advisory record exceeds size limit")
+    return raw
+
+
+def decode(raw: bytes) -> Any:
+    if len(raw) > MAX_BYTES:
+        raise IntakeError("JSON input exceeds size limit")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise IntakeError("JSON input repeats an object key")
+            value[key] = item
+        return value
+
+    def number(text: str) -> float:
+        value = float(text)
+        if not math.isfinite(value):
+            raise IntakeError("JSON input contains a nonfinite number")
+        return value
+
+    def constant(text: str) -> Any:
+        raise IntakeError("JSON input contains a nonfinite number")
+
+    try:
+        return json.loads(raw, object_pairs_hook=unique, parse_float=number,
+                          parse_constant=constant)
+    except (UnicodeError, ValueError, RecursionError, OverflowError) as exc:
+        raise IntakeError("input is not bounded unambiguous UTF-8 JSON") from exc
+
+
+def text(value: Any, label: str, maximum: int = 4096, *, empty: bool = False) -> str:
+    if not isinstance(value, str) or (not empty and not value.strip()):
+        raise IntakeError(f"{label} must be text")
+    if len(value.encode("utf-8")) > maximum or any(ord(c) < 32 for c in value):
+        raise IntakeError(f"{label} exceeds its text boundary")
+    return reject_secret_text(value, label)
+
+
+def reject_secret_text(value: str, label: str) -> str:
+    global _SECRET_VALIDATOR
+    if _SECRET_VALIDATOR is None:
+        base = Path(__file__).resolve().parent
+        path = (base / "template-feedback.py" if base.parent.name == ".project-agent-workflow"
+                else base.parents[1] / "template/.project-agent-workflow/scripts/template-feedback.py")
+        if path.is_symlink() or not path.is_file():
+            raise IntakeError("managed evidence text validator is unavailable")
+        spec = importlib.util.spec_from_file_location("pr_intake_evidence_text", path)
+        if spec is None or spec.loader is None:
+            raise IntakeError("managed evidence text validator is unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SECRET_VALIDATOR = module
+    try:
+        _SECRET_VALIDATOR.reject_suspected_secrets(value, label)
+    except _SECRET_VALIDATOR.FeedbackError as exc:
+        raise IntakeError("retained metadata contains suspected credential material") from exc
+    return value
+
+
+def positive(value: Any, label: str) -> int:
+    if type(value) is not int or not 0 < value < 2**63:
+        raise IntakeError(f"{label} must be a positive integer")
+    return value
+
+
+def sha(value: Any, label: str) -> str:
+    if not isinstance(value, str) or SHA_RE.fullmatch(value) is None:
+        raise IntakeError(f"{label} must be an exact commit SHA")
+    return value
+
+
+def fingerprint(value: Any, label: str) -> str:
+    if not isinstance(value, str) or DIGEST_RE.fullmatch(value) is None:
+        raise IntakeError(f"{label} must be an exact SHA-256 digest")
+    return value
+
+
+def login(value: Any) -> str:
+    if not isinstance(value, str) or LOGIN_RE.fullmatch(value) is None:
+        raise IntakeError("author login is invalid")
+    return reject_secret_text(value, "author login")
+
+
+def repository(value: Any) -> str:
+    if not isinstance(value, str) or REPO_RE.fullmatch(value) is None:
+        raise IntakeError("repository must be an exact GitHub owner/name")
+    if value.split("/", 1)[1] in (".", ".."):
+        raise IntakeError("repository name must not be a traversal segment")
+    return value
+
+
+def exact(value: Any, keys: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise IntakeError(f"{label} has an invalid field shape")
+    return value
+
+
+def object_value(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise IntakeError(f"{label} must be an object")
+    return value
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def source_context(row: dict[str, Any], kind: str) -> dict[str, Any]:
+    if kind == "review" and row.get("state") not in (
+            "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"):
+        raise IntakeError("whole review state is missing or unsupported")
+    context = {}
+    for field in ("path", "line", "original_line", "side", "start_line",
+                  "original_start_line", "start_side", "commit_id",
+                  "original_commit_id", "in_reply_to_id", "pull_request_review_id", "state"):
+        value = row.get(field)
+        if value is not None:
+            if field in {"line", "original_line", "start_line", "original_start_line",
+                         "in_reply_to_id", "pull_request_review_id"}:
+                positive(value, "source location")
+            else:
+                text(value, "source context")
+            context[field] = value
+    return context
+
+
+def normalize_ci(value: Any, head: str) -> dict[str, Any]:
+    exact(value, {"head_sha", "checks", "statuses"}, "CI observation")
+    if value["head_sha"] != head:
+        raise IntakeError("CI observation belongs to another head")
+    result = {"head_sha": head, "checks": [], "statuses": []}
+    for kind in ("checks", "statuses"):
+        rows = value[kind]
+        if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
+            raise IntakeError("CI observation is incomplete or too large")
+        identities = set()
+        for row in rows:
+            row = object_value(row, "CI result")
+            identity = positive(row.get("id"), "CI result id")
+            if identity in identities:
+                raise IntakeError("CI observation repeats an identity")
+            identities.add(identity)
+            if kind == "checks":
+                if row.get("head_sha") != head:
+                    raise IntakeError("check run belongs to another head")
+                conclusion = row.get("conclusion")
+                if conclusion is not None:
+                    conclusion = text(conclusion, "check conclusion", 128)
+                result[kind].append({"id": identity, "head_sha": head,
+                                     "name": text(row.get("name"), "check name", 512),
+                                     "status": text(row.get("status"), "check status", 128),
+                                     "conclusion": conclusion})
+            else:
+                result[kind].append({"id": identity, "context": text(row.get("context"), "status context", 512),
+                                     "state": text(row.get("state"), "status result", 128)})
+    return result
+
+
+def normalize(snapshot: dict[str, Any], provenance: str) -> dict[str, Any]:
+    exact(snapshot, {"repository", "pull_request", "review_comments", "reviews",
+                     "conversation_comments", "diff", "self_login", "allowed_bots",
+                     "observed_at", "ci"}, "snapshot")
+    repo = object_value(snapshot["repository"], "repository")
+    repo_id = positive(repo.get("id"), "repository id")
+    name = repository(repo.get("full_name"))
+    pr = object_value(snapshot["pull_request"], "pull request")
+    number = positive(pr.get("number"), "PR number")
+    head = object_value(pr.get("head"), "PR head")
+    base = object_value(pr.get("base"), "PR base")
+    if positive(object_value(base.get("repo"), "base repository").get("id"), "base repository id") != repo_id:
+        raise IntakeError("PR base does not match selected repository")
+    if positive(object_value(head.get("repo"), "head repository").get("id"), "head repository id") != repo_id:
+        raise IntakeError("external-fork PR input is outside this feature")
+    state = pr.get("state")
+    if state not in ("open", "closed") or type(pr.get("merged")) is not bool:
+        raise IntakeError("PR state is invalid")
+    if pr["merged"] and state != "closed":
+        raise IntakeError("PR state contradicts merged status")
+    diff = snapshot["diff"]
+    if not isinstance(diff, str) or len(diff.encode("utf-8")) > API_MAX_BYTES:
+        raise IntakeError("PR diff is unavailable or exceeds size limit")
+    pull = {"id": positive(pr.get("id"), "PR id"), "number": number, "state": state,
+            "merged": pr["merged"], "head_sha": sha(head.get("sha"), "head"),
+            "base_sha": sha(base.get("sha"), "base"),
+            "diff_digest": digest(diff.encode("utf-8")),
+            "url": f"https://github.com/{name}/pull/{number}"}
+    pull["ci"] = normalize_ci(snapshot["ci"], pull["head_sha"])
+    target = digest(canonical({"repository_id": repo_id, "pr_id": pull["id"],
+                              **{key: pull[key] for key in ("head_sha", "base_sha", "diff_digest")}}))
+    self_login = login(snapshot["self_login"])
+    bots = snapshot["allowed_bots"]
+    if not isinstance(bots, list) or len(bots) > 64:
+        raise IntakeError("bot allowlist is invalid")
+    bots = sorted({login(item).lower() for item in bots})
+    items: dict[str, Any] = {}
+    for field, kind in (("review_comments", "review_comment"), ("reviews", "review"),
+                        ("conversation_comments", "conversation_comment")):
+        rows = snapshot[field]
+        if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
+            raise IntakeError("review input stream is incomplete or too large")
+        for row in rows:
+            row = object_value(row, "review input")
+            identity = positive(row.get("id"), "input id")
+            key = f"{kind}:{identity}"
+            if key in items:
+                raise IntakeError("review input stream repeats an identity")
+            body = row.get("body")
+            if body is None:
+                body = ""
+            if not isinstance(body, str) or len(body.encode("utf-8")) > API_MAX_BYTES:
+                raise IntakeError("review body is invalid or too large")
+            author = row.get("user")
+            if author is None:
+                author_view = {"login": None, "type": None}
+            else:
+                author = object_value(author, "author")
+                author_view = {"login": login(author.get("login")), "type": author.get("type")}
+                if author_view["type"] not in ("User", "Bot", "Organization"):
+                    raise IntakeError("author type is invalid")
+            context = source_context(row, kind)
+            stamp = row.get("updated_at") or row.get("submitted_at") or row.get("created_at")
+            stamp = text(stamp, "source time", 128) if stamp is not None else None
+            source = {"kind": kind, "id": identity, "author": author_view,
+                      "body_digest": digest(body.encode("utf-8")), "has_body": bool(body.strip()),
+                      "updated_at": stamp, "context": context,
+                      "url": text(row.get("html_url"), "source URL")}
+            if not source["url"].startswith(f"https://github.com/{name}/pull/{number}#"):
+                raise IntakeError("review source URL belongs to another PR")
+            reason = exclusion(source, self_login, bots)
+            items[key] = {"source": source, "revision": digest(canonical(source)),
+                          "target_digest": target, "head_sha": pull["head_sha"],
+                          "excluded_reason": reason}
+    if len(items) > MAX_ITEMS:
+        raise IntakeError("combined review input exceeds item limit")
+    return {"repository": {"id": repo_id, "full_name": name}, "pull_request": pull,
+            "target_digest": target, "self_login": self_login, "allowed_bots": bots,
+            "observed_at": text(snapshot["observed_at"], "observation time", 128),
+            "provenance": provenance, "items": items}
+
+
+def exclusion(source: dict[str, Any], self_login: str, bots: list[str]) -> str | None:
+    author = source["author"]
+    if author["login"] is None:
+        return "author_unavailable"
+    if author["login"].lower() == self_login.lower():
+        return "self_response"
+    if source["kind"] == "review" and source["context"].get("state") == "PENDING":
+        return "review_not_submitted"
+    if (author["type"] == "Bot" or author["login"].endswith("[bot]")) and author["login"].lower() not in bots:
+        return "bot_not_allowed"
+    if not source["has_body"]:
+        return "no_review_text"
+    return None
+
+
+def reconcile(previous: dict[str, Any] | None, observation: dict[str, Any]) -> dict[str, Any]:
+    if previous is not None:
+        validate_state(previous)
+        if previous["repository"] != observation["repository"] or previous["pull_request"]["id"] != observation["pull_request"]["id"]:
+            raise IntakeError("advisory state belongs to another repository or PR")
+        # Work on a private value; refusal must not mutate the caller's retained record.
+        state = decode(canonical(previous))
+    else:
+        state = {"schema_version": 1, "repository": observation["repository"], "items": {}}
+    for key, item in state["items"].items():
+        item["present"] = key in observation["items"]
+    for key, current in observation["items"].items():
+        item = state["items"].setdefault(key, {"present": True, "versions": []})
+        item["present"] = True
+        versions = item["versions"]
+        identity = (current["revision"], current["target_digest"])
+        if not versions or (versions[-1]["revision"], versions[-1]["target_digest"]) != identity:
+            versions.append({key: current[key] for key in ("source", "revision", "target_digest", "head_sha")}
+                            | {"decisions": []})
+    for key in ("repository", "pull_request", "target_digest", "self_login", "allowed_bots", "observed_at", "provenance"):
+        state[key] = observation[key]
+    validate_state(state)
+    canonical(state)
+    return state
+
+
+def validate_state(state: Any) -> None:
+    exact(state, {"schema_version", "repository", "pull_request", "target_digest", "self_login",
+                  "allowed_bots", "observed_at", "provenance", "items"}, "advisory state")
+    if type(state["schema_version"]) is not int or state["schema_version"] != 1:
+        raise IntakeError("advisory state schema is unsupported")
+    repo = exact(state["repository"], {"id", "full_name"}, "state repository")
+    positive(repo["id"], "repository id")
+    repository(repo["full_name"])
+    pr = exact(state["pull_request"], {"id", "number", "state", "merged", "head_sha", "base_sha", "diff_digest", "url", "ci"}, "state PR")
+    positive(pr["id"], "PR id")
+    positive(pr["number"], "PR number")
+    sha(pr["head_sha"], "head")
+    sha(pr["base_sha"], "base")
+    fingerprint(pr["diff_digest"], "diff")
+    if pr["state"] not in ("open", "closed") or type(pr["merged"]) is not bool or (pr["merged"] and pr["state"] != "closed"):
+        raise IntakeError("advisory PR state is contradictory")
+    text(pr["url"], "PR URL")
+    if normalize_ci(pr["ci"], pr["head_sha"]) != pr["ci"]:
+        raise IntakeError("CI state contains unclassified fields")
+    expected = digest(canonical({"repository_id": repo["id"], "pr_id": pr["id"],
+                                **{key: pr[key] for key in ("head_sha", "base_sha", "diff_digest")}}))
+    if fingerprint(state["target_digest"], "target") != expected:
+        raise IntakeError("advisory target fingerprint is inconsistent")
+    login(state["self_login"])
+    if not isinstance(state["allowed_bots"], list) or len(state["allowed_bots"]) > 64:
+        raise IntakeError("advisory bot allowlist is invalid")
+    for item in state["allowed_bots"]:
+        login(item)
+    text(state["observed_at"], "observation time", 128)
+    if state["provenance"] not in ("github_get", "supplied_snapshot"):
+        raise IntakeError("advisory provenance is invalid")
+    if not isinstance(state["items"], dict) or len(state["items"]) > MAX_ITEMS:
+        raise IntakeError("advisory items are invalid")
+    count = 0
+    for key, item in state["items"].items():
+        exact(item, {"present", "versions"}, "advisory item")
+        if type(item["present"]) is not bool or not isinstance(item["versions"], list) or not item["versions"]:
+            raise IntakeError("advisory item history is invalid")
+        for version in item["versions"]:
+            count += 1
+            if count > MAX_ITEMS:
+                raise IntakeError("retained review history exceeds item limit")
+            exact(version, {"source", "revision", "target_digest", "head_sha", "decisions"}, "advisory version")
+            source = exact(version["source"], {"kind", "id", "author", "body_digest", "has_body", "updated_at", "context", "url"}, "advisory source")
+            if not isinstance(source["kind"], str) or source["kind"] not in KINDS or key != f"{source['kind']}:{positive(source['id'], 'input id')}":
+                raise IntakeError("advisory source identity is inconsistent")
+            author = exact(source["author"], {"login", "type"}, "source author")
+            if author["login"] is not None:
+                login(author["login"])
+            if author["type"] not in (None, "User", "Bot", "Organization") or ((author["login"] is None) != (author["type"] is None)):
+                raise IntakeError("advisory author is inconsistent")
+            fingerprint(source["body_digest"], "body")
+            if type(source["has_body"]) is not bool:
+                raise IntakeError("advisory body metadata is invalid")
+            if source["updated_at"] is not None:
+                text(source["updated_at"], "source time", 128)
+            text(source["url"], "source URL")
+            if not source["url"].startswith(f"https://github.com/{repo['full_name']}/pull/{pr['number']}#"):
+                raise IntakeError("retained review source belongs to another PR")
+            if not isinstance(source["context"], dict) or source_context(source["context"], source["kind"]) != source["context"]:
+                raise IntakeError("source context is invalid")
+            if digest(canonical(source)) != fingerprint(version["revision"], "source revision"):
+                raise IntakeError("advisory source revision is inconsistent")
+            fingerprint(version["target_digest"], "version target")
+            sha(version["head_sha"], "version head")
+            if version["target_digest"] == state["target_digest"] and version["head_sha"] != pr["head_sha"]:
+                raise IntakeError("retained version head contradicts its current target")
+            if not isinstance(version["decisions"], list) or len(version["decisions"]) > 64:
+                raise IntakeError("advisory decisions are invalid")
+            for decision in version["decisions"]:
+                validate_decision(decision)
+
+
+def validate_decision(decision: Any) -> None:
+    exact(decision, {"judgment", "reason", "evidence", "assessor", "recorded_at", "provenance"}, "advisory decision")
+    if decision["judgment"] not in JUDGMENTS or decision["provenance"] != "analyst_declared":
+        raise IntakeError("advisory judgment is invalid")
+    text(decision["reason"], "reason")
+    text(decision["assessor"], "assessor")
+    text(decision["recorded_at"], "decision time", 128)
+    if not isinstance(decision["evidence"], list) or not 1 <= len(decision["evidence"]) <= 16:
+        raise IntakeError("advisory decision requires bounded evidence references")
+    for reference in decision["evidence"]:
+        text(reference, "evidence reference")
+
+
+def classify(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    validate_state(state)
+    if args.head != state["pull_request"]["head_sha"] or args.target_digest != state["target_digest"]:
+        raise IntakeError("classification target is stale")
+    if state["pull_request"]["state"] != "open" or state["pull_request"]["merged"]:
+        raise IntakeError("closed or merged PRs cannot receive current classifications")
+    item = state["items"].get(args.item)
+    if item is None or not item["present"]:
+        raise IntakeError("classification source is absent")
+    version = item["versions"][-1]
+    if args.revision != version["revision"] or version["target_digest"] != state["target_digest"]:
+        raise IntakeError("classification source revision is stale")
+    if exclusion(version["source"], state["self_login"], state["allowed_bots"]) is not None:
+        raise IntakeError("classification source is excluded")
+    decision = {"judgment": args.judgment, "reason": args.reason, "evidence": args.evidence,
+                "assessor": args.assessor, "recorded_at": now(), "provenance": "analyst_declared"}
+    validate_decision(decision)
+    result = decode(canonical(state))
+    decisions = result["items"][args.item]["versions"][-1]["decisions"]
+    if not decisions or any(decisions[-1][key] != decision[key] for key in decision if key != "recorded_at"):
+        decisions.append(decision)
+    validate_state(result)
+    return result
+
+
+def report(state: dict[str, Any]) -> dict[str, Any]:
+    validate_state(state)
+    rows = []
+    for key, item in sorted(state["items"].items()):
+        version = item["versions"][-1]
+        reason = exclusion(version["source"], state["self_login"], state["allowed_bots"])
+        decision = version["decisions"][-1] if version["decisions"] else None
+        if not item["present"]:
+            status = "absent"
+        elif version["target_digest"] != state["target_digest"]:
+            status = "stale"
+        elif reason is not None:
+            status = "excluded"
+        elif state["pull_request"]["state"] != "open" or state["pull_request"]["merged"]:
+            status = "inactive_pr"
+        else:
+            status = "classified" if decision is not None else "unclassified"
+        rows.append({"item": key, "status": status, "revision": version["revision"],
+                     "head_sha": version["head_sha"], "target_digest": version["target_digest"],
+                     "source": version["source"], "excluded_reason": reason,
+                     "decision": decision, "retained_versions": len(item["versions"])})
+    return {"schema_version": 1, "advisory_only": True, "grants_authority": False,
+            "repository": state["repository"], "pull_request": state["pull_request"],
+            "target_digest": state["target_digest"], "observed_at": state["observed_at"],
+            "provenance": state["provenance"], "items": rows,
+            "pending_items": [row["item"] for row in rows if row["status"] == "unclassified"]}
+
+
+def open_directory(path: Path) -> int:
+    absolute = path.absolute()
+    if ".." in absolute.parts:
+        raise IntakeError("local path must not traverse")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in absolute.parts[1:]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def check_private(fd: int) -> None:
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+        raise IntakeError("advisory state and lock must be owned single-link mode-0600 regular files")
+
+
+def read_fd(fd: int) -> bytes:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+        raise IntakeError("local input must be a bounded regular file")
+    raw = bytearray()
+    while len(raw) <= MAX_BYTES:
+        block = os.read(fd, min(65536, MAX_BYTES + 1 - len(raw)))
+        if not block:
+            break
+        raw.extend(block)
+    if len(raw) > MAX_BYTES:
+        raise IntakeError("local input exceeds size limit")
+    return bytes(raw)
+
+
+def read_input(path: Path) -> Any:
+    directory = open_directory(path.parent)
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+        try:
+            return decode(read_fd(fd))
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+@contextmanager
+def state_lock(path: Path):
+    directory = open_directory(path.parent)
+    lock = -1
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise IntakeError("advisory state directory must be owner-private")
+        lock = os.open(path.name + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=directory)
+        check_private(lock)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise IntakeError("advisory state is busy")
+                time.sleep(0.02)
+        yield directory
+    finally:
+        if lock >= 0:
+            os.close(lock)
+        os.close(directory)
+
+
+def read_state(directory: int, name: str) -> dict[str, Any] | None:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    try:
+        check_private(fd)
+        value = decode(read_fd(fd))
+        validate_state(value)
+        return value
+    finally:
+        os.close(fd)
+
+
+def store_state(directory: int, name: str, state: dict[str, Any]) -> None:
+    raw = canonical(state)
+    temporary = "." + name + "." + secrets.token_hex(16)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def bounded_command(argv: list[str], *, cwd: Path, limit: int = API_MAX_BYTES) -> bytes:
+    process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    result = bytearray()
+    deadline = time.monotonic() + 30
+    try:
+        assert process.stdout is not None
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise IntakeError("GitHub read or authorization timed out")
+                for key, _ in selector.select(remaining):
+                    block = os.read(key.fd, min(65536, limit + 1 - len(result)))
+                    if not block:
+                        selector.unregister(key.fileobj)
+                    else:
+                        result.extend(block)
+                        if len(result) > limit:
+                            raise IntakeError("GitHub read exceeds output limit")
+        status = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+        if status != 0:
+            raise IntakeError("GitHub read or authorization failed")
+        return bytes(result)
+    except BaseException:
+        if process.poll() is None:
+            import signal
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+def collect(args: argparse.Namespace, script_dir: Path) -> dict[str, Any]:
+    if not args.provider_configured or not args.task_authorized:
+        raise IntakeError("collection requires parent-confirmed provider and exact task authorization")
+    name = repository(args.repository)
+    number = positive(args.pr, "PR number")
+    gh = shutil.which("gh")
+    if gh is None:
+        raise IntakeError("configured GitHub CLI is unavailable")
+    gh = os.path.realpath(gh)
+    root = script_dir.parent.parent if script_dir.parent.name == ".project-agent-workflow" else script_dir.parent
+    checker = script_dir / "check-external-service-policy.py"
+    if not checker.is_file() or checker.is_symlink():
+        raise IntakeError("installed external-service checker is unavailable")
+
+    def get(endpoint: str, *, diff: bool = False) -> Any:
+        target = "https://api.github.com/" + endpoint
+        operation = "identity.read" if endpoint == "user" else "repository.read" if endpoint == f"repos/{name}" else "pull_request.diff" if diff else "pull_request.read"
+        bounded_command([sys.executable, "-I", str(checker), "authorize", "github", "read",
+                         operation, "--provider-configured", "--task-authorized",
+                         "--target", target, "--effect", "ordinary"], cwd=root)
+        command = [gh, "api", "--hostname", "github.com", "--method", "GET", endpoint]
+        if diff:
+            command.extend(["-H", "Accept: application/vnd.github.diff"])
+        raw = bounded_command(command, cwd=root)
+        return raw.decode("utf-8") if diff else decode(raw)
+
+    def pages(endpoint: str, *, checks: bool = False) -> list[Any]:
+        result = []
+        for page in range(1, MAX_PAGES + 1):
+            rows = get(f"{endpoint}?per_page=100&page={page}")
+            if checks:
+                rows = object_value(rows, "check-run page").get("check_runs")
+            if not isinstance(rows, list) or len(rows) > 100:
+                raise IntakeError("GitHub review pagination is invalid")
+            result.extend(rows)
+            if len(rows) < 100:
+                return result
+        raise IntakeError("GitHub review stream exceeds page limit; no partial snapshot retained")
+
+    prefix = f"repos/{name}"
+    account = object_value(get("user"), "authenticated account")
+    repo = object_value(get(prefix), "selected repository")
+    if repository(repo.get("full_name")).lower() != name.lower():
+        raise IntakeError("GitHub returned a different repository")
+    first = object_value(get(f"{prefix}/pulls/{number}"), "selected PR")
+    if first.get("number") != number:
+        raise IntakeError("GitHub returned a different PR")
+    # Refuse a fork before fetching any fork/code/review inputs.
+    repo_id = positive(repo.get("id"), "repository id")
+    if object_value(object_value(first.get("head"), "PR head").get("repo"), "head repository").get("id") != repo_id:
+        raise IntakeError("external-fork PR input is outside this feature")
+    diff = get(f"{prefix}/pulls/{number}", diff=True)
+    inline = pages(f"{prefix}/pulls/{number}/comments")
+    reviews = pages(f"{prefix}/pulls/{number}/reviews")
+    conversation = pages(f"{prefix}/issues/{number}/comments")
+    head_sha = sha(object_value(first.get("head"), "PR head").get("sha"), "head")
+    ci = {"head_sha": head_sha,
+          "checks": pages(f"{prefix}/commits/{head_sha}/check-runs", checks=True),
+          "statuses": pages(f"{prefix}/commits/{head_sha}/statuses")}
+    last = object_value(get(f"{prefix}/pulls/{number}"), "final PR")
+    for field in ("id", "number", "state", "merged", "updated_at"):
+        if first.get(field) != last.get(field):
+            raise IntakeError("PR changed during collection; no mixed snapshot retained")
+    for field in ("head", "base"):
+        if object_value(first.get(field), "PR revision").get("sha") != object_value(last.get(field), "PR revision").get("sha"):
+            raise IntakeError("PR target changed during collection; no mixed snapshot retained")
+    snapshot = {"repository": repo, "pull_request": last, "review_comments": inline,
+                "reviews": reviews, "conversation_comments": conversation, "diff": diff,
+                "self_login": login(account.get("login")), "allowed_bots": args.allow_bot,
+                "observed_at": now(), "ci": ci}
+    return normalize(snapshot, "github_get")
+
+
+def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
+    parser = IntakeArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("collect", "reconcile", "classify", "report"):
+        command = commands.add_parser(name, allow_abbrev=False)
+        command.add_argument("--state", required=True, type=Path)
+        if name == "collect":
+            command.add_argument("--repository", required=True)
+            command.add_argument("--pr", required=True, type=int)
+            command.add_argument("--allow-bot", action="append", default=[])
+            command.add_argument("--provider-configured", action="store_true")
+            command.add_argument("--task-authorized", action="store_true")
+        elif name == "reconcile":
+            command.add_argument("--snapshot", required=True, type=Path)
+        elif name == "classify":
+            command.add_argument("--item", required=True)
+            command.add_argument("--revision", required=True)
+            command.add_argument("--head", required=True)
+            command.add_argument("--target-digest", required=True)
+            command.add_argument("--judgment", choices=JUDGMENTS, required=True)
+            command.add_argument("--reason", required=True)
+            command.add_argument("--evidence", action="append", required=True)
+            command.add_argument("--assessor", required=True)
+    try:
+        args = parser.parse_args(argv)
+        with state_lock(args.state) as directory:
+            state = read_state(directory, args.state.name)
+            # Acquisition and replacement share one lock, so a paused older
+            # collector cannot replace a later coherent GitHub observation.
+            observation = (collect(args, script_dir) if args.command == "collect" else
+                           normalize(read_input(args.snapshot), "supplied_snapshot") if args.command == "reconcile" else None)
+            if observation is not None:
+                state = reconcile(state, observation)
+            elif state is None:
+                raise IntakeError("advisory state is absent")
+            elif args.command == "classify":
+                state = classify(state, args)
+            output = canonical(report(state)).decode("utf-8")
+            if observation is not None or args.command == "classify":
+                store_state(directory, args.state.name, state)
+            print(output, end="")
+        return 0
+    except (IntakeError, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        # No caller values, raw PR text, subprocess stderr or credentials in diagnostics.
+        message = str(exc) if isinstance(exc, IntakeError) else "local input or command is unavailable"
+        print(f"PR review intake refused: {message}", file=sys.stderr)
+        return 1

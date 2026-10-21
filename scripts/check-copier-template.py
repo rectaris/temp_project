@@ -8,6 +8,7 @@ import importlib.util
 import json
 import tempfile
 import re
+import stat
 import subprocess
 import sys
 import os
@@ -4202,6 +4203,25 @@ def require_publication_preflight() -> None:
     if sections[0] != sections[1]:
         fail("publication prerequisite root/generated policy differs after the existing path rewrite")
 
+def require_pr_review_intake_alignment() -> None:
+    """Keep the advisory intake tool and its evidence contract in both layouts."""
+    for source, generated in (
+        ("scripts/pr-review-intake.py", ".project-agent-workflow/scripts/pr-review-intake.py"),
+        ("scripts/project_workflow/pr_review_intake.py", ".project-agent-workflow/scripts/pr_review_intake.py"),
+        ("docs/agent/SPEC_PR_REVIEW_INTAKE.md", ".project-agent-workflow/docs/agent/SPEC_PR_REVIEW_INTAKE.md"),
+    ):
+        counterpart = "template/" + generated
+        if SOURCE_REQUIRED.count(source) != 1 or SOURCE_REQUIRED.count(counterpart) != 1:
+            fail(f"PR review intake source inventory missing/duplicated: {source}")
+        if GENERATED_REQUIRED.count(generated) != 1:
+            fail(f"PR review intake generated inventory missing/duplicated: {generated}")
+        root_file, template_file = ROOT / source, ROOT / counterpart
+        if root_file.read_bytes() != template_file.read_bytes():
+            fail(f"PR review intake root/template bytes differ: {source}")
+        if stat.S_IMODE(root_file.stat().st_mode) != stat.S_IMODE(template_file.stat().st_mode):
+            fail(f"PR review intake root/template modes differ: {source}")
+
+
 
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--print-source-required":
@@ -4248,6 +4268,7 @@ def main() -> int:
     require_native_request_frames()
     require_native_review_inputs()
     require_publication_preflight()
+    require_pr_review_intake_alignment()
     require_namespaced_reference_paths()
     require_mcp_execution_context_contract()
     require_browser_automation_contract()

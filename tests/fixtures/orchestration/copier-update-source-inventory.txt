@@ -98,3 +98,6 @@ template/.project-agent-workflow/scripts/parent_authority.py
 template/.project-agent-workflow/scripts/publication_preflight.py
 template/.project-agent-workflow/scripts/process_runtime.py
 template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md
+template/.project-agent-workflow/scripts/pr-review-intake.py
+template/.project-agent-workflow/scripts/pr_review_intake.py
+template/.project-agent-workflow/docs/agent/SPEC_PR_REVIEW_INTAKE.md

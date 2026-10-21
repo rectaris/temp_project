@@ -934,6 +934,66 @@ PY
   rm "$out/$input"
 }
 
+run_pr_review_intake_smoke() {
+  out=$1
+  python3 - "$out" <<'PY_PR_INTAKE'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+command = [sys.executable, str(root / ".project-agent-workflow/scripts/pr-review-intake.py")]
+with tempfile.TemporaryDirectory(prefix="pr-review-intake-") as directory:
+    private = Path(directory)
+    state, source = private / "state.json", private / "snapshot.json"
+    head = "a" * 40
+    snapshot = {
+        "repository": {"id": 13, "full_name": "example/project"},
+        "pull_request": {"id": 17, "number": 7, "state": "open", "merged": False,
+                         "head": {"sha": head, "repo": {"id": 13}},
+                         "base": {"sha": "b" * 40, "repo": {"id": 13}}},
+        "review_comments": [{"id": 7, "body": "The error path loses the result.",
+                             "user": {"login": "alice", "type": "User"},
+                             "updated_at": "2026-10-13T01:00:00Z",
+                             "html_url": "https://github.com/example/project/pull/7#discussion_r7"}],
+        "reviews": [], "conversation_comments": [], "diff": "+return changed\n",
+        "ci": {"head_sha": head, "checks": [], "statuses": []},
+        "self_login": "operator", "allowed_bots": [], "observed_at": "2026-10-13T01:01:00Z",
+    }
+    def run(operation, *arguments):
+        completed = subprocess.run([*command, operation, "--state", str(state), *arguments],
+                                   cwd=root, capture_output=True, text=True, check=True)
+        return json.loads(completed.stdout)
+    source.write_text(json.dumps(snapshot))
+    first = run("reconcile", "--snapshot", str(source))
+    item = first["items"][0]
+    classified = run("classify", "--item", item["item"], "--revision", item["revision"],
+                     "--head", head, "--target-digest", item["target_digest"], "--judgment", "valid",
+                     "--reason", "The declared error contract is violated by this exact return.",
+                     "--evidence", "src/main.py:9@" + head, "--assessor", "offline-smoke")
+    assert classified["items"][0]["decision"]["judgment"] == "valid"
+    retained = json.loads(state.read_text())["items"]
+    repeated = run("reconcile", "--snapshot", str(source))
+    assert json.loads(state.read_text())["items"] == retained
+    assert repeated["items"][0]["status"] == "classified"
+    snapshot["review_comments"][0]["body"] = "Edited finding needs fresh evidence."
+    source.write_text(json.dumps(snapshot))
+    edited = run("reconcile", "--snapshot", str(source))
+    assert edited["items"][0]["status"] == "unclassified"
+    assert edited["items"][0]["decision"] is None
+    assert edited["items"][0]["source"]["body_digest"] == "sha256:" + hashlib.sha256(
+        snapshot["review_comments"][0]["body"].encode()).hexdigest()
+    assert not edited["grants_authority"]
+    old = json.loads(state.read_text())["items"]["review_comment:7"]["versions"][0]
+    assert old["decisions"][0]["judgment"] == "valid"
+print("generated advisory PR intake passed")
+PY_PR_INTAKE
+}
+
+
 run_template_feedback_smoke() {
   out=$1
   input=template-feedback-smoke.json
@@ -1428,6 +1488,7 @@ run_template_requirements_smoke "$tmp/typescript"
 run_development_direction_smoke "$tmp/typescript"
 run_shared_human_report_smoke "$tmp/typescript"
 run_external_policy_smoke "$tmp/typescript"
+run_pr_review_intake_smoke "$tmp/typescript"
 
 bad_design=$(cd "$tmp/typescript" && create_admitted_plan backlog bad-human-design --summary "Bad human design." --summary-ja "設計承認の不整合を確認する。")
 sed -i 's/^human_design_required: .*/human_design_required: yes/' "$tmp/typescript/$bad_design"
