@@ -21,6 +21,7 @@ feasibility_evidence:
   - {"evidence":"Two independent exact-policy SDK assessments found no High/Medium; lifecycle inspection verified deferred task custody and ordinary complete/finalize before publication without requiring the held source to change. Candidate control remains offline and operational adoption is separate.","kind":"existing_mechanism"}
   - {"evidence":"Policy-only commit 3e54de64df871f793d8e8787317e1871eeb89124 was independently assessed with no findings, passed own locked lint/smoke, and was managed-published to dev with its task worktree/branch removed. It authorizes only this named offline first installation, not source resumption or operational adoption.","kind":"existing_mechanism"}
   - {"evidence":"The retained nine-case offline diagnostic exited1 against patchfd3d2bfa; a disposable source-fsmonitor marker traced the existing enrollment query to parallel-plan-state._git_path_set ls-files twice. Independent source assessment confirmed no safe-reader parameter exists. Add only that paired dependency to harden the real path without skipping membership.","kind":"reproduced_defect"}
+  - {"evidence":"On targeta1ee9bb9, independent review traced historical promotion verification to reconstruction Git probes. In the existing preserved-product activation fixture, read-only verify_repository_contracts invoked the configured fsmonitor for plain git diff --quiet and --cached. No actual478/provider operation ran.","kind":"reproduced_defect"}
 completion_conditions:
   - Existing serial CLI admission accepts only an explicitly evidenced, separately approved independent plan while retaining the exact unfinished source genesis, leaf, task custody and candidate; stale identity, policy/safety drift, substituted originals and unsupported pending effects refuse before execution effects.
   - Every admitted history link preserves the original state/journal, canonical reviewer registry and cumulative known observations with unknown effects explicit; changed controller adoption is permitted only as the separately adopted compatible descendant, never retroactive source acceptance.
@@ -47,6 +48,8 @@ write_scope:
   - CHANGELOG.md
   - scripts/parallel-plan-state.py
   - template/.project-agent-workflow/scripts/parallel-plan-state.py
+  - scripts/restructure-plan.py
+  - template/.project-agent-workflow/scripts/restructure-plan.py
 preservation_scope:
   - none
 context_files:
@@ -106,3 +109,4 @@ checked_summary_ja: 停止原本を保持して独立作業を正規に開始す
 - Known smoke BrokenPipe display remains a separate retained audit observation. Do not weaken, delete or skip its existing checks or add that whole audit as a new universal prerequisite.
 - Policy-only evidence retained its exact diff6eb125362d37a5e4dc8321f841be4ac9c82b04c6b315721e24f6f10e00875fdd, two independent SDK assessments, own locked lint exit0 and smoke exit0, unchanged six held originals and source candidatecba2bf824cf42c78db65ed789e9192daf89bad702d3620a81a300be9411206eb. These are prerequisite policy facts, not validation or acceptance of this new product.
 - Same479 checked scope amendment after confirmed offline diagnostic: add only root/template parallel-plan-state.py before those product edits. Preserve the identical requirement, primary invariant, six completion conditions/digests, three acceptance items/digests, witness mappings, commands, source stop and separately reserved adoption. Retain failed targetfd3d2bfa, exit1, actual independent diagnosis and unknown original task-dirty paths; no new plan ID, execution, registry, source operation or reset.
+- Same479 second checked dependency amendment adds only paired restructure-plan.py before those writes. The existing historical snapshot now reaches published promotion/activation verification; protect its actual Git metadata readers, including direct probes, without changing contract semantics, clone/write paths, requirements, invariant, six conditions, three acceptance digests/maps, commands, original stops or adoption. Retain a1ee9bb9 and its unresolved Medium plus the bounded activation callback reproduction; no new ID, execution, registry or review reset.
