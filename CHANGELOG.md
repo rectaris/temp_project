@@ -2,6 +2,11 @@
 
 ## 未リリース
 
+- 未受入れの旧実行を停止したまま、別に承認された作業を既存の直列経路で開始するため、`--independent-work-evidence` を加えた。
+  旧worktreeの原本・候補・指摘と既知／未知の消費を保持し、既存の履歴とreviewer registryを接続する。新作業側のbacklog移動はstatusだけに限り、古い証拠や承認の差し替えを拒否する。
+  `current-work`は保持した未完了実行を新作業と分けて示す。旧実行の指摘解消・再開・受入れ、サービス拒否の解除、制御版の運用採用は含まない。
+  この経路で使うcontrollerのGit読取りhelperではfsmonitor、暗黙fetch、任意のindex更新と対話認証を使わない。残る監査全体の完了にはしない。
+
 - root専用baseline verifierの全五箇所のGit読取りを、既存の認証不要・offlineの有限captureへ移した。
   callerのPATHやglobal設定、replacementで固定commitやoriginの照合を変えず、queryごとの60秒・stdout4MiB・stderr64KiBと所有中のgroup回収を使う。
   実Gitのstage別拒否は維持し、capture異常はsetupまたはbaselineごとの明示的な拒否にする。別経路へ切り替えず、後のbaselineも報告する。

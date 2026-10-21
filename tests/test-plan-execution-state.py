@@ -15856,6 +15856,592 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["observed_consumption"]["diagnosis_attempts"], 5)
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
+    def independent_setup(self, *, generated=False, managed=False, changed_policy=False):
+        self.setup_policy(generated=generated)
+        source_guard = self.governed_checkout() if managed else None
+        prefix = ".project-agent-workflow/scripts" if generated else "scripts"
+        self.driver = self.repo / prefix / "plan-execution-state.py"
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("retained source candidate with unresolved findings\n")
+        self.route()
+        self.review(["High", "Medium"], session="retained-unresolved-source")
+        source_checkout, source_state, source_run = self.repo, self.state, self.run_id
+        source_lifecycle = self.lifecycle
+        source = self.snapshot()
+        source_path = "docs/plan/active/001-test.md"
+        retained_path = "docs/plan/backlog/001-test.md"
+        child_path = "docs/plan/active/002-child.md"
+        candidate = self.base / "frozen-independent-source.patch"
+        candidate.write_bytes(subprocess.check_output(
+            ["git", "diff", "--binary", "--full-index", self.source, "--"], cwd=source_checkout))
+        candidate.chmod(0o600)
+        publication = self.base / "independent-publication"
+        subprocess.run(["git", "worktree", "add", "-qb", "independent-metadata", str(publication), self.source],
+                       cwd=source_checkout, check=True, capture_output=True)
+        self.repo = publication
+        source_plan = publication / source_path
+        original_plan = source_plan.read_text()
+        retained_plan = publication / retained_path
+        retained_plan.parent.mkdir(parents=True)
+        retained_plan.write_text(original_plan.replace("status: in_progress", "status: backlog", 1))
+        source_plan.unlink()
+        child_plan = publication / child_path
+        child_plan.write_text(child_plan.read_text().replace("status: deferred", "status: in_progress")
+            .replace(source_path, retained_path).replace("validation:\n", "focused_validation:\n  - true\nvalidation:\n")
+            + "\n## Tasks\n\n- [ ] implement independent requirement\n\n## Validation Notes\n\n")
+        (publication / "docs/plan/plan.md").write_text(
+            "# Active Plan\n\nid\tpath\tstatus\n002\t" + child_path + "\tin_progress\n")
+        self.source = self.commit("Publish independently approved task with exact retained backlog source")
+        if changed_policy:
+            policy_path = publication / "docs/agent/delegation-policy.json"
+            policy = json.loads(policy_path.read_text())
+            policy["controller_adoption_commit"] = self.source
+            policy_path.write_text(json.dumps(policy))
+            self.source = self.commit("Separately adopt the compatible descendant in this offline fixture")
+        if managed:
+            prepared = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+                "prepare", child_path, "--allowed-root", str(self.base / "managed-tasks"),
+                "--source-ref", "refs/heads/independent-metadata",
+                "--owner-id", "independent-fixture-owner"], cwd=publication, capture_output=True, text=True,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+            self.assertEqual(prepared.returncode, 0, prepared.stderr)
+            result = json.loads(prepared.stdout)
+            self.repo = Path(result["worktree"])
+            record_path = Path(result["record"])
+            record = json.loads(record_path.read_bytes())
+            for label, path in source_guard.metadata_paths(source_guard.repository_identity(self.repo), record["task"]).items():
+                if label != "directory":
+                    self.addCleanup(path.unlink, missing_ok=True)
+        self.f.repo = self.repo
+        self.driver = self.repo / prefix / "plan-execution-state.py"
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.state = self.base / "independent-work.json"
+        self.lifecycle = self.base / "independent-work-lifecycle.json"
+        self.run_id = "independent-work"
+        with chdir(self.repo), mock.patch.object(sys, "dont_write_bytecode", True):
+            controller = load_state_module(self.driver)
+            snapshot = controller.necessity_independent_snapshot(source, str(source_checkout))
+            policy = controller.necessity_policy("docs/agent/delegation-policy.json", self.source, adopted=True)
+            pointer = controller.necessity_index(self.repo)
+        authorization = {
+            "schema_version": 1,
+            "owner_authorization": "Permit only the distinct offline child requirement while retaining the source stop.",
+            "owner_source": "Synthetic independent-work fixture; not operational authorization.",
+            "source_stop": "Retain the source's unresolved findings and stop. Refused request identity is not identified; no source retry is authorized.",
+            "source_state_path": str(source_state), "source_state_digest": digest(source_state.read_bytes()),
+            "source_snapshot": snapshot, "source_candidate": {"path": str(candidate), "digest": digest(candidate.read_bytes())},
+            "retained_plan_path": retained_path, "new_run_id": self.run_id, "new_state_path": str(self.state),
+            "new_plan_path": child_path, "new_plan_digest": digest((self.repo / child_path).read_bytes()),
+            "new_source_head": self.source, "new_policy_digest": policy["digest"],
+        }
+        authorization_file = self.file("independent-authorization", authorization)
+        index_name = subprocess.check_output(["git", "rev-parse", "--git-path", "index"],
+                                             cwd=source_checkout, text=True).strip()
+        source_index = Path(index_name) if Path(index_name).is_absolute() else source_checkout / index_name
+        originals = {path: path.read_bytes() for path in (
+            source_state, Path(source["journal"]["path"]), source_checkout / source_path,
+            source_checkout / "docs/plan/plan.md", source_index)}
+        return {"checkout": source_checkout, "state": source_state, "run": source_run, "source": source,
+                "source_lifecycle": source_lifecycle,
+                "child": child_path, "publication": publication, "candidate": candidate,
+                "authorization": authorization, "authorization_file": authorization_file,
+                "originals": originals, "registry_prefix": self.f.registry.read_bytes(),
+                "guard": source_guard,
+                "pointer": pointer, "pointer_bytes": pointer.read_bytes(), "managed": managed, "prefix": prefix}
+
+    def independent_start(self, fixture, *, prepare=False, check=True):
+        common = ["--run-id", self.run_id, "--plan", fixture["child"], "--source-head", self.source,
+                  "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry,
+                  "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source,
+                  "--independent-work-evidence", fixture["authorization_file"]]
+        if prepare:
+            return self.cli("prepare-parent-direct", self.state, *common,
+                            "--continuation-registry", self.base / "unused-independent-legacy-registry.jsonl", check=check)
+        return self.cli("init", self.state, *common, "--implementation-mode", "parent_direct",
+            "--plan-digest", digest((self.repo / fixture["child"]).read_bytes()),
+            "--primary-invariant-digest", digest("child invariant"), check=check)
+
+    def assert_independent_originals(self, fixture):
+        for path, original in fixture["originals"].items():
+            self.assertEqual(path.read_bytes(), original, str(path))
+        self.assertEqual(fixture["candidate"].read_bytes(), subprocess.check_output(
+            ["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "diff",
+             "--binary", "--full-index", fixture["source"]["source_head"], "--"],
+            cwd=fixture["checkout"], env=dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")))
+        self.assertTrue(self.f.registry.read_bytes().startswith(fixture["registry_prefix"]))
+
+    def test_independent_work_preserves_source_through_managed_completion_and_restore(self):
+        fixture = self.independent_setup(managed=True, changed_policy=True)
+        self.independent_start(fixture)
+        self.assertEqual(self.snapshot()["prior_execution"]["transition"]["kind"], "independent_work")
+        (self.repo / "allowed.txt").write_text("independent accepted result, not the retained source candidate\n")
+        self.route()
+        self.review(session="independent-clearing-review")
+        self.accept_and_archive(fixture["child"])
+        accepted_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.cli("check", self.state, "--run-id", self.run_id, "--operation", "archive")
+        accepted_state_bytes = self.state.read_bytes()
+        published = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-plan-worktrees.py"),
+            "publish", fixture["child"], "--owner-id", "independent-fixture-owner",
+            "--accepted-commit", accepted_head], cwd=self.repo, capture_output=True, text=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(published.returncode, 0, published.stderr)
+        publication_result = json.loads(published.stdout)
+        self.assertTrue(publication_result["worktree_removed"])
+        self.assertTrue(publication_result["branch_removed"])
+        publication = fixture["publication"]
+        fresh = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+            "prepare", "--direct-task", "independent-read-only-restoration",
+            "--purpose", "Read-only restoration of accepted independent work and retained source obligations.",
+            "--source-ref", "refs/heads/independent-metadata", "--allowed-root", str(self.base / "managed-tasks"),
+            "--owner-id", "independent-restoration-owner"], cwd=publication, capture_output=True, text=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        fresh_result = json.loads(fresh.stdout)
+        self.repo = Path(fresh_result["worktree"])
+        record = json.loads(Path(fresh_result["record"]).read_bytes())
+        guard = fixture["guard"]
+        for label, path in guard.metadata_paths(guard.repository_identity(self.repo), record["task"]).items():
+            if label != "directory":
+                self.addCleanup(path.unlink, missing_ok=True)
+        self.f.repo = self.repo
+        self.driver = self.repo / "scripts/plan-execution-state.py"
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["authority"], "advisory_only")
+        retained = restored["retained_unfinished_executions"][0]
+        self.assertEqual(retained["state_path"], str(fixture["state"]))
+        self.assertEqual(retained["owner_stop"], fixture["authorization"]["source_stop"])
+        self.assertEqual(retained["current_work"]["review"]["evidence"]["finding_severities"], ["High", "Medium"])
+        self.assertEqual(restored["observed_consumption"]["formal_reviews"], 2)
+        self.assertTrue(retained["unknown_historical_consumption"])
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                                cwd=self.repo, text=True).strip(), accepted_head)
+        self.assertEqual(self.state.read_bytes(), accepted_state_bytes)
+        self.assertNotEqual(self.cli("check", self.state, "--run-id", self.run_id,
+                                    "--operation", "archive", check=False).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), accepted_state_bytes)
+        self.assert_independent_originals(fixture)
+
+    def test_generated_independent_work_preparation_retains_source_and_registry(self):
+        fixture = self.independent_setup(generated=True, changed_policy=True)
+        self.file("independent-authorization", dict(fixture["authorization"], new_plan_digest="sha256:" + "0" * 64))
+        self.assertNotEqual(self.independent_start(fixture, prepare=True, check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+        self.assertEqual(self.f.registry.read_bytes(), fixture["registry_prefix"])
+        self.file("independent-authorization", fixture["authorization"])
+        self.independent_start(fixture, prepare=True)
+        self.assertFalse((self.base / "unused-independent-legacy-registry.jsonl").exists())
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["plan"], fixture["child"])
+        self.assertEqual(restored["observed_consumption"]["formal_reviews"], 1)
+        retained = restored["retained_unfinished_executions"][0]
+        self.assertEqual(retained["current_work"]["review"]["evidence"]["finding_severities"], ["High", "Medium"])
+        self.assertEqual(retained["candidate"]["digest"], digest(fixture["candidate"].read_bytes()))
+        self.assertEqual(self.snapshot()["reviewer_registry_path"], str(self.f.registry))
+        self.assert_independent_originals(fixture)
+
+    def test_independent_work_refuses_changed_approval_and_source_without_effects(self):
+        fixture = self.independent_setup()
+        bad_values = [
+            {"owner_authorization": "TODO"}, {"source_stop": ""},
+            {"new_run_id": "another-run"}, {"new_state_path": str(fixture["state"])},
+            {"new_plan_digest": digest("unapproved plan")}, {"source_state_digest": digest("substituted source")},
+            {"retained_plan_path": "docs/plan/backlog/003-other.md"},
+            {"source_snapshot": dict(fixture["authorization"]["source_snapshot"], index_digest=digest("changed index"))},
+            {"source_snapshot": dict(fixture["authorization"]["source_snapshot"], candidate_digest=digest("changed candidate"))},
+        ]
+        for values in bad_values:
+            with self.subTest(changed_fields=list(values)):
+                self.file("independent-authorization", dict(fixture["authorization"], **values))
+                self.assertNotEqual(self.independent_start(fixture, check=False).returncode, 0)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+                self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                self.assert_independent_originals(fixture)
+
+    def test_independent_preparation_does_not_create_a_replacement_registry(self):
+        fixture = self.independent_setup()
+        replacement = self.base / "forbidden-independent-registry.jsonl"
+        old_registry = self.f.registry
+        self.f.registry = replacement
+        result = self.independent_start(fixture, prepare=True, check=False)
+        self.f.registry = old_registry
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(replacement.exists())
+        self.assertFalse(self.state.exists())
+        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+        self.assert_independent_originals(fixture)
+
+    def test_independent_work_does_not_release_source_product_authority(self):
+        fixture = self.independent_setup()
+        self.independent_start(fixture)
+        current_state, current_run, current_root, current_driver = self.state, self.run_id, self.repo, self.driver
+        self.repo = fixture["checkout"]
+        self.driver = self.repo / fixture["prefix"] / "plan-execution-state.py"
+        denied = self.cli("check", fixture["state"], "--run-id", fixture["run"], "--operation", "execution", check=False)
+        self.assertNotEqual(denied.returncode, 0)
+        self.repo, self.driver, self.state, self.run_id = current_root, current_driver, current_state, current_run
+        self.assert_independent_originals(fixture)
+        fresh = self.base / "replayed-independent.json"
+        self.assertNotEqual(self.cli("init", fresh, "--run-id", "replayed-independent",
+            "--plan", fixture["child"], "--source-head", self.source,
+            "--plan-digest", digest((self.repo / fixture["child"]).read_bytes()),
+            "--primary-invariant-digest", digest("child invariant"), "--lifecycle-state", self.base / "replayed-lifecycle.json",
+            "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source,
+            "--independent-work-evidence", fixture["authorization_file"], check=False).returncode, 0)
+        self.assertFalse(fresh.exists())
+        self.assert_independent_originals(fixture)
+
+    def test_independent_work_retains_authorization_and_candidate_verification(self):
+        fixture = self.independent_setup(changed_policy=True)
+        self.independent_start(fixture)
+        for path in (fixture["authorization_file"], fixture["candidate"]):
+            original = path.read_bytes()
+            path.write_bytes(original + b"changed evidence\n")
+            try:
+                self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+            finally:
+                path.write_bytes(original)
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["retained_unfinished_executions"][0]["state"], "active")
+        self.assert_independent_originals(fixture)
+
+    def test_independent_admission_never_executes_a_source_fsmonitor(self):
+        fixture = self.independent_setup()
+        marker = self.base / "unexpected-source-code-executed"
+        hook = self.base / "source-fsmonitor.sh"
+        hook.write_text("#!/bin/sh\nprintf invoked > " + str(marker) + "\nexit 0\n")
+        hook.chmod(0o700)
+        subprocess.run(["git", "config", "core.fsmonitor", str(hook)], cwd=fixture["checkout"], check=True)
+        self.independent_start(fixture)
+        self.assertFalse(marker.exists())
+        self.assert_independent_originals(fixture)
+
+    def test_independent_work_keeps_new_private_inputs_outside_retained_checkouts(self):
+        fixture = self.independent_setup()
+        original_state, original_lifecycle = self.state, self.lifecycle
+        original_authorization_file = fixture["authorization_file"]
+        for kind in ("authorization", "candidate", "state", "lifecycle"):
+            with self.subTest(private_input=kind):
+                inside = fixture["checkout"] / ".git" / ("independent-" + kind)
+                authorization = dict(fixture["authorization"])
+                try:
+                    if kind == "authorization":
+                        shutil.copy2(original_authorization_file, inside)
+                        fixture["authorization_file"] = inside
+                    elif kind == "candidate":
+                        shutil.copy2(fixture["candidate"], inside)
+                        authorization["source_candidate"] = dict(authorization["source_candidate"], path=str(inside))
+                    elif kind == "state":
+                        self.state = inside
+                        authorization["new_state_path"] = str(inside)
+                    else:
+                        self.lifecycle = inside
+                    self.file("independent-authorization", authorization)
+                    self.assertNotEqual(self.independent_start(fixture, check=False).returncode, 0)
+                    self.assertFalse(self.state.exists())
+                    self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+                    self.assertFalse(self.lifecycle.exists())
+                    self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                    self.assert_independent_originals(fixture)
+                finally:
+                    self.state, self.lifecycle = original_state, original_lifecycle
+                    fixture["authorization_file"] = original_authorization_file
+                    self.file("independent-authorization", fixture["authorization"])
+
+    def test_independent_work_refuses_current_genesis_with_a_retained_state_pointer(self):
+        fixture = self.independent_setup()
+        self.independent_start(fixture)
+        self.route()
+        current = fixture["pointer"].read_bytes()
+        stale = dict(json.loads(current), state_path=str(fixture["state"]))
+        fixture["pointer"].write_text(json.dumps(stale))
+        try:
+            denied = self.cli("check", self.state, "--run-id", self.run_id, "--operation", "execution", check=False)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assert_independent_originals(fixture)
+        finally:
+            fixture["pointer"].write_bytes(current)
+        self.cli("check", self.state, "--run-id", self.run_id, "--operation", "execution")
+
+    def test_independent_work_refuses_retained_source_recovery_without_source_writes(self):
+        fixture = self.independent_setup()
+        self.independent_start(fixture)
+        current = fixture["pointer"].read_bytes()
+        source_identity = fixture["state"].stat()
+        current_root, current_driver = self.repo, self.driver
+        self.repo = fixture["checkout"]
+        self.driver = self.repo / fixture["prefix"] / "plan-execution-state.py"
+        try:
+            denied = self.cli("recover-state", fixture["state"], "--run-id", fixture["run"], check=False)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertEqual(fixture["state"].stat().st_ino, source_identity.st_ino)
+            self.assertEqual(fixture["pointer"].read_bytes(), current)
+        finally:
+            self.repo, self.driver = current_root, current_driver
+        self.cli("recover-state", self.state, "--run-id", self.run_id)
+        self.assert_independent_originals(fixture)
+
+    def test_independent_work_reads_fixed_objects_without_replacement_refs(self):
+        fixture = self.independent_setup()
+        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=self.repo, text=True).strip()
+        replacement = subprocess.check_output(
+            ["git", "-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "Unrelated replacement-only fixture tree"],
+            cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "replace", fixture["source"]["source_head"], replacement], cwd=self.repo, check=True)
+        self.independent_start(fixture)
+        self.assertEqual(self.snapshot()["prior_execution"]["genesis_digest"], fixture["source"]["genesis_digest"])
+        self.assert_independent_originals(fixture)
+
+    def test_independent_snapshot_refuses_an_unrelated_managed_source_task(self):
+        self.setup_policy()
+        guard = self.governed_checkout()
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("actual source candidate with unresolved findings\n")
+        self.route()
+        self.review(["High", "Medium"], session="snapshot-source-findings")
+        source = self.snapshot()
+        source_ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"],
+                                             cwd=self.repo, text=True).strip()
+        prepared = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-plan-worktrees.py"),
+            "prepare", "docs/plan/active/002-child.md", "--source-ref", source_ref,
+            "--allowed-root", str(self.base / "managed-tasks"), "--owner-id", "unrelated-snapshot-owner"],
+            cwd=self.repo, capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        result = json.loads(prepared.stdout)
+        unrelated = Path(result["worktree"])
+        record_path = Path(result["record"])
+        record = json.loads(record_path.read_bytes())
+        for label, path in guard.metadata_paths(guard.repository_identity(unrelated), record["task"]).items():
+            if label != "directory":
+                self.addCleanup(path.unlink, missing_ok=True)
+        guard.require_task_worktree(unrelated, kind="plan")
+        self.assertNotEqual(record["task"]["identity"]["path"], source["plan_path"])
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                                cwd=unrelated, text=True).strip(), source["source_head"])
+        for relative in (source["plan_path"], "docs/plan/plan.md"):
+            self.assertEqual((unrelated / relative).read_bytes(), (self.repo / relative).read_bytes())
+        index_name = guard.git_text(self.repo, "rev-parse", "--git-path", "index")
+        index = Path(index_name) if Path(index_name).is_absolute() else self.repo / index_name
+        originals = {path: (path.read_bytes(), path.stat().st_ino) for path in (
+            self.state, Path(source["journal"]["path"]), index, self.ownership, record_path,
+            self.repo / source["plan_path"], self.repo / "docs/plan/plan.md", self.repo / "allowed.txt")}
+        with chdir(self.repo):
+            controller = load_state_module(self.driver)
+            with self.assertRaises(controller.StateError):
+                controller.necessity_independent_snapshot(source, str(unrelated))
+        for path, original in originals.items():
+            self.assertEqual((path.read_bytes(), path.stat().st_ino), original, str(path))
+
+    def test_independent_snapshot_preserves_expired_promoted_source_custody(self):
+        context = self.promoted_worktree_fixture()
+        guard = context["guard"]
+        source, source_root = self.snapshot(), self.repo
+        record = json.loads(self.ownership.read_bytes())
+        self.assertNotEqual(record["task"]["identity"]["path"], source["plan_path"])
+        record["owner"]["lease_expires_at"] = int(time.time()) - 1
+        record = guard.add_content_digest(record)
+        self.ownership.write_text(json.dumps(record))
+        observer = self.base / "historical-snapshot-observer"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(observer), source["source_head"]],
+                       cwd=source_root, check=True, capture_output=True)
+        index_name = guard.git_text(source_root, "rev-parse", "--git-path", "index")
+        index = Path(index_name) if Path(index_name).is_absolute() else source_root / index_name
+        originals = {path: (path.read_bytes(), path.stat().st_ino) for path in (
+            self.state, Path(source["journal"]["path"]), index, self.ownership,
+            source_root / source["plan_path"], source_root / "docs/plan/plan.md", source_root / "allowed.txt")}
+        patch = subprocess.check_output(
+            ["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv",
+             "--binary", "--full-index", source["source_head"], "--"], cwd=source_root,
+            env=dict(os.environ, GIT_NO_REPLACE_OBJECTS="1"))
+        with self.assertRaises(guard.WorktreeError):
+            guard.require_task_worktree(source_root, kind="plan")
+        with chdir(observer):
+            controller = load_state_module(observer / "scripts/plan-execution-state.py")
+            snapshot = controller.necessity_independent_snapshot(source, str(source_root))
+        self.assertEqual(snapshot["candidate_digest"], digest(patch))
+        self.assertEqual(snapshot["custody_digest"], canonical_digest(record))
+        for path, original in originals.items():
+            self.assertEqual((path.read_bytes(), path.stat().st_ino), original, str(path))
+
+    def test_independent_snapshot_refuses_candidate_filters_before_source_diff(self):
+        self.setup_policy()
+        attributes = self.repo / ".gitattributes"
+        attributes.write_text("allowed.txt -filter\n")
+        self.source = self.commit("Publish source without checkout filters")
+        self.governed_checkout()
+        self.initialize()
+        source, source_root = self.snapshot(), self.repo
+        observer = self.base / "filter-snapshot-observer"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(observer), source["source_head"]],
+                       cwd=source_root, check=True, capture_output=True)
+        attributes = source_root / ".gitattributes"
+        (source_root / "allowed.txt").write_text("unaccepted candidate product\n")
+        with chdir(observer):
+            controller = load_state_module(observer / "scripts/plan-execution-state.py")
+            baseline = controller.necessity_independent_snapshot(source, str(source_root))
+        patch = subprocess.check_output(["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "diff",
+            "--no-ext-diff", "--no-textconv", "--binary", "--full-index", source["source_head"], "--"],
+            cwd=source_root, env=dict(os.environ, GIT_NO_REPLACE_OBJECTS="1"))
+        self.assertEqual(baseline["candidate_digest"], digest(patch))
+        markers = []
+        filters = []
+        for name in ("unapproved", "unspecified", "unset"):
+            for driver in ("clean", "process"):
+                marker = self.base / ("unexpected-source-filter-" + name + "-" + driver)
+                hook = self.base / ("source-filter-" + name + "-" + driver + ".sh")
+                hook.write_text("#!/bin/sh\nprintf invoked > " + str(marker) + "\nexit 0\n")
+                hook.chmod(0o700)
+                filters.append((name, driver, hook))
+                markers.append(marker)
+        index_name = subprocess.check_output(["git", "rev-parse", "--git-path", "index"],
+                                             cwd=source_root, text=True).strip()
+        index = Path(index_name) if Path(index_name).is_absolute() else source_root / index_name
+        for name, driver, hook in filters:
+            subprocess.run(["git", "config", "filter." + name + "." + driver, str(hook)],
+                           cwd=source_root, check=True)
+            for location in ("worktree", "cached"):
+                with self.subTest(filter_name=name, driver=driver, attribute_location=location):
+                    attributes.write_text("allowed.txt -filter\n")
+                    subprocess.run(["git", "add", "--", ".gitattributes"], cwd=source_root, check=True)
+                    attributes.write_text("allowed.txt filter=" + name + "\n")
+                    if location == "cached":
+                        subprocess.run(["git", "add", "--", ".gitattributes"], cwd=source_root, check=True)
+                        attributes.write_text("allowed.txt -filter\n")
+                    originals = {path: (path.read_bytes(), path.stat().st_ino) for path in (
+                        self.state, Path(source["journal"]["path"]), index, self.ownership, attributes,
+                        source_root / source["plan_path"], source_root / "docs/plan/plan.md", source_root / "allowed.txt")}
+                    with chdir(observer):
+                        with self.assertRaises(controller.StateError):
+                            controller.necessity_independent_snapshot(source, str(source_root))
+                    self.assertFalse(any(marker.exists() for marker in markers))
+                    for path, original in originals.items():
+                        self.assertEqual((path.read_bytes(), path.stat().st_ino), original, str(path))
+            subprocess.run(["git", "config", "--unset", "filter." + name + "." + driver],
+                           cwd=source_root, check=True)
+
+    def test_independent_activation_history_reader_preserves_source_without_callbacks(self):
+        spec = importlib.util.spec_from_file_location(
+            "independent_activation_reader_fixtures", ROOT / "tests/test-plan-restructure.py")
+        fixtures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixtures)
+        builder = fixtures.PlanRestructureTest()
+        builder.setUp()
+        self.addCleanup(builder.tearDown)
+        self.addCleanup(builder.doCleanups)
+        if INSTALLED_SCRIPTS is not None:
+            for name in ("restructure-plan.py", "plan_validation_commands.py"):
+                shutil.copy2(INSTALLED_SCRIPTS / name, builder.repo / "scripts" / name)
+            subprocess.run(["git", "add", "--", "scripts/restructure-plan.py", "scripts/plan_validation_commands.py"],
+                           cwd=builder.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "Use actual installed activation readers", "--allow-empty"],
+                           cwd=builder.repo, check=True)
+            builder.spec = builder.make_spec()
+            builder.write_spec()
+        product = "coupled/generated.txt"
+        coupled, _, target, successor = builder.prepare_coupled_spec(include_rebind=True, promotion_path=product)
+        prepared = builder.run_spec_data(coupled, "independent-reader-coupled.json")
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        checked = builder.check_successor(successor, product_path=product)
+        module = builder.load_restructure_module("independent_activation_reader")
+        activation = builder.activation_spec(module=module, target_path=target, successor_path=successor,
+                                              checked_path=checked, promoted_path=product)
+        activated = builder.run_spec_data(activation, "independent-reader-activation.json")
+        self.assertEqual(activated.returncode, 0, activated.stderr)
+        index_name = subprocess.check_output(["git", "rev-parse", "--git-path", "index"],
+                                             cwd=builder.repo, text=True).strip()
+        index = Path(index_name) if Path(index_name).is_absolute() else builder.repo / index_name
+        marker = builder.base / "unexpected-activation-source-callback"
+        hook = builder.base / "activation-source-fsmonitor.sh"
+        hook.write_text("#!/bin/sh\nprintf invoked > " + str(marker) + "\nexit 0\n")
+        hook.chmod(0o700)
+        subprocess.run(["git", "config", "core.fsmonitor", str(hook)], cwd=builder.repo, check=True)
+        originals = {path: (path.read_bytes(), path.stat().st_ino) for path in (
+            index, builder.repo / product, builder.repo / target, builder.repo / checked,
+            builder.repo / module.REBIND_BASELINE_PATH)}
+        verified = module.verify_repository_contracts()
+        self.assertTrue(any(record.get("promoted_preservation_path") == product
+                            for record in verified["rebind_records"]))
+        self.assertFalse(marker.exists())
+        for path, original in originals.items():
+            self.assertEqual((path.read_bytes(), path.stat().st_ino), original, str(path))
+        subprocess.run(["git", "config", "--unset", "core.fsmonitor"], cwd=builder.repo, check=True)
+        filter_markers = []
+        filters = []
+        for name in ("unapproved", "unspecified", "unset"):
+            for driver in ("clean", "process"):
+                filter_marker = builder.base / ("unexpected-activation-filter-" + name + "-" + driver)
+                filter_hook = builder.base / ("activation-filter-" + name + "-" + driver + ".sh")
+                filter_hook.write_text("#!/bin/sh\nprintf invoked > " + str(filter_marker) + "\nexit 0\n")
+                filter_hook.chmod(0o700)
+                filters.append((name, driver, filter_hook))
+                filter_markers.append(filter_marker)
+        attributes = builder.repo / ".gitattributes"
+        with (builder.repo / product).open("a") as handle:
+            handle.write("unaccepted changed context product\n")
+        for name, driver, filter_hook in filters:
+            subprocess.run(["git", "config", "filter." + name + "." + driver, str(filter_hook)],
+                           cwd=builder.repo, check=True)
+            for location in ("worktree", "cached"):
+                with self.subTest(filter_name=name, driver=driver, attribute_location=location):
+                    attributes.write_text(product + " -filter\n")
+                    subprocess.run(["git", "add", "--", ".gitattributes"], cwd=builder.repo, check=True)
+                    attributes.write_text(product + " filter=" + name + "\n")
+                    if location == "cached":
+                        subprocess.run(["git", "add", "--", ".gitattributes"], cwd=builder.repo, check=True)
+                        attributes.write_text(product + " -filter\n")
+                    protected = {path: (path.read_bytes(), path.stat().st_ino) for path in (
+                        index, attributes, builder.repo / product, builder.repo / target, builder.repo / checked,
+                        builder.repo / module.REBIND_BASELINE_PATH)}
+                    with self.assertRaises(module.RestructureError):
+                        module.verify_repository_contracts()
+                    self.assertFalse(any(path.exists() for path in filter_markers))
+                    for path, original in protected.items():
+                        self.assertEqual((path.read_bytes(), path.stat().st_ino), original, str(path))
+            subprocess.run(["git", "config", "--unset", "filter." + name + "." + driver],
+                           cwd=builder.repo, check=True)
+
+    def test_independent_work_refuses_pending_source_review_without_mutating_it(self):
+        fixture = self.independent_setup()
+        child_context = self.repo, self.driver, self.state, self.run_id, self.source, self.lifecycle
+        self.repo = fixture["checkout"]
+        self.f.repo = self.repo
+        self.driver = self.repo / fixture["prefix"] / "plan-execution-state.py"
+        self.state, self.run_id = fixture["state"], fixture["run"]
+        self.source, self.lifecycle = fixture["source"]["source_head"], fixture["source_lifecycle"]
+        self.reserve_review()  # Offline reservation only; no model or service is invoked.
+        pending_source = self.snapshot()
+        pending_state_bytes = self.state.read_bytes()
+        pending_journal_bytes = Path(pending_source["journal"]["path"]).read_bytes()
+        self.repo, self.driver, self.state, self.run_id, self.source, self.lifecycle = child_context
+        self.f.repo = self.repo
+        authorization = dict(fixture["authorization"], source_state_digest=digest(pending_state_bytes))
+        self.file("independent-authorization", authorization)
+        self.assertNotEqual(self.independent_start(fixture, check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+        self.assertEqual(fixture["state"].read_bytes(), pending_state_bytes)
+        self.assertEqual(Path(pending_source["journal"]["path"]).read_bytes(), pending_journal_bytes)
+        self.assertIsNotNone(pending_source["current_work"]["open_review"])
+
+    def test_independent_work_refuses_changed_owner_policy(self):
+        fixture = self.independent_setup()
+        policy_path = self.repo / "docs/agent/delegation-policy.json"
+        policy = json.loads(policy_path.read_text())
+        policy["owner_instruction"] = "Different owner policy is not an equivalent admission."
+        policy_path.write_text(json.dumps(policy))
+        self.source = self.commit("Publish incompatible owner policy in the isolated refusal fixture")
+        authorization = dict(fixture["authorization"], new_source_head=self.source,
+                             new_policy_digest=digest(policy_path.read_bytes()))
+        self.file("independent-authorization", authorization)
+        self.assertNotEqual(self.independent_start(fixture, check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+        self.assert_independent_originals(fixture)
+
+
 
 if __name__ == "__main__":
     unittest.main()

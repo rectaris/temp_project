@@ -303,10 +303,47 @@ def reject_symlink_ancestors(relative: str, *, include_target: bool) -> None:
             raise RestructureError(f"symlink path component is not allowed: {current.relative_to(ROOT)}")
 
 
-def run_git(*args: str) -> bytes:
-    completed = subprocess.run(
-        ["git", *args], cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+def git_result(*args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    """Run metadata probes with explicit Git read restrictions."""
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_") or key in {"GIT_EXEC_PATH", "GIT_SSL_CAINFO"}}
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    if args and args[0] == "diff":
+        args = ("diff", "--no-ext-diff", "--no-textconv", *args[1:])
+    return subprocess.run(
+        ["git", "-c", "core.fsmonitor=false", *args], cwd=ROOT, check=False,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, input=input,
     )
+
+
+def git_filters_are_absent(paths: bytes) -> bool:
+    """Refuse effective worktree or index filters without executing their drivers."""
+    if not paths:
+        return True
+    wanted = paths.split(b"\0")
+    if wanted.pop() != b"":
+        return False
+    # Git renders absence and literal driver names identically for these values.
+    ambiguous = git_result("config", "--get-regexp", r"^filter\.(|unset|unspecified)\.(clean|process)$")
+    if ambiguous.returncode != 1:
+        return False
+    for options in ((), ("--cached",)):
+        result = git_result("check-attr", "-z", *options, "--stdin", "filter", input=paths)
+        if result.returncode != 0:
+            return False
+        fields = result.stdout.split(b"\0")
+        if len(fields) != 3 * len(wanted) + 1 or fields[-1] != b"":
+            return False
+        for index, path in enumerate(wanted):
+            if (fields[3 * index] != path or fields[3 * index + 1] != b"filter"
+                    or fields[3 * index + 2] not in {b"", b"unspecified", b"unset"}):
+                return False
+    return True
+
+
+def run_git(*args: str) -> bytes:
+    completed = git_result(*args)
     if completed.returncode != 0:
         raise RestructureError(completed.stderr.decode("utf-8", "replace").strip() or "git failed")
     return completed.stdout
@@ -417,13 +454,7 @@ def atomic_replace_text(path: Path, text: str, mode: int) -> None:
 
 
 def committed_file_bytes(relative: str) -> bytes | None:
-    result = subprocess.run(
-        ["git", "cat-file", "-e", f"HEAD:{relative}"],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    result = git_result("cat-file", "-e", f"HEAD:{relative}")
     if result.returncode != 0:
         return None
     return run_git("show", f"HEAD:{relative}")
@@ -2970,17 +3001,13 @@ def manifest_identity_values(
 
 
 def git_path_is_clean(product_path: str) -> bool:
+    if not git_filters_are_absent(os.fsencode(product_path) + b"\0"):
+        return False
     for args in (
         ("diff", "--quiet", "--", product_path),
         ("diff", "--cached", "--quiet", "--", product_path),
     ):
-        completed = subprocess.run(
-            ["git", *args],
-            cwd=ROOT,
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        completed = git_result(*args)
         if completed.returncode != 0:
             return False
     return True
@@ -3013,13 +3040,7 @@ def checked_commit_produced_path(checked_path: str, product_path: str) -> bool:
     parents = run_git("rev-list", "--parents", "-n", "1", commit).decode().split()
     if len(parents) > 1:
         parent = parents[1]
-        prior = subprocess.run(
-            ["git", "show", f"{parent}:{product_path}"],
-            cwd=ROOT,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        prior = git_result("show", f"{parent}:{product_path}")
         if prior.returncode == 0 and prior.stdout == produced:
             return False
     return True
@@ -7450,13 +7471,7 @@ def rebind_baseline_content() -> str | None:
 
 
 def blob_bytes_at_commit(commit: str, relative: str) -> bytes | None:
-    result = subprocess.run(
-        ["git", "cat-file", "-e", f"{commit}:{relative}"],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    result = git_result("cat-file", "-e", f"{commit}:{relative}")
     if result.returncode != 0:
         return None
     return run_git("show", f"{commit}:{relative}")
@@ -7935,14 +7950,7 @@ def validate_rebind_leaf_lifecycle(
 
 
 def commit_is_ancestor_of_head(commit: str) -> bool:
-    completed = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", commit, "HEAD"],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return completed.returncode == 0
+    return git_result("merge-base", "--is-ancestor", commit, "HEAD").returncode == 0
 
 
 def committed_plan_bytes(commit: str, plan_path: str, label: str) -> str:
@@ -8174,10 +8182,7 @@ def validate_standing_authorization_adoption(
             raise RestructureError(f"{label} commit is not an ancestor of HEAD")
     if len(run_git("rev-list", "--parents", "-n", "1", promotion).split()) != 2:
         raise RestructureError(f"{label} promotion requires one exact parent")
-    if subprocess.run(
-        ["git", "merge-base", "--is-ancestor", promotion, cutoff],
-        cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    ).returncode != 0:
+    if git_result("merge-base", "--is-ancestor", promotion, cutoff).returncode != 0:
         raise RestructureError(f"{label} source cutoff precedes the promotion")
     parent = committed_plan_bytes(f"{promotion}^", backlog_path, label)
     promoted = committed_plan_bytes(promotion, plan_path, label)
@@ -8324,10 +8329,7 @@ def validate_standing_authorization_adoption(
             parents = run_git("rev-list", "--parents", "-n", "1", commit).decode("ascii").split()[1:]
             if all(index_rows == committed_plan_index_identity(parent_commit, name) for parent_commit in parents):
                 continue
-        if subprocess.run(
-            ["git", "merge-base", "--is-ancestor", previous_commit, commit],
-            cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        ).returncode != 0:
+        if git_result("merge-base", "--is-ancestor", previous_commit, commit).returncode != 0:
             raise RestructureError(f"{label} has divergent plan-changing history")
         present = committed_plan_locations(commit, name)
         if present != [plan_path]:

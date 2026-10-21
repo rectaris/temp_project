@@ -114,6 +114,8 @@ A successful observation is not a lease, publication receipt, implementation acc
 
 ## Plan Selection
 
+For a separately approved independent task while an unfinished source remains stopped, use only the adopted `init`/`prepare-parent-direct --independent-work-evidence` path in `docs/agent/SPEC_PLAN_WORKFLOW.md` Review-Finding Budgets. Its source-bound private authorization, frozen candidate, exact backlog disposition, canonical registry and retained-history checks grant no source retry, review clearance or resumption. Preserve actual holds and unknown effects, use the new task's own live managed custody, and keep controller operational adoption separate; a different identifier, adapter or candidate implementation supplies no authority.
+
 - Select the runnable active plan from the active-plan index (`docs/plan/plan.md`) by finding the one row whose `status` column is `in_progress` and whose plan file also declares `status: in_progress`.
 - Reject zero runnable rows (no work to do), multiple runnable rows (ambiguous selection), duplicate ids or paths, index/file status mismatch, malformed index rows, and a selected plan with unresolved predecessor inputs.
 - Admit multiple runnable rows only when they are exactly the member set of one validated committed execution group under `docs/plan/execution-groups/`. Any other multiple-runnable state stays ambiguous and is rejected, and the ungrouped selector keeps its existing single-runnable behavior.
