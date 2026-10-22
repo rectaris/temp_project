@@ -27,7 +27,7 @@ An edited or newly posted input is reconciled on the next collection; an incompl
 Whole-review inputs must declare a known REST review state (`APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED` or `PENDING`); missing or unsupported states refuse in both new observations and retained history.
 
 Each subprocess is limited to 30 seconds and 2 MiB of output; each stream to 32 pages of 100 records.
-State is limited to 8 MiB, 10,000 retained source versions and 64 decisions per version.
+State and reports are limited to 8 MiB; retained source versions and schema2 request records share a 10,000-record bound, with at most 64 decisions per source version.
 These are implementation bounds for this local reader, not owner spending limits or new controller authority.
 Reaching a bound refuses rather than dropping history or inferring completion.
 
@@ -103,6 +103,44 @@ The input has exactly `repository`, `pull_request`, `review_comments`, `reviews`
 The first five fields use the corresponding GitHub REST object/list shapes; `diff` is the original UTF-8 diff.
 `ci` has `head_sha`, `checks` and `statuses`, using check-run and commit-status rows for that exact head.
 Neither offline input nor a `github_get` collector provenance label authenticates an acquisition or supplies a formal receipt.
+
+## Explicit Refresh Requests
+
+`request-refresh` records a caller-declared acquisition hint for the exact repository name and PR number already initialized in the private state.
+It does not collect, schedule work, authenticate a GitHub delivery, call a model or grant any action authority.
+Only this explicit command opts schema1 state into schema2; ordinary schema1 collection, reconciliation, classification and reporting keep schema1.
+Migration retains all previous observation metadata, source versions, decisions, CI and provenance.
+
+```sh
+python3 "$INTAKE" request-refresh --repository example/project --pr 7 \
+  --request-id hint:1 --state .agent-artifacts/pr-reviews/pr7.json
+python3 "$INTAKE" report --state .agent-artifacts/pr-reviews/pr7.json
+```
+
+IDs are case-sensitive ASCII strings of 1 to 128 characters: an alphanumeric first character, followed by alphanumerics, `.`, `_`, `:` or `-`.
+The existing credential detector also applies; raw event/comment bodies and arbitrary additional record fields are not accepted.
+An absent state, foreign repository/PR, unsafe ID or exceeded bound refuses without replacing state.
+The shared record bound counts every retained request, including served history; nothing is pruned to make room.
+
+Schema2 adds `refresh_requests`, a mapping from each exact ID to `status` and `served_observation`.
+`pending` means the retained hint has not yet been linked to a saved coherent collection, and its `served_observation` is `null`.
+`served` means a collection and that request's metadata were saved in the same state replacement.
+Its `served_observation` retains `target_digest`, `head_sha`, `base_sha`, `diff_digest` and `observed_at` for that historical collection.
+The fingerprint binds the enrolled repository/PR IDs; it is not required to equal a later current target.
+Reports include the mapping and a sorted `pending_refresh_requests` list, separate from `pending_items` for unclassified review input.
+
+Identical repeated IDs return the retained status without rewriting state, reacquiring inputs or reopening served records.
+An operator needing another acquisition hint supplies a new ID; explicit `collect` still performs its existing read operation even with no pending hints.
+Collection captures pending IDs under the existing exclusive lock and saves their served metadata together with its complete coherent result.
+A request serialized after that collection stays pending.
+Offline `reconcile`, `classify` and read-only `report` never serve requests; later writers retain every request and its historical metadata.
+
+Before `os.replace`, acquisition, validation, serialization or storage failure leaves the previous state bytes intact.
+An error or interruption after replacement, including directory-fsync or output failure, is not rollback proof or an acknowledgement of success.
+Read the actual retained state before deciding what happened; it contains complete pending/served records, not partial per-ID commits.
+Do not infer power-loss durability after a failed directory sync, blindly replay an unconfirmed operation, or treat served metadata as remote delivery acknowledgement.
+A caller that times out waiting for the lock has not had its hint accepted.
+This is no durable transport queue, timer, debounce service, automatic retry, exactly-once delivery or permission to resume another stopped execution.
 
 Scheduled acquisition, debouncing, evidence-backed automated judgment, single remote-writer ownership, sandboxed repair, trusted publication, latest-required-CI closure and external-effect crash reconciliation remain separate required integration work.
 Before operating those paths, fix the deployment target, permitted authors/bots, write scope, mandatory checks, model/data-use suitability, finite operating allowance, authentication and durable Actions storage with the owner.

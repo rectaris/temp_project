@@ -34,6 +34,8 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}(?:\[bot\])?")
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# The accepted ASCII identifier syntax: one alphanumeric followed by up to127 alphanumeric, period, underscore, colon or hyphen characters.
+REFRESH_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _SECRET_VALIDATOR: Any = None
 
 
@@ -137,6 +139,12 @@ def fingerprint(value: Any, label: str) -> str:
     return value
 
 
+def _target_fingerprint(repository_id: int, pr_id: int, observation: dict[str, Any]) -> str:
+    """Compute the target fingerprint from immutable repository/PR IDs and head/base/diff metadata."""
+    return digest(canonical({"repository_id": repository_id, "pr_id": pr_id,
+                             **{key: observation[key] for key in ("head_sha", "base_sha", "diff_digest")}}))
+
+
 def login(value: Any) -> str:
     if not isinstance(value, str) or LOGIN_RE.fullmatch(value) is None:
         raise IntakeError("author login is invalid")
@@ -148,6 +156,14 @@ def repository(value: Any) -> str:
         raise IntakeError("repository must be an exact GitHub owner/name")
     if value.split("/", 1)[1] in (".", ".."):
         raise IntakeError("repository name must not be a traversal segment")
+    return value
+
+
+def refresh_request_id(value: Any) -> str:
+    """Validate and return one bounded opaque caller identifier without accepting credentials or raw event text."""
+    value = text(value, "refresh request identifier", 128)
+    if REFRESH_ID_RE.fullmatch(value) is None:
+        raise IntakeError("refresh request identifier has an unsupported syntax")
     return value
 
 
@@ -247,8 +263,7 @@ def normalize(snapshot: dict[str, Any], provenance: str) -> dict[str, Any]:
             "diff_digest": digest(diff.encode("utf-8")),
             "url": f"https://github.com/{name}/pull/{number}"}
     pull["ci"] = normalize_ci(snapshot["ci"], pull["head_sha"])
-    target = digest(canonical({"repository_id": repo_id, "pr_id": pull["id"],
-                              **{key: pull[key] for key in ("head_sha", "base_sha", "diff_digest")}}))
+    target = _target_fingerprint(repo_id, pull["id"], pull)
     self_login = login(snapshot["self_login"])
     bots = snapshot["allowed_bots"]
     if not isinstance(bots, list) or len(bots) > 64:
@@ -320,6 +335,8 @@ def reconcile(previous: dict[str, Any] | None, observation: dict[str, Any]) -> d
         validate_state(previous)
         if previous["repository"] != observation["repository"] or previous["pull_request"]["id"] != observation["pull_request"]["id"]:
             raise IntakeError("advisory state belongs to another repository or PR")
+        if previous["schema_version"] == 2 and previous["pull_request"]["number"] != observation["pull_request"]["number"]:
+            raise IntakeError("refresh requests belong to another enrolled PR number")
         # Work on a private value; refusal must not mutate the caller's retained record.
         state = decode(canonical(previous))
     else:
@@ -341,10 +358,42 @@ def reconcile(previous: dict[str, Any] | None, observation: dict[str, Any]) -> d
     return state
 
 
+# refresh_requests: The retained mapping from exact caller IDs to pending or served request records.
+# served_observation: The historical target, head, base, diff and time saved with a served request.
+def _validate_refresh_requests(state: dict[str, Any]) -> int:
+    """Validate retained request records against their enrolled PR and historical observation fingerprints."""
+    requests = object_value(state["refresh_requests"], "refresh requests")
+    if len(requests) > MAX_ITEMS:
+        raise IntakeError("retained refresh requests exceed item limit")
+    for identity, record in requests.items():
+        refresh_request_id(identity)
+        exact(record, {"status", "served_observation"}, "refresh request")
+        if record["status"] not in ("pending", "served"):
+            raise IntakeError("refresh request status is unsupported")
+        observation = record["served_observation"]
+        if record["status"] == "pending":
+            if observation is not None:
+                raise IntakeError("pending refresh request has a served observation")
+            continue
+        exact(observation, {"target_digest", "head_sha", "base_sha", "diff_digest", "observed_at"},
+              "served refresh observation")
+        sha(observation["head_sha"], "served head")
+        sha(observation["base_sha"], "served base")
+        fingerprint(observation["diff_digest"], "served diff")
+        text(observation["observed_at"], "served observation time", 128)
+        expected = _target_fingerprint(state["repository"]["id"], state["pull_request"]["id"], observation)
+        if fingerprint(observation["target_digest"], "served target") != expected:
+            raise IntakeError("served refresh observation fingerprint is inconsistent")
+    return len(requests)
+
+
 def validate_state(state: Any) -> None:
-    exact(state, {"schema_version", "repository", "pull_request", "target_digest", "self_login",
-                  "allowed_bots", "observed_at", "provenance", "items"}, "advisory state")
-    if type(state["schema_version"]) is not int or state["schema_version"] != 1:
+    keys = {"schema_version", "repository", "pull_request", "target_digest", "self_login",
+            "allowed_bots", "observed_at", "provenance", "items"}
+    if isinstance(state, dict) and state.get("schema_version") == 2:
+        keys.add("refresh_requests")
+    exact(state, keys, "advisory state")
+    if type(state["schema_version"]) is not int or state["schema_version"] not in (1, 2):
         raise IntakeError("advisory state schema is unsupported")
     repo = exact(state["repository"], {"id", "full_name"}, "state repository")
     positive(repo["id"], "repository id")
@@ -360,8 +409,7 @@ def validate_state(state: Any) -> None:
     text(pr["url"], "PR URL")
     if normalize_ci(pr["ci"], pr["head_sha"]) != pr["ci"]:
         raise IntakeError("CI state contains unclassified fields")
-    expected = digest(canonical({"repository_id": repo["id"], "pr_id": pr["id"],
-                                **{key: pr[key] for key in ("head_sha", "base_sha", "diff_digest")}}))
+    expected = _target_fingerprint(repo["id"], pr["id"], pr)
     if fingerprint(state["target_digest"], "target") != expected:
         raise IntakeError("advisory target fingerprint is inconsistent")
     login(state["self_login"])
@@ -374,7 +422,7 @@ def validate_state(state: Any) -> None:
         raise IntakeError("advisory provenance is invalid")
     if not isinstance(state["items"], dict) or len(state["items"]) > MAX_ITEMS:
         raise IntakeError("advisory items are invalid")
-    count = 0
+    count = _validate_refresh_requests(state) if state["schema_version"] == 2 else 0
     for key, item in state["items"].items():
         exact(item, {"present", "versions"}, "advisory item")
         if type(item["present"]) is not bool or not isinstance(item["versions"], list) or not item["versions"]:
@@ -382,7 +430,7 @@ def validate_state(state: Any) -> None:
         for version in item["versions"]:
             count += 1
             if count > MAX_ITEMS:
-                raise IntakeError("retained review history exceeds item limit")
+                raise IntakeError("retained advisory history exceeds item limit")
             exact(version, {"source", "revision", "target_digest", "head_sha", "decisions"}, "advisory version")
             source = exact(version["source"], {"kind", "id", "author", "body_digest", "has_body", "updated_at", "context", "url"}, "advisory source")
             if not isinstance(source["kind"], str) or source["kind"] not in KINDS or key != f"{source['kind']}:{positive(source['id'], 'input id')}":
@@ -452,6 +500,30 @@ def classify(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
+def request_refresh(state: dict[str, Any], name: str, number: int, identity: str) -> dict[str, Any]:
+    """Derive a private state containing a new pending hint, returning the original object for an existing ID."""
+    validate_state(state)
+    if repository(name) != state["repository"]["full_name"] or positive(number, "PR number") != state["pull_request"]["number"]:
+        raise IntakeError("refresh request belongs to another enrolled repository or PR")
+    identity = refresh_request_id(identity)
+    if state["schema_version"] == 2 and identity in state["refresh_requests"]:
+        return state
+    result = decode(canonical(state))
+    result["schema_version"] = 2
+    result.setdefault("refresh_requests", {})[identity] = {"status": "pending", "served_observation": None}
+    validate_state(result)
+    canonical(result)
+    return result
+
+
+def _mark_collected_requests(state: dict[str, Any], identities: tuple[str, ...]) -> None:
+    """Populate captured request metadata only in the private result of coherent collection, before replacement."""
+    observation = {key: state["pull_request"][key] for key in ("head_sha", "base_sha", "diff_digest")}
+    observation.update(target_digest=state["target_digest"], observed_at=state["observed_at"])
+    for identity in identities:
+        state["refresh_requests"][identity] = {"status": "served", "served_observation": observation.copy()}
+
+
 def report(state: dict[str, Any]) -> dict[str, Any]:
     validate_state(state)
     rows = []
@@ -473,11 +545,17 @@ def report(state: dict[str, Any]) -> dict[str, Any]:
                      "head_sha": version["head_sha"], "target_digest": version["target_digest"],
                      "source": version["source"], "excluded_reason": reason,
                      "decision": decision, "retained_versions": len(item["versions"])})
-    return {"schema_version": 1, "advisory_only": True, "grants_authority": False,
+    result = {"schema_version": state["schema_version"], "advisory_only": True, "grants_authority": False,
             "repository": state["repository"], "pull_request": state["pull_request"],
             "target_digest": state["target_digest"], "observed_at": state["observed_at"],
             "provenance": state["provenance"], "items": rows,
             "pending_items": [row["item"] for row in rows if row["status"] == "unclassified"]}
+    if state["schema_version"] == 2:
+        result["refresh_requests"] = state["refresh_requests"]
+        # pending_refresh_requests: The sorted identifiers of retained requests still pending, separate from unclassified review inputs.
+        result["pending_refresh_requests"] = sorted(
+            identity for identity, record in state["refresh_requests"].items() if record["status"] == "pending")
+    return result
 
 
 def open_directory(path: Path) -> int:
@@ -699,7 +777,7 @@ def collect(args: argparse.Namespace, script_dir: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
     parser = IntakeArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("collect", "reconcile", "classify", "report"):
+    for name in ("collect", "reconcile", "classify", "report", "request-refresh"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state", required=True, type=Path)
         if name == "collect":
@@ -719,22 +797,34 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             command.add_argument("--reason", required=True)
             command.add_argument("--evidence", action="append", required=True)
             command.add_argument("--assessor", required=True)
+        elif name == "request-refresh":
+            command.add_argument("--repository", required=True)
+            command.add_argument("--pr", required=True, type=int)
+            command.add_argument("--request-id", required=True)
     try:
         args = parser.parse_args(argv)
         with state_lock(args.state) as directory:
             state = read_state(directory, args.state.name)
+            previous = state
+            pending_requests = tuple(
+                identity for identity, record in state["refresh_requests"].items() if record["status"] == "pending"
+            ) if args.command == "collect" and state is not None and state["schema_version"] == 2 else ()
             # Acquisition and replacement share one lock, so a paused older
             # collector cannot replace a later coherent GitHub observation.
             observation = (collect(args, script_dir) if args.command == "collect" else
                            normalize(read_input(args.snapshot), "supplied_snapshot") if args.command == "reconcile" else None)
             if observation is not None:
                 state = reconcile(state, observation)
+                if pending_requests:
+                    _mark_collected_requests(state, pending_requests)
             elif state is None:
                 raise IntakeError("advisory state is absent")
             elif args.command == "classify":
                 state = classify(state, args)
+            elif args.command == "request-refresh":
+                state = request_refresh(state, args.repository, args.pr, args.request_id)
             output = canonical(report(state)).decode("utf-8")
-            if observation is not None or args.command == "classify":
+            if observation is not None or args.command == "classify" or (args.command == "request-refresh" and state is not previous):
                 store_state(directory, args.state.name, state)
             print(output, end="")
         return 0

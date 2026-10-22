@@ -842,6 +842,24 @@ use_linear_sync: false
 use_graph_memory: false
 EOF
 
+run_pr_refresh_case() {
+  python3 - "$root" "$1" "$2" <<'PY_REFRESH_CASE'
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
+from validation_tools.pr_review_intake import _installed_refresh_case
+project = Path(sys.argv[2])
+state = project / ".agent-artifacts/pr-refresh-case/state.json"
+if sys.argv[3] == "exercise" and state.exists():
+    # Updated consumers must initialize an absent state as well as retain the old one.
+    new_state = state.with_name("initialized-after-update.json")
+    if new_state.exists():
+        raise AssertionError("post-update initialization fixture must start absent")
+    _installed_refresh_case(project, new_state, "exercise")
+_installed_refresh_case(project, state, sys.argv[3])
+PY_REFRESH_CASE
+}
+
 prepare_lane() {
   lane=$1
   base_ref=$2
@@ -887,6 +905,14 @@ EOF
     [ "$status_after" = "$status_before" ]
     test ! -e "$out/.project-agent-workflow"
     test ! -e "$out/.project-agent-workflow-migration"
+  fi
+  if [ "$lane" = "earliest-supported" ] || [ "$lane" = "oldest-supported" ] || [ "$lane" = "latest-stable" ]; then
+      # Keep test-owned advisory state ignored even on historical templates
+      # that predate the current artifact convention; do not alter Gitignore.
+      printf '%s\n' '/.agent-artifacts/pr-refresh-case/' >>"$out/.git/info/exclude"
+      run_pr_refresh_case "$out" seed
+      fixture_git "$out" hash-object "$out/.agent-artifacts/pr-refresh-case/state.json" \
+        >"$tmp/$lane-pr-refresh-before.digest"
   fi
   run_adoption "$out" "$target_ref" "$@" >/dev/null
   printf '%s\n' "$out"
@@ -1223,7 +1249,23 @@ validate_common_lane() {
     exit 1
   fi
   assert_agent_profiles "$out"
+  if [ -f "$tmp/${out##*/}-pr-refresh-before.digest" ]; then
+    # Check the actual old private bytes before opting the installed consumer
+    # into schema2 or granting the isolated fake-provider fixture read policy.
+    before_refresh=$(cat "$tmp/${out##*/}-pr-refresh-before.digest")
+    [ "$(fixture_git "$out" hash-object "$out/.agent-artifacts/pr-refresh-case/state.json")" = "$before_refresh" ]
+    run_pr_refresh_case "$out" exercise
+    echo "updated installed advisory refresh passed: ${out##*/}" >&2
+  fi
 }
+
+# The declared update witness also exercises a genuinely fresh copy, not only
+# updated consumers or direct copies of the managed Python source.
+fresh_refresh_out="$tmp/pr-refresh-fresh"
+run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/fixtures/python.answers.yml" \
+  "$update_source" "$fresh_refresh_out" >/dev/null
+run_pr_refresh_case "$fresh_refresh_out" exercise
+echo "fresh installed advisory refresh passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)

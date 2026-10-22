@@ -5,6 +5,9 @@ import copy
 import hashlib
 import json
 import os
+import select
+import socket
+import stat
 from pathlib import Path
 import shutil
 import subprocess
@@ -493,6 +496,13 @@ if args[:5] != ['api','--hostname','github.com','--method','GET']: sys.exit(91)
 endpoint=args[5]
 value=json.loads(Path(os.environ['INTAKE_FIXTURE']).read_text())
 mode=os.environ.get('INTAKE_MODE','normal')
+if mode=='rendezvous' and endpoint=='user':
+    import socket
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as barrier:
+        barrier.settimeout(10)
+        barrier.connect(os.environ['INTAKE_BARRIER'])
+        barrier.sendall(b'held')
+        if barrier.recv(1)!=b'R': sys.exit(93)
 if mode=='require-state-lock':
     import fcntl
     with open(os.environ['INTAKE_STATE_LOCK'],'a') as lock:
@@ -582,3 +592,488 @@ print(json.dumps(result))
         self.assertFalse((self.base / "count").exists())
         self.assertFalse(self.state.exists())
         self.assertIn("parent-confirmed", result.stderr)
+
+    def request(self, identity: str, *, generated: bool = False) -> dict:
+        result = self.run_cli("request-refresh", "--repository", "example/project", "--pr", "7",
+                              "--request-id", identity, generated=generated)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_refresh_opt_in_replay_and_historical_collection_survive_later_targets(self) -> None:
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                self.state.unlink(missing_ok=True)
+                (self.base / "count").unlink(missing_ok=True)
+                self.decide(self.ingest(generated=generated), generated=generated)
+                original = json.loads(self.state.read_bytes())
+                self.assertEqual(original["schema_version"], 1)
+                self.request("B", generated=generated)
+                pending = self.request("A", generated=generated)
+                migrated = json.loads(self.state.read_bytes())
+                self.assertEqual(migrated["schema_version"], 2)
+                self.assertEqual({key: migrated[key] for key in original if key != "schema_version"},
+                                 {key: value for key, value in original.items() if key != "schema_version"})
+                self.assertEqual(pending["pending_refresh_requests"], ["A", "B"])
+                before, inode = self.state.read_bytes(), self.state.stat().st_ino
+                self.request("B", generated=generated)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), (before, inode))
+                environment = self.fake_github(snapshot())
+                result = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                      "--provider-configured", "--task-authorized", generated=generated,
+                                      environment=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                collected = json.loads(result.stdout)
+                saved = copy.deepcopy(collected["refresh_requests"])
+                self.assertEqual(collected["pending_refresh_requests"], [])
+                self.assertEqual(set(saved), {"A", "B"})
+                expected = {key: collected["pull_request"][key] for key in ("head_sha", "base_sha", "diff_digest")}
+                expected.update(target_digest=collected["target_digest"], observed_at=collected["observed_at"])
+                self.assertEqual(saved, {key: {"status": "served", "served_observation": expected} for key in ("A", "B")})
+                self.assertEqual((self.base / "count").read_text(), "2")
+                changed = snapshot()
+                changed["pull_request"]["head"]["sha"] = "e" * 40
+                changed["ci"]["head_sha"] = changed["ci"]["checks"][0]["head_sha"] = "e" * 40
+                later = self.ingest(changed, generated=generated)
+                self.assertNotEqual(later["target_digest"], collected["target_digest"])
+                self.assertEqual(later["refresh_requests"], saved)
+                self.decide(later, generated=generated)
+                before, inode = self.state.read_bytes(), self.state.stat().st_ino
+                replay = self.request("A", generated=generated)
+                self.assertEqual(replay["refresh_requests"], saved)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), (before, inode))
+                report = self.run_cli("report", generated=generated)
+                self.assertEqual(report.returncode, 0, report.stderr)
+                self.assertEqual(self.state.read_bytes(), before)
+                self.assertTrue(replay["advisory_only"])
+                self.assertFalse(replay["grants_authority"])
+
+    def test_refresh_requires_enrolled_identity_and_safe_bounded_opaque_ids(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            absent = self.run_cli("request-refresh", "--repository", "example/project", "--pr", "7",
+                                  "--request-id", "A", generated=generated)
+            self.assertNotEqual(absent.returncode, 0)
+            self.assertFalse(self.state.exists())
+            self.ingest(generated=generated)
+            before = self.state.read_bytes()
+            cases = [("other/project", "7", "A"), ("example/project", "8", "A")]
+            cases += [("example/project", "7", value) for value in
+                      ("", "not an identifier", "../path", "é", "A" * 129, "ghp_" + "Z" * 40)]
+            for name, number, identity in cases:
+                with self.subTest(generated=generated, name=name, number=number, identity_length=len(identity)):
+                    result = self.run_cli("request-refresh", "--repository", name, "--pr", number,
+                                          "--request-id", identity, generated=generated)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual((result.stdout, self.state.read_bytes()), ("", before))
+                    self.assertNotIn("Z" * 40, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+            self.request("A" * 128, generated=generated)
+            self.request("Case", generated=generated)
+            result = self.request("case", generated=generated)
+            self.assertEqual(set(result["pending_refresh_requests"]), {"A" * 128, "Case", "case"})
+
+    def test_corrupt_refresh_shapes_and_historical_fingerprints_refuse_without_rewrite(self) -> None:
+        self.ingest()
+        self.request("A")
+        result = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                              "--provider-configured", "--task-authorized", environment=self.fake_github(snapshot()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = json.loads(self.state.read_bytes())
+        corruptions = []
+        for status in (None, [], "acknowledged"):
+            changed = copy.deepcopy(original); changed["refresh_requests"]["A"]["status"] = status
+            corruptions.append(changed)
+        for observation in (None, {}, {"raw_body": "not a collection record"}):
+            changed = copy.deepcopy(original); changed["refresh_requests"]["A"]["served_observation"] = observation
+            corruptions.append(changed)
+        changed = copy.deepcopy(original); changed["refresh_requests"]["A"]["status"] = "pending"
+        corruptions.append(changed)
+        changed = copy.deepcopy(original)
+        changed["refresh_requests"]["A"]["served_observation"]["target_digest"] = "sha256:" + "0" * 64
+        corruptions.append(changed)
+        changed = copy.deepcopy(original); changed["refresh_requests"]["A"]["event_body"] = "unclassified"
+        corruptions.append(changed)
+        changed = copy.deepcopy(original); changed["schema_version"] = 2.0
+        corruptions.append(changed)
+        for changed in corruptions:
+            self.state.write_text(json.dumps(changed))
+            before = self.state.read_bytes()
+            result = self.run_cli("report")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((result.stdout, self.state.read_bytes()), ("", before))
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_refresh_combined_history_and_render_bounds_preserve_prior_bytes(self) -> None:
+        self.ingest()
+        self.request("A")
+        before = self.state.read_bytes()
+        retained = json.loads(before)
+        count = sum(len(item["versions"]) for item in retained["items"].values()) + 1
+        output, errors = StringIO(), StringIO()
+        with patch.object(self.module, "MAX_ITEMS", count), redirect_stdout(output), redirect_stderr(errors):
+            replay = self.module.main(["request-refresh", "--state", str(self.state), "--repository",
+                                       "example/project", "--pr", "7", "--request-id", "A"], script_dir=ROOT / "scripts")
+            refused = self.module.main(["request-refresh", "--state", str(self.state), "--repository",
+                                        "example/project", "--pr", "7", "--request-id", "B"], script_dir=ROOT / "scripts")
+        self.assertEqual((replay, refused), (0, 1))
+        self.assertEqual(self.state.read_bytes(), before)
+        candidate = self.module.request_refresh(retained, "example/project", 7, "B")
+        state_size = len(self.module.canonical(candidate))
+        self.assertGreater(len(self.module.canonical(self.module.report(candidate))), state_size)
+        output, errors = StringIO(), StringIO()
+        with patch.object(self.module, "MAX_BYTES", state_size), redirect_stdout(output), redirect_stderr(errors):
+            result = self.module.main(["request-refresh", "--state", str(self.state), "--repository",
+                                       "example/project", "--pr", "7", "--request-id", "B"], script_dir=ROOT / "scripts")
+        self.assertEqual((result, output.getvalue(), self.state.read_bytes()), (1, "", before))
+
+    def test_refresh_failed_acquisition_and_offline_writers_never_serve_pending_ids(self) -> None:
+        self.ingest()
+        self.request("A")
+        before = self.state.read_bytes()
+        for mode in ("failure", "head-change"):
+            (self.base / "count").unlink(missing_ok=True)
+            result = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                  "--provider-configured", "--task-authorized", environment=self.fake_github(snapshot(), mode))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.state.read_bytes(), before)
+        denied = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                             environment=self.fake_github(snapshot()))
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+        current = self.ingest()
+        classified = self.decide(current)
+        self.assertEqual(classified["refresh_requests"], json.loads(before)["refresh_requests"])
+        self.assertEqual(classified["pending_refresh_requests"], ["A"])
+
+    def seed_refresh_history(self) -> dict:
+        self.decide(self.ingest())
+        self.request("A")
+        result = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                              "--provider-configured", "--task-authorized", environment=self.fake_github(snapshot()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.request("B")
+
+    def test_all_refresh_writers_preserve_history_across_pre_and_post_replace_errors(self) -> None:
+        current = self.seed_refresh_history()
+        before = self.state.read_bytes()
+        original = json.loads(before)
+        changed = snapshot()
+        changed["pull_request"]["head"]["sha"] = "e" * 40
+        changed["ci"]["head_sha"] = changed["ci"]["checks"][0]["head_sha"] = "e" * 40
+        self.input.write_text(json.dumps(changed))
+        environment = self.fake_github(changed)
+        commands = [
+            ["request-refresh", "--repository", "example/project", "--pr", "7", "--request-id", "C"],
+            ["reconcile", "--snapshot", str(self.input)],
+            ["classify", *self.decision_args(current, "conversation_comment:7")],
+            ["collect", "--repository", "example/project", "--pr", "7", "--provider-configured", "--task-authorized"],
+        ]
+        real_fsync = os.fsync
+
+        def fail_directory_sync(fd: int) -> None:
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("fixture directory sync failure")
+            real_fsync(fd)
+
+        for command in commands:
+            for phase in ("before_replace", "after_replace"):
+                with self.subTest(command=command[0], phase=phase):
+                    self.state.write_bytes(before)
+                    output, errors = StringIO(), StringIO()
+                    fault = (patch.object(self.module.os, "replace", side_effect=OSError("fixture replace failure"))
+                             if phase == "before_replace" else
+                             patch.object(self.module.os, "fsync", side_effect=fail_directory_sync))
+                    with fault, patch.dict(os.environ, environment), redirect_stdout(output), redirect_stderr(errors):
+                        status = self.module.main([command[0], "--state", str(self.state), *command[1:]],
+                                                  script_dir=ROOT / "scripts")
+                    self.assertEqual((status, output.getvalue()), (1, ""))
+                    if phase == "before_replace":
+                        self.assertEqual(self.state.read_bytes(), before)
+                    # A nonzero result is not rollback proof: inspect the actual file
+                    # through the real CLI after all injected failures are removed.
+                    result = self.run_cli("report")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    actual = json.loads(self.state.read_bytes())
+                    self.assertEqual(actual["refresh_requests"]["A"], original["refresh_requests"]["A"])
+                    self.assertTrue(set(original["refresh_requests"]) <= set(actual["refresh_requests"]))
+                    for key, item in original["items"].items():
+                        for index, version in enumerate(item["versions"]):
+                            retained = actual["items"][key]["versions"][index]
+                            self.assertEqual({k: v for k, v in retained.items() if k != "decisions"},
+                                             {k: v for k, v in version.items() if k != "decisions"})
+                            self.assertEqual(retained["decisions"][:len(version["decisions"])], version["decisions"])
+                    if phase == "after_replace" and command[0] == "collect":
+                        self.assertEqual(actual["refresh_requests"]["B"]["status"], "served")
+                        self.assertEqual(actual["refresh_requests"]["B"]["served_observation"]["target_digest"],
+                                         actual["target_digest"])
+                        self.assertNotEqual(actual["refresh_requests"]["A"]["served_observation"]["target_digest"],
+                                            actual["target_digest"])
+                    else:
+                        self.assertEqual(actual["refresh_requests"]["B"], original["refresh_requests"]["B"])
+                    if phase == "after_replace" and command[0] == "request-refresh":
+                        self.assertEqual(actual["refresh_requests"]["C"], {"status": "pending", "served_observation": None})
+                    self.assertFalse(json.loads(result.stdout)["grants_authority"])
+
+    def test_interrupted_refresh_writer_is_reconciled_by_actual_state_not_replay(self) -> None:
+        self.seed_refresh_history()
+        before = self.state.read_bytes()
+        program = """import os,runpy,sys
+cli,phase,ready,blocked=sys.argv[1:5]
+ready,blocked=int(ready),int(blocked)
+real_replace=os.replace
+def boundary(*args,**kwargs):
+    if phase=='after': real_replace(*args,**kwargs)
+    os.write(ready,b'R')
+    os.read(blocked,1)
+    raise RuntimeError('fixture must terminate the paused writer')
+os.replace=boundary
+sys.argv=[cli,*sys.argv[5:]]
+runpy.run_path(cli,run_name='__main__')
+"""
+        for generated in (False, True):
+            for phase in ("before", "after"):
+                with self.subTest(generated=generated, phase=phase):
+                    self.state.write_bytes(before)
+                    ready_read, ready_write = os.pipe()
+                    block_read, block_write = os.pipe()
+                    cli = self.generated_cli if generated else CLI
+                    process = subprocess.Popen(
+                        [sys.executable, "-B", "-c", program, str(cli), phase, str(ready_write), str(block_read),
+                         "request-refresh", "--state", str(self.state), "--repository", "example/project",
+                         "--pr", "7", "--request-id", "C"],
+                        pass_fds=(ready_write, block_read), cwd=ROOT, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True)
+                    os.close(ready_write); os.close(block_read)
+                    try:
+                        self.assertTrue(select.select([ready_read], [], [], 10)[0], "writer never reached the chosen boundary")
+                        self.assertEqual(os.read(ready_read, 1), b"R")
+                        process.kill()
+                        process.communicate(timeout=10)
+                        self.assertEqual(process.returncode, -9)
+                    finally:
+                        os.close(ready_read); os.close(block_write)
+                        if process.poll() is None:
+                            process.kill()
+                        process.communicate(timeout=10)
+                    result = self.run_cli("report", generated=generated)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    actual = json.loads(self.state.read_bytes())
+                    original = json.loads(before)
+                    self.assertEqual(actual["items"], original["items"])
+                    self.assertEqual({key: actual["refresh_requests"][key] for key in ("A", "B")},
+                                     original["refresh_requests"])
+                    if phase == "before":
+                        self.assertEqual(self.state.read_bytes(), before)
+                    else:
+                        self.assertEqual(actual["refresh_requests"]["C"], {"status": "pending", "served_observation": None})
+
+    def contending_request(self, identity: str, notification: int, *, generated: bool = False) -> subprocess.Popen:
+        # Observe a real failed flock, then forward its result unchanged to the
+        # real CLI retry loop. No mocked acquisition or timing-based proof.
+        program = """import fcntl,os,runpy,sys
+notification=int(sys.argv[1])
+real_flock=fcntl.flock
+notified=False
+def observe(fd,operation):
+    global notified
+    try:
+        return real_flock(fd,operation)
+    except BlockingIOError:
+        if not notified:
+            os.write(notification,b'B')
+            notified=True
+        raise
+fcntl.flock=observe
+sys.argv=sys.argv[2:]
+runpy.run_path(sys.argv[0],run_name='__main__')
+"""
+        cli = self.generated_cli if generated else CLI
+        return subprocess.Popen(
+            [sys.executable, "-B", "-c", program, str(notification), str(cli), "request-refresh",
+             "--state", str(self.state), "--repository", "example/project", "--pr", "7", "--request-id", identity],
+            pass_fds=(notification,), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_request_serialized_after_inflight_collection_remains_pending(self) -> None:
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                self.state.unlink(missing_ok=True)
+                self.decide(self.ingest(generated=generated), generated=generated)
+                self.request("A", generated=generated)
+                environment = self.fake_github(snapshot(), "rendezvous")
+                address = self.base / "barrier.sock"
+                address.unlink(missing_ok=True)
+                environment["INTAKE_BARRIER"] = str(address)
+                server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                server.bind(str(address)); server.listen(1); server.settimeout(10)
+                ready_read, ready_write = os.pipe()
+                cli = self.generated_cli if generated else CLI
+                collector = subprocess.Popen(
+                    [sys.executable, "-B", str(cli), "collect", "--state", str(self.state),
+                     "--repository", "example/project", "--pr", "7", "--provider-configured", "--task-authorized"],
+                    cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                request = None
+                connection = None
+                try:
+                    connection, _ = server.accept()
+                    connection.settimeout(10)
+                    self.assertEqual(connection.recv(4), b"held")
+                    request = self.contending_request("B", ready_write, generated=generated)
+                    self.assertTrue(select.select([ready_read], [], [], 10)[0], "request never contended with collection")
+                    self.assertEqual(os.read(ready_read, 1), b"B")
+                    connection.sendall(b"R")
+                    collected, errors = collector.communicate(timeout=20)
+                    self.assertEqual(collector.returncode, 0, errors)
+                    requested, errors = request.communicate(timeout=20)
+                    self.assertEqual(request.returncode, 0, errors)
+                    self.assertEqual(json.loads(collected)["refresh_requests"]["A"]["status"], "served")
+                    final = json.loads(requested)
+                    self.assertEqual(final["pending_refresh_requests"], ["B"])
+                    self.assertEqual(final["refresh_requests"]["A"]["status"], "served")
+                    self.assertEqual(final["refresh_requests"]["B"], {"status": "pending", "served_observation": None})
+                    self.assertEqual(self.item(final)["decision"]["judgment"], "valid")
+                finally:
+                    if connection is not None:
+                        connection.close()
+                    server.close(); address.unlink(missing_ok=True)
+                    os.close(ready_read); os.close(ready_write)
+                    for process in (collector, request):
+                        if process is not None:
+                            if process.poll() is None:
+                                process.kill()
+                            process.communicate(timeout=10)
+
+    def test_concurrent_same_id_replays_do_not_reopen_or_replace_served_record(self) -> None:
+        import fcntl
+        self.seed_refresh_history()
+        before, inode = self.state.read_bytes(), self.state.stat().st_ino
+        processes = []
+        ready_read, ready_write = os.pipe()
+        try:
+            with open(str(self.state) + ".lock", "rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    for generated in (False, True):
+                        processes.append(self.contending_request("A", ready_write, generated=generated))
+                    for _ in processes:
+                        self.assertTrue(select.select([ready_read], [], [], 10)[0], "duplicate request never contended")
+                        self.assertEqual(os.read(ready_read, 1), b"B")
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    os.close(ready_read); os.close(ready_write)
+            for process in processes:
+                output, errors = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 0, errors)
+                self.assertEqual(json.loads(output)["refresh_requests"]["A"]["status"], "served")
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), (before, inode))
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=10)
+
+    def test_closed_collection_can_serve_a_hint_without_classification_authority(self) -> None:
+        self.ingest()
+        self.request("A")
+        value = snapshot()
+        value["pull_request"].update(state="closed", merged=True)
+        result = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                              "--provider-configured", "--task-authorized", environment=self.fake_github(value))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        current = json.loads(result.stdout)
+        self.assertEqual(current["refresh_requests"]["A"]["status"], "served")
+        self.assertEqual(self.item(current)["status"], "inactive_pr")
+        self.assertFalse(current["grants_authority"])
+        before = self.state.read_bytes()
+        self.assertNotEqual(self.run_cli("classify", *self.decision_args(current)).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_refresh_enrollment_does_not_follow_a_changed_pr_number_without_review_items(self) -> None:
+        value = snapshot()
+        for field in ("review_comments", "reviews", "conversation_comments"):
+            value[field] = []
+        self.ingest(value)
+        self.request("A")
+        before = self.state.read_bytes()
+        value["pull_request"]["number"] = 8
+        self.input.write_text(json.dumps(value))
+        result = self.run_cli("reconcile", "--snapshot", str(self.input))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.state.read_bytes(), before)
+
+
+def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
+    """Exercise actual disposable installed entrypoints, not source-copy equality."""
+    project, state = project.resolve(), state.absolute()
+    if project == ROOT.resolve() or not state.is_relative_to(project) or mode not in ("seed", "exercise"):
+        raise AssertionError("installed intake fixture must target its disposable project")
+    state.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        fixture = PrReviewIntakeTest()
+        fixture.base = Path(temporary)
+        fixture.state = state
+        fixture.input = fixture.base / "snapshot.json"
+        fixture.generated = project
+        fixture.generated_cli = project / ".project-agent-workflow/scripts/pr-review-intake.py"
+        if mode == "seed":
+            # Seed a real schema1 artifact before an actual update, even when the
+            # historical template predates this reader. Do not invent an old CLI.
+            fixture.assertFalse(state.exists())
+            fixture.decide(fixture.ingest())
+            saved = json.loads(state.read_bytes())
+            fixture.assertEqual(saved["schema_version"], 1)
+            fixture.assertNotIn("refresh_requests", saved)
+            return
+        if not state.exists():
+            fixture.decide(fixture.ingest(generated=True), generated=True)
+        before, inode = state.read_bytes(), state.stat().st_ino
+        report = fixture.run_cli("report", generated=True)
+        fixture.assertEqual(report.returncode, 0, report.stderr)
+        fixture.assertEqual(json.loads(report.stdout)["schema_version"], 1)
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+        original = json.loads(before)
+        fixture.request("B", generated=True)
+        pending = fixture.request("A", generated=True)
+        fixture.assertEqual(pending["pending_refresh_requests"], ["A", "B"])
+        migrated = json.loads(state.read_bytes())
+        fixture.assertEqual({key: migrated[key] for key in original if key != "schema_version"},
+                            {key: value for key, value in original.items() if key != "schema_version"})
+        before, inode = state.read_bytes(), state.stat().st_ino
+        fixture.request("A", generated=True)
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+        policy = project / "docs/agent/external-services.yaml"
+        original_policy = policy.read_bytes()
+        try:
+            # All project-owned preservation checks run before this explicit
+            # fixture-only grant. Use the real checker and a GET-only fake gh.
+            policy.write_bytes((ROOT / "docs/agent/external-services.yaml").read_bytes())
+            environment = fixture.fake_github(snapshot())
+            result = fixture.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                     "--provider-configured", "--task-authorized", generated=True,
+                                     environment=environment)
+            fixture.assertEqual(result.returncode, 0, result.stderr)
+            current = json.loads(result.stdout)
+            fixture.assertEqual(current["pending_refresh_requests"], [])
+            fixture.assertEqual(set(current["refresh_requests"]), {"A", "B"})
+            for record in current["refresh_requests"].values():
+                fixture.assertEqual(record["status"], "served")
+                fixture.assertEqual(record["served_observation"]["target_digest"], current["target_digest"])
+            fixture.assertEqual(fixture.item(current)["decision"], fixture.item(pending)["decision"])
+            fixture.request("C", generated=True)
+            before = state.read_bytes()
+            failure = fixture.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                      "--provider-configured", "--task-authorized", generated=True,
+                                      environment=fixture.fake_github(snapshot(), "failure"))
+            fixture.assertNotEqual(failure.returncode, 0)
+            fixture.assertEqual(state.read_bytes(), before)
+            foreign = fixture.run_cli("request-refresh", "--repository", "another/project", "--pr", "7",
+                                      "--request-id", "foreign", generated=True)
+            fixture.assertNotEqual(foreign.returncode, 0)
+            fixture.assertEqual(state.read_bytes(), before)
+            restored = fixture.run_cli("report", generated=True)
+            fixture.assertEqual(restored.returncode, 0, restored.stderr)
+            retained = json.loads(restored.stdout)
+            fixture.assertEqual(retained["pending_refresh_requests"], ["C"])
+            fixture.assertTrue(retained["advisory_only"])
+            fixture.assertFalse(retained["grants_authority"])
+        finally:
+            policy.write_bytes(original_policy)
