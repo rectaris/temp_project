@@ -220,9 +220,10 @@ class ValidateChangesTest(unittest.TestCase):
                         target.unlink()
                     shutil.copy2(source, target)
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            # A clean source may have no overlay delta; still establish its baseline.
             subprocess.run([
                 "git", "-C", str(root), "-c", "user.name=Fixture",
-                "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline",
+                "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "baseline",
             ], check=True)
             reference = root / ".codex/skills/decision-audit/references/implementation-preflight.md"
             original = reference.read_text()
