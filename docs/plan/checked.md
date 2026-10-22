@@ -346,3 +346,4 @@ id	path
 447	docs/plan/checked/2026/10/16-31/447-collect-and-reconcile-read-only-pr-review-input.md
 479	docs/plan/checked/2026/10/16-31/479-preserve-stopped-independent-work-admission.md
 480	docs/plan/checked/2026/10/16-31/480-retain-pr-refresh-requests-through-advisory-collection.md
+481	docs/plan/checked/2026/10/16-31/481-filter-review-events-into-retained-refresh-requests.md
