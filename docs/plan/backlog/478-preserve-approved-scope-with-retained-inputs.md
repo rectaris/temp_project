@@ -12,7 +12,7 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:f7c76168a46c32683488c3a3048ea91cfac5090570c1be7d0c8c643a851f7a66","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:774c5b80e9e66ca1b5af1fd9b7746c9adb66ca557f7a0805a01e6295a7caf4a7","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:14176b2c9ca97277b0490702af187c9bbb9ad2b2d141d74706874e544ee2a370","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
-status: in_progress
+status: backlog
 implementation_mode: parent_direct
 replan_sources:
   - docs/plan/active/477-preserve-approved-scope-with-native-review-inputs.md
