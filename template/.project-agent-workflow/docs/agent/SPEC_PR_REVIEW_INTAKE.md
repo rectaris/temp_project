@@ -108,7 +108,7 @@ Neither offline input nor a `github_get` collector provenance label authenticate
 
 `request-refresh` records a caller-declared acquisition hint for the exact repository name and PR number already initialized in the private state.
 It does not collect, schedule work, authenticate a GitHub delivery, call a model or grant any action authority.
-Only this explicit command opts schema1 state into schema2; ordinary schema1 collection, reconciliation, classification and reporting keep schema1.
+Explicit `request-refresh` and the eligible supplied-event command below may opt schema1 into existing schema2; ordinary schema1 collection, reconciliation, classification and reporting keep schema1.
 Migration retains all previous observation metadata, source versions, decisions, CI and provenance.
 
 ```sh
@@ -141,6 +141,52 @@ Read the actual retained state before deciding what happened; it contains comple
 Do not infer power-loss durability after a failed directory sync, blindly replay an unconfirmed operation, or treat served metadata as remote delivery acknowledgement.
 A caller that times out waiting for the lock has not had its hint accepted.
 This is no durable transport queue, timer, debounce service, automatic retry, exactly-once delivery or permission to resume another stopped execution.
+
+## Supplied Review Events
+
+`request-event-refresh` means the explicit local operation that filters one supplied review event and records an existing advisory refresh hint for its enrolled PR.
+It reads a bounded local JSON file, not a trusted webhook or a GitHub observation.
+Require the existing enrolled target and caller request ID explicitly:
+
+```sh
+python3 "$INTAKE" request-event-refresh --repository example/project --pr 7 \
+  --event-type issue_comment --event .agent-artifacts/pr-reviews/event.json \
+  --request-id delivery:1 --state .agent-artifacts/pr-reviews/pr7.json
+```
+
+Supported caller-declared event types/actions are `issue_comment` (`created`, `edited`), `pull_request_review` (`submitted`, `edited`, `dismissed`) and `pull_request_review_comment` (`created`, `edited`).
+The explicit target must equal enrollment even when the supplied event will be ignored.
+Known supported events require repository ID/name, subject number and source comment/review ID.
+PR-review families additionally require PR ID and same-repository head/base repository IDs.
+PR IDs identify a PR across repositories, while a PR number identifies it only within its repository: another repository cannot reuse the enrolled PR ID, but may have a different PR with the same number.
+An `issue_comment` needs its Issue's PR API marker to refer to the same repository/number; the Issue ID is not a PR ID.
+Available known API/HTML links and numbers must be internally consistent; no supplied URL is followed.
+Event head, body, sender and timestamp never replace retained observation metadata, select permissions or establish freshness.
+A stale event head may still request a new acquisition.
+
+Select the source `comment.user` or `review.user`, never `sender`, against retained `self_login` and `allowed_bots`.
+Self responses are excluded case-insensitively before bot membership, including a self login present in the allowlist.
+Bot type or a `[bot]` login suffix requires explicit existing membership; permitted bots are not blanket-excluded.
+Missing authors and organization authors are excluded; malformed non-null author metadata refuses.
+Empty body and review dismissal may request acquisition because subsequent collection decides current source applicability.
+Unrelated extra event fields are ignored; raw event/body text is never retained or printed.
+
+Well-formed ordinary Issues, foreign targets, unsupported events/actions and excluded authors return `disposition: ignored` without state replacement or schema migration.
+Malformed required projections, contradictory known identities/URLs, invalid caller targets/IDs, unsafe input paths, duplicate JSON keys and bounded-input/store failures refuse with fixed diagnostics.
+The result is a bounded JSON envelope with `disposition` (`recorded`, `replayed` or `ignored`), a fixed `reason`, the validated `request_id`, the existing `report`, `advisory_only: true` and `grants_authority: false`.
+Existing command outputs are unchanged.
+Render the complete envelope before saving a new hint; the existing pre/post-replacement uncertainty boundary remains.
+
+A caller-supplied refresh request identifier denotes one intended notification occurrence, not an authenticated event or source revision.
+Same-ID replay retains its original pending/served status and bytes, without reopening a served request.
+Every new intended occurrence or edit needs a fresh ID; reusing an old ID cannot request another acquisition.
+Different IDs for duplicated source content may retain multiple hints, which one later coherent `collect` can serve together.
+No body hash or timestamp is an occurrence identifier, and no cross-delivery content deduplication, authenticated delivery or eventual collection is promised.
+Only the existing separately authorized coherent `collect` serves hints; event ingestion does not collect, schedule, call a model, install Actions, repair, push, reply or clear another execution's stop.
+Head-only `pull_request` events are not supported; automatic head-change acquisition remains integration work.
+
+## Remaining Integration
+
 
 Scheduled acquisition, debouncing, evidence-backed automated judgment, single remote-writer ownership, sandboxed repair, trusted publication, latest-required-CI closure and external-effect crash reconciliation remain separate required integration work.
 Before operating those paths, fix the deployment target, permitted authors/bots, write scope, mandatory checks, model/data-use suitability, finite operating allowance, authentication and durable Actions storage with the owner.

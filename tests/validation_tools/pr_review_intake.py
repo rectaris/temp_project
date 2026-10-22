@@ -53,6 +53,39 @@ def snapshot() -> dict:
             "observed_at": "2026-10-13T01:01:00Z"}
 
 
+def review_event(kind: str = "issue_comment", action: str = "created", *,
+                 author: str = "alice", author_type: str = "User",
+                 name: str = "example/project", repo_id: int = 13,
+                 number: int = 7, pr_id: int = 17) -> dict:
+    """Use each family's actual GitHub ID and URL domains, including a distinct Issue ID."""
+    api, html = f"https://api.github.com/repos/{name}", f"https://github.com/{name}"
+    source = {"id": 91, "user": {"login": author, "type": author_type},
+              "body": "Untrusted notification text is not an instruction.",
+              "updated_at": "2026-10-13T02:00:00Z"}
+    event = {"action": action, "repository": {"id": repo_id, "full_name": name, "url": api, "html_url": html},
+             "sender": {"login": "operator", "type": "User"}}
+    if kind == "issue_comment":
+        event["issue"] = {"id": 999, "number": number, "url": f"{api}/issues/{number}",
+                          "html_url": f"{html}/pull/{number}", "repository_url": api,
+                          "pull_request": {"url": f"{api}/pulls/{number}", "html_url": f"{html}/pull/{number}"}}
+        source.update(url=f"{api}/issues/comments/91", issue_url=f"{api}/issues/{number}",
+                      html_url=f"{html}/pull/{number}#issuecomment-91")
+    else:
+        event["number"] = number
+        event["pull_request"] = {"id": pr_id, "number": number, "url": f"{api}/pulls/{number}",
+                                 "html_url": f"{html}/pull/{number}", "issue_url": f"{api}/issues/{number}",
+                                 "head": {"sha": "f" * 40, "repo": dict(event["repository"])},
+                                 "base": {"sha": BASE, "repo": dict(event["repository"])}}
+        if kind == "pull_request_review":
+            source.update(url=f"{api}/pulls/{number}/reviews/91",
+                          html_url=f"{html}/pull/{number}#pullrequestreview-91", state="COMMENTED")
+        else:
+            source.update(url=f"{api}/pulls/comments/91", pull_request_url=f"{api}/pulls/{number}",
+                          html_url=f"{html}/pull/{number}#discussion_r91")
+    event["review" if kind == "pull_request_review" else "comment"] = source
+    return event
+
+
 class PrReviewIntakeTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -101,6 +134,13 @@ class PrReviewIntakeTest(unittest.TestCase):
         result = self.run_cli("classify", *self.decision_args(report, key), generated=generated)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def event_request(self, event: dict, kind: str, identity: str, *, generated: bool = False,
+                      environment: dict | None = None) -> subprocess.CompletedProcess:
+        self.input.write_text(json.dumps(event))
+        return self.run_cli("request-event-refresh", "--repository", "example/project", "--pr", "7",
+                            "--event-type", kind, "--event", str(self.input), "--request-id", identity,
+                            generated=generated, environment=environment)
 
     def test_three_source_kinds_same_id_and_body_are_not_collapsed(self) -> None:
         result = self.ingest()
@@ -1000,6 +1040,226 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.state.read_bytes(), before)
 
+    def test_event_families_retain_hints_without_treating_payload_as_observation(self) -> None:
+        families = {"issue_comment": ("created", "edited"),
+                    "pull_request_review": ("submitted", "edited", "dismissed"),
+                    "pull_request_review_comment": ("created", "edited")}
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            original = self.decide(self.ingest(generated=generated), generated=generated)
+            original_state = json.loads(self.state.read_bytes())
+            identities = []
+            for kind, actions in families.items():
+                for action in actions:
+                    with self.subTest(generated=generated, kind=kind, action=action):
+                        event = review_event(kind, action)
+                        source = event["review" if kind == "pull_request_review" else "comment"]
+                        source["body"] = "RAW-EVENT-TEXT-MUST-NOT-BE-RETAINED"
+                        event["allowed_bots"] = ["intruder[bot]"]
+                        identity = f"{kind}:{action}"
+                        identities.append(identity)
+                        result = self.event_request(event, kind, identity, generated=generated,
+                                                    environment=self.fake_github(snapshot(), "failure"))
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        current = json.loads(result.stdout)
+                        self.assertEqual(current["disposition"], "recorded")
+                        self.assertEqual(current["report"]["pending_refresh_requests"], sorted(identities))
+                        self.assertEqual(current["report"]["items"], original["items"])
+                        self.assertEqual(current["report"]["target_digest"], original["target_digest"])
+                        self.assertTrue(current["advisory_only"])
+                        self.assertFalse(current["grants_authority"])
+                        self.assertNotIn(source["body"], result.stdout)
+                        self.assertNotIn(source["body"].encode(), self.state.read_bytes())
+            saved = json.loads(self.state.read_bytes())
+            self.assertEqual({key: saved[key] for key in original_state if key != "schema_version"},
+                             {key: value for key, value in original_state.items() if key != "schema_version"})
+
+    def test_event_author_not_sender_selects_self_and_explicit_bot_membership(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            value = snapshot()
+            value["allowed_bots"] = ["approved-bot[bot]", "operator"]
+            self.ingest(value, generated=generated)
+            cases = [(None, "author_unavailable"),
+                     ({"login": "operator", "type": "Bot"}, "self_response"),
+                     ({"login": "OPERATOR", "type": "User"}, "self_response"),
+                     ({"login": "unapproved[bot]", "type": "Bot"}, "bot_not_allowed"),
+                     ({"login": "unapproved[bot]", "type": "User"}, "bot_not_allowed"),
+                     ({"login": "org", "type": "Organization"}, "author_type_outside_scope")]
+            for index, (author, reason) in enumerate(cases):
+                event = review_event()
+                event["comment"]["user"] = author
+                event["sender"] = {"login": "approved-bot[bot]", "type": "Bot"}
+                event["self_login"], event["allowed_bots"] = "somebody-else", ["unapproved[bot]"]
+                before = self.state.read_bytes(), self.state.stat().st_ino
+                result = self.event_request(event, "issue_comment", f"ignored:{index}", generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((json.loads(result.stdout)["disposition"], json.loads(result.stdout)["reason"]),
+                                 ("ignored", reason))
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+                self.assertEqual(json.loads(result.stdout)["report"]["schema_version"], 1)
+            for kind, author, author_type in (("issue_comment", "alice", "User"),
+                                             ("pull_request_review", "APPROVED-bot[bot]", "Bot"),
+                                             ("pull_request_review_comment", "approved-bot[bot]", "User")):
+                action = "submitted" if kind == "pull_request_review" else "created"
+                result = self.event_request(review_event(kind, action, author=author, author_type=author_type),
+                                            kind, f"eligible:{kind}", generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["disposition"], "recorded")
+
+    def test_event_ignored_inputs_do_not_migrate_but_contradictions_refuse(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.ingest(generated=generated)
+            ordinary = review_event()
+            ordinary["issue"].pop("pull_request")
+            ignored = [("issue_comment", ordinary, "ordinary_issue"),
+                       ("issue_comment", review_event(action="deleted"), "unsupported_action"),
+                       ("pull_request", {}, "unsupported_event"),
+                       ("issue_comment", review_event(name="another/project", repo_id=23, number=8), "foreign_target"),
+                       ("pull_request_review", review_event("pull_request_review", "submitted", number=8, pr_id=27),
+                        "foreign_target")]
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            for index, (kind, event, reason) in enumerate(ignored):
+                result = self.event_request(event, kind, f"ignore:{index}", generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["reason"], reason)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for action in ("created", "deleted"):
+                for name, repo_id in (("another/project", 13), ("example/project", 23)):
+                    mixed = review_event(action=action, name=name, repo_id=repo_id)
+                    mixed["issue"].pop("pull_request")
+                    refused = self.event_request(mixed, "issue_comment", "mixed-ordinary", generated=generated)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            unsupported = review_event(action="deleted")
+            unsupported["comment"]["html_url"] = "https://github.com/another/project/pull/7#issuecomment-91"
+            self.assertNotEqual(self.event_request(unsupported, "issue_comment", "malformed-unsupported",
+                                                   generated=generated).returncode, 0)
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            base = review_event("pull_request_review", "submitted")
+            changes = [(("repository", "id"), True), (("repository", "id"), 13.0),
+                       (("repository", "full_name"), "another/project"), (("number",), 8),
+                       (("repository", "url"), "https://api.github.com/repos/another/project"),
+                       (("repository", "html_url"), "https://github.com/another/project"),
+                       (("pull_request", "id"), 18), (("pull_request", "number"), True),
+                       (("pull_request", "head", "repo", "id"), 23),
+                       (("pull_request", "head", "repo", "url"), "https://api.github.com/repos/another/project"),
+                       (("pull_request", "head", "repo", "html_url"), "https://github.com/another/project"),
+                       (("pull_request", "base", "repo", "url"), "https://api.github.com/repos/another/project"),
+                       (("pull_request", "base", "repo", "html_url"), "https://github.com/another/project"),
+                       (("pull_request", "url"), "https://api.github.com/repos/another/project/pulls/7"),
+                       (("review", "id"), False),
+                       (("review", "html_url"), "https://github.com/another/project/pull/7#pullrequestreview-91"),
+                       (("review", "user", "login"), None), (("review", "user", "type"), "bot")]
+            for index, (path, replacement) in enumerate(changes):
+                event = copy.deepcopy(base)
+                target = event
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = replacement
+                result = self.event_request(event, "pull_request_review", f"refuse:{index}", generated=generated)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for raw in ('{"action":"created","action":"edited"}', '{"action":NaN}', '[]'):
+                self.input.write_text(raw)
+                result = self.run_cli("request-event-refresh", "--repository", "example/project", "--pr", "7",
+                                      "--event-type", "issue_comment", "--event", str(self.input),
+                                      "--request-id", "invalid-json", generated=generated)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            event = review_event()
+            event["issue"]["pull_request"]["url"] = "https://api.github.com/repos/example/project/pulls/8"
+            self.assertNotEqual(self.event_request(event, "issue_comment", "marker", generated=generated).returncode, 0)
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            event = review_event()
+            event["issue"]["repository_url"] = "https://api.github.com/repos/another/project"
+            self.assertNotEqual(self.event_request(event, "issue_comment", "repository-link",
+                                                   generated=generated).returncode, 0)
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            self.assertNotEqual(self.event_request(ordinary, "issue_comment", "bad id", generated=generated).returncode, 0)
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_event_occurrence_replay_and_edits_preserve_served_history(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.decide(self.ingest(generated=generated), generated=generated)
+            event = review_event()
+            first = self.event_request(event, "issue_comment", "delivery:1", generated=generated)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            replay = self.event_request(event, "issue_comment", "delivery:1", generated=generated)
+            self.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            event["action"], event["comment"]["body"] = "edited", "Changed source text."
+            edit = self.event_request(event, "issue_comment", "delivery:2", generated=generated)
+            self.assertEqual(edit.returncode, 0, edit.stderr)
+            self.assertEqual(json.loads(edit.stdout)["report"]["pending_refresh_requests"], ["delivery:1", "delivery:2"])
+            latest = snapshot()
+            latest["pull_request"]["head"]["sha"] = "e" * 40
+            latest["ci"].update(head_sha="e" * 40, checks=[], statuses=[])
+            collected = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                     "--provider-configured", "--task-authorized", generated=generated,
+                                     environment=self.fake_github(latest))
+            self.assertEqual(collected.returncode, 0, collected.stderr)
+            served = json.loads(collected.stdout)["refresh_requests"]
+            self.assertEqual({row["served_observation"]["head_sha"] for row in served.values()}, {"e" * 40})
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            replay = self.event_request(event, "issue_comment", "delivery:1", generated=generated)
+            self.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            third = self.event_request(event, "issue_comment", "delivery:3", generated=generated)
+            current = json.loads(third.stdout)["report"]
+            self.assertEqual(current["pending_refresh_requests"], ["delivery:3"])
+            self.assertEqual({key: current["refresh_requests"][key] for key in served}, served)
+
+    def test_event_pr_identity_is_global_but_number_is_repository_local(self) -> None:
+        cases = [(True, True, True, "recorded"), (True, True, False, "refused"),
+                 (True, False, True, "refused"), (True, False, False, "ignored"),
+                 (False, True, True, "refused"), (False, True, False, "refused"),
+                 (False, False, True, "ignored"), (False, False, False, "ignored")]
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.ingest(generated=generated)
+            for kind, action in (("pull_request_review", "submitted"), ("pull_request_review_comment", "created")):
+                for index, (same_repo, same_pr, same_number, expected) in enumerate(cases):
+                    with self.subTest(generated=generated, kind=kind, case=index):
+                        event = review_event(kind, action, name="example/project" if same_repo else "another/project",
+                                             repo_id=13 if same_repo else 23, number=7 if same_number else 8,
+                                             pr_id=17 if same_pr else 27)
+                        before = self.state.read_bytes(), self.state.stat().st_ino
+                        identity = f"namespace:{kind}:{index}"
+                        result = self.event_request(event, kind, identity, generated=generated)
+                        if expected == "refused":
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(result.stdout, "")
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            outcome = json.loads(result.stdout)
+                            self.assertEqual(outcome["disposition"], expected)
+                            if expected == "recorded":
+                                self.assertEqual(outcome["report"]["refresh_requests"][identity]["status"], "pending")
+                        if expected != "recorded":
+                            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_event_envelope_overflow_refuses_before_saving_new_hint(self) -> None:
+        self.ingest()
+        before = self.state.read_bytes()
+        event = review_event()
+        self.input.write_text(json.dumps(event))
+        derived = self.module.request_refresh(json.loads(before), "example/project", 7, "new-event")
+        maximum = len(self.module.canonical(self.module.report(derived)))
+        self.assertLessEqual(len(self.module.canonical(derived)), maximum)
+        self.assertLessEqual(self.input.stat().st_size, maximum)
+        output, errors = StringIO(), StringIO()
+        with patch.object(self.module, "MAX_BYTES", maximum), redirect_stdout(output), redirect_stderr(errors):
+            status = self.module.main(["request-event-refresh", "--state", str(self.state), "--repository",
+                                       "example/project", "--pr", "7", "--event-type", "issue_comment",
+                                       "--event", str(self.input), "--request-id", "new-event"],
+                                      script_dir=ROOT / "scripts")
+        self.assertEqual((status, output.getvalue(), self.state.read_bytes()), (1, "", before))
+
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
     """Exercise actual disposable installed entrypoints, not source-copy equality."""
@@ -1014,26 +1274,54 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
         fixture.input = fixture.base / "snapshot.json"
         fixture.generated = project
         fixture.generated_cli = project / ".project-agent-workflow/scripts/pr-review-intake.py"
+        initial = snapshot()
+        initial["allowed_bots"] = ["review-bot[bot]"]
         if mode == "seed":
             # Seed a real schema1 artifact before an actual update, even when the
             # historical template predates this reader. Do not invent an old CLI.
             fixture.assertFalse(state.exists())
-            fixture.decide(fixture.ingest())
+            fixture.decide(fixture.ingest(initial))
             saved = json.loads(state.read_bytes())
             fixture.assertEqual(saved["schema_version"], 1)
             fixture.assertNotIn("refresh_requests", saved)
             return
         if not state.exists():
-            fixture.decide(fixture.ingest(generated=True), generated=True)
+            fixture.decide(fixture.ingest(initial, generated=True), generated=True)
         before, inode = state.read_bytes(), state.stat().st_ino
         report = fixture.run_cli("report", generated=True)
         fixture.assertEqual(report.returncode, 0, report.stderr)
         fixture.assertEqual(json.loads(report.stdout)["schema_version"], 1)
         fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
         original = json.loads(before)
+        ignored = review_event(author="operator")
+        ignored["sender"]["login"] = "alice"
+        result = fixture.event_request(ignored, "issue_comment", "ignored:self", generated=True)
+        fixture.assertEqual(result.returncode, 0, result.stderr)
+        fixture.assertEqual(json.loads(result.stdout)["reason"], "self_response")
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+        ordinary = review_event()
+        ordinary["issue"].pop("pull_request")
+        result = fixture.event_request(ordinary, "issue_comment", "ignored:issue", generated=True)
+        fixture.assertEqual(result.returncode, 0, result.stderr)
+        fixture.assertEqual(json.loads(result.stdout)["report"]["schema_version"], 1)
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+        event_ids = set()
+        for kind, action in (("issue_comment", "created"), ("pull_request_review", "submitted"),
+                             ("pull_request_review_comment", "created")):
+            identity = f"event:{kind}"
+            event_ids.add(identity)
+            event = review_event(kind, action, author="review-bot[bot]" if kind == "pull_request_review" else "alice",
+                                 author_type="Bot" if kind == "pull_request_review" else "User")
+            result = fixture.event_request(event, kind, identity, generated=True)
+            fixture.assertEqual(result.returncode, 0, result.stderr)
+            fixture.assertEqual(json.loads(result.stdout)["disposition"], "recorded")
+            saved = state.read_bytes(), state.stat().st_ino
+            replay = fixture.event_request(event, kind, identity, generated=True)
+            fixture.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
         fixture.request("B", generated=True)
         pending = fixture.request("A", generated=True)
-        fixture.assertEqual(pending["pending_refresh_requests"], ["A", "B"])
+        fixture.assertEqual(pending["pending_refresh_requests"], sorted({"A", "B"} | event_ids))
         migrated = json.loads(state.read_bytes())
         fixture.assertEqual({key: migrated[key] for key in original if key != "schema_version"},
                             {key: value for key, value in original.items() if key != "schema_version"})
@@ -1048,16 +1336,64 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
             policy.write_bytes((ROOT / "docs/agent/external-services.yaml").read_bytes())
             environment = fixture.fake_github(snapshot())
             result = fixture.run_cli("collect", "--repository", "example/project", "--pr", "7",
-                                     "--provider-configured", "--task-authorized", generated=True,
-                                     environment=environment)
+                                     "--provider-configured", "--task-authorized", "--allow-bot", "review-bot[bot]",
+                                     generated=True, environment=environment)
             fixture.assertEqual(result.returncode, 0, result.stderr)
             current = json.loads(result.stdout)
             fixture.assertEqual(current["pending_refresh_requests"], [])
-            fixture.assertEqual(set(current["refresh_requests"]), {"A", "B"})
+            fixture.assertEqual(set(current["refresh_requests"]), {"A", "B"} | event_ids)
             for record in current["refresh_requests"].values():
                 fixture.assertEqual(record["status"], "served")
                 fixture.assertEqual(record["served_observation"]["target_digest"], current["target_digest"])
             fixture.assertEqual(fixture.item(current)["decision"], fixture.item(pending)["decision"])
+            before, inode = state.read_bytes(), state.stat().st_ino
+            replay = fixture.event_request(review_event(), "issue_comment", "event:issue_comment", generated=True)
+            fixture.assertEqual(json.loads(replay.stdout)["report"]["pending_refresh_requests"], [])
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+            edited = review_event(action="edited")
+            edited["comment"]["body"] = "An edited occurrence requires another caller ID."
+            result = fixture.event_request(edited, "issue_comment", "event:edit", generated=True)
+            fixture.assertEqual(result.returncode, 0, result.stderr)
+            for section, field, foreign_url in (
+                    ("comment", "html_url", "https://github.com/another/project/pull/7#issuecomment-91"),
+                    ("repository", "url", "https://api.github.com/repos/another/project"),
+                    ("repository", "html_url", "https://github.com/another/project"),
+                    ("issue", "repository_url", "https://api.github.com/repos/another/project")):
+                invalid = review_event()
+                invalid[section][field] = foreign_url
+                before = state.read_bytes()
+                refused = fixture.event_request(invalid, "issue_comment", "bad-url", generated=True)
+                fixture.assertNotEqual(refused.returncode, 0)
+                fixture.assertEqual(state.read_bytes(), before)
+            for action in ("created", "deleted"):
+                for name, repo_id in (("another/project", 13), ("example/project", 23)):
+                    invalid = review_event(action=action, name=name, repo_id=repo_id)
+                    invalid["issue"].pop("pull_request")
+                    before = state.read_bytes(), state.stat().st_ino
+                    refused = fixture.event_request(invalid, "issue_comment", "mixed-ordinary", generated=True)
+                    fixture.assertNotEqual(refused.returncode, 0)
+                    fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
+            for side in ("head", "base"):
+                for field in ("url", "html_url"):
+                    invalid = review_event("pull_request_review_comment")
+                    invalid["pull_request"][side]["repo"][field] = "https://api.github.com/repos/another/project"
+                    before = state.read_bytes(), state.stat().st_ino
+                    refused = fixture.event_request(invalid, "pull_request_review_comment", "bad-revision-url",
+                                                    generated=True)
+                    fixture.assertNotEqual(refused.returncode, 0)
+                    fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
+            for kind, action in (("pull_request_review", "submitted"), ("pull_request_review_comment", "created")):
+                for number, pr_id, expected in ((7, 17, "refused"), (8, 17, "refused"), (7, 27, "ignored")):
+                    event = review_event(kind, action, name="another/project", repo_id=23, number=number, pr_id=pr_id)
+                    before = state.read_bytes(), state.stat().st_ino
+                    result = fixture.event_request(event, kind, "foreign-namespace", generated=True)
+                    if expected == "refused":
+                        fixture.assertNotEqual(result.returncode, 0)
+                        fixture.assertEqual(result.stdout, "")
+                    else:
+                        fixture.assertEqual(result.returncode, 0, result.stderr)
+                        fixture.assertEqual(json.loads(result.stdout)["disposition"], "ignored")
+                    fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
             fixture.request("C", generated=True)
             before = state.read_bytes()
             failure = fixture.run_cli("collect", "--repository", "example/project", "--pr", "7",
@@ -1072,7 +1408,7 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
             restored = fixture.run_cli("report", generated=True)
             fixture.assertEqual(restored.returncode, 0, restored.stderr)
             retained = json.loads(restored.stdout)
-            fixture.assertEqual(retained["pending_refresh_requests"], ["C"])
+            fixture.assertEqual(retained["pending_refresh_requests"], ["C", "event:edit"])
             fixture.assertTrue(retained["advisory_only"])
             fixture.assertFalse(retained["grants_authority"])
         finally:

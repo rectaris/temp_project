@@ -516,6 +516,117 @@ def request_refresh(state: dict[str, Any], name: str, number: int, identity: str
     return result
 
 
+def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, str]]:
+    """Filter supplied review data into existing caller-identified acquisition hints."""
+    validate_state(state)
+    name, number = repository(args.repository), positive(args.pr, "PR number")
+    if name != state["repository"]["full_name"] or number != state["pull_request"]["number"]:
+        raise IntakeError("refresh request belongs to another enrolled repository or PR")
+    identity = refresh_request_id(args.request_id)
+    event_type = text(args.event_type, "event type", 100)
+    event = object_value(read_input(args.event), "review event")
+
+    def ignored(reason: str) -> tuple[dict[str, Any], dict[str, str]]:
+        return state, {"disposition": "ignored", "reason": reason, "request_id": identity}
+
+    actions = {"issue_comment": ("created", "edited"),
+               "pull_request_review": ("submitted", "edited", "dismissed"),
+               "pull_request_review_comment": ("created", "edited")}
+    if event_type not in actions:
+        return ignored("unsupported_event")
+    action = text(event.get("action"), "event action", 100)
+    repo = object_value(event.get("repository"), "event repository")
+    repo_id = positive(repo.get("id"), "event repository id")
+    repo_name = repository(repo.get("full_name"))
+    same_id, same_name = repo_id == state["repository"]["id"], repo_name.lower() == name.lower()
+    if same_id != same_name:
+        raise IntakeError("event repository identity contradicts enrollment")
+    subject = object_value(event.get("issue" if event_type == "issue_comment" else "pull_request"), "event subject")
+    event_number = positive(subject.get("number"), "event PR number")
+    if "number" in event and positive(event["number"], "event number") != event_number:
+        raise IntakeError("event PR numbers contradict")
+    api = f"https://api.github.com/repos/{repo_name}"
+    pull_api, pull_html = f"{api}/pulls/{event_number}", f"https://github.com/{repo_name}/pull/{event_number}"
+    issue_api, issue_html = f"{api}/issues/{event_number}", f"https://github.com/{repo_name}/issues/{event_number}"
+
+    def urls(value: dict[str, Any], field: str, *expected: str) -> None:
+        if field in value and value[field] not in expected:
+            raise IntakeError("event source URL contradicts its repository or PR")
+
+    urls(repo, "url", api)
+    urls(repo, "html_url", f"https://github.com/{repo_name}")
+
+    ordinary_issue = event_type == "issue_comment" and "pull_request" not in subject
+    if event_type == "issue_comment":
+        urls(subject, "url", issue_api)
+        urls(subject, "html_url", pull_html, issue_html)
+        urls(subject, "repository_url", api)
+        if not ordinary_issue:
+            marker = object_value(subject["pull_request"], "event PR marker")
+            if marker.get("url") != pull_api:
+                raise IntakeError("event PR marker contradicts its repository or PR")
+            urls(marker, "html_url", pull_html)
+            if "number" in marker and positive(marker["number"], "event PR marker number") != event_number:
+                raise IntakeError("event PR marker numbers contradict")
+        pr_id = None  # GitHub Issue IDs and PR IDs are different identity domains.
+    else:
+        pr_id = positive(subject.get("id"), "event PR id")
+        urls(subject, "url", pull_api)
+        urls(subject, "html_url", pull_html)
+        urls(subject, "issue_url", issue_api)
+        for side in ("head", "base"):
+            revision = object_value(subject.get(side), "event PR revision")
+            revision_repo = object_value(revision.get("repo"), "event revision repository")
+            if positive(revision_repo.get("id"), "event revision repository id") != repo_id:
+                raise IntakeError("event PR revisions must belong to its repository")
+            if "full_name" in revision_repo and repository(revision_repo["full_name"]).lower() != repo_name.lower():
+                raise IntakeError("event revision repository identity contradicts")
+            urls(revision_repo, "url", api)
+            urls(revision_repo, "html_url", f"https://github.com/{repo_name}")
+    source = object_value(event.get("review" if event_type == "pull_request_review" else "comment"), "event source")
+    source_id = positive(source.get("id"), "event source id")
+    if event_type == "pull_request_review":
+        source_api, fragment = f"{pull_api}/reviews/{source_id}", f"#pullrequestreview-{source_id}"
+    elif event_type == "pull_request_review_comment":
+        source_api, fragment = f"{api}/pulls/comments/{source_id}", f"#discussion_r{source_id}"
+    else:
+        source_api, fragment = f"{api}/issues/comments/{source_id}", f"#issuecomment-{source_id}"
+    urls(source, "url", source_api)
+    urls(source, "pull_request_url", pull_api)
+    urls(source, "issue_url", issue_api)
+    urls(source, "html_url", pull_html + fragment, *([issue_html + fragment] if event_type == "issue_comment" else []))
+    author = source.get("user")
+    if author is not None:
+        author = object_value(author, "event source author")
+        author = {"login": login(author.get("login")), "type": author.get("type")}
+        if author["type"] not in ("User", "Bot", "Organization"):
+            raise IntakeError("event source author type is invalid")
+    if pr_id is not None:
+        same_pr = pr_id == state["pull_request"]["id"]
+        if same_pr != (same_id and event_number == number):
+            raise IntakeError("event PR identity contradicts enrollment")
+    if not same_id:
+        return ignored("foreign_target")
+    if action not in actions[event_type]:
+        return ignored("unsupported_action")
+    if event_number != number:
+        return ignored("foreign_target")
+    if ordinary_issue:
+        return ignored("ordinary_issue")
+    if author is None:
+        return ignored("author_unavailable")
+    if author["type"] == "Organization":
+        return ignored("author_type_outside_scope")
+    reason = exclusion({"author": author, "kind": "conversation_comment", "context": {}, "has_body": True},
+                       state["self_login"], state["allowed_bots"])
+    if reason is not None:
+        return ignored(reason)
+    result = request_refresh(state, name, number, identity)
+    return result, {"disposition": "replayed" if result is state else "recorded",
+                    "reason": "request_already_retained" if result is state else "eligible_review_event",
+                    "request_id": identity}
+
+
 def _mark_collected_requests(state: dict[str, Any], identities: tuple[str, ...]) -> None:
     """Populate captured request metadata only in the private result of coherent collection, before replacement."""
     observation = {key: state["pull_request"][key] for key in ("head_sha", "base_sha", "diff_digest")}
@@ -777,7 +888,7 @@ def collect(args: argparse.Namespace, script_dir: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
     parser = IntakeArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("collect", "reconcile", "classify", "report", "request-refresh"):
+    for name in ("collect", "reconcile", "classify", "report", "request-refresh", "request-event-refresh"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state", required=True, type=Path)
         if name == "collect":
@@ -797,15 +908,19 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             command.add_argument("--reason", required=True)
             command.add_argument("--evidence", action="append", required=True)
             command.add_argument("--assessor", required=True)
-        elif name == "request-refresh":
+        elif name in ("request-refresh", "request-event-refresh"):
             command.add_argument("--repository", required=True)
             command.add_argument("--pr", required=True, type=int)
             command.add_argument("--request-id", required=True)
+            if name == "request-event-refresh":
+                command.add_argument("--event-type", required=True)
+                command.add_argument("--event", required=True, type=Path)
     try:
         args = parser.parse_args(argv)
         with state_lock(args.state) as directory:
             state = read_state(directory, args.state.name)
             previous = state
+            event_result = None
             pending_requests = tuple(
                 identity for identity, record in state["refresh_requests"].items() if record["status"] == "pending"
             ) if args.command == "collect" and state is not None and state["schema_version"] == 2 else ()
@@ -823,8 +938,14 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
                 state = classify(state, args)
             elif args.command == "request-refresh":
                 state = request_refresh(state, args.repository, args.pr, args.request_id)
-            output = canonical(report(state)).decode("utf-8")
-            if observation is not None or args.command == "classify" or (args.command == "request-refresh" and state is not previous):
+            elif args.command == "request-event-refresh":
+                state, event_result = request_event_refresh(state, args)
+            rendered = report(state)
+            if event_result is not None:
+                rendered = {"advisory_only": True, "grants_authority": False, **event_result, "report": rendered}
+            output = canonical(rendered).decode("utf-8")
+            if observation is not None or args.command == "classify" or (
+                    args.command in ("request-refresh", "request-event-refresh") and state is not previous):
                 store_state(directory, args.state.name, state)
             print(output, end="")
         return 0
