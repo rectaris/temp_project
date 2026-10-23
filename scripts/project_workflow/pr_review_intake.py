@@ -517,7 +517,7 @@ def request_refresh(state: dict[str, Any], name: str, number: int, identity: str
 
 
 def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, str]]:
-    """Filter supplied review data into existing caller-identified acquisition hints."""
+    """Filter supplied PR/review data into existing caller-identified acquisition hints."""
     validate_state(state)
     name, number = repository(args.repository), positive(args.pr, "PR number")
     if name != state["repository"]["full_name"] or number != state["pull_request"]["number"]:
@@ -531,7 +531,8 @@ def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tu
 
     actions = {"issue_comment": ("created", "edited"),
                "pull_request_review": ("submitted", "edited", "dismissed"),
-               "pull_request_review_comment": ("created", "edited")}
+               "pull_request_review_comment": ("created", "edited"),
+               "pull_request": ("synchronize", "reopened")}
     if event_type not in actions:
         return ignored("unsupported_event")
     action = text(event.get("action"), "event action", 100)
@@ -583,24 +584,25 @@ def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tu
                 raise IntakeError("event revision repository identity contradicts")
             urls(revision_repo, "url", api)
             urls(revision_repo, "html_url", f"https://github.com/{repo_name}")
-    source = object_value(event.get("review" if event_type == "pull_request_review" else "comment"), "event source")
-    source_id = positive(source.get("id"), "event source id")
-    if event_type == "pull_request_review":
-        source_api, fragment = f"{pull_api}/reviews/{source_id}", f"#pullrequestreview-{source_id}"
-    elif event_type == "pull_request_review_comment":
-        source_api, fragment = f"{api}/pulls/comments/{source_id}", f"#discussion_r{source_id}"
-    else:
-        source_api, fragment = f"{api}/issues/comments/{source_id}", f"#issuecomment-{source_id}"
-    urls(source, "url", source_api)
-    urls(source, "pull_request_url", pull_api)
-    urls(source, "issue_url", issue_api)
-    urls(source, "html_url", pull_html + fragment, *([issue_html + fragment] if event_type == "issue_comment" else []))
-    author = source.get("user")
-    if author is not None:
-        author = object_value(author, "event source author")
-        author = {"login": login(author.get("login")), "type": author.get("type")}
-        if author["type"] not in ("User", "Bot", "Organization"):
-            raise IntakeError("event source author type is invalid")
+    if event_type != "pull_request":
+        source = object_value(event.get("review" if event_type == "pull_request_review" else "comment"), "event source")
+        source_id = positive(source.get("id"), "event source id")
+        if event_type == "pull_request_review":
+            source_api, fragment = f"{pull_api}/reviews/{source_id}", f"#pullrequestreview-{source_id}"
+        elif event_type == "pull_request_review_comment":
+            source_api, fragment = f"{api}/pulls/comments/{source_id}", f"#discussion_r{source_id}"
+        else:
+            source_api, fragment = f"{api}/issues/comments/{source_id}", f"#issuecomment-{source_id}"
+        urls(source, "url", source_api)
+        urls(source, "pull_request_url", pull_api)
+        urls(source, "issue_url", issue_api)
+        urls(source, "html_url", pull_html + fragment, *([issue_html + fragment] if event_type == "issue_comment" else []))
+        author = source.get("user")
+        if author is not None:
+            author = object_value(author, "event source author")
+            author = {"login": login(author.get("login")), "type": author.get("type")}
+            if author["type"] not in ("User", "Bot", "Organization"):
+                raise IntakeError("event source author type is invalid")
     if pr_id is not None:
         same_pr = pr_id == state["pull_request"]["id"]
         if same_pr != (same_id and event_number == number):
@@ -613,17 +615,19 @@ def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tu
         return ignored("foreign_target")
     if ordinary_issue:
         return ignored("ordinary_issue")
-    if author is None:
-        return ignored("author_unavailable")
-    if author["type"] == "Organization":
-        return ignored("author_type_outside_scope")
-    reason = exclusion({"author": author, "kind": "conversation_comment", "context": {}, "has_body": True},
-                       state["self_login"], state["allowed_bots"])
-    if reason is not None:
-        return ignored(reason)
+    if event_type != "pull_request":
+        if author is None:
+            return ignored("author_unavailable")
+        if author["type"] == "Organization":
+            return ignored("author_type_outside_scope")
+        reason = exclusion({"author": author, "kind": "conversation_comment", "context": {}, "has_body": True},
+                           state["self_login"], state["allowed_bots"])
+        if reason is not None:
+            return ignored(reason)
+    reason = "eligible_pull_request_event" if event_type == "pull_request" else "eligible_review_event"
     result = request_refresh(state, name, number, identity)
     return result, {"disposition": "replayed" if result is state else "recorded",
-                    "reason": "request_already_retained" if result is state else "eligible_review_event",
+                    "reason": "request_already_retained" if result is state else reason,
                     "request_id": identity}
 
 

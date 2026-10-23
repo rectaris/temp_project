@@ -144,7 +144,7 @@ This is no durable transport queue, timer, debounce service, automatic retry, ex
 
 ## Supplied Review Events
 
-`request-event-refresh` means the explicit local operation that filters one supplied review event and records an existing advisory refresh hint for its enrolled PR.
+`request-event-refresh` means the explicit local operation that filters one supplied PR or review event and records an existing advisory refresh hint for its enrolled PR.
 It reads a bounded local JSON file, not a trusted webhook or a GitHub observation.
 Require the existing enrolled target and caller request ID explicitly:
 
@@ -154,17 +154,22 @@ python3 "$INTAKE" request-event-refresh --repository example/project --pr 7 \
   --request-id delivery:1 --state .agent-artifacts/pr-reviews/pr7.json
 ```
 
-Supported caller-declared event types/actions are `issue_comment` (`created`, `edited`), `pull_request_review` (`submitted`, `edited`, `dismissed`) and `pull_request_review_comment` (`created`, `edited`).
+Supported caller-declared event types/actions are `issue_comment` (`created`, `edited`), `pull_request_review` (`submitted`, `edited`, `dismissed`), `pull_request_review_comment` (`created`, `edited`) and `pull_request` (`synchronize`, `reopened`).
 The explicit target must equal enrollment even when the supplied event will be ignored.
-Known supported events require repository ID/name, subject number and source comment/review ID.
-PR-review families additionally require PR ID and same-repository head/base repository IDs.
+Known supported events require repository ID/name and subject number; review-input families also require their source comment/review ID.
+PR-review families and `pull_request` additionally require PR ID and same-repository head/base repository IDs.
 PR IDs identify a PR across repositories, while a PR number identifies it only within its repository: another repository cannot reuse the enrolled PR ID, but may have a different PR with the same number.
 An `issue_comment` needs its Issue's PR API marker to refer to the same repository/number; the Issue ID is not a PR ID.
 Available known API/HTML links and numbers must be internally consistent; no supplied URL is followed.
 Event head, body, sender and timestamp never replace retained observation metadata, select permissions or establish freshness.
 A stale event head may still request a new acquisition.
 
-Select the source `comment.user` or `review.user`, never `sender`, against retained `self_login` and `allowed_bots`.
+For `pull_request`, require no comment/review or user object; neither the PR opener nor sender selects self/bot eligibility, because self-pushed heads also need reacquisition.
+Payload lifecycle/draft and before/after metadata stay inert; supported hints may be recorded while the retained PR is closed or merged.
+`eligible_pull_request_event` means the fixed output reason for a newly recorded eligible supplied `synchronize`/`reopened` hint, not an authenticated event or acquisition result.
+Only later collection determines observed head/lifecycle; closed/merged results remain `inactive_pr` and cannot receive current classifications.
+
+For the three review-input families, select the source `comment.user` or `review.user`, never `sender`, against retained `self_login` and `allowed_bots`.
 Self responses are excluded case-insensitively before bot membership, including a self login present in the allowlist.
 Bot type or a `[bot]` login suffix requires explicit existing membership; permitted bots are not blanket-excluded.
 Missing authors and organization authors are excluded; malformed non-null author metadata refuses.
@@ -183,7 +188,8 @@ Every new intended occurrence or edit needs a fresh ID; reusing an old ID cannot
 Different IDs for duplicated source content may retain multiple hints, which one later coherent `collect` can serve together.
 No body hash or timestamp is an occurrence identifier, and no cross-delivery content deduplication, authenticated delivery or eventual collection is promised.
 Only the existing separately authorized coherent `collect` serves hints; event ingestion does not collect, schedule, call a model, install Actions, repair, push, reply or clear another execution's stop.
-Head-only `pull_request` events are not supported; automatic head-change acquisition remains integration work.
+Serving a hint names the observation actually saved, not confirmation that the payload head was acquired.
+Automatic reception and head-change/reopen acquisition remain integration work; supporting supplied event data installs no trigger or scheduler.
 
 ## Remaining Integration
 
