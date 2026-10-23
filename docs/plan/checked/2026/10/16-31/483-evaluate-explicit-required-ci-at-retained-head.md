@@ -1,6 +1,6 @@
 # Evaluate caller-declared required CI at the exact retained PR head
 
-status: in_progress
+status: checked
 primary_invariant: Only a nonempty explicit caller-selected CI set uniquely successful at the exact expected retained head of an open unmerged PR may report aggregate observation success; stale, missing, ambiguous, unknown or inactive results grant no authority and report evaluation never changes state or old outputs.
 task_types:
   - template_workflow
@@ -88,11 +88,11 @@ checked_summary_ja: 保存済みのPR headに対して明示した必須CIを照
 
 ## Tasks
 
-- [ ] Implement the mirrored optional report evaluator with exact selection, head, CI outcome and inactive/advisory boundaries.
-- [ ] Add consumer-visible state/selection/outcome/history regressions and extend actual fresh/update installed consumers without weakening existing checks.
-- [ ] After actual CLI proof, mirror the specification and document the feature and remaining limitations in the changelog.
-- [ ] Obtain genuine exact-target independent review and all unchanged focused/full witnesses, then commit and accept only the reviewed product.
-- [ ] Complete/archive and managed-publish the exact task, then reassess Issues and start the next reachable authorized unit while preserving all stops.
+- [x] Implement the mirrored optional report evaluator with exact selection, head, CI outcome and inactive/advisory boundaries.
+- [x] Add consumer-visible state/selection/outcome/history regressions and extend actual fresh/update installed consumers without weakening existing checks.
+- [x] After actual CLI proof, mirror the specification and document the feature and remaining limitations in the changelog.
+- [x] Obtain genuine exact-target independent review and all unchanged focused/full witnesses, then commit and accept only the reviewed product.
+- [x] Complete/archive and managed-publish the exact task, then reassess Issues and start the next reachable authorized unit while preserving all stops.
 
 ## Validation Notes
 
@@ -103,3 +103,10 @@ checked_summary_ja: 保存済みのPR headに対して明示した必須CIを照
 - Tier1: exactly one acceptance item, unchanged advisory boundary, state schema, validation and external authority. Unknown actual branch requirements, provider identity, freshness and operating conditions remain explicit.
 - Authoring-only unchanged mandatory lint and smoke both exited0 in this exact task checkout through uv run --locked. Plan and index were staged together before capture. External authoring-01.json (sha256:ecc5e341b034ac80b667fa8cbabebe55bc8d9c138926d895129e8e87c9862ba3) binds actual statuses/output digests to original authoring input sha256:4d06d1005ef077db2a27cfd47eb30221c6324ab1a645a10ccdf80ceb094fa762; per-command endpoints remain in the local capture output.
 - Existing source/generated registrations and the actual Copier update caller were checked directly; all six paths use the existing installed-consumer helper. No additional wrapper, inventory or shell edit is presently necessary. Unknown runtime correspondence remains a consumer-validation obligation. No product edit, product review or product validation ran before plan publication.
+- Parent accepted product b6473f916071af7ec3f392e4eac7dea6522a2efa, containing only the six reviewed paths, at target sha256:eec32dca7e9ff22c841dcb1a7e917bafaae123ddfe7e643ed5ab8ca0c060e8a8. Its genuine native independent review returned REVIEW-VERDICT: none; actual receipt/manifest/turn-zero and unique admission were verified through the inherited canonical reviewer registry. No profile or provider-resolved-model claim follows.
+- Actual root/generated CLI smoke covered successful and pending requirement sets, coherent new-head acquisition, stale expected-head refusal, ambiguous duplicate contexts and closed PRs. Every report preserved saved bytes/inode and no-authority flags; old decisions remained historical and new targets unclassified.
+- The intake diagnostic passed48 tests. Formal python3 tests/test-validation-tools.py passed652 tests, and tests/copier-update.sh --require-copier passed real fresh plus earliest-supported, oldest-supported and latest-stable update consumers, including schema1 preservation and initialized-after-update cases. Both unchanged mandatory product commands exited0 in this task checkout through uv run --locked.
+- Parent-owned external execution issue23-required-ci-483-20261023 retains focused-01.json (sha256:c293e5762d5d490ddc04d941f5c2adc95aac1bcd339e835e7059317a905f9a26) and authoritative-01.json (sha256:4bff1fb9fbe7a6eb71c283298930d15ed7efa5e1a45588f4f8f36d9f2b228446), bound to genesis and exact target. The committed-acceptance event and completion gate passed; no diagnostic or old result replaced a declared witness.
+- The PR scope and native-runtime scope settled succeeded; the dependency-inspection scope settled failed after a real prelaunch status-message hook refusal. All three tracked write scopes were empty and each terminal was normally released. A reviewed local feedback draft retains that observed obstacle with unknown cause/template attribution; no tracked feedback record, workaround or rejected-message resend was made.
+- Retain source478 originals/candidate/High/Medium/refusal and unknown history. Actual CI requirements/app identity, remote freshness, semantic judgment, credential-isolated prospective PR repair admission, single-writer/publication/latest-CI/response/recovery, deployment and comparison conditions remain separate unmet obligations; this local evaluator grants none of them.
+- Final lifecycle edits are provisional until archive-context validation and managed local publication succeed and retire the exact task worktree/temporary branch. The continuing owner directive survives this feature's completion: checked feature bytes alone are not evidence that the next goal has begun; the parent must actually reassess current Issues and start the next reachable unit after publication, without reopening this accepted plan or any retained stop.

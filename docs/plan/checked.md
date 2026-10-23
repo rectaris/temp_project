@@ -348,3 +348,4 @@ id	path
 480	docs/plan/checked/2026/10/16-31/480-retain-pr-refresh-requests-through-advisory-collection.md
 481	docs/plan/checked/2026/10/16-31/481-filter-review-events-into-retained-refresh-requests.md
 482	docs/plan/checked/2026/10/16-31/482-request-refresh-for-pr-head-and-reopen-events.md
+483	docs/plan/checked/2026/10/16-31/483-evaluate-explicit-required-ci-at-retained-head.md
