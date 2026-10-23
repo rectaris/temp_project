@@ -349,3 +349,4 @@ id	path
 481	docs/plan/checked/2026/10/16-31/481-filter-review-events-into-retained-refresh-requests.md
 482	docs/plan/checked/2026/10/16-31/482-request-refresh-for-pr-head-and-reopen-events.md
 483	docs/plan/checked/2026/10/16-31/483-evaluate-explicit-required-ci-at-retained-head.md
+485	docs/plan/checked/2026/10/16-31/485-observe-explicit-python-sources-in-scope-diagnostics.md
