@@ -1,6 +1,9 @@
 # Observe static relative-import relations and cycles among explicitly declared Python paths
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Exact source execution requires the separately accepted and checked Plan489 carrier-prose repair before a fresh source run; original failure, candidate and review history remain retained.
+predecessor_plans:
+  - docs/plan/active/489-repair-relative-import-diagnostic-carrier-prose.md
 primary_invariant: Optional diagnostics derive only source-bound static relative-import relations among explicitly declared Python files; inspected code is never executed, unresolved/runtime facts never become absence or authority, and ordinary authoring, retained stopped work and validation remain unchanged.
 task_types:
   - template_workflow
@@ -104,3 +107,5 @@ checked_summary_ja: 明示したPythonファイル間の相対import関係と静
 - Tier1 with one acceptance item, ordinary risk/ambiguity, no changed security boundary, validation authority, external effect or authoring decision. Full decision audit and referent contract stay in local artifacts outside the numbered plan.
 - All source478 originals/candidate/findings/service refusal and historical unknown consumption remain retained; this independent feature neither retries that operation nor supplies whole Issue16, #14/#15 comparison, deployment, runtime correspondence or productivity acceptance.
 - No staging or commit is authorized at authoring time; report the checked exact input, scope and actual authoring validation before the outer coordinator decides publication.
+- Source execution issue16-relative-imports-487-20261023 stopped with repair_required after python3 tests/test-validation-tools.py exited1 at the ordinary carrier consumer. Fresh independent native diagnosis confirmed the multiline inline-code span in the paired guidance; the parent recorded confirmed diagnosis 4a31f30d9d4236ba485671a926a09125be6c399f1bd1f9a216a0f611ad4aa50f and bounded classification 0976cd44d486d1a8d632f11cac416ad2ba2f66e67cf6fb608a91666c1bc00b58.
+- The original six-path candidate 4e350e456947c220ab86dd623fc9d97848183051fa4bb86df7aa9fff1729d782, raw index, per-file bytes and modes, state, journal and custody remain frozen outside this lifecycle-only authoring transaction. Plan489 repairs only the paired carrier prose, preserving the full conditional contract and all source requirements, acceptance, scope, safety, focused/full validation and external-effect authority. No earlier failure, inconclusive diagnosis, refusal or consumption is cleared; source implementation resumes only through a separately accepted/checked repair and fresh checked_repair_resume admission.
