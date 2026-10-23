@@ -673,6 +673,61 @@ def report(state: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _evaluate_required_ci(state: dict[str, Any], expected_head: str | None,
+                          checks: list[str], statuses: list[str]) -> dict[str, Any]:
+    """Derive caller-selected CI outcomes after the existing report validation."""
+    head = sha(expected_head, "expected head")
+    pull = state["pull_request"]
+    if head != pull["head_sha"]:
+        raise IntakeError("required CI target is stale")
+    if not checks and not statuses:
+        raise IntakeError("required CI selection must not be empty")
+    if len(checks) + len(statuses) > MAX_ITEMS:
+        raise IntakeError("required CI selection exceeds item limit")
+    results = []
+    for kind, names, stream, field in (("check", checks, "checks", "name"),
+                                       ("status", statuses, "statuses", "context")):
+        if not names:
+            continue
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for raw in names:
+            name = text(raw, "required CI name", 512)
+            if name in groups:
+                raise IntakeError("required CI selection repeats an identity")
+            groups[name] = []
+        for row in pull["ci"][stream]:
+            matches = groups.get(row[field])
+            if matches is not None:
+                matches.append(row)
+        for name, matches in groups.items():
+            if len(matches) != 1:
+                outcome = "ambiguous" if matches else "missing"
+            elif kind == "status":
+                outcome = matches[0]["state"]
+                if outcome not in ("pending", "success", "failure", "error"):
+                    outcome = "unknown"
+            else:
+                row = matches[0]
+                status, conclusion = row["status"], row["conclusion"]
+                if status == "completed" and conclusion in (
+                        "success", "failure", "neutral", "cancelled", "skipped",
+                        "timed_out", "action_required", "stale", "startup_failure"):
+                    outcome = conclusion
+                elif conclusion is None and status in (
+                        "queued", "in_progress", "waiting", "requested", "pending"):
+                    outcome = status
+                else:
+                    outcome = "unknown"
+            results.append({"kind": kind, "name": name, "outcome": outcome,
+                            "matching_ids": sorted(row["id"] for row in matches)})
+    outcome = "success" if all(row["outcome"] == "success" for row in results) else "not_successful"
+    if pull["state"] != "open" or pull["merged"]:
+        outcome = "inactive_pr"
+    return {"scope": "retained_observation", "requirements_source": "caller_declared",
+            "head_sha": head, "target_digest": state["target_digest"],
+            "observed_at": state["observed_at"], "outcome": outcome, "requirements": results}
+
+
 def open_directory(path: Path) -> int:
     absolute = path.absolute()
     if ".." in absolute.parts:
@@ -912,6 +967,10 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             command.add_argument("--reason", required=True)
             command.add_argument("--evidence", action="append", required=True)
             command.add_argument("--assessor", required=True)
+        elif name == "report":
+            command.add_argument("--expected-head")
+            command.add_argument("--required-check", action="append", default=[])
+            command.add_argument("--required-status", action="append", default=[])
         elif name in ("request-refresh", "request-event-refresh"):
             command.add_argument("--repository", required=True)
             command.add_argument("--pr", required=True, type=int)
@@ -945,6 +1004,10 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             elif args.command == "request-event-refresh":
                 state, event_result = request_event_refresh(state, args)
             rendered = report(state)
+            if args.command == "report" and (args.expected_head is not None or
+                                             args.required_check or args.required_status):
+                rendered["required_ci"] = _evaluate_required_ci(
+                    state, args.expected_head, args.required_check, args.required_status)
             if event_result is not None:
                 rendered = {"advisory_only": True, "grants_authority": False, **event_result, "report": rendered}
             output = canonical(rendered).decode("utf-8")

@@ -1380,6 +1380,151 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                                       script_dir=ROOT / "scripts")
         self.assertEqual((status, output.getvalue(), self.state.read_bytes()), (1, "", before))
 
+    def test_required_ci_preserves_check_and_status_outcomes_without_promoting_unknowns(self) -> None:
+        cases = [(status, None, status) for status in ("queued", "in_progress", "waiting", "requested", "pending")]
+        cases += [("completed", conclusion, conclusion) for conclusion in (
+            "success", "failure", "neutral", "cancelled", "skipped", "timed_out",
+            "action_required", "stale", "startup_failure")]
+        cases += [("completed", None, "unknown"), ("completed", "future", "unknown"),
+                  ("in_progress", "success", "unknown"), ("future", "success", "unknown")]
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            for status, conclusion, expected in cases:
+                with self.subTest(generated=generated, status=status, conclusion=conclusion):
+                    value = snapshot()
+                    value["ci"]["checks"][0].update(status=status, conclusion=conclusion)
+                    self.ingest(value, generated=generated)
+                    before = self.state.read_bytes(), self.state.stat().st_ino
+                    result = self.run_cli("report", "--expected-head", HEAD,
+                                          "--required-check", "required", generated=generated)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    evaluation = json.loads(result.stdout)["required_ci"]
+                    self.assertEqual(evaluation["requirements"][0]["outcome"], expected)
+                    self.assertEqual(evaluation["outcome"], "success" if expected == "success" else "not_successful")
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for status in ("pending", "success", "failure", "error", "future"):
+                with self.subTest(generated=generated, commit_status=status):
+                    value = snapshot()
+                    value["ci"]["statuses"][0]["state"] = status
+                    self.ingest(value, generated=generated)
+                    before = self.state.read_bytes(), self.state.stat().st_ino
+                    result = self.run_cli("report", "--expected-head", HEAD,
+                                          "--required-status", "legacy", generated=generated)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    evaluation = json.loads(result.stdout)["required_ci"]
+                    self.assertEqual(evaluation["requirements"][0]["outcome"],
+                                     status if status != "future" else "unknown")
+                    self.assertEqual(evaluation["outcome"], "success" if status == "success" else "not_successful")
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_required_ci_requires_all_exact_names_and_keeps_duplicate_matches_ambiguous(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            value = snapshot()
+            value["ci"]["statuses"][0].update(context="required", state="success")
+            self.ingest(value, generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            both = self.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                "--required-status", "required", generated=generated)
+            self.assertEqual(both.returncode, 0, both.stderr)
+            evaluation = json.loads(both.stdout)["required_ci"]
+            self.assertEqual(evaluation["outcome"], "success")
+            self.assertEqual([(row["kind"], row["matching_ids"]) for row in evaluation["requirements"]],
+                             [("check", [5]), ("status", [6])])
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            missing = self.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                   "--required-status", "Required", generated=generated)
+            evaluation = json.loads(missing.stdout)["required_ci"]
+            self.assertEqual(evaluation["outcome"], "not_successful")
+            self.assertEqual(evaluation["requirements"][1]["outcome"], "missing")
+            self.assertEqual(evaluation["requirements"][1]["matching_ids"], [])
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            value["ci"]["checks"].append({"id": 95, "name": "required", "head_sha": HEAD,
+                                          "status": "completed", "conclusion": "success"})
+            value["ci"]["statuses"].append({"id": 96, "context": "required", "state": "success"})
+            self.ingest(value, generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            ambiguous = self.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                     "--required-status", "required", generated=generated)
+            evaluation = json.loads(ambiguous.stdout)["required_ci"]
+            self.assertEqual(evaluation["outcome"], "not_successful")
+            self.assertEqual([row["outcome"] for row in evaluation["requirements"]], ["ambiguous", "ambiguous"])
+            self.assertEqual([row["matching_ids"] for row in evaluation["requirements"]], [[5, 95], [6, 96]])
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_required_ci_refuses_incomplete_stale_repeated_and_unsafe_selection(self) -> None:
+        secret = "ghp_" + "a" * 40
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.decide(self.ingest(generated=generated), generated=generated)
+            pending = self.run_cli("request-refresh", "--repository", "example/project", "--pr", "7",
+                                   "--request-id", "ci:pending", generated=generated)
+            self.assertEqual(pending.returncode, 0, pending.stderr)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            for arguments in (
+                    ["--required-check", "required"], ["--expected-head", HEAD],
+                    ["--expected-head", "e" * 40, "--required-check", "required"],
+                    ["--expected-head", HEAD, "--required-check", "required", "--required-check", "required"],
+                    ["--expected-head", HEAD, "--required-status", "legacy", "--required-status", "legacy"],
+                    ["--expected-head", HEAD, "--required-check", ""],
+                    ["--expected-head", HEAD, "--required-status", secret]):
+                with self.subTest(generated=generated, arguments=arguments[:2]):
+                    result = self.run_cli("report", *arguments, generated=generated)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn(secret, result.stderr)
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            result = self.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                  generated=generated)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["required_ci"]["outcome"], "success")
+            self.assertEqual(report["pending_refresh_requests"], ["ci:pending"])
+            self.assertEqual(self.item(report)["decision"]["judgment"], "valid")
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_required_ci_follows_coherent_head_changes_and_never_activates_closed_prs(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            original = self.decide(self.ingest(generated=generated), generated=generated)
+            value = snapshot()
+            value["pull_request"]["head"]["sha"] = "e" * 40
+            value["ci"]["head_sha"] = "e" * 40
+            value["ci"]["checks"][0]["head_sha"] = "e" * 40
+            value["ci"]["statuses"][0]["state"] = "success"
+            collected = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                     "--provider-configured", "--task-authorized", generated=generated,
+                                     environment=self.fake_github(value))
+            self.assertEqual(collected.returncode, 0, collected.stderr)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            stale = self.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                 generated=generated)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertEqual(stale.stdout, "")
+            current = self.run_cli("report", "--expected-head", "e" * 40, "--required-check", "required",
+                                   "--required-status", "legacy", generated=generated)
+            report = json.loads(current.stdout)
+            self.assertEqual(report["required_ci"]["outcome"], "success")
+            self.assertEqual(report["required_ci"]["head_sha"], "e" * 40)
+            self.assertNotEqual(report["required_ci"]["target_digest"], original["target_digest"])
+            self.assertEqual(self.item(report)["status"], "unclassified")
+            self.assertFalse(report["grants_authority"])
+            versions = json.loads(self.state.read_bytes())["items"]["review_comment:7"]["versions"]
+            self.assertEqual(versions[0]["decisions"][-1], self.item(original)["decision"])
+            self.assertEqual(versions[-1]["decisions"], [])
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for merged in (False, True):
+                value["pull_request"].update(state="closed", merged=merged)
+                self.ingest(value, generated=generated)
+                before = self.state.read_bytes(), self.state.stat().st_ino
+                closed = self.run_cli("report", "--expected-head", "e" * 40, "--required-check", "required",
+                                      "--required-status", "legacy", generated=generated)
+                report = json.loads(closed.stdout)
+                self.assertEqual(report["required_ci"]["outcome"], "inactive_pr")
+                self.assertEqual([row["outcome"] for row in report["required_ci"]["requirements"]],
+                                 ["success", "success"])
+                self.assertFalse(report["grants_authority"])
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
     """Exercise actual disposable installed entrypoints, not source-copy equality."""
@@ -1411,6 +1556,18 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
         report = fixture.run_cli("report", generated=True)
         fixture.assertEqual(report.returncode, 0, report.stderr)
         fixture.assertEqual(json.loads(report.stdout)["schema_version"], 1)
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+        check = fixture.run_cli("report", "--expected-head", HEAD, "--required-check", "required", generated=True)
+        fixture.assertEqual(check.returncode, 0, check.stderr)
+        fixture.assertEqual(json.loads(check.stdout)["required_ci"]["outcome"], "success")
+        pending_ci = fixture.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                     "--required-status", "legacy", generated=True)
+        fixture.assertEqual(pending_ci.returncode, 0, pending_ci.stderr)
+        fixture.assertEqual(json.loads(pending_ci.stdout)["required_ci"]["outcome"], "not_successful")
+        repeated = fixture.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                   "--required-check", "required", generated=True)
+        fixture.assertNotEqual(repeated.returncode, 0)
+        fixture.assertEqual(repeated.stdout, "")
         fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
         original = json.loads(before)
         ignored = review_event(author="operator")
@@ -1491,6 +1648,17 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
             fixture.assertEqual(versions[0]["decisions"][-1], fixture.item(pending)["decision"])
             fixture.assertEqual(versions[-1]["decisions"], [])
             before = state.read_bytes(), state.stat().st_ino
+            stale_ci = fixture.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
+                                       generated=True)
+            fixture.assertNotEqual(stale_ci.returncode, 0)
+            fixture.assertEqual(stale_ci.stdout, "")
+            missing_ci = fixture.run_cli("report", "--expected-head", "e" * 40, "--required-check", "required",
+                                         generated=True)
+            fixture.assertEqual(missing_ci.returncode, 0, missing_ci.stderr)
+            ci = json.loads(missing_ci.stdout)["required_ci"]
+            fixture.assertEqual((ci["outcome"], ci["requirements"][0]["outcome"]), ("not_successful", "missing"))
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
+            before = state.read_bytes(), state.stat().st_ino
             replay = fixture.event_request(head_event, "pull_request", "head:2", generated=True)
             fixture.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
             fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
@@ -1511,6 +1679,12 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
             inactive = json.loads(closed.stdout)
             fixture.assertEqual(inactive["refresh_requests"]["reopen:3"]["status"], "served")
             fixture.assertEqual(fixture.item(inactive)["status"], "inactive_pr")
+            before = state.read_bytes(), state.stat().st_ino
+            closed_ci = fixture.run_cli("report", "--expected-head", "e" * 40, "--required-check", "required",
+                                        generated=True)
+            fixture.assertEqual(closed_ci.returncode, 0, closed_ci.stderr)
+            fixture.assertEqual(json.loads(closed_ci.stdout)["required_ci"]["outcome"], "inactive_pr")
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
             before = state.read_bytes()
             fixture.assertNotEqual(fixture.run_cli("classify", *fixture.decision_args(inactive),
                                                   generated=True).returncode, 0)

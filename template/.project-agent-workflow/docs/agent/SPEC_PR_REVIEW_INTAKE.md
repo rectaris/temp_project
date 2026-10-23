@@ -57,7 +57,7 @@ Identical repeated decisions do not create another history entry; a changed deci
 Assessor and provenance values are analyst declarations, not authenticated runtime identity or formal quality clearance.
 
 `report` shows current source applicability, exclusion/absence/inactive states, the latest advisory decision and exact-head CI observations.
-It evaluates no required-CI gate, review gate, completion condition, execution permission or budget.
+Without explicit CI selection it only reports observations; no form grants required-CI clearance, review clearance, completion, execution permission or budget.
 Every report declares `advisory_only: true` and `grants_authority: false`.
 An empty pending list, GitHub APPROVED review, CI success or successful collection is not product acceptance or repair permission.
 A decision is current only against the latest coherent retained observation; future repair/publication must fetch and verify GitHub again.
@@ -103,6 +103,38 @@ The input has exactly `repository`, `pull_request`, `review_comments`, `reviews`
 The first five fields use the corresponding GitHub REST object/list shapes; `diff` is the original UTF-8 diff.
 `ci` has `head_sha`, `checks` and `statuses`, using check-run and commit-status rows for that exact head.
 Neither offline input nor a `github_get` collector provenance label authenticates an acquisition or supplies a formal receipt.
+
+## Caller-Declared Required CI
+
+`report` may evaluate saved CI with `--expected-head` and a nonempty set of repeatable `--required-check NAME` and/or `--required-status CONTEXT` arguments.
+Both the expected head and at least one selector are required when using this form; stale heads, empty names and repeated selectors within one kind refuse.
+Names are case-sensitive, and a check name and status context remain separate identities even when their text matches.
+The no-options report and every other command keep their existing output and behavior.
+
+```sh
+python3 "$INTAKE" report --state .agent-artifacts/pr-reviews/pr7.json \
+  --expected-head "$HEAD" --required-check required --required-status legacy
+```
+
+`required_ci` means the derived report record for caller-declared exact-name CI requirements at one retained head and observation; its outcome is not remote freshness, branch protection, repair completion or authority.
+Its `scope` is `retained_observation` and `requirements_source` is `caller_declared`; head, target digest and observation time identify the saved context, not a new provider read.
+Each requirement reports its kind, exact name, matching source IDs and outcome.
+No match is `missing`; several matches are `ambiguous`, including several successful results.
+Saved data lacks app identity and rerun timestamps, so neither result order nor greatest ID selects a producer or a latest rerun.
+An app-specific requirement cannot be established by this name-only operation.
+
+A check succeeds only with status `completed` and conclusion `success`; a commit status succeeds only with state `success`.
+Known nonterminal and terminal values remain distinct, including failure, cancellation, timeout, neutral and skipped results.
+Unrecognized values, a completed check without a known conclusion, and a nonterminal check carrying a conclusion are `unknown`; neutral or skipped never becomes success.
+The aggregate outcome is `success` only for an open, unmerged PR when every requirement is uniquely successful.
+A closed or merged PR is `inactive_pr`; otherwise `not_successful` means that not every requirement has a unique observed success, not that every workflow has failed.
+Valid evaluation returns CLI exit0 even for unsuccessful, unknown or inactive outcomes; argument/state refusals return nonzero without a report.
+
+This form never replaces state, migrates its schema, changes decisions, serves refresh hints, acquires inputs, invokes a model or clears another execution.
+Pending hints remain pending, and even aggregate success describes only retained observations.
+The existing bounded canonical renderer may refuse an oversized derived report without modifying state.
+Determine actual required checks and provider identity separately; fresh GitHub/head/CI checks, independent acceptance and publication remain required by the future operating path.
+
 
 ## Explicit Refresh Requests
 
