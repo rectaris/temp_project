@@ -1,6 +1,6 @@
 # Request existing refresh for PR head changes and reopening
 
-status: in_progress
+status: checked
 primary_invariant: Only supplied synchronize/reopened events with consistent enrolled repository/PR routing may append existing advisory refresh hints; event metadata cannot replace observations or grant authority, and ignored, invalid and replayed inputs preserve retained state/history.
 task_types:
   - template_workflow
@@ -89,11 +89,11 @@ checked_summary_ja: PRのhead更新と再オープン通知を既存の再取得
 
 ## Tasks
 
-- [ ] Extend mirrored existing supplied-event filtering for synchronize/reopened with unchanged routing, state and review-author boundaries.
-- [ ] Extend consumer-visible identity, replay, changed-target and closed/reopen regressions plus the existing actual-installed consumer exercise without weakening checks.
-- [ ] After actual CLI smoke proof, mirror the specification and update the changelog while retaining all operational integration requirements.
-- [ ] Obtain genuine exact-target independent clearance and every declared focused/full witness in the task-owned locked environment, then accept only the reviewed product commit.
-- [ ] Complete/archive and managed-publish the exact task with source stops and unfinished requirements retained.
+- [x] Extend mirrored existing supplied-event filtering for synchronize/reopened with unchanged routing, state and review-author boundaries.
+- [x] Extend consumer-visible identity, replay, changed-target and closed/reopen regressions plus the existing actual-installed consumer exercise without weakening checks.
+- [x] After actual CLI smoke proof, mirror the specification and update the changelog while retaining all operational integration requirements.
+- [x] Obtain genuine exact-target independent clearance and every declared focused/full witness in the task-owned locked environment, then accept only the reviewed product commit.
+- [x] Complete/archive and managed-publish the exact task with source stops and unfinished requirements retained.
 
 ## Validation Notes
 
@@ -104,3 +104,14 @@ checked_summary_ja: PRのhead更新と再オープン通知を既存の再取得
 - Authoring-only validation passed both unchanged mandatory commands in this exact checkout through uv run --locked: lint-project-workflow.sh exited0 and tests/smoke.sh exited0. The checked plan and index were staged together before either command; the previously confirmed missing-untracked-plan fixture failure did not recur in this authoring run. This single observation establishes no causal efficiency improvement.
 - External authoring-01.json binds input sha256:108a04516cf7fa16ebfb29da6b347608031d52cdca491452852e9f006dbcb39f and actual command statuses/output digests. Per-command endpoint observations remain in the parent capture output. The new authoring original was created owned0600; no unsuitable historical original was copied or chmodded into eligibility.
 - Scope candidates were reviewed against accepted481 registrations and the existing installed-consumer helper. No new command file, wrapper, inventory or shell caller is required; static correspondence remains advisory until actual updated-consumer validation. No source product implementation, product review or product validation ran before plan publication.
+
+- Product commit 397b957b1d547e415398ad46cce6b9e33e1d5c45 contains exactly the six admitted paths. Parent accepted its reviewed target sha256:79e40d14543907d6a56f7a163eb400d9f3569cd47f49d609d8a1332ebb20a88c only after every declared witness passed; the completion gate then passed.
+- One genuine native independent source review returned REVIEW-VERDICT: none. Parent collected its actual runtime receipt and admitted the exact target through the inherited canonical reviewer registry. Original-declaration correspondence was structural; original-input authenticity, provider-resolved model, billing and other unobserved runtime attributes are not inferred.
+- Actual root/generated-layout smoke exercised a reopen hint while the retained PR was closed, coherent acquisition of a different head, historical decision preservation and new-target invalidation, served replay without replacement, inconsistent global-ID refusal, legitimate foreign-number reuse, and closed acquisition followed by classification refusal. Supplied event head metadata never replaced the saved observation or granted authority.
+- The bounded intake diagnostic passed44 tests. Formal python3 tests/test-validation-tools.py passed648 tests, and formal tests/copier-update.sh --require-copier passed actual fresh-copy plus earliest-supported, oldest-supported and latest-stable updated-consumer exercises. Both unchanged mandatory commands passed in this task checkout through uv run --locked.
+- The parent-owned external execution issue23-pr-events-482-20261022 retains focused-01.json (sha256:d32135c97ba296f5345571ee68fcbc2e0d50a02b7e023097a9c715caf52c3d17) and authoritative-01.json (sha256:6cdb885132e5edd71cc488c977af0ff715d86a13d794a701413879a18d1ddffd), binding actual statuses/output digests to the genesis and reviewed target. Command endpoint observations remain separate from validation authority.
+- The two independent Orca research scopes and the native-runtime scope had tracked write_scope=[] and settled successfully. Parent checked the scoped evidence, performed code changes, runtime proof, actual review admission, validation, acceptance and commits; all three owned agent terminals were released with captured transcripts and no reclaimable worker remained.
+- The Issue14/15 investigation preserved the fixed comparison and found a mismatch between its declared Codex runtime version and installed package metadata, not a proven selected comparison runtime. Public provider documentation does not establish actual account entitlement, data conditions or additional-usage settings. No comparison inference, credential access, payment/configuration change or external mutation was performed.
+- The Issue17 observation remains bounded to selected evidence, not a productivity comparison. A reviewed local template-feedback draft suggests retaining per-command endpoints alongside the existing report without a schema or authority change; attribution and template revision remain unknown and no feedback record was persisted.
+- Source478 originals, candidate, unresolved findings and unknown history remain stopped and retained. This review never substitutes for the unidentified refused operation. Live notification delivery, automatic acquisition, latest-head/CI publication checks, reply/repair and crash recovery, and the concrete deployment prerequisites remain Issue23 obligations; Issue40 and actual Issue14/15 comparisons remain unfinished.
+- Lifecycle edits are a provisional finalization transaction. Archive-context completion validation and managed local publication are separate required checks; only the manager receipt establishes exact-source-branch publication and removal of this task worktree/temporary branch. No remote push, Issue/PR/release write or operational adoption is authorized by this record.

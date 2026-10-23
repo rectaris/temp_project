@@ -347,3 +347,4 @@ id	path
 479	docs/plan/checked/2026/10/16-31/479-preserve-stopped-independent-work-admission.md
 480	docs/plan/checked/2026/10/16-31/480-retain-pr-refresh-requests-through-advisory-collection.md
 481	docs/plan/checked/2026/10/16-31/481-filter-review-events-into-retained-refresh-requests.md
+482	docs/plan/checked/2026/10/16-31/482-request-refresh-for-pr-head-and-reopen-events.md
