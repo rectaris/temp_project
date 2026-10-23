@@ -14,6 +14,7 @@ from typing import Any
 
 
 MAX_SOURCE_BYTES = 512 * 1024
+MAX_PYTHON_SOURCE_BYTES = 2 * 1024 * 1024
 UPDATE_INVENTORY = "tests/fixtures/orchestration/copier-update-source-inventory.txt"
 
 
@@ -110,6 +111,61 @@ def pattern_matches(path: str, pattern: str) -> bool:
         prefix = pattern[:-3].rstrip("/")
         return path == prefix or path.startswith(prefix + "/")
     return re.fullmatch(re.escape(pattern).replace(r"\*", "[^/]*"), path) is not None
+
+
+def _describe_python_source(src: Source) -> dict[str, Any]:
+    """Describe one bounded data snapshot, never imported or executed code."""
+    result: dict[str, Any] = {
+        "path": src.path, "sha256": src.digest, "byte_limit": MAX_PYTHON_SOURCE_BYTES,
+        "status": "unknown", "reason": "source_unavailable",
+        "size_bytes": None, "line_count": None, "definitions": None,
+        "imports": None, "potential_runtime_loads": None,
+        "advisory_only": True, "grants_authority": False,
+        "limitations": [
+            "Runtime module resolution, conditional/cache selection and executed-source identity are unverified.",
+            "Alias and indirect dynamic loading are not exhaustively detected; call spellings do not prove callable identity.",
+            "Complete dependency graphs, cycles, agreed-boundary compliance and appropriate responsibility splits are unverified.",
+        ],
+    }
+    if src.text is None:
+        return result
+    text = src.text
+    result["size_bytes"] = len(text.encode("utf-8"))
+    result["line_count"] = (text.count("\r") + text.count("\n") - text.count("\r\n")
+                            + (1 if text and not text.endswith(("\r", "\n")) else 0))
+    definitions, imports, runtime_loads = [], [], []
+    runtime_names = {"__import__", "import_module", "spec_from_file_location",
+                     "spec_from_loader", "module_from_spec", "exec_module",
+                     "load_module", "exec", "eval"}
+    try:
+        for node in ast.walk(ast.parse(text, filename=src.path)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                kind = ("class" if isinstance(node, ast.ClassDef) else
+                        "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function")
+                definitions.append({"name": node.name, "kind": kind,
+                                    "line": node.lineno, "end_line": node.end_lineno})
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                imports.append({
+                    "kind": "from" if isinstance(node, ast.ImportFrom) else "import",
+                    "module": getattr(node, "module", None), "level": getattr(node, "level", 0),
+                    "names": [{"name": alias.name, "asname": alias.asname} for alias in node.names],
+                    "line": node.lineno, "end_line": node.end_lineno,
+                })
+            elif isinstance(node, ast.Call):
+                function = node.func
+                name = (function.id if isinstance(function, ast.Name) else
+                        function.attr if isinstance(function, ast.Attribute) else None)
+                if name in runtime_names:
+                    runtime_loads.append({"spelling": name, "line": node.lineno,
+                                          "end_line": node.end_lineno})
+    except (SyntaxError, ValueError, RecursionError):
+        result["reason"] = "syntax_or_parser_limit"
+        return result
+    result.update(status="parsed", reason=None,
+                  definitions=sorted(definitions, key=lambda row: row["line"]),
+                  imports=sorted(imports, key=lambda row: row["line"]),
+                  potential_runtime_loads=sorted(runtime_loads, key=lambda row: row["line"]))
+    return result
 
 
 def render_candidates(root: Path, paths: list[str], profile: str) -> str:
@@ -330,5 +386,9 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
     add("", "", "dynamic_consumers", "unknown", "Static candidates cannot prove arbitrary runtime callers, complete change scope, semantic necessity, Tier, acceptance or authority; parent review remains required.", [])
     lines = ["scope-candidates-purpose: advisory only; no scope expansion, required edit, Tier decision or acceptance"]
     lines.extend("scope-candidate: " + json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows)
+    for path in sorted(declared):
+        if path.endswith(".py"):
+            observed = _describe_python_source(source(path, limit=MAX_PYTHON_SOURCE_BYTES))
+            lines.append("python-source-observation: " + json.dumps(observed, ensure_ascii=False, sort_keys=True))
     lines.append(f"scope-diagnostic-elapsed-seconds: {time.monotonic() - started:.6f}")
     return "\n".join(lines) + "\n"

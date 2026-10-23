@@ -123,6 +123,36 @@ unknown. Only a whole module of literal name assignments and inert string
 expressions supports covered Python membership; never execute it to promote
 evidence. Explicit root-only declarations stay tentative and root-only.
 
+The same explicit option emits `python-source-observation: <JSON>` for each
+normalized `.py` path already declared in the authoring input's `write_scope`.
+These advisory records never inspect inferred counterparts or scan directories.
+Each record binds the available source SHA-256 to exact UTF-8 byte size, physical
+CR/LF/CRLF line count and AST function, async-function, class and import locations.
+Definition spans start at the AST declaration, not necessarily its decorators.
+Written import aliases, relative levels and nested or conditional imports are
+syntax observations, not resolved files or proof that an import executes.
+Known potential loader-call spellings are reported without arguments or bodies;
+aliases and indirect loading are not exhaustively detected and a spelling never
+proves callable identity.
+
+Read source only as bounded data through the existing descriptor-relative,
+no-follow, single-link regular-file and before/after/live identity checks.
+The per-file observation budget is 2 MiB, not a source acceptance limit or a
+requirement to split files. `status: parsed` establishes syntax extraction only.
+Unavailable source has unknown digest/measurements; syntax or parser failure
+retains observed source facts but leaves declaration/import results null, not
+proven empty. Neither kind of unknown rejects otherwise valid authoring input.
+A per-file stable read is no atomic cross-file snapshot or executed-code proof.
+Runtime resolution, conditional/cache selection, complete dependency graphs,
+cycles, actual agreed-boundary compliance and appropriate responsibility splits
+remain unverified; no unknown policy is invented or automatically enforced.
+Do not import or execute an inspected path, echo its source body or literal
+arguments, mutate input/files/plans/reservations, expand `write_scope`, or infer
+authority, semantic sufficiency, context/time savings or whole-Issue completion.
+Checks without the option and existing candidate rows keep their contract.
+Existing structural refusals, including symlinked write scopes, still refuse
+before these optional observations.
+
 ### Evidence For Implementation Assumptions
 
 Connect each design-critical assumption to the existing processing, its owners and consumers, the adopted tool version, and the intended end-to-end behavior.

@@ -860,6 +860,16 @@ _installed_refresh_case(project, state, sys.argv[3])
 PY_REFRESH_CASE
 }
 
+run_python_source_case() {
+  python3 - "$root" "$1" <<'PY_SOURCE_CASE'
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
+from validation_tools.plan_authoring import _installed_scope_observation_case
+_installed_scope_observation_case(Path(sys.argv[2]))
+PY_SOURCE_CASE
+}
+
 prepare_lane() {
   lane=$1
   base_ref=$2
@@ -1257,6 +1267,8 @@ validate_common_lane() {
     run_pr_refresh_case "$out" exercise
     echo "updated installed advisory refresh passed: ${out##*/}" >&2
   fi
+  run_python_source_case "$out"
+  echo "updated installed Python source observation passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
@@ -1266,6 +1278,8 @@ run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/f
   "$update_source" "$fresh_refresh_out" >/dev/null
 run_pr_refresh_case "$fresh_refresh_out" exercise
 echo "fresh installed advisory refresh passed" >&2
+run_python_source_case "$fresh_refresh_out"
+echo "fresh installed Python source observation passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)

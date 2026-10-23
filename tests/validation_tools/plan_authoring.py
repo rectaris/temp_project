@@ -17,6 +17,85 @@ FIXTURES = ROOT / "tests/fixtures/plan-authoring"
 ROOT_COMMAND = ROOT / "scripts/create-root-plan.py"
 
 
+def _python_source_rows(report: str) -> list[dict]:
+    prefix = "python-source-observation: "
+    return [json.loads(line.removeprefix(prefix)) for line in report.splitlines()
+            if line.startswith(prefix)]
+
+
+def _scope_cli(script: Path, profile: str, root: Path, source: Path, *, inspect: bool = True):
+    command = [sys.executable, "-B", str(script), "--root", str(root), "check"]
+    if profile == "generated":
+        command.extend(["--profile", "generated"])
+    command.extend(["--input", str(source)])
+    if inspect:
+        command.append("--scope-candidates")
+    return subprocess.run(command, cwd=root, capture_output=True, text=True)
+
+
+def _exercise_python_source_cli(script: Path, profile: str) -> dict:
+    case = PlanAuthoringTest()
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        _, source = case.scope_fixture(root, "src/observed.py", profile)
+        target = root / "src/observed.py"
+        target.parent.mkdir()
+        marker = root / "must-not-execute"
+        text = ("from pathlib import Path\n"
+                + f"Path({str(marker)!r}).write_text('executed')\n"
+                + "import os as system\nfrom .support import helper as chosen\n"
+                + "@decorator\nasync def run():\n    from package import nested\n    return nested\n"
+                + "class Example:\n    def method(self):\n        return __import__('dynamic')\n"
+                + "label = 'é'\nfrom package import *\n")
+        raw = text.replace("\n", "\r\n").encode("utf-8")
+        target.write_bytes(raw)
+        def snapshot():
+            return {str(path.relative_to(root)): (
+                None if path.is_dir() else (path.stat().st_ino, path.read_bytes())
+            ) for path in root.rglob("*")}
+        before = snapshot()
+        ordinary = _scope_cli(script, profile, root, source, inspect=False)
+        observed = _scope_cli(script, profile, root, source)
+        case.assertEqual(0, ordinary.returncode, ordinary.stderr)
+        case.assertEqual(0, observed.returncode, observed.stderr)
+        case.assertEqual([], _python_source_rows(ordinary.stdout))
+        rows = _python_source_rows(observed.stdout)
+        case.assertEqual(["src/observed.py"], [row["path"] for row in rows])
+        row = rows[0]
+        case.assertEqual("parsed", row["status"])
+        case.assertEqual("sha256:" + hashlib.sha256(raw).hexdigest(), row["sha256"])
+        case.assertEqual((len(raw), 13), (row["size_bytes"], row["line_count"]))
+        case.assertEqual([
+            {"kind": "async_function", "name": "run", "line": 6, "end_line": 8},
+            {"kind": "class", "name": "Example", "line": 9, "end_line": 11},
+            {"kind": "function", "name": "method", "line": 10, "end_line": 11},
+        ], row["definitions"])
+        case.assertEqual([
+            {"kind": "from", "module": "pathlib", "level": 0,
+             "names": [{"name": "Path", "asname": None}], "line": 1, "end_line": 1},
+            {"kind": "import", "module": None, "level": 0,
+             "names": [{"name": "os", "asname": "system"}], "line": 3, "end_line": 3},
+            {"kind": "from", "module": "support", "level": 1,
+             "names": [{"name": "helper", "asname": "chosen"}], "line": 4, "end_line": 4},
+            {"kind": "from", "module": "package", "level": 0,
+             "names": [{"name": "nested", "asname": None}], "line": 7, "end_line": 7},
+            {"kind": "from", "module": "package", "level": 0,
+             "names": [{"name": "*", "asname": None}], "line": 13, "end_line": 13},
+        ], row["imports"])
+        case.assertEqual([{"spelling": "__import__", "line": 11, "end_line": 11}],
+                         row["potential_runtime_loads"])
+        case.assertFalse(marker.exists())
+        case.assertNotIn(str(marker), observed.stdout)
+        case.assertEqual(before, snapshot())
+        return row
+
+
+def _installed_scope_observation_case(project: Path) -> None:
+    _exercise_python_source_cli(
+        project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
+    )
+
+
 class PlanAuthoringTest(unittest.TestCase):
     @staticmethod
     def module():
@@ -83,6 +162,120 @@ class PlanAuthoringTest(unittest.TestCase):
     def scope_rows(report: str) -> list[dict]:
         return [json.loads(line.removeprefix("scope-candidate: "))
                 for line in report.splitlines() if line.startswith("scope-candidate: ")]
+
+    def test_python_source_cli_reports_bound_positions_without_executing_input(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_python_source_cli(script, profile)
+
+    def test_python_source_unknowns_keep_valid_authoring_and_unavailable_dependencies(self):
+        scenarios = ("missing", "syntax", "encoding", "oversized", "symlink", "hardlink")
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for scenario in scenarios:
+                with self.subTest(profile=profile, scenario=scenario), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    _, source = self.scope_fixture(root, "src/observed.py", profile)
+                    target = root / "src/observed.py"
+                    target.parent.mkdir()
+                    if scenario == "syntax":
+                        target.write_bytes(b"def broken(:\n")
+                    elif scenario == "encoding":
+                        target.write_bytes(b"\xff\n")
+                    elif scenario == "oversized":
+                        target.write_bytes(b"#" + b"x" * (2 * 1024 * 1024))
+                    elif scenario in {"symlink", "hardlink"}:
+                        original = root / "uninspected.py"
+                        original.write_bytes(b"import os\n")
+                        if scenario == "symlink":
+                            target.symlink_to(original)
+                        else:
+                            os.link(original, target)
+                    before = source.read_bytes(), source.stat().st_ino
+                    ordinary = _scope_cli(script, profile, root, source, inspect=False)
+                    inspected = _scope_cli(script, profile, root, source)
+                    if scenario == "symlink":
+                        # Existing structural admission rejects this before any diagnostic.
+                        for result in (ordinary, inspected):
+                            self.assertNotEqual(0, result.returncode)
+                            self.assertEqual("", result.stdout)
+                        self.assertTrue(target.is_symlink())
+                        self.assertEqual(before, (source.read_bytes(), source.stat().st_ino))
+                        self.assertEqual([], list((root / "docs/plan/active").iterdir()))
+                        continue
+                    self.assertEqual(0, ordinary.returncode, ordinary.stderr)
+                    self.assertEqual(0, inspected.returncode, inspected.stderr)
+                    row, = _python_source_rows(inspected.stdout)
+                    self.assertEqual("unknown", row["status"])
+                    for field in ("definitions", "imports", "potential_runtime_loads"):
+                        self.assertIsNone(row[field])
+                    if scenario == "syntax":
+                        self.assertEqual("sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+                                         row["sha256"])
+                        self.assertEqual((13, 1), (row["size_bytes"], row["line_count"]))
+                    else:
+                        for field in ("sha256", "size_bytes", "line_count"):
+                            self.assertIsNone(row[field])
+                    self.assertEqual(before, (source.read_bytes(), source.stat().st_ino))
+                    self.assertEqual([], list((root / "docs/plan/active").iterdir()))
+
+    def test_python_source_physical_lines_empty_data_and_inclusive_byte_bound(self):
+        cases = ((b"", 0), ("label = 'é'\r#comment\r".encode(), 2),
+                 (b"#comment\nvalue=3", 2), (b"#" + b"x" * (2 * 1024 * 1024 - 1), 1))
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for raw, lines in cases:
+                with self.subTest(profile=profile, size=len(raw)), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    _, source = self.scope_fixture(root, "src/observed.py", profile)
+                    target = root / "src/observed.py"
+                    target.parent.mkdir()
+                    target.write_bytes(raw)
+                    result = _scope_cli(script, profile, root, source)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    row, = _python_source_rows(result.stdout)
+                    self.assertEqual("parsed", row["status"])
+                    self.assertEqual((len(raw), lines), (row["size_bytes"], row["line_count"]))
+                    self.assertEqual("sha256:" + hashlib.sha256(raw).hexdigest(), row["sha256"])
+                    self.assertEqual([], row["definitions"])
+                    self.assertEqual([], row["imports"])
+
+    def test_python_source_does_not_inspect_inferred_paths_or_admit_invalid_input(self):
+        declared = "scripts/project_workflow/plan_scope_candidates.py"
+        inferred = "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            document, source = self.scope_fixture(root, declared)
+            for relative in (declared, inferred):
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("def retained():\n    return 1\n")
+            document["write_paths"].append({"id": "notes", "path": "notes.md"})
+            document["requirements"][0]["write_paths"].append("notes")
+            source = self.write_input(root, document)
+            before = source.read_bytes()
+            result = _scope_cli(ROOT_COMMAND, "root", root, source)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(any(row["relation"] == "counterpart" and row["path"] == inferred
+                                for row in self.scope_rows(result.stdout)))
+            self.assertEqual([declared], [row["path"] for row in _python_source_rows(result.stdout)])
+            self.assertEqual([declared, "notes.md"],
+                             self.module().build_document(document, profile="root")["write_scope"])
+            self.assertEqual(before, source.read_bytes())
+            document["requirements"][0]["write_paths"] = ["undeclared-path"]
+            source = self.write_input(root, document)
+            for inspect in (False, True):
+                refused = _scope_cli(ROOT_COMMAND, "root", root, source, inspect=inspect)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+            self.assertEqual([], list((root / "docs/plan/active").iterdir()))
 
     def test_installed_scope_check_does_not_write_even_ignored_bytecode(self):
         with tempfile.TemporaryDirectory() as temporary:
