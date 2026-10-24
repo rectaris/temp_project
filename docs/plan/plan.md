@@ -10,4 +10,3 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 487	docs/plan/active/487-observe-static-relative-import-relations.md	deferred
-489	docs/plan/active/489-repair-relative-import-diagnostic-carrier-prose.md	in_progress

@@ -1,6 +1,6 @@
 # Repair routed relative-import diagnostic prose without changing source execution authority
 
-status: in_progress
+status: checked
 primary_invariant: Both routed decision-audit documents preserve their operative canonical owner-return route as line-closed plain prose, retain the complete source487 diagnostic contract only where its aggregate is installed, and change no source requirement, validation, safety or execution authority.
 task_types:
   - template_workflow
@@ -83,10 +83,10 @@ checked_summary_ja: 相対importの説明で改行をまたぐ行内コードを
 
 ## Tasks
 
-- [ ] Apply the complete retained aggregate guidance to the classified spec pair with same-line code spans and explicit installed-operation applicability; preserve every other definition, canonical route and authority boundary.
-- [ ] Observe the existing failing positive consumer after repair at its proper gate, then obtain genuine exact-target independent clearing review and the exact classified focused/full captures in the own locked environment.
-- [ ] Return exact evidence for outer product acceptance/commit/archive/publication; only after approval perform normal checked lifecycle/publication and verify task/branch retirement.
-- [ ] Retain original source487 custody and stopped history; do not activate, adopt, reapply or validate the source feature as a side effect of this repair.
+- [x] Apply the complete retained aggregate guidance to the classified spec pair with same-line code spans and explicit installed-operation applicability; preserve every other definition, canonical route and authority boundary.
+- [x] Observe the existing failing positive consumer after repair at its proper gate, then obtain genuine exact-target independent clearing review and the exact classified focused/full captures in the own locked environment.
+- [x] Return exact evidence for outer product acceptance/commit/archive/publication; only after approval perform normal checked lifecycle/publication and verify task/branch retirement.
+- [x] Retain original source487 custody and stopped history; do not activate, adopt, reapply or validate the source feature as a side effect of this repair.
 
 ## Validation Notes
 
@@ -96,3 +96,11 @@ checked_summary_ja: 相対importの説明で改行をまたぐ行内コードを
 - Focused selector witnesses the operative carrier consumer only. Independent exact-target review must also assess retained semantic content and installed-operation applicability; no predicate or structural authoring pass alone proves those semantics.
 - Source487 original focused/full commands and all requirements remain unchanged. This repair does not accept relative-import graph behavior, whole Issue16, runtime dependencies, productivity or operating adoption, and never touches source478 refusal/history.
 - Before any staging/commit/publication, return exact checked authoring and actual unchanged authoring lint/smoke evidence to the outer coordinator. The previous tracked-only fixture mismatch forbids assuming an untracked plan is present in fixture snapshots; any staging needed for faithful authoring validation still requires explicit outer approval.
+- Main observed the actual root-policy CLI pass and admitted genuine exact-target native review with no findings, receipt f3c36b97c806913574518ef8cd1a96be9d3c3f698e60c393c2ab84e75de7428f, for paired-doc target 74b9a41ca294949745f19ffa8d76b749290d612dfc1b984e453ec30b7128f5cf. The independent session read the frozen sources/specifications and made no product writes or test calls.
+- The sole declared focused consumer passed: one test, exit0. Main recorded parent-paired-prose-focused-validation-01 from the actual capture, not from review assertions.
+- Both unchanged authoritative commands ran in this task's own locked environment and exited0: scripts/lint-project-workflow.sh, including 656 validation-tools tests, and tests/smoke.sh. Main admitted parent-paired-prose-authoritative-validation-01 from capture 0dfdb5911c7c9d31b6bcbcc3fd565fc52476f9558a134728b0cb77bb492ac50b.
+- Main committed only the paired product documents as 7ffd704fbd7dc72388bbe8eba7cb9cee4e402970. Canonical parent-paired-prose-implementation-accepted-01 and the installed completion check accepted this exact committed target with settled review and passing focused/full evidence; normal archive/local publication is approved, with retirement verified only afterward.
+- The owner explicitly approved restricting only the existing execution directory from0775 to0700. Its identity/owner and state/journal bytes were unchanged by that permission action; no existing file was relabeled as accepted evidence, and no historical privacy, new genesis or reset consumption is inferred.
+- Native review used the admitted manual path with genuine transcript, hooks and receipt. No standard process-dispatch/collect provenance or unobserved runtime provider/profile identity is inferred. All earlier refusals, partial evidence, source stopped history and unknown consumption remain retained; source487 and Issue16 are not accepted or updated by this repair.
+- The archive gate correctly refused an unadmitted checked_summary_ja edit during main-owned bookkeeping. Main restored the admitted summary and all original non-note task prose without changing any protected field, condition, checker or authority; the refusal is retained as parent-archive-metadata-refusal-01.
+- Completion markers are unpublished finalization bookkeeping, not a claim that publication has already occurred. Task88's publication/retirement obligation remains binding and must be discharged by the actual later managed publication receipt before success is reported.

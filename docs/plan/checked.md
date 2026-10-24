@@ -350,3 +350,4 @@ id	path
 482	docs/plan/checked/2026/10/16-31/482-request-refresh-for-pr-head-and-reopen-events.md
 483	docs/plan/checked/2026/10/16-31/483-evaluate-explicit-required-ci-at-retained-head.md
 485	docs/plan/checked/2026/10/16-31/485-observe-explicit-python-sources-in-scope-diagnostics.md
+489	docs/plan/checked/2026/10/16-31/489-repair-relative-import-diagnostic-carrier-prose.md
