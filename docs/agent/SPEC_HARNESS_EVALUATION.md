@@ -79,6 +79,17 @@ A run observation is one evidence-linked outcome for one slot or named configura
 - Declared runtime and reasoning settings count as confirmed only when a run observed them and the observation matches the frozen declaration. An unobserved field is never read as agreement.
 - A schema-1 declared model counts as confirmed when a run observed a model identity. A schema-2 declared model counts as confirmed only when the observed identity equals it, and any unconfirmed run on either compared side withholds the recommendation with `model_identity_not_confirmed`.
 
+## Optional Paired Elapsed Descriptions
+
+- `--paired-elapsed` adds `paired_elapsed_seconds` to JSON and a corresponding text section for either schema. Without the flag, ordinary report bytes and existing callers are unchanged.
+- Each declared comparison enumerates the frozen case order and integer repetitions. Its `pairs` name `baseline_cell` and `candidate_cell`; existing `observations` bind present cells to source digests, outcomes and recorded metrics. An absent cell gains no invented observation or source digest.
+- `delta_seconds` is candidate minus baseline for the parsed `task_start_to_terminal_outcome` measurements. It is observed only when both records exist and both elapsed metrics are observed. Observed zero remains a value; `missing_reasons` distinguish absent records from unobserved metrics on either side.
+- Failed, timed-out and unavailable outcomes remain visible. Their observed terminal durations are not filtered out as unsuccessful runs. `timeout_censored` marks a pair containing a timeout; that duration is censored, not a completed-run latency or evidence of improved productivity.
+- `delta_summary` gives equally weighted measured-case/repetition `count`, `mean`, `median`, `min` and `max`. `expected_pairs` and `missing_pairs` retain the full roster denominator. No missing value is imputed. An empty sample has count zero and null statistics; one observed value is still descriptive only, and an even median averages the two central values.
+- Differences and summaries use the parsed values before display rounding to six decimal places. Summaries are never computed from the rounded pair rows. Cost, currencies and intervention counters gain no new arithmetic.
+- The descriptions change no comparison axis, quality denominator, blocker, limit or recommendation. They infer no uncertainty, causal effect or adoption. A flagged descriptive report is not a substitute for the ordinary report digest that existing profile consumers recompute; historical reports and frozen experiment command bindings are not rewritten.
+- Existing finite-value, input and 256-KiB UTF-8 output bounds still apply to the whole report. An oversized optional roster rejects before stdout rather than dropping pairs or raising a limit.
+
 ## Outcomes
 
 The report states one outcome per comparison.

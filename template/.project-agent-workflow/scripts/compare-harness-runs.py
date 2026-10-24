@@ -1926,6 +1926,140 @@ def build_report(
     }
 
 
+def _paired_elapsed_report(
+    protocol: dict[str, Any],
+    observations: list[dict[str, Any]],
+    comparisons: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Describe observed terminal durations without changing comparison decisions."""
+
+    named = protocol["schema_version"] == NAMED_SCHEMA_VERSION
+    by_cell = {record["cell"]: record for record in observations}
+    groups = []
+    cell_bytes = 0
+    for comparison in comparisons:
+        baseline_key = comparison["baseline_configuration" if named else "baseline_slot"]
+        candidate_key = comparison["candidate_configuration" if named else "candidate_slot"]
+        pairs = []
+        deltas = []
+        for case_id in protocol["case_order"]:
+            for repetition in range(1, protocol["repetitions"] + 1):
+                baseline_cell = f"{baseline_key}/{case_id}#{repetition}"
+                candidate_cell = f"{candidate_key}/{case_id}#{repetition}"
+                # Both formats print both labels. This is a lower bound, not a
+                # new roster limit; stop before building a huge impossible report.
+                cell_bytes += len(baseline_cell.encode("utf-8"))
+                cell_bytes += len(candidate_cell.encode("utf-8"))
+                if cell_bytes > MAX_OUTPUT_BYTES:
+                    raise ComparisonError(
+                        f"report exceeds the {MAX_OUTPUT_BYTES}-byte output bound; "
+                        "compare fewer records per invocation"
+                    )
+                baseline = by_cell.get(baseline_cell)
+                candidate = by_cell.get(candidate_cell)
+                missing = []
+                if baseline is None:
+                    missing.append("baseline_observation_missing")
+                elif baseline["elapsed_seconds"]["status"] != "observed":
+                    missing.append("baseline_elapsed_not_observed")
+                if candidate is None:
+                    missing.append("candidate_observation_missing")
+                elif candidate["elapsed_seconds"]["status"] != "observed":
+                    missing.append("candidate_elapsed_not_observed")
+                delta = None
+                if not missing:
+                    delta = candidate["elapsed_seconds"]["value"] - baseline["elapsed_seconds"]["value"]
+                    deltas.append(delta)
+                pairs.append(
+                    {
+                        "case_id": case_id,
+                        "repetition": repetition,
+                        "baseline_cell": baseline_cell,
+                        "candidate_cell": candidate_cell,
+                        "baseline_outcome": None if baseline is None else baseline["outcome"],
+                        "candidate_outcome": None if candidate is None else candidate["outcome"],
+                        "baseline_elapsed_status": (
+                            "missing_observation" if baseline is None else baseline["elapsed_seconds"]["status"]
+                        ),
+                        "candidate_elapsed_status": (
+                            "missing_observation" if candidate is None else candidate["elapsed_seconds"]["status"]
+                        ),
+                        "timeout_censored": (
+                            (baseline is not None and baseline["outcome"] == "timed_out")
+                            or (candidate is not None and candidate["outcome"] == "timed_out")
+                        ),
+                        "status": "not_observed" if missing else "observed",
+                        "delta_seconds": None if delta is None else round(delta, 6),
+                        "missing_reasons": missing,
+                    }
+                )
+        deltas.sort()
+        count = len(deltas)
+        middle = count // 2
+        median = None
+        if count:
+            median = deltas[middle] if count % 2 else (deltas[middle - 1] + deltas[middle]) / 2
+        groups.append(
+            {
+                "comparison": comparison["comparison"],
+                "baseline": baseline_key,
+                "candidate": candidate_key,
+                "expected_pairs": len(pairs),
+                "missing_pairs": len(pairs) - count,
+                "pairs": pairs,
+                "delta_summary": {
+                    "count": count,
+                    "mean": round(math.fsum(deltas) / count, 6) if count else None,
+                    "median": None if median is None else round(median, 6),
+                    "min": round(deltas[0], 6) if count else None,
+                    "max": round(deltas[-1], 6) if count else None,
+                },
+            }
+        )
+    return {
+        "metric_boundary": ELAPSED_BOUNDARY,
+        "delta_definition": "candidate_minus_baseline",
+        "weighting": "one_per_observed_case_repetition_pair",
+        "interpretation": (
+            "Descriptive terminal durations only; timeouts are censored, not completed-run "
+            "latencies. No uncertainty, causal effect or adoption is inferred."
+        ),
+        "comparisons": groups,
+    }
+
+
+def _render_paired_elapsed(report: dict[str, Any]) -> str:
+    lines = ["", "## Paired terminal elapsed descriptions", report["interpretation"]]
+    for group in report["comparisons"]:
+        summary = group["delta_summary"]
+        lines.append(
+            f"{group['comparison']}: candidate-minus-baseline seconds; "
+            f"expected={group['expected_pairs']} measured={summary['count']} "
+            f"missing={group['missing_pairs']}"
+        )
+        lines.append(
+            "  delta_summary: "
+            + " ".join(
+                f"{key}={value if value is not None else 'not_observed'}"
+                for key, value in summary.items()
+            )
+        )
+        for pair in group["pairs"]:
+            delta = pair["delta_seconds"]
+            lines.append(
+                f"  {pair['baseline_cell']} "
+                f"({pair['baseline_outcome'] or 'missing_observation'}, "
+                f"elapsed={pair['baseline_elapsed_status']}) -> {pair['candidate_cell']} "
+                f"({pair['candidate_outcome'] or 'missing_observation'}, "
+                f"elapsed={pair['candidate_elapsed_status']}): "
+                f"delta_seconds={delta if delta is not None else 'not_observed'} "
+                f"status={pair['status']} timeout_censored={pair['timeout_censored']} "
+                f"missing_reasons={pair['missing_reasons'] or 'none'}"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def render_text(report: dict[str, Any]) -> str:
     named = report["schema_version"] == NAMED_SCHEMA_VERSION
     lines = ["# Named configuration comparison" if named else "# Paired harness comparison", ""]
@@ -2116,6 +2250,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         metavar="PATH",
         help="explicit independently reviewed ordering attestation file",
     )
+    parser.add_argument(
+        "--paired-elapsed",
+        action="store_true",
+        help="add observed paired terminal elapsed differences and descriptive statistics",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser.parse_args(argv)
 
@@ -2139,10 +2278,16 @@ def main(argv: list[str] | None = None) -> int:
             observations, protocol, list(args.evidence), list(args.ordering_evidence)
         )
         report = build_report(protocol, observations, evidence)
+        if args.paired_elapsed:
+            report["paired_elapsed_seconds"] = _paired_elapsed_report(
+                protocol, observations, report["comparisons"]
+            )
         if args.format == "json":
             rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         else:
             rendered = render_text(report)
+            if args.paired_elapsed:
+                rendered += _render_paired_elapsed(report["paired_elapsed_seconds"])
         encoded = rendered.encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:
             raise ComparisonError(

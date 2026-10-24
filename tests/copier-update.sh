@@ -870,6 +870,84 @@ _installed_scope_observation_case(Path(sys.argv[2]))
 PY_SOURCE_CASE
 }
 
+run_paired_elapsed_case() {
+  python3 - "$root" "$1" <<'PY_PAIRED_ELAPSED_CASE'
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+source = Path(sys.argv[1]) / "tests/test-harness-comparison.py"
+spec = importlib.util.spec_from_file_location("installed_paired_elapsed_inputs", source)
+fixtures = importlib.util.module_from_spec(spec)
+exec(compile(source.read_bytes(), str(source), "exec"), fixtures.__dict__)
+project = Path(sys.argv[2])
+command = project / ".project-agent-workflow/scripts/compare-harness-runs.py"
+for scenario in ("complete", "missing-censored"):
+    if scenario == "complete":
+        protocol, records = fixtures.paired_elapsed_fixture([10, 100, 20], [15, 105, 21])
+        expected = {"count": 3, "mean": 3.666667, "median": 5, "min": 1, "max": 5}
+        expected_deltas = [5, 5, 1]
+    else:
+        protocol, records = fixtures.paired_elapsed_fixture([None, 100, 20], [5, 200, None])
+        records = [
+            row for row in records
+            if not (row["slot"] == "old_model_current_instructions" and row["repetition"] == 3)
+        ]
+        for row in records:
+            if row["slot"] == "new_model_current_instructions" and row["repetition"] > 1:
+                row["outcome"] = "timed_out" if row["repetition"] == 2 else "model_unavailable"
+                row["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+        expected = {"count": 1, "mean": 100, "median": 100, "min": 100, "max": 100}
+        expected_deltas = [100]
+    with tempfile.TemporaryDirectory(prefix="installed-paired-elapsed-") as temporary:
+        inputs = Path(temporary)
+        protocol_path = inputs / "protocol.json"
+        protocol_path.write_text(json.dumps(protocol) + "\n", encoding="utf-8")
+        arguments = ["--protocol", str(protocol_path), "--paired-elapsed"]
+        for index, record in enumerate(records):
+            path = inputs / f"observation-{index}.json"
+            path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            arguments += ["--observation", str(path)]
+        for index, payload in enumerate(fixtures.evidence_payloads(records)):
+            path = inputs / f"evidence-{index}.bin"
+            path.write_bytes(payload)
+            arguments += ["--evidence", str(path)]
+        for output_format in ("json", "text"):
+            result = subprocess.run(
+                [sys.executable, str(command), *arguments, "--format", output_format],
+                cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            if output_format == "text":
+                deltas = [float(value) for value in re.findall(r"\bdelta_seconds=(-?\d+(?:\.\d+)?)", result.stdout)]
+                assert deltas == expected_deltas, (scenario, deltas)
+                continue
+            report = json.loads(result.stdout)
+            group = report["paired_elapsed_seconds"]["comparisons"][0]
+            assert group["delta_summary"] == expected, (scenario, group["delta_summary"])
+            assert group["expected_pairs"] == 3
+            assert group["missing_pairs"] == 3 - expected["count"]
+            assert [row["delta_seconds"] for row in group["pairs"] if row["status"] == "observed"] == expected_deltas
+            assert report["comparisons"][0]["recommendation"] == "insufficient_evidence"
+            if scenario == "missing-censored":
+                first, timeout, unavailable = group["pairs"]
+                assert first["missing_reasons"] == ["baseline_elapsed_not_observed"]
+                assert timeout["candidate_outcome"] == "timed_out" and timeout["timeout_censored"]
+                assert unavailable["missing_reasons"] == [
+                    "baseline_observation_missing", "candidate_elapsed_not_observed",
+                ]
+                assert unavailable["candidate_outcome"] == "model_unavailable"
+                summaries = {row["slot"]: row for row in report["configuration_summaries"]}
+                assert summaries["old_model_current_instructions"]["quality_denominator"] == 2
+                assert summaries["new_model_current_instructions"]["quality_denominator"] == 3
+PY_PAIRED_ELAPSED_CASE
+}
+
 prepare_lane() {
   lane=$1
   base_ref=$2
@@ -1269,6 +1347,8 @@ validate_common_lane() {
   fi
   run_python_source_case "$out"
   echo "updated installed Python source observation passed: ${out##*/}" >&2
+  run_paired_elapsed_case "$out"
+  echo "updated installed paired terminal elapsed descriptions passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
@@ -1280,6 +1360,8 @@ run_pr_refresh_case "$fresh_refresh_out" exercise
 echo "fresh installed advisory refresh passed" >&2
 run_python_source_case "$fresh_refresh_out"
 echo "fresh installed Python source observation passed" >&2
+run_paired_elapsed_case "$fresh_refresh_out"
+echo "fresh installed paired terminal elapsed descriptions passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
