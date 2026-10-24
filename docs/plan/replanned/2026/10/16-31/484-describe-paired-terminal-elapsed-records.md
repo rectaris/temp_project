@@ -1,7 +1,6 @@
 # Optionally describe paired terminal elapsed differences while preserving ordinary comparison reports
 
-status: in_progress
-primary_invariant: Opt-in elapsed descriptions derive only from frozen case/repetition observation pairs, preserve zeros, missing and unsuccessful outcomes and source references, and leave ordinary report bytes, coverage, evidence and adoption rules and bounded read-only behavior unchanged.
+status: replanned
 task_types:
   - template_workflow
   - planning_docs
@@ -82,9 +81,16 @@ acceptance:
 validation_witness_schema: 1
 validation_witness_map:
   - {"acceptance_sha256":"sha256:5ba122434a47feee140eece5ab44b7d332bc3c91ac5adda4785fc97e4e50eac2","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/484-describe-paired-terminal-elapsed-records.md
+replan_contract: docs/plan/replanned/contracts/484-paired-elapsed-catalog-integration.json
 integration_gates:
-  - Publish this checked authoring through its exact bound direct task before product implementation. Admit a separate serial parent-direct execution inheriting accepted487 and canonical registry/history without reopening stopped source583 or held478.
-  - Main must explicitly accept exact authoring and final product/evidence before commit/archive/normal local publication; no external write, new payment/credential/provider or runtime/controller adoption is granted.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/488-integrate-paired-elapsed-governing-catalogs.md
+inherited_acceptance_digests:
+  - sha256:5ba122434a47feee140eece5ab44b7d332bc3c91ac5adda4785fc97e4e50eac2
 checked_summary_ja: 対応する経過時間記録の差分と記述統計を任意出力する
 
 ## Decisions
@@ -118,3 +124,8 @@ checked_summary_ja: 対応する経過時間記録の差分と記述統計を任
 - Actual synthetic-only complete/missing-censored comparator CLI captures and new baseline text captures exited0 with existing shared file ca7ee99428a90a0a3c67d35c9b73d6ad1966014add313ce4d8e656d625413a0d; no new feature output, real model performance or productivity is established.
 - Tier1/one acceptance, ordinary risk/ambiguity, unchanged security/validation/external authority. Full parent decision audit468f54a3ef63832a6b16a144d796f5f971b8564e1441a8c5b28894430737606c and closed advisory referent contract stay local outside numbered plans; they are not independent empirical acceptance.
 - No product write, staging or commit is authorized by this provisional authoring. Run current correspondence/scope candidates, inspect actual delivery links and preserve unknowns, then validate authoring and obtain main publication approval.
+- Actual product execution `issue15-paired-elapsed-484-20261024` retains the same genesis and every prior finding, refusal and known/unknown consumption. The first genuine independent product review returned Medium for removed ordinary-text boundary coverage. Main retained that finding and replaced the fixed-prose assertion with semantic CLI cases for eligible evidence, unobserved model identity and a fast critical failure; no wording test was restored.
+- Actual same-input CLI smoke made eight calls, verified paired arithmetic/censoring, four unchanged default text/JSON outputs and unchanged input/source/plan/index custody. The corrected target then passed `python3 tests/test-harness-comparison.py` (87 tests), but `python3 tests/test-harness-profiles.py` exited 1: the repository-default catalog still pins the old evaluation-policy digest. The remaining Copier command and both authoritative commands were not run; no further validation or correction followed the failure.
+- Main recorded `diagnosis_required`, obtained a fresh stock independent source diagnosis and matched its source-derived cause to the original failure output. The root and template specifications changed while both `harness-instructions.json` catalogs retain their exact published pre-change digests. Both catalogs lie outside this plan's admitted seven product paths. The independent reviewer had output-digest metadata only; Main separately inspected the original runtime output. Confirmation covers this exact defect, not product acceptance or installed-template success.
+- Canonical confirmed diagnosis and classification recorded `replan_required` with `scope_drift`. The requirement, acceptance, validation authority and seven-path scope remain unchanged pending an owner decision; no separate repair, successor, new execution genesis, catalog write, validation weakening or external effect is authorized here.
+- Preserve the unaccepted product target `sha256:9364172096621ad96c5c209169249029a1957cce3bb693a6d056f24bcae179b6` and its exact task checkout. No product commit, archive, local publication, Issue update, push or completion is claimed. Detailed failure, independent-review, diagnosis and classification evidence remains in the parent-owned execution directory outside the repository.

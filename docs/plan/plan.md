@@ -9,4 +9,4 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-484	docs/plan/active/484-describe-paired-terminal-elapsed-records.md	in_progress
+488	docs/plan/active/488-integrate-paired-elapsed-governing-catalogs.md	in_progress
