@@ -90,8 +90,134 @@ def _exercise_python_source_cli(script: Path, profile: str) -> dict:
         return row
 
 
+def _relative_import_record(report: str) -> dict:
+    prefix = "python-relative-import-relations: "
+    records = [json.loads(line.removeprefix(prefix)) for line in report.splitlines()
+               if line.startswith(prefix)]
+    if len(records) != 1:
+        raise AssertionError("Expected one explicit-source relative-import aggregate")
+    return records[0]
+
+
+def _exercise_relative_import_cli(script: Path, profile: str) -> None:
+    case = PlanAuthoringTest()
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        document, source = case.scope_fixture(root, "pkg/a.py", profile)
+        marker = root / "must-not-execute-relative-source"
+        sources = {
+            "pkg/a.py": ("from pathlib import Path\n"
+                         + f"Path({str(marker)!r}).write_text('executed')\n"
+                         + "from .b import value as chosen\nfrom .leaf import value\n"
+                         + "from . import b as maybe_module\nfrom .missing import value\n"
+                         + "from .amb import value\nfrom .broken import value\n"
+                         + "from .absent import value\nfrom ...outside import value\n"
+                         + "from .package import value\nfrom .b import *\n"
+                         + "from pkg.leaf import value\n"
+                         + "if False:\n    from .b import Conditional\n"
+                         + "def nested():\n    from .leaf import Nested\n"
+                         + "from typing import TYPE_CHECKING\n"
+                         + "if TYPE_CHECKING:\n    from .leaf import Typed\n"
+                         + "from .undeclared import value\n__import__('dynamic')\n"),
+            "pkg/b.py": "from .a import value\n",
+            "pkg/self.py": "from .self import value\n",
+            "pkg/leaf.py": "value = 1\n",
+            "pkg/nested/deep.py": "from ..leaf import value\n",
+            "pkg/package/__init__.py": "from ..leaf import value\n",
+            "pkg/amb.py": "value = 1\n",
+            "pkg/amb/__init__.py": "value = 1\n",
+            "pkg/broken.py": "def broken(:\n",
+        }
+        declared = sorted([*sources, "pkg/absent.py"])
+        document["write_paths"] = [{"id": f"observed-{i}", "path": path}
+                                   for i, path in enumerate(declared)]
+        document["requirements"][0]["write_paths"] = [p["id"] for p in document["write_paths"]]
+        source.write_text(json.dumps(document), encoding="utf-8")
+        for path, text in sources.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        hidden = root / "pkg/undeclared.py"
+        hidden.write_text("raise RuntimeError('undeclared-source-body-must-stay-unobserved')\n")
+
+        def snapshot():
+            return {str(path.relative_to(root)): (path.stat().st_ino, path.read_bytes())
+                    for path in root.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        ordinary = _scope_cli(script, profile, root, source, inspect=False)
+        result = _scope_cli(script, profile, root, source)
+        repeated = _scope_cli(script, profile, root, source)
+        for completed in (ordinary, result, repeated):
+            case.assertEqual(0, completed.returncode, completed.stderr)
+        case.assertNotIn("python-relative-import-relations:", ordinary.stdout)
+        graph = _relative_import_record(result.stdout)
+        case.assertEqual(graph, _relative_import_record(repeated.stdout))
+        case.assertEqual(before, snapshot())
+        case.assertFalse(marker.exists())
+        case.assertNotIn("undeclared-source-body-must-stay-unobserved", result.stdout)
+        case.assertEqual("observed_static_subgraph", graph["scope"])
+        case.assertTrue(graph["advisory_only"])
+        case.assertFalse(graph["grants_authority"])
+        case.assertEqual(declared, [node["path"] for node in graph["nodes"]])
+        pairs = {(row["source"]["path"], row["target"]["path"]) for row in graph["relations"]}
+        case.assertEqual({
+            ("pkg/a.py", "pkg/b.py"), ("pkg/a.py", "pkg/leaf.py"),
+            ("pkg/a.py", "pkg/package/__init__.py"), ("pkg/b.py", "pkg/a.py"),
+            ("pkg/self.py", "pkg/self.py"), ("pkg/nested/deep.py", "pkg/leaf.py"),
+            ("pkg/package/__init__.py", "pkg/leaf.py"),
+        }, pairs)
+        case.assertEqual([["pkg/a.py", "pkg/b.py"], ["pkg/self.py"]],
+                         [[node["path"] for node in cycle["members"]] for cycle in graph["cycles"]])
+        for relation in graph["relations"]:
+            for endpoint in (relation["source"], relation["target"]):
+                case.assertEqual("sha256:" + hashlib.sha256((root / endpoint["path"]).read_bytes()).hexdigest(),
+                                 endpoint["sha256"])
+            case.assertGreater(relation["level"], 0)
+            case.assertIsNotNone(relation["module"])
+            case.assertEqual("unknown", relation["execution_context"])
+            case.assertEqual("unknown", relation["imported_names_resolution"])
+            expected_kind = "package" if relation["target"]["path"].endswith("/__init__.py") else "module"
+            case.assertEqual(expected_kind, relation["target"]["kind"])
+        first = next(row for row in graph["relations"] if row["source"]["path"] == "pkg/a.py"
+                     and row["module"] == "b" and row["line"] == 3)
+        case.assertEqual([{"name": "value", "asname": "chosen"}], first["names"])
+        case.assertEqual(2, next(row for row in graph["relations"]
+                                 if row["source"]["path"] == "pkg/nested/deep.py")["level"])
+        reasons = {row["reason"] for row in graph["unresolved"]}
+        case.assertTrue({"absolute_import_resolution_unknown", "attribute_or_submodule_selection_unknown",
+                         "module_not_in_declared_set", "ambiguous_declared_module",
+                         "declared_target_unavailable_or_unparseable", "relative_level_outside_declared_root",
+                         "potential_runtime_load", "source_unavailable", "syntax_or_parser_limit"} <= reasons)
+        ambiguous = next(row for row in graph["unresolved"] if row["reason"] == "ambiguous_declared_module")
+        case.assertEqual(["pkg/amb.py", "pkg/amb/__init__.py"], ambiguous["declared_candidates"])
+        case.assertTrue(any(row.get("module") == "pkg.leaf" for row in graph["unresolved"]))
+        case.assertTrue(any(row.get("module") is None and row.get("names") ==
+                            [{"name": "b", "asname": "maybe_module"}]
+                            and row["reason"] == "attribute_or_submodule_selection_unknown"
+                            for row in graph["unresolved"]))
+        for cycle in graph["cycles"]:
+            for member in cycle["members"]:
+                case.assertEqual("sha256:" + hashlib.sha256((root / member["path"]).read_bytes()).hexdigest(),
+                                 member["sha256"])
+        # Removing the observed back edges changes this subgraph only; unresolved facts remain.
+        (root / "pkg/b.py").write_text("value = 1\n")
+        (root / "pkg/self.py").write_text("value = 1\n")
+        before_acyclic = snapshot()
+        acyclic = _scope_cli(script, profile, root, source)
+        case.assertEqual(0, acyclic.returncode, acyclic.stderr)
+        acyclic_graph = _relative_import_record(acyclic.stdout)
+        case.assertEqual([], acyclic_graph["cycles"])
+        case.assertTrue(acyclic_graph["unresolved"])
+        case.assertEqual(before_acyclic, snapshot())
+        case.assertFalse(marker.exists())
+
+
 def _installed_scope_observation_case(project: Path) -> None:
     _exercise_python_source_cli(
+        project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
+    )
+    _exercise_relative_import_cli(
         project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
     )
 
@@ -162,6 +288,14 @@ class PlanAuthoringTest(unittest.TestCase):
     def scope_rows(report: str) -> list[dict]:
         return [json.loads(line.removeprefix("scope-candidate: "))
                 for line in report.splitlines() if line.startswith("scope-candidate: ")]
+
+    def test_relative_import_cli_observes_bound_static_relations_cycles_and_unknowns(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_relative_import_cli(script, profile)
 
     def test_python_source_cli_reports_bound_positions_without_executing_input(self):
         for profile, script in (

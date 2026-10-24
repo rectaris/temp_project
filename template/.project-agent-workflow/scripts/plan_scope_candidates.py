@@ -9,7 +9,7 @@ import os
 import re
 import stat
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 
@@ -166,6 +166,114 @@ def _describe_python_source(src: Source) -> dict[str, Any]:
                   imports=sorted(imports, key=lambda row: row["line"]),
                   potential_runtime_loads=sorted(runtime_loads, key=lambda row: row["line"]))
     return result
+
+
+def _observed_cycle_components(adjacency: dict[str, set[str]]) -> list[list[str]]:
+    """Compute self-loop or multi-node components only in the observed subgraph."""
+    visited: set[str] = set()
+    finished: list[str] = []
+    for start in sorted(adjacency):
+        stack = [(start, False)]
+        while stack:
+            node, expanded = stack.pop()
+            if expanded:
+                finished.append(node)
+            elif node not in visited:
+                visited.add(node)
+                stack.append((node, True))
+                stack.extend((child, False) for child in sorted(adjacency[node], reverse=True)
+                             if child not in visited)
+    reverse: dict[str, set[str]] = {node: set() for node in adjacency}
+    for origin, destinations in adjacency.items():
+        for destination in destinations:
+            reverse[destination].add(origin)
+    visited.clear()
+    components = []
+    for start in reversed(finished):
+        if start in visited:
+            continue
+        members = []
+        pending = [start]
+        visited.add(start)
+        while pending:
+            node = pending.pop()
+            members.append(node)
+            for child in sorted(reverse[node], reverse=True):
+                if child not in visited:
+                    visited.add(child)
+                    pending.append(child)
+        if len(members) > 1 or start in adjacency[start]:
+            components.append(sorted(members))
+    return sorted(components)
+
+
+def _describe_relative_import_relations(observations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Derive static relative-import relations from existing observations, with no reads."""
+    indexed = {row["path"]: row for row in observations}
+    nodes = [{key: row[key] for key in ("path", "sha256", "status", "reason")}
+             for _, row in sorted(indexed.items())]
+    adjacency: dict[str, set[str]] = {
+        path: set() for path, row in indexed.items() if row["status"] == "parsed"
+    }
+    relations, unresolved = [], []
+    for path, row in sorted(indexed.items()):
+        origin = {"path": path, "sha256": row["sha256"]}
+        if row["status"] != "parsed":
+            unresolved.append({"source": origin, "reason": row["reason"], "line": None})
+            continue
+        for written in row["imports"]:
+            evidence = {"source": origin, **written, "execution_context": "unknown",
+                        "imported_names_resolution": "unknown"}
+            if not written["level"]:
+                unresolved.append({**evidence, "reason": "absolute_import_resolution_unknown"})
+                continue
+            if written["module"] is None:
+                unresolved.append({**evidence, "reason": "attribute_or_submodule_selection_unknown"})
+                continue
+            parent = PurePosixPath(path).parent
+            climb = written["level"] - 1
+            if climb > len(parent.parts):
+                unresolved.append({**evidence, "reason": "relative_level_outside_declared_root"})
+                continue
+            for _ in range(climb):
+                parent = parent.parent
+            module = parent.joinpath(*written["module"].split("."))
+            # Match strings in the explicit set only; never stat/read inferred paths.
+            candidates = [candidate for candidate in (
+                module.as_posix() + ".py", (module / "__init__.py").as_posix()
+            ) if candidate in indexed]
+            if len(candidates) != 1:
+                unresolved.append({**evidence, "reason": "ambiguous_declared_module" if candidates
+                                   else "module_not_in_declared_set", "declared_candidates": candidates})
+                continue
+            destination = indexed[candidates[0]]
+            if destination["status"] != "parsed":
+                unresolved.append({**evidence, "reason": "declared_target_unavailable_or_unparseable",
+                                   "declared_candidates": candidates})
+                continue
+            target = {"path": destination["path"], "sha256": destination["sha256"],
+                      "kind": "package" if PurePosixPath(destination["path"]).name == "__init__.py"
+                      else "module"}
+            relations.append({**evidence, "target": target})
+            adjacency[path].add(destination["path"])
+        for potential in row["potential_runtime_loads"]:
+            unresolved.append({"source": origin, **potential, "reason": "potential_runtime_load",
+                               "execution_context": "unknown"})
+    return {
+        "scope": "observed_static_subgraph", "advisory_only": True, "grants_authority": False,
+        "nodes": nodes, "relations": relations, "unresolved": unresolved,
+        "cycles": [{"members": [{"path": path, "sha256": indexed[path]["sha256"]}
+                                  for path in members]}
+                   for members in _observed_cycle_components(adjacency)],
+        "limitations": [
+            "Matches describe lexical relative module references only; package identity and runtime resolution are unknown.",
+            "Imported attributes, wildcard exports and attribute-versus-submodule selection are unknown.",
+            "All execution contexts are unknown, including conditional, nested and type-only imports.",
+            "Cycles are observed static subgraph components, not executed cycles or complete-project absence proofs.",
+            "Absolute, undeclared, unavailable, ambiguous, dynamic and indirect relationships remain unverified.",
+            "Per-file stable observations do not prove an atomic cross-file snapshot or executed-source identity.",
+        ],
+    }
 
 
 def render_candidates(root: Path, paths: list[str], profile: str) -> str:
@@ -386,9 +494,15 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
     add("", "", "dynamic_consumers", "unknown", "Static candidates cannot prove arbitrary runtime callers, complete change scope, semantic necessity, Tier, acceptance or authority; parent review remains required.", [])
     lines = ["scope-candidates-purpose: advisory only; no scope expansion, required edit, Tier decision or acceptance"]
     lines.extend("scope-candidate: " + json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows)
+    observations = []
     for path in sorted(declared):
         if path.endswith(".py"):
             observed = _describe_python_source(source(path, limit=MAX_PYTHON_SOURCE_BYTES))
+            observations.append(observed)
             lines.append("python-source-observation: " + json.dumps(observed, ensure_ascii=False, sort_keys=True))
+    if observations:
+        # python-relative-import-relations is an advisory aggregate, never runtime dependency proof.
+        lines.append("python-relative-import-relations: " + json.dumps(
+            _describe_relative_import_relations(observations), ensure_ascii=False, sort_keys=True))
     lines.append(f"scope-diagnostic-elapsed-seconds: {time.monotonic() - started:.6f}")
     return "\n".join(lines) + "\n"
