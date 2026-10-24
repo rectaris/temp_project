@@ -151,6 +151,43 @@ Checks without the option and existing candidate rows keep their contract.
 Existing structural refusals, including symlinked write scopes, still refuse
 before these optional observations.
 
+If the installed `--scope-candidates` diagnostic supports the aggregate, the
+same option emits one `python-relative-import-relations: <JSON>` aggregate
+when the explicit scope includes Python paths. Guidance about this aggregate
+does not establish availability or authorize a fallback in versions without
+it. It derives only from those
+already captured observations; it never opens inferred module paths, package
+initializers, counterparts or import roots. Nodes retain their observed paths,
+digests and parse/unavailable status.
+
+A static relative-import relation means a lexical relative module reference
+whose `module.py` or `module/__init__.py` spelling uniquely matches one explicitly
+declared parseable source. Resolve relative levels against the importing file's
+lexical directory only; this does not establish its runtime package identity.
+Both endpoints retain observed path/digest, the written import retains its
+location, level, module and aliases, and the target distinguishes module from
+package. Several declared candidates remain ambiguous even when one parses.
+Missing, undeclared, unavailable or unparseable targets remain unknown.
+
+For `from .module import name`, relate only the written module; imported names
+and wildcard exports remain unknown attributes or submodules.
+For `from . import name`, preserve that selection uncertainty without guessing
+an edge even when a similarly named file is declared. Absolute imports and
+potential loader-call spellings stay unresolved. Every execution context is
+explicitly unknown, including conditional, nested and type-only imports and
+`__package__` branches.
+
+An observed static subgraph cycle means a self-loop or multi-node strongly
+connected component of those recorded relations. Components and members are
+deterministic, with member path/digest evidence; this groups connected cyclic
+members rather than enumerating every simple cycle. An empty `cycles` list
+means no cycle was found in that observed subgraph only, never complete-project
+or executed acyclicity. Unavailable nodes and unresolved imports remain visible;
+per-file stability is still no atomic cross-file or executed-source guarantee.
+The aggregate grants no scope, policy, execution, review or acceptance authority.
+Ordinary checks, existing source/candidate rows and authoring decisions remain
+unchanged; full runtime dependency and responsibility-separation work is retained.
+
 ### Evidence For Implementation Assumptions
 
 Connect each design-critical assumption to the existing processing, its owners and consumers, the adopted tool version, and the intended end-to-end behavior.
