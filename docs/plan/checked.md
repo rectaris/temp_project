@@ -353,3 +353,4 @@ id	path
 489	docs/plan/checked/2026/10/16-31/489-repair-relative-import-diagnostic-carrier-prose.md
 487	docs/plan/checked/2026/10/16-31/487-observe-static-relative-import-relations.md
 488	docs/plan/checked/2026/10/16-31/488-integrate-paired-elapsed-governing-catalogs.md
+486	docs/plan/checked/2026/10/16-31/486-authenticate-notifications-before-retained-pr-refresh.md
