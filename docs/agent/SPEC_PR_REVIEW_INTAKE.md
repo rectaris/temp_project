@@ -223,6 +223,39 @@ Only the existing separately authorized coherent `collect` serves hints; event i
 Serving a hint names the observation actually saved, not confirmation that the payload head was acquired.
 Automatic reception and head-change/reopen acquisition remain integration work; supporting supplied event data installs no trigger or scheduler.
 
+## Signed Notification Receipt
+
+`receive-event-refresh` authenticates one supplied notification with a sender-shared key before passing it to the existing event filter and retained refresh requests.
+The signed UTF-8 JSON envelope has exactly `event_type`, `request_id` and `event`; their meanings and all enrollment, author and occurrence-ID rules are unchanged.
+Sign the complete original file bytes with HMAC-SHA256, including whitespace and any final newline.
+The signature is exactly `sha256=` followed by 64 lowercase hexadecimal characters.
+Changing the notification type, occurrence ID, payload or serialization requires a new signature.
+
+Every command removes `PR_REVIEW_INTAKE_SIGNING_KEY` from its process environment at entry, so collection children cannot inherit it.
+Only signed receipt uses the local value, requiring 32 through 4096 UTF-8 bytes.
+Length is not a proof of key entropy or secure provisioning.
+It accepts no key argument or key file, invokes no child or provider, and never prints or retains the key, signature or raw notification.
+Authentication precedes JSON parsing and state/lock access; missing keys, invalid signatures and malformed envelopes refuse without creating a state lock.
+Input uses the existing bounded, no-follow regular-file reader.
+
+After the operator has independently provisioned the sender/receiver key and approved the actual transport, the local invocation is:
+
+```sh
+python3 "$INTAKE" receive-event-refresh --repository example/project --pr 7 \
+  --envelope .agent-artifacts/pr-reviews/signed-envelope.json \
+  --signature "$SIGNATURE" --state .agent-artifacts/pr-reviews/pr7.json
+```
+
+The command returns the existing recorded/replayed/ignored advisory envelope.
+It reuses the same private lock, enrolled-target checks, atomic replacement, self/bot filters and pending/served replay rules.
+Only separately authorized coherent `collect` can serve the hint.
+A valid signature proves possession of the shared key, not GitHub provenance, trusted PR content, freshness, authorization or product acceptance.
+The existing request ID prevents reopening an already retained occurrence, not replay of content with another ID.
+
+This local receiver installs no Actions sender, HTTP endpoint, scheduler, debounce service, queue or credentials.
+Automatic authenticated Actions delivery, secret provisioning, transport/recovery, aggregation and live PR introduction remain integration work.
+The shared-key interface is not a selection or activation of the deployment's GitHub App, hosting, permissions or authentication settings.
+
 ## Remaining Integration
 
 

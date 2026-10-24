@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+import hmac
 import importlib.util
 import json
 import math
@@ -64,7 +65,7 @@ def canonical(value: Any) -> bytes:
     return raw
 
 
-def decode(raw: bytes) -> Any:
+def decode(raw: bytes, *, strict_utf8: bool = False) -> Any:
     if len(raw) > MAX_BYTES:
         raise IntakeError("JSON input exceeds size limit")
 
@@ -86,7 +87,7 @@ def decode(raw: bytes) -> Any:
         raise IntakeError("JSON input contains a nonfinite number")
 
     try:
-        return json.loads(raw, object_pairs_hook=unique, parse_float=number,
+        return json.loads(raw.decode("utf-8") if strict_utf8 else raw, object_pairs_hook=unique, parse_float=number,
                           parse_constant=constant)
     except (UnicodeError, ValueError, RecursionError, OverflowError) as exc:
         raise IntakeError("input is not bounded unambiguous UTF-8 JSON") from exc
@@ -516,7 +517,8 @@ def request_refresh(state: dict[str, Any], name: str, number: int, identity: str
     return result
 
 
-def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, str]]:
+def request_event_refresh(state: dict[str, Any], args: argparse.Namespace, *,
+                          event: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, str]]:
     """Filter supplied PR/review data into existing caller-identified acquisition hints."""
     validate_state(state)
     name, number = repository(args.repository), positive(args.pr, "PR number")
@@ -524,7 +526,7 @@ def request_event_refresh(state: dict[str, Any], args: argparse.Namespace) -> tu
         raise IntakeError("refresh request belongs to another enrolled repository or PR")
     identity = refresh_request_id(args.request_id)
     event_type = text(args.event_type, "event type", 100)
-    event = object_value(read_input(args.event), "review event")
+    event = object_value(read_input(args.event) if event is None else event, "review event")
 
     def ignored(reason: str) -> tuple[dict[str, Any], dict[str, str]]:
         return state, {"disposition": "ignored", "reason": reason, "request_id": identity}
@@ -765,16 +767,37 @@ def read_fd(fd: int) -> bytes:
     return bytes(raw)
 
 
-def read_input(path: Path) -> Any:
+def read_input_bytes(path: Path) -> bytes:
     directory = open_directory(path.parent)
     try:
         fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
         try:
-            return decode(read_fd(fd))
+            return read_fd(fd)
         finally:
             os.close(fd)
     finally:
         os.close(directory)
+
+
+def read_input(path: Path) -> Any:
+    return decode(read_input_bytes(path))
+
+
+def authenticated_event(args: argparse.Namespace, signing_key: str) -> dict[str, Any]:
+    """Authenticate the complete envelope before parsing or touching retained state."""
+    key = signing_key.encode("utf-8")
+    if not 32 <= len(key) <= 4096:
+        raise IntakeError("notification signing key is unavailable or invalid")
+    if re.fullmatch(r"sha256=[0-9a-f]{64}", args.signature) is None:
+        raise IntakeError("notification authentication failed")
+    raw = read_input_bytes(args.envelope)
+    expected = "sha256=" + hmac.new(key, raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, args.signature):
+        raise IntakeError("notification authentication failed")
+    envelope = exact(decode(raw, strict_utf8=True), {"event_type", "request_id", "event"}, "notification envelope")
+    args.event_type = text(envelope["event_type"], "event type", 100)
+    args.request_id = refresh_request_id(envelope["request_id"])
+    return object_value(envelope["event"], "review event")
 
 
 @contextmanager
@@ -945,9 +968,11 @@ def collect(args: argparse.Namespace, script_dir: Path) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
+    signing_key = os.environ.pop("PR_REVIEW_INTAKE_SIGNING_KEY", "")
     parser = IntakeArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("collect", "reconcile", "classify", "report", "request-refresh", "request-event-refresh"):
+    for name in ("collect", "reconcile", "classify", "report", "request-refresh", "request-event-refresh",
+                 "receive-event-refresh"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state", required=True, type=Path)
         if name == "collect":
@@ -971,15 +996,21 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             command.add_argument("--expected-head")
             command.add_argument("--required-check", action="append", default=[])
             command.add_argument("--required-status", action="append", default=[])
-        elif name in ("request-refresh", "request-event-refresh"):
+        elif name in ("request-refresh", "request-event-refresh", "receive-event-refresh"):
             command.add_argument("--repository", required=True)
             command.add_argument("--pr", required=True, type=int)
-            command.add_argument("--request-id", required=True)
+            if name == "receive-event-refresh":
+                command.add_argument("--envelope", required=True, type=Path)
+                command.add_argument("--signature", required=True)
+            else:
+                command.add_argument("--request-id", required=True)
             if name == "request-event-refresh":
                 command.add_argument("--event-type", required=True)
                 command.add_argument("--event", required=True, type=Path)
     try:
         args = parser.parse_args(argv)
+        event = authenticated_event(args, signing_key) if args.command == "receive-event-refresh" else None
+        signing_key = ""
         with state_lock(args.state) as directory:
             state = read_state(directory, args.state.name)
             previous = state
@@ -1001,8 +1032,8 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
                 state = classify(state, args)
             elif args.command == "request-refresh":
                 state = request_refresh(state, args.repository, args.pr, args.request_id)
-            elif args.command == "request-event-refresh":
-                state, event_result = request_event_refresh(state, args)
+            elif args.command in ("request-event-refresh", "receive-event-refresh"):
+                state, event_result = request_event_refresh(state, args, event=event)
             rendered = report(state)
             if args.command == "report" and (args.expected_head is not None or
                                              args.required_check or args.required_status):
@@ -1012,7 +1043,7 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
                 rendered = {"advisory_only": True, "grants_authority": False, **event_result, "report": rendered}
             output = canonical(rendered).decode("utf-8")
             if observation is not None or args.command == "classify" or (
-                    args.command in ("request-refresh", "request-event-refresh") and state is not previous):
+                    args.command in ("request-refresh", "request-event-refresh", "receive-event-refresh") and state is not previous):
                 store_state(directory, args.state.name, state)
             print(output, end="")
         return 0

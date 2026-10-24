@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import os
 import select
@@ -533,6 +534,7 @@ class PrReviewIntakeTest(unittest.TestCase):
         binary.write_text("#!" + sys.executable + "\n" + '''import json,os,sys
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
+if 'PR_REVIEW_INTAKE_SIGNING_KEY' in os.environ: sys.exit(94)
 args=sys.argv[1:]
 if args[:5] != ['api','--hostname','github.com','--method','GET']: sys.exit(91)
 endpoint=args[5]
@@ -1525,6 +1527,156 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                 self.assertFalse(report["grants_authority"])
                 self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
 
+    def test_signed_non_utf8_envelopes_refuse_without_state_replacement(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.ingest(generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            value = {"event_type": "issue_comment", "request_id": "encoding:1", "event": review_event()}
+            for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
+                raw = json.dumps(value).encode(encoding)
+                refused = self.signed_request({}, "", raw=raw, generated=generated)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_collection_children_cannot_inherit_notification_signing_key(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            environment = self.fake_github(snapshot())
+            key = "isolated-collection-custody-key-00000001"
+            environment["PR_REVIEW_INTAKE_SIGNING_KEY"] = key
+            result = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                  "--provider-configured", "--task-authorized",
+                                  generated=generated, environment=environment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["provenance"], "github_get")
+            self.assertEqual(json.loads(result.stdout)["pull_request"]["head_sha"], HEAD)
+            self.assertNotIn(key, result.stdout + result.stderr)
+            self.assertNotIn(key.encode(), self.state.read_bytes())
+
+    def signed_request(self, event: dict, identity: str, *, event_type: str = "issue_comment",
+                       generated: bool = False, raw: bytes | None = None,
+                       signature: str | None = None, key: str | None = "isolated-synthetic-reception-key-00000001",
+                       environment: dict | None = None) -> subprocess.CompletedProcess:
+        raw = raw if raw is not None else json.dumps(
+            {"event_type": event_type, "request_id": identity, "event": event}).encode()
+        envelope = self.base / "signed-envelope.json"
+        envelope.write_bytes(raw)
+        if signature is None:
+            signature = "sha256=" + hmac.new(
+                (key or "").encode(), raw, hashlib.sha256).hexdigest()
+        environment = dict(environment if environment is not None else os.environ)
+        environment.pop("PR_REVIEW_INTAKE_SIGNING_KEY", None)
+        if key is not None:
+            environment["PR_REVIEW_INTAKE_SIGNING_KEY"] = key
+        return self.run_cli("receive-event-refresh", "--repository", "example/project", "--pr", "7",
+                            "--envelope", str(envelope), "--signature", signature,
+                            generated=generated, environment=environment)
+
+    def test_signed_receipt_preserves_observations_and_authenticates_every_envelope_field(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            original = self.ingest(generated=generated)
+            for kind, action in (("issue_comment", "edited"), ("pull_request_review", "submitted"),
+                                 ("pull_request_review_comment", "created"), ("pull_request", "synchronize"),
+                                 ("pull_request", "reopened")):
+                event = review_event(kind, action)
+                identity = f"signed:{kind}:{action}"
+                result = self.signed_request(event, identity, event_type=kind, generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                envelope = json.loads(result.stdout)
+                self.assertEqual(envelope["disposition"], "recorded")
+                self.assertEqual(envelope["report"]["target_digest"], original["target_digest"])
+                self.assertEqual(envelope["report"]["refresh_requests"][identity],
+                                 {"status": "pending", "served_observation": None})
+                self.assertTrue(envelope["advisory_only"])
+                self.assertFalse(envelope["grants_authority"])
+                before = self.state.read_bytes(), self.state.stat().st_ino
+                replay = self.signed_request(event, identity, event_type=kind, generated=generated)
+                self.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            value = {"event_type": "issue_comment", "request_id": "tamper:1", "event": review_event()}
+            raw = json.dumps(value).encode()
+            key = "isolated-synthetic-reception-key-00000001"
+            signature = "sha256=" + hmac.new(key.encode(), raw, hashlib.sha256).hexdigest()
+            mutations = []
+            for field, replacement in (("event_type", "pull_request"), ("request_id", "tamper:2"),
+                                       ("event", review_event(action="edited"))):
+                changed = dict(value); changed[field] = replacement
+                mutations.append(json.dumps(changed).encode())
+            mutations.append(raw + b"\n")
+            for changed in mutations:
+                refused = self.signed_request({}, "", raw=changed, signature=signature, generated=generated)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+                self.assertNotIn(key, refused.stderr)
+            self.assertNotIn(key.encode(), self.state.read_bytes())
+            self.assertNotIn(signature.encode(), self.state.read_bytes())
+
+    def test_signed_authentication_and_ambiguous_inputs_refuse_before_state_or_lock_creation(self) -> None:
+        for generated in (False, True):
+            for key, raw, signature in (
+                    (None, b"{}", None), ("short", b"{}", None), ("x" * 4097, b"{}", None),
+                    ("x" * 32, b"{}", "sha256=" + "0" * 64),
+                    ("x" * 32, b"{}", "sha1=" + "0" * 40),
+                    ("x" * 32, b"{}", None),
+                    ("x" * 32, b'{"event_type":"push","event_type":"push","request_id":"x","event":{}}', None),
+                    ("x" * 32, b'{"event_type":"push","request_id":"x","event":null}', None),
+                    ("x" * 32, b"not-json", None)):
+                self.state.unlink(missing_ok=True)
+                self.state.with_name(self.state.name + ".lock").unlink(missing_ok=True)
+                refused = self.signed_request({}, "bad", raw=raw, signature=signature, key=key, generated=generated)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+                self.assertNotIn("Traceback", refused.stderr)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(self.state.with_name(self.state.name + ".lock").exists())
+            self.ingest(generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            for raw in (b'{"event_type":"push","request_id":"x","event":{},"extra":1}', b"x" * (8 * 1024 * 1024 + 1)):
+                refused = self.signed_request({}, "bad", raw=raw, generated=generated)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_signed_receipt_keeps_filter_routing_and_served_replay_boundaries(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            (self.base / "count").unlink(missing_ok=True)
+            value = snapshot()
+            value["allowed_bots"] = ["review-bot[bot]"]
+            self.ingest(value, generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            for author, kind, reason in (("operator", "User", "self_response"),
+                                         ("other[bot]", "Bot", "bot_not_allowed")):
+                event = review_event(author=author, author_type=kind)
+                result = self.signed_request(event, "ignored", generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["disposition"], "ignored")
+                self.assertEqual(json.loads(result.stdout)["reason"], reason)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            event = review_event()
+            event["repository"]["id"] = 23
+            refused = self.signed_request(event, "contradictory", generated=generated)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            event = review_event(author="review-bot[bot]", author_type="Bot")
+            result = self.signed_request(event, "served:1", generated=generated)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            environment = self.fake_github(value)
+            self.assertFalse((self.base / "count").exists())
+            collected = self.run_cli("collect", "--repository", "example/project", "--pr", "7",
+                                     "--provider-configured", "--task-authorized", "--allow-bot", "review-bot[bot]",
+                                     generated=generated, environment=environment)
+            self.assertEqual(collected.returncode, 0, collected.stderr)
+            self.assertEqual(json.loads(collected.stdout)["refresh_requests"]["served:1"]["status"], "served")
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            replay = self.signed_request(event, "served:1", generated=generated)
+            self.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
+            self.assertEqual(json.loads(replay.stdout)["report"]["pending_refresh_requests"], [])
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
     """Exercise actual disposable installed entrypoints, not source-copy equality."""
@@ -1583,6 +1735,22 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
         fixture.assertEqual(json.loads(result.stdout)["report"]["schema_version"], 1)
         fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
         event_ids = set()
+        signed_event = review_event()
+        signed = fixture.signed_request(signed_event, "signed:installed", generated=True)
+        fixture.assertEqual(signed.returncode, 0, signed.stderr)
+        fixture.assertEqual(json.loads(signed.stdout)["disposition"], "recorded")
+        event_ids.add("signed:installed")
+        signed_raw = (fixture.base / "signed-envelope.json").read_bytes()
+        signed_key = b"isolated-synthetic-reception-key-00000001"
+        signature = "sha256=" + hmac.new(signed_key, signed_raw, hashlib.sha256).hexdigest()
+        saved = state.read_bytes(), state.stat().st_ino
+        tampered = fixture.signed_request({}, "", raw=signed_raw + b"\n",
+                                          signature=signature, generated=True)
+        fixture.assertNotEqual(tampered.returncode, 0)
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
+        replay = fixture.signed_request(signed_event, "signed:installed", generated=True)
+        fixture.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
         for kind, action in (("issue_comment", "created"), ("pull_request_review", "submitted"),
                              ("pull_request_review_comment", "created"),
                              ("pull_request", "synchronize"), ("pull_request", "reopened")):
