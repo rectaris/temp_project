@@ -1,6 +1,6 @@
 # Integrate optional paired elapsed descriptions with governing catalog identities
 
-status: in_progress
+status: checked
 primary_invariant: Opt-in elapsed descriptions derive only from frozen case/repetition observation pairs, preserve zeros, missing and unsuccessful outcomes and source references, and leave ordinary report bytes, coverage, evidence and adoption rules and bounded read-only behavior unchanged.
 implementation_mode: parent_direct
 replan_sources:
@@ -117,11 +117,11 @@ checked_summary_ja: 経過時間差分の任意出力と評価仕様の登録簿
 
 ## Tasks
 
-- [ ] Verify the promoted candidate and every retained execution/failure/review binding through the published transition and canonical fresh successor admission before any product edit.
-- [ ] Synchronize both explicit governing policy catalog digests and the exact installed-template overlay registration while preserving all original feature and ordinary-output semantics.
-- [ ] Exercise actual default and opt-in CLI behavior, ordinary profile validation and delivered fresh/all updated consumers, retaining numeric, missing/censored outcomes and input immutability.
-- [ ] Obtain genuine exact-target independent clearing review and all unchanged focused/full witnesses in the bound environment; diagnose actual failures without retries or unclassified fixes.
-- [ ] Only after Main approval commit and accept the exact product, complete/archive with final lifecycle checks, normally publish/retire this task and update only evidence-supported Issue subfeature checkboxes.
+- [x] Verify the promoted candidate and every retained execution/failure/review binding through the published transition and canonical fresh successor admission before any product edit.
+- [x] Synchronize both explicit governing policy catalog digests and the exact installed-template overlay registration while preserving all original feature and ordinary-output semantics.
+- [x] Exercise actual default and opt-in CLI behavior, ordinary profile validation and delivered fresh/all updated consumers, retaining numeric, missing/censored outcomes and input immutability.
+- [x] Obtain genuine exact-target independent clearing review and all unchanged focused/full witnesses in the bound environment; diagnose actual failures without retries or unclassified fixes.
+- [x] Only after Main approval commit and accept the exact product, complete/archive with final lifecycle checks, normally publish/retire this task and update only evidence-supported Issue subfeature checkboxes.
 
 ## Validation Notes
 
@@ -131,3 +131,16 @@ checked_summary_ja: 経過時間差分の任意出力と評価仕様の登録簿
 - Eight original actual offline CLI calls proved paired arithmetic/censoring, four default-byte matches and input/source/plan/index custody. This is supplied synthetic-record behavior, not model performance, productivity, statistical inference or whole-Issue completion.
 - The complete source requirements and acceptance are inherited exactly. Broader Issue15 uncertainty/holdout/other metrics/baseline100/live comparison, writable promotion and held478 remain separate and unmet.
 - All authoring, promotion and lifecycle bytes remain provisional until canonical transition publication. Product implementation remains blocked until its separately published source and actual successor route/execution gates pass.
+
+- Prerequisites fulfilled through local transition commit9befa929e9b38743b119cd3adfdbc0bf6b76d92f, verified schema4 promotion and fresh successor admission. The genuine stock route completed with one plan read0 and inherited0; canonical route admission and execution checks passed before the new catalog edits.
+- Both catalog evaluation-policy content digests now match their own delivered specifications. The exclusive update-source overlay registers the shared comparator, both specifications and both catalogs. Existing IDs, revision labels, security entries, optional selections and historical records remain unchanged.
+- Current same-input CLI smoke executed8 comparator calls, preserving4 ordinary JSON/text before-byte matches, expected paired arithmetic and missing/censored outcomes, and input/source/plan/index custody. Actual empty-profile check and render also exited0 with empty supplemental instructions and runtime activation not_observed. These are synthetic-record correctness witnesses, not productivity or performance evidence.
+- Genuine exact-target native review returned REVIEW-VERDICT: none after47 source-only commands, all exit0, with0 inherited turns and no tests, scripts, network or helpers. Main inspected the original output and manifest, then admitted the actual receipt through the returned canonical command; review event sha256:902e918ab5e5fceaf2206571dde84559a39c61cd2f14ca220003fbd02bb43d61.
+- All3 focused commands passed unchanged: comparison87 tests, profiles18 tests and real fresh/all supported updated installed Copier consumers. Main verified captured output bytes and admitted focused capture sha256:3489d1c21567d7253cb9967c8a7009969631e7076431db4139553e98393fba82.
+- Both authoritative commands passed unchanged in this task's own uv environment: scripts/lint-project-workflow.sh and tests/smoke.sh. Main verified output bytes and admitted capture sha256:e60266ce4017e6d69d1ae58ed1418f23bd6894b1b56161581f817b0092958716. No declared check was skipped or weakened.
+- Main approved and committed exactly the9 reviewed product paths as20f50bf0c519209c2e1295a71f891340e75f4eb7. Canonical implementation acceptance and completion check passed for target sha256:ea6b839871da62db9175354236e188c7fd4378674e5b88bfeeeeb9e5f4d3e72a; acceptance event sha256:a29e568e4e58b22e5044b547104bd47dbaf10824590d296c2393aeb71385dc51.
+- The source484 stopped state and journal were both re-read and byte-identical to their pre-transition custody snapshots. Its original failures, two Medium reviews, scope-drift classification, cumulative observations and unknown consumption remain historical evidence; no source run was reopened or rewritten.
+- The EMPTY product-write-scope Orca supervisor submitted its own succeeded role receipt. Main accepted only the inspected bounded transport/review result, released the role normally and closed its sole parent-created ended terminal without force or takeover; the complete exact-checkout terminal listing then contained0 entries.
+- All task-local .agent-logs and .agent-artifacts were retained in a private external archive before normal checkout removal. Actual archive creation and comparison of every member to its source both exited0; archive sha256:8e4aefbbfa1e194394b7572dc840c385144be5021bbf1e75ac66c02baae67421. The local template-feedback draft remains unpersisted, with template revision and attribution unknown.
+- No Issue15 checkbox is added by this bounded delivery: elapsed descriptions alone do not complete the compound distribution/uncertainty/holdout item or attest the whole Issue's acceptance. No external provider read/write, push, PR, release, configuration/account/runtime change or product-link/public-URL change was performed for this closure.
+- Final lifecycle bytes are provisional until normal task publication and retirement. Only the canonical manager's actual publication receipt proves source-branch advancement and removal of the exact task checkout and temporary branch; this note is not that receipt. Standard completion/finalization owns the plan-index link changes.
