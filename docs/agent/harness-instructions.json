@@ -5,7 +5,7 @@
       "id": "harness-evaluation-policy",
       "revision": "v1",
       "path": "docs/agent/SPEC_HARNESS_EVALUATION.md",
-      "content_digest": "sha256:c65a54ba0780605330033fe54e98dd74521b30d15558ca9ceb7dd45caa04500b",
+      "content_digest": "sha256:e7ea2aea0db2a8ba6db739689662ce1755fc73ed7759603daffcea6dc1cb10ea",
       "rationale": "This policy governs evidence-bound harness comparison and remains outside optional supplemental selection."
     },
     {

@@ -1926,6 +1926,16 @@ def build_report(
     }
 
 
+def _paired_elapsed_quantile(values: list[float], probability: float) -> float:
+    """Interpolate one quantile from nonempty sorted, unrounded deltas."""
+    position = (len(values) - 1) * probability
+    lower = int(position)
+    fraction = position - lower
+    if not fraction:
+        return values[lower]
+    return values[lower] + (values[lower + 1] - values[lower]) * fraction
+
+
 def _paired_elapsed_report(
     protocol: dict[str, Any],
     observations: list[dict[str, Any]],
@@ -1997,8 +2007,13 @@ def _paired_elapsed_report(
         count = len(deltas)
         middle = count // 2
         median = None
+        p25 = p75 = None
+        interquartile_range = None
         if count:
             median = deltas[middle] if count % 2 else (deltas[middle - 1] + deltas[middle]) / 2
+            p25 = _paired_elapsed_quantile(deltas, 0.25)
+            p75 = _paired_elapsed_quantile(deltas, 0.75)
+            interquartile_range = p75 - p25
         groups.append(
             {
                 "comparison": comparison["comparison"],
@@ -2013,6 +2028,11 @@ def _paired_elapsed_report(
                     "median": None if median is None else round(median, 6),
                     "min": round(deltas[0], 6) if count else None,
                     "max": round(deltas[-1], 6) if count else None,
+                    "p25": None if p25 is None else round(p25, 6),
+                    "p75": None if p75 is None else round(p75, 6),
+                    "interquartile_range": (
+                        None if interquartile_range is None else round(interquartile_range, 6)
+                    ),
                 },
             }
         )

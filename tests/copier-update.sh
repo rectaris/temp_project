@@ -944,12 +944,16 @@ fixtures = importlib.util.module_from_spec(spec)
 exec(compile(source.read_bytes(), str(source), "exec"), fixtures.__dict__)
 project = Path(sys.argv[2])
 command = project / ".project-agent-workflow/scripts/compare-harness-runs.py"
-for scenario in ("complete", "missing-censored"):
+for scenario in ("complete", "missing-censored", "empty", "interpolation", "unrounded"):
+    expected_pairs = 3
     if scenario == "complete":
         protocol, records = fixtures.paired_elapsed_fixture([10, 100, 20], [15, 105, 21])
-        expected = {"count": 3, "mean": 3.666667, "median": 5, "min": 1, "max": 5}
+        expected = {
+            "count": 3, "mean": 3.666667, "median": 5, "min": 1, "max": 5,
+            "p25": 3, "p75": 5, "interquartile_range": 2,
+        }
         expected_deltas = [5, 5, 1]
-    else:
+    elif scenario == "missing-censored":
         protocol, records = fixtures.paired_elapsed_fixture([None, 100, 20], [5, 200, None])
         records = [
             row for row in records
@@ -959,8 +963,36 @@ for scenario in ("complete", "missing-censored"):
             if row["slot"] == "new_model_current_instructions" and row["repetition"] > 1:
                 row["outcome"] = "timed_out" if row["repetition"] == 2 else "model_unavailable"
                 row["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
-        expected = {"count": 1, "mean": 100, "median": 100, "min": 100, "max": 100}
+        expected = {
+            "count": 1, "mean": 100, "median": 100, "min": 100, "max": 100,
+            "p25": 100, "p75": 100, "interquartile_range": 0,
+        }
         expected_deltas = [100]
+    elif scenario == "empty":
+        protocol, records = fixtures.paired_elapsed_fixture([None] * 3, [None] * 3)
+        expected = {
+            "count": 0, "mean": None, "median": None, "min": None, "max": None,
+            "p25": None, "p75": None, "interquartile_range": None,
+        }
+        expected_deltas = []
+    elif scenario == "interpolation":
+        protocol, records = fixtures.paired_elapsed_fixture([0] * 4, [1, 2, 9, 20])
+        expected_pairs = 4
+        expected = {
+            "count": 4, "mean": 8, "median": 5.5, "min": 1, "max": 20,
+            "p25": 1.75, "p75": 11.75, "interquartile_range": 10,
+        }
+        expected_deltas = [1, 2, 9, 20]
+    else:
+        protocol, records = fixtures.paired_elapsed_fixture(
+            [0] * 4, [0.00000049, 0.00000049, 0.00000049, 0.00000149],
+        )
+        expected_pairs = 4
+        expected = {
+            "count": 4, "mean": 0.000001, "median": 0, "min": 0, "max": 0.000001,
+            "p25": 0, "p75": 0.000001, "interquartile_range": 0,
+        }
+        expected_deltas = [0, 0, 0, 0.000001]
     with tempfile.TemporaryDirectory(prefix="installed-paired-elapsed-") as temporary:
         inputs = Path(temporary)
         protocol_path = inputs / "protocol.json"
@@ -981,14 +1013,24 @@ for scenario in ("complete", "missing-censored"):
             )
             assert result.returncode == 0, result.stderr
             if output_format == "text":
-                deltas = [float(value) for value in re.findall(r"\bdelta_seconds=(-?\d+(?:\.\d+)?)", result.stdout)]
+                deltas = [
+                    float(value) for value in re.findall(
+                        r"\bdelta_seconds=(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)", result.stdout, re.I,
+                    )
+                ]
                 assert deltas == expected_deltas, (scenario, deltas)
+                quartiles = dict(re.findall(
+                    r"\b(p25|p75|interquartile_range)=([^\s]+)", result.stdout,
+                ))
+                for key in ("p25", "p75", "interquartile_range"):
+                    value = None if quartiles[key] == "not_observed" else float(quartiles[key])
+                    assert value == expected[key], (scenario, key, value)
                 continue
             report = json.loads(result.stdout)
             group = report["paired_elapsed_seconds"]["comparisons"][0]
             assert group["delta_summary"] == expected, (scenario, group["delta_summary"])
-            assert group["expected_pairs"] == 3
-            assert group["missing_pairs"] == 3 - expected["count"]
+            assert group["expected_pairs"] == expected_pairs
+            assert group["missing_pairs"] == expected_pairs - expected["count"]
             assert [row["delta_seconds"] for row in group["pairs"] if row["status"] == "observed"] == expected_deltas
             assert report["comparisons"][0]["recommendation"] == "insufficient_evidence"
             if scenario == "missing-censored":
