@@ -1,6 +1,6 @@
 # Complete canonical catalog data in ordinary scope diagnostic fixtures
 
-status: in_progress
+status: checked
 primary_invariant: Ordinary root/generated scope diagnostic fixtures provide their existing canonical catalog declarations through the established data-copy mechanism, preserving every original assertion, explicit unknown counterexample and source491 requirement, safety and execution boundary.
 task_types:
   - template_workflow
@@ -85,11 +85,11 @@ checked_summary_ja: 変更範囲候補の試験データに既存の登録簿を
 
 ## Tasks
 
-- [ ] Add the corresponding canonical catalog data paths to the existing ordinary root/generated scope fixture copy lists and change no assertion or deliberate unknown case.
-- [ ] Observe actual constructed fixture data and unchanged public scope CLI behavior, then document only this bounded test-infrastructure change in the changelog.
-- [ ] Obtain genuine final-target independent clearing review and the exact focused/classified authoritative captures in the own locked environment before product commit and acceptance.
-- [ ] Complete/archive and normally managed-publish/retire this exact repair task, preserving original source custody and all stopped records.
-- [ ] Return the exact checked repair proof for separate parent-owned source activation; do not reactivate, apply or validate source491 as part of this repair task.
+- [x] Add the corresponding canonical catalog data paths to the existing ordinary root/generated scope fixture copy lists and change no assertion or deliberate unknown case.
+- [x] Observe actual constructed fixture data and unchanged public scope CLI behavior, then document only this bounded test-infrastructure change in the changelog.
+- [x] Obtain genuine final-target independent clearing review and the exact focused/classified authoritative captures in the own locked environment before product commit and acceptance.
+- [x] Complete/archive and normally managed-publish/retire this exact repair task, preserving original source custody and all stopped records.
+- [x] Return the exact checked repair proof for separate parent-owned source activation; do not reactivate, apply or validate source491 as part of this repair task.
 
 ## Validation Notes
 
@@ -98,3 +98,11 @@ checked_summary_ja: 変更範囲候補の試験データに既存の登録簿を
 - Full decision audit and disposition of the diagnostic reviewer recommendation stay outside numbered plans. Fixture completeness is a separate bounded prerequisite, not a claim that source producer applicability, installed delivery or whole Issue17/35 is accepted.
 - Focused class execution witnesses existing authoring/root-only checks. Actual parent smoke and exact-target review must also assess the intended fixture data; a class pass alone does not establish source491 semantic acceptance.
 - Stage only the provisional new repair plan, source491 lifecycle deferral/prerequisite and active index before authoring validation so tracked-only fixtures see the actual proposed plan. No original dirty product file is promoted or staged here.
+- Main changed only the three canonical data entries in the existing fixture-copy lists and the scoped changelog entry. No assertion, deliberate counterexample, production observer, checker or source491 candidate was edited.
+- Actual parent smoke constructed both layouts, observed regular single-link copied data matching each current root/template source digest, and exercised the public scope CLI with unchanged fixture/input bytes; both exited0. Evidence afeaa0fac67e1d242bc6f1ba1db5e2c02d8d40df03290f1f2ed3d01d5d00fca7 proves this prerequisite only, not source491 execution or acceptance.
+- Genuine fresh exact-target native review returned none for target53d467443a77d813163035021ee2dd4f761241858bb1add5653d4b28ba7c5a39, with inherited_turns0. Its35 source-only commands included two ordinary grep no-match exits; no repository code or test was run by the reviewer. Main admitted the actual receipt under the inherited canonical registry.
+- The exact declared focused class passed36 tests in11.576 seconds, exit0, output f0291f5145a7b54812420f5ee29aed1ee8b81de80ce39e84c096e7d7778b6d25. Main verified the captured bytes, genesis and current target, then recorded focused-validation-01. Neither authoritative command nor product acceptance is inferred.
+- Both unchanged classified authoritative commands passed in this task's own locked environment: scripts/lint-project-workflow.sh output30b9feb97a7ca08f8b7ba16d4cfefde991b09fa4b03f3295f01df276bfd5c289 and tests/smoke.sh output018372d70f2bff33cfe03f9d00416f9c04e2136b4625417e3939edb25d17990f. Main verified both output byte digests and admitted authoritative-validation-01 against the current genesis/target.
+- Main committed only the classified product pair as e6e71431ec3e61165678bb4ecf92529a83aab3c4. Canonical implementation-accepted-01 and the completion gate accepted that exact descendant commit, final-target clearing review and every declared passing capture. This accepts only the fixture prerequisite.
+- At wrap-up, the project-owned agent_select_local mode produced only .agent-artifacts/template-feedback/native-output-parent-custody-precondition.json from reviewed input4ada311bfd6fcb4bfa2fd496257e32531cf8e450149ab6b6b1bcb170dc67f70e. Template revision and attribution remain unknown; no tracked feedback record or external issue was persisted.
+- The final completion markers prepare the unpublished lifecycle transaction; they are not a claim that archive, managed publication or retirement already occurred. Task91 publication/retirement and Task92 exact checked-proof delivery remain binding postconditions until their actual later receipts. Source491 remains stopped/deferred, its original bytes and Medium finding remain retained, and no activation or source validation was performed here.

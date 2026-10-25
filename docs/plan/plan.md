@@ -10,4 +10,3 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 491	docs/plan/active/491-surface-governing-catalog-scope-references.md	deferred
-492	docs/plan/active/492-complete-scope-fixture-canonical-catalog-inputs.md	in_progress
