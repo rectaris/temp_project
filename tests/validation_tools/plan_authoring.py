@@ -271,12 +271,15 @@ class PlanAuthoringTest(unittest.TestCase):
                 "copier.yml", "template/.project-agent-workflow/ownership.yaml",
                 "scripts/validate-copier-update.py",
                 "template/.project-agent-workflow/scripts/validate-copier-update.py",
+                "docs/agent/harness-instructions.json",
+                "template/.project-agent-workflow/docs/agent/harness-instructions.json",
                 "tests/copier-update.sh",
                 "tests/fixtures/orchestration/copier-update-source-inventory.txt",
             ]
         else:
             sources = [".project-agent-workflow/ownership.yaml",
-                       ".project-agent-workflow/scripts/validate-copier-update.py"]
+                       ".project-agent-workflow/scripts/validate-copier-update.py",
+                       ".project-agent-workflow/docs/agent/harness-instructions.json"]
         for relative in sources:
             target = directory / relative
             target.parent.mkdir(parents=True, exist_ok=True)
