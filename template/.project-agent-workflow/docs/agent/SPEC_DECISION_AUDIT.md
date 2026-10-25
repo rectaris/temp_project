@@ -121,6 +121,28 @@ unknown. Only a whole module of literal name assignments and inert string
 expressions supports covered Python membership; never execute it to promote
 evidence. Explicit root-only declarations stay tentative and root-only.
 
+The option also projects `governing_sources` declarations from the fixed root
+`docs/agent/harness-instructions.json` and its `template/` counterpart, or from
+the installed `.project-agent-workflow/docs/agent/harness-instructions.json`.
+It reads each catalog through the existing 512 KiB bounded stable no-follow
+data reader, without opening a referenced governing or supplemental asset.
+Supported schema-1 projections contain at most 64 unique governing declarations
+with normalized relative paths of at most 4096 characters and declared digests.
+Supplemental record contents and actual source/digest agreement are not checked;
+this is not a second catalog or profile acceptance validator.
+An unambiguous declaration matching an explicit write path or pattern emits an
+existing `registration` row with the catalog's own SHA-256 as evidence.
+`covered` means the catalog itself matches an explicit scope path or pattern;
+`declared` still records exact literal membership. A wildcard needs no added
+literal entry. Missing, unsafe, malformed, duplicate-key, conflicting or
+unsupported projections remain `unknown`, not proven empty coverage.
+When a projection is `unknown`, the row retains the metadata path and any
+available source digest as evidence.
+Its candidate `path` stays empty unless the catalog itself matches an explicit
+scope path or pattern; an evidence location alone proves no candidate relation.
+No row requires an edit, updates a digest, selects a profile or grants authority;
+the full profile checker and every existing admission gate remain unchanged.
+
 The same explicit option emits `python-source-observation: <JSON>` for each
 normalized `.py` path already declared in the authoring input's `write_scope`.
 These advisory records never inspect inferred counterparts or scan directories.

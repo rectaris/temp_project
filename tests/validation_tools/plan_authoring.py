@@ -213,11 +213,171 @@ def _exercise_relative_import_cli(script: Path, profile: str) -> None:
         case.assertFalse(marker.exists())
 
 
+def _exercise_catalog_scope_cli(script: Path, profile: str) -> None:
+    case = PlanAuthoringTest()
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        base = "docs/agent/" if profile == "root" else ".project-agent-workflow/docs/agent/"
+        referenced = base + "SPEC_CATALOG_PROBE.md"
+        document, source = case.scope_fixture(root, referenced, profile)
+        catalogs = [(base + "harness-instructions.json", referenced, referenced)]
+        if profile == "root":
+            catalogs.append(("template/.project-agent-workflow/docs/agent/harness-instructions.json",
+                             "template/.project-agent-workflow/docs/agent/SPEC_CATALOG_PROBE.md",
+                             ".project-agent-workflow/docs/agent/SPEC_CATALOG_PROBE.md"))
+        valid = {}
+        for catalog, _, declared_reference in catalogs:
+            content = {
+                "schema_version": 1,
+                "governing_sources": [{
+                    "id": "probe-policy", "revision": "v1", "path": declared_reference,
+                    "content_digest": "sha256:" + "0" * 64,
+                    "rationale": "Keep the declared source visible without reading it.",
+                }],
+                "supplemental_revisions": [],
+            }
+            valid[catalog] = json.dumps(content) + "\n"
+            target = root / catalog
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(valid[catalog], encoding="utf-8")
+
+        def set_scope(paths):
+            document["write_paths"] = [{"id": f"probe-{index}", "path": path}
+                                       for index, path in enumerate(paths)]
+            document["requirements"][0]["write_paths"] = [
+                item["id"] for item in document["write_paths"]]
+            source.write_text(json.dumps(document) + "\n", encoding="utf-8")
+
+        def snapshot():
+            return {str(path.relative_to(root)): path.read_bytes()
+                    for path in root.rglob("*") if path.is_file() and not path.is_symlink()}
+
+        def observe(*, inspect=True, guard_references=False):
+            before = snapshot()
+            if guard_references:
+                # Audit actual filesystem access, rather than replacing the data reader.
+                guard = (
+                    "import os,runpy,sys\n"
+                    "def audit(event,args):\n"
+                    "    if event=='open' and isinstance(args[0],(str,bytes)) and "
+                    "os.fsdecode(args[0]).split('/')[-1]=='SPEC_CATALOG_PROBE.md':\n"
+                    "        raise RuntimeError('referenced source must not be opened')\n"
+                    "sys.addaudithook(audit)\n"
+                    "sys.argv=sys.argv[1:]\n"
+                    "sys.path.insert(0,os.path.dirname(sys.argv[0]))\n"
+                    "runpy.run_path(sys.argv[0],run_name='__main__')\n"
+                )
+                command = [sys.executable, "-B", "-c", guard, str(script),
+                           "--root", str(root), "check"]
+                if profile == "generated":
+                    command.extend(["--profile", "generated"])
+                command.extend(["--input", str(source), "--scope-candidates"])
+                result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+            else:
+                result = _scope_cli(script, profile, root, source, inspect=inspect)
+            case.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            case.assertEqual(before, snapshot())
+            return [row for row in case.scope_rows(result.stdout)
+                    if row["relation"] == "registration"
+                    and any(item["path"] in valid for item in row["evidence"])]
+
+        references = [item[1] for item in catalogs]
+        set_scope(references)
+        case.assertEqual([], observe(inspect=False))
+        rows = observe(guard_references=True)
+        case.assertEqual({(path, reference, "review_required")
+                          for path, reference, _ in catalogs},
+                         {(row["path"], row["related_path"], row["status"]) for row in rows})
+        for row in rows:
+            case.assertEqual([{"path": row["path"], "line": None,
+                               "sha256": "sha256:" + hashlib.sha256(
+                                   valid[row["path"]].encode()).hexdigest()}], row["evidence"])
+            case.assertFalse(row["declared"])
+        set_scope(references + list(valid))
+        rows = observe()
+        case.assertEqual({(catalog, "covered", True) for catalog in valid},
+                         {(row["path"], row["status"], row["declared"]) for row in rows})
+        set_scope([catalog.rsplit("/", 1)[0] + "/**" for catalog in valid])
+        rows = observe()
+        case.assertEqual({(catalog, "covered", False) for catalog in valid},
+                         {(row["path"], row["status"], row["declared"]) for row in rows})
+        set_scope(["product/unrelated.txt"])
+        case.assertEqual([], observe())
+
+        set_scope([catalog.rsplit("/", 1)[0] + "/**" for catalog in valid])
+        target = root / catalogs[0][0]
+        original = json.loads(valid[catalogs[0][0]])
+        duplicate = json.loads(valid[catalogs[0][0]])
+        duplicate["governing_sources"].append({
+            **duplicate["governing_sources"][0],
+            "id": "another-policy", "content_digest": "sha256:" + "1" * 64,
+        })
+        traversal = json.loads(valid[catalogs[0][0]])
+        traversal["governing_sources"][0]["path"] = "../SPEC_CATALOG_PROBE.md"
+        line_separator = json.loads(valid[catalogs[0][0]])
+        line_separator["governing_sources"][0]["path"] = "docs/agent/SPEC_\u2028PROBE.md"
+        unsupported = {**original, "schema_version": 2}
+        surrogate_cases = []
+        for character in ("\ud800", "\udfff"):
+            surrogate = json.loads(valid[catalogs[0][0]])
+            surrogate["governing_sources"][0]["path"] = (
+                catalogs[0][2].rsplit("/", 1)[0] + "/SPEC_" + character + "PROBE.md")
+            surrogate_cases.append(json.dumps(surrogate).encode())
+        malformed_cases = [
+            *surrogate_cases,
+            b"{not json",
+            valid[catalogs[0][0]].replace('"schema_version": 1',
+                                        '"schema_version": 1, "schema_version": 1').encode(),
+            json.dumps(duplicate).encode(), json.dumps(traversal).encode(),
+            json.dumps(unsupported).encode(), b"\xff",
+            json.dumps({**original, "schema_version": True}).encode(),
+            json.dumps(line_separator).encode(),
+            valid[catalogs[0][0]].encode() + b"\n__import__('pathlib').Path('catalog-execution-marker').touch()",
+            b"[" * 2000 + b"]" * 2000, b" " * (512 * 1024 + 1),
+        ]
+        for content in malformed_cases:
+            target.write_bytes(content)
+            row = next(row for row in observe() if row["path"] == catalogs[0][0])
+            case.assertEqual("unknown", row["status"])
+            case.assertEqual("", row["related_path"])
+        target.unlink()
+        row = next(row for row in observe() if row["path"] == catalogs[0][0])
+        case.assertEqual("unknown", row["status"])
+        external = root / "untrusted-catalog.json"
+        external.write_text(valid[catalogs[0][0]], encoding="utf-8")
+        for link in ("symlink", "hardlink"):
+            if link == "symlink":
+                target.symlink_to(external)
+            else:
+                os.link(external, target)
+            row = next(row for row in observe() if row["path"] == catalogs[0][0])
+            case.assertEqual("unknown", row["status"])
+            case.assertIsNone(row["evidence"][0]["sha256"])
+            target.unlink()
+        empty = {**original, "governing_sources": []}
+        target.write_text(json.dumps(empty) + "\n", encoding="utf-8")
+        case.assertFalse(any(row["path"] == catalogs[0][0] for row in observe()))
+
+        set_scope(references)
+        for catalog in valid:
+            (root / catalog).unlink()
+        rows = observe(guard_references=True)
+        case.assertEqual(
+            {(catalog, "", "", "unknown", False, None) for catalog in valid},
+            {(item["path"], row["path"], row["related_path"], row["status"],
+              row["declared"], item["sha256"])
+             for row in rows for item in row["evidence"]},
+        )
+
+
 def _installed_scope_observation_case(project: Path) -> None:
     _exercise_python_source_cli(
         project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
     )
     _exercise_relative_import_cli(
+        project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
+    )
+    _exercise_catalog_scope_cli(
         project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
     )
 
@@ -291,6 +451,14 @@ class PlanAuthoringTest(unittest.TestCase):
     def scope_rows(report: str) -> list[dict]:
         return [json.loads(line.removeprefix("scope-candidate: "))
                 for line in report.splitlines() if line.startswith("scope-candidate: ")]
+
+    def test_catalog_cli_preserves_declared_scope_and_unsafe_unknown_boundaries(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_catalog_scope_cli(script, profile)
 
     def test_relative_import_cli_observes_bound_static_relations_cycles_and_unknowns(self):
         for profile, script in (

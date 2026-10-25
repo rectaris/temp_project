@@ -105,6 +105,62 @@ class Source:
         return None
 
 
+def _catalog_governing_paths(snapshot: Source) -> list[str] | None:
+    """Project declarations only; never read assets or validate a profile."""
+    if snapshot.text is None:
+        return None
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate catalog key")
+            result[key] = value
+        return result
+
+    def reject_constant(_value: str) -> None:
+        raise ValueError("unsupported JSON constant")
+
+    try:
+        catalog = json.loads(snapshot.text, object_pairs_hook=unique_object,
+                             parse_constant=reject_constant)
+        if (not isinstance(catalog, dict)
+                or set(catalog) != {"schema_version", "governing_sources", "supplemental_revisions"}
+                or type(catalog["schema_version"]) is not int or catalog["schema_version"] != 1
+                or not isinstance(catalog["supplemental_revisions"], list)):
+            return None
+        entries = catalog["governing_sources"]
+        if not isinstance(entries, list) or len(entries) > 64:
+            return None
+        paths: list[str] = []
+        identifiers: set[str] = set()
+        seen_paths: set[str] = set()
+        for entry in entries:
+            if (not isinstance(entry, dict)
+                    or set(entry) != {"id", "revision", "path", "content_digest", "rationale"}
+                    or not all(isinstance(value, str) for value in entry.values())
+                    or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", entry["id"])
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", entry["revision"])
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", entry["content_digest"])
+                    or not entry["rationale"].strip()):
+                return None
+            path = entry["path"]
+            relative = PurePosixPath(path)
+            if (not path or len(path) > 4096 or "\\" in path or relative.is_absolute()
+                    or ".." in relative.parts or str(relative) != path or path == "."
+                    or any(ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF
+                           or char in "\x85\u2028\u2029"
+                           for char in path)
+                    or entry["id"] in identifiers or path in seen_paths):
+                return None
+            identifiers.add(entry["id"])
+            seen_paths.add(path)
+            paths.append(path)
+        return paths
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def pattern_matches(path: str, pattern: str) -> bool:
     # Same path grammar as the existing Copier ownership validator, not shell globbing.
     if pattern.endswith("/**"):
@@ -491,6 +547,25 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
                 "Declared inventory membership only, not proof of the active loop, file admission or installed delivery.", evidence)
             add(UPDATE_INVENTORY, path, "update_consumer", "review_required" if status == "review_required" else "unknown",
                 "An omitted registration can leave an old consumer. Membership alone cannot prove the actual loop input, missing/symlink source admission or delivery; verify the actual updated consumer.", evidence)
+    catalogs = [("docs/agent/harness-instructions.json", ""),
+                ("template/.project-agent-workflow/docs/agent/harness-instructions.json", "template/")] if is_root else [
+                    (".project-agent-workflow/docs/agent/harness-instructions.json", "")]
+    for catalog_path, prefix in catalogs:
+        snapshot = source(catalog_path)
+        references = _catalog_governing_paths(snapshot)
+        covered = any(pattern_matches(catalog_path, pattern) for pattern in declared)
+        if references is None:
+            add(catalog_path if covered else "", "", "registration", "unknown",
+                "Canonical governing-source declarations are unavailable, unsafe, ambiguous or unsupported; no catalog coverage is proved.",
+                [snapshot.evidence()])
+            continue
+        for reference in references:
+            related = prefix + reference
+            if not any(pattern_matches(related, pattern) for pattern in declared):
+                continue
+            add(catalog_path, related, "registration", "covered" if covered else "review_required",
+                "Catalog path/digest declaration only. Covered means catalog scope correspondence, not digest agreement or a required edit. Referenced assets are not read; profile validity and execution authority remain unproved.",
+                [snapshot.evidence()])
     add("", "", "dynamic_consumers", "unknown", "Static candidates cannot prove arbitrary runtime callers, complete change scope, semantic necessity, Tier, acceptance or authority; parent review remains required.", [])
     lines = ["scope-candidates-purpose: advisory only; no scope expansion, required edit, Tier decision or acceptance"]
     lines.extend("scope-candidate: " + json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows)
