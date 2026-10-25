@@ -109,7 +109,7 @@ Neither offline input nor a `github_get` collector provenance label authenticate
 `report` may evaluate saved CI with `--expected-head` and a nonempty set of repeatable `--required-check NAME` and/or `--required-status CONTEXT` arguments.
 Both the expected head and at least one selector are required when using this form; stale heads, empty names and repeated selectors within one kind refuse.
 Names are case-sensitive, and a check name and status context remain separate identities even when their text matches.
-The no-options report and every other command keep their existing output and behavior.
+The existing name-only selectors and reports over legacy app-absent observations keep their behavior; acquisition may retain the optional App metadata described below.
 
 ```sh
 python3 "$INTAKE" report --state .agent-artifacts/pr-reviews/pr7.json \
@@ -120,8 +120,9 @@ python3 "$INTAKE" report --state .agent-artifacts/pr-reviews/pr7.json \
 Its `scope` is `retained_observation` and `requirements_source` is `caller_declared`; head, target digest and observation time identify the saved context, not a new provider read.
 Each requirement reports its kind, exact name, matching source IDs and outcome.
 No match is `missing`; several matches are `ambiguous`, including several successful results.
-Saved data lacks app identity and rerun timestamps, so neither result order nor greatest ID selects a producer or a latest rerun.
-An app-specific requirement cannot be established by this name-only operation.
+Name-only selection never distinguishes producers, even when App metadata is present.
+Saved data lacks rerun timestamps, so neither result order nor greatest ID selects a latest rerun.
+An App-specific requirement cannot be established by the name-only operation.
 
 A check succeeds only with status `completed` and conclusion `success`; a commit status succeeds only with state `success`.
 Known nonterminal and terminal values remain distinct, including failure, cancellation, timeout, neutral and skipped results.
@@ -134,6 +135,23 @@ This form never replaces state, migrates its schema, changes decisions, serves r
 Pending hints remain pending, and even aggregate success describes only retained observations.
 The existing bounded canonical renderer may refuse an oversized derived report without modifying state.
 Determine actual required checks and provider identity separately; fresh GitHub/head/CI checks, independent acceptance and publication remain required by the future operating path.
+
+`--required-check-app APP_ID:NAME` is a repeatable report argument selecting one positive GitHub App ID and exact check name at the expected retained head.
+Split at the first colon only; names may contain colons, and App IDs use nonzero ASCII decimal notation below 2^63 without leading zeros.
+It may coexist with name-only requirements and other App IDs for the same name; repeating the same App/name pair refuses.
+For example, `--expected-head "$HEAD" --required-check-app 15368:build:linux` selects the check named `build:linux` from the declared App ID.
+
+Acquisition retains only `app.id` when the check supplies an App object; malformed objects or nonpositive/noninteger IDs refuse without state replacement.
+An absent `app` field stays absent, and explicit `null` stays null, so older saved states need no migration.
+Other App metadata is not retained, and supplied snapshots remain unauthenticated data.
+
+An App-specific result includes `app_id`, `matching_ids` for known matching App/name rows and `unknown_app_ids` for same-name rows whose producer is absent or null.
+Known other Apps do not match.
+Several matching rows remain `ambiguous`, regardless of outcomes, IDs or order.
+Otherwise any unknown producer row makes the result `unknown`, including when one known matching row succeeded; no known match and no unknown producer is `missing`.
+Only one known matching row without unknown producers uses the existing check-outcome rules.
+Reporting remains nonmutating and advisory: an observed App ID is not authenticated runtime identity, actual branch requirements, rerun freshness, remote CI clearance or publication authority.
+
 
 
 ## Explicit Refresh Requests

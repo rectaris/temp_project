@@ -229,6 +229,11 @@ def normalize_ci(value: Any, head: str) -> dict[str, Any]:
                                      "name": text(row.get("name"), "check name", 512),
                                      "status": text(row.get("status"), "check status", 128),
                                      "conclusion": conclusion})
+                if "app" in row:
+                    app = row["app"]
+                    result[kind][-1]["app"] = (
+                        None if app is None else
+                        {"id": positive(object_value(app, "check App").get("id"), "check App id")})
             else:
                 result[kind].append({"id": identity, "context": text(row.get("context"), "status context", 512),
                                      "state": text(row.get("state"), "status result", 128)})
@@ -676,34 +681,53 @@ def report(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _evaluate_required_ci(state: dict[str, Any], expected_head: str | None,
-                          checks: list[str], statuses: list[str]) -> dict[str, Any]:
+                          checks: list[str], statuses: list[str], app_checks: list[str]) -> dict[str, Any]:
     """Derive caller-selected CI outcomes after the existing report validation."""
     head = sha(expected_head, "expected head")
     pull = state["pull_request"]
     if head != pull["head_sha"]:
         raise IntakeError("required CI target is stale")
-    if not checks and not statuses:
+    if not checks and not statuses and not app_checks:
         raise IntakeError("required CI selection must not be empty")
-    if len(checks) + len(statuses) > MAX_ITEMS:
+    if len(checks) + len(statuses) + len(app_checks) > MAX_ITEMS:
         raise IntakeError("required CI selection exceeds item limit")
     results = []
     for kind, names, stream, field in (("check", checks, "checks", "name"),
-                                       ("status", statuses, "statuses", "context")):
+                                       ("status", statuses, "statuses", "context"),
+                                       ("app_check", app_checks, "checks", "name")):
         if not names:
             continue
         groups: dict[str, list[dict[str, Any]]] = {}
+        selections: dict[tuple[str, int | None], None] = {}
         for raw in names:
+            app_id = None
+            if kind == "app_check":
+                identifier, separator, raw = raw.partition(":")
+                if not separator or re.fullmatch(r"[1-9][0-9]{0,18}", identifier) is None:
+                    raise IntakeError("required check App selector is invalid")
+                app_id = positive(int(identifier), "required check App id")
             name = text(raw, "required CI name", 512)
-            if name in groups:
+            if (name, app_id) in selections:
                 raise IntakeError("required CI selection repeats an identity")
-            groups[name] = []
+            selections[name, app_id] = None
+            groups.setdefault(name, [])
         for row in pull["ci"][stream]:
             matches = groups.get(row[field])
             if matches is not None:
                 matches.append(row)
-        for name, matches in groups.items():
-            if len(matches) != 1:
-                outcome = "ambiguous" if matches else "missing"
+        for name, app_id in selections:
+            matches = groups[name]
+            unknown_ids = []
+            if app_id is not None:
+                unknown_ids = sorted(row["id"] for row in matches if row.get("app") is None)
+                matches = [row for row in matches
+                           if row.get("app") is not None and row["app"]["id"] == app_id]
+            if len(matches) > 1:
+                outcome = "ambiguous"
+            elif not matches and not unknown_ids:
+                outcome = "missing"
+            elif unknown_ids:
+                outcome = "unknown"
             elif kind == "status":
                 outcome = matches[0]["state"]
                 if outcome not in ("pending", "success", "failure", "error"):
@@ -720,8 +744,12 @@ def _evaluate_required_ci(state: dict[str, Any], expected_head: str | None,
                     outcome = status
                 else:
                     outcome = "unknown"
-            results.append({"kind": kind, "name": name, "outcome": outcome,
-                            "matching_ids": sorted(row["id"] for row in matches)})
+            result = {"kind": "status" if kind == "status" else "check",
+                      "name": name, "outcome": outcome,
+                      "matching_ids": sorted(row["id"] for row in matches)}
+            if app_id is not None:
+                result.update(app_id=app_id, unknown_app_ids=unknown_ids)
+            results.append(result)
     outcome = "success" if all(row["outcome"] == "success" for row in results) else "not_successful"
     if pull["state"] != "open" or pull["merged"]:
         outcome = "inactive_pr"
@@ -996,6 +1024,7 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             command.add_argument("--expected-head")
             command.add_argument("--required-check", action="append", default=[])
             command.add_argument("--required-status", action="append", default=[])
+            command.add_argument("--required-check-app", action="append", default=[])
         elif name in ("request-refresh", "request-event-refresh", "receive-event-refresh"):
             command.add_argument("--repository", required=True)
             command.add_argument("--pr", required=True, type=int)
@@ -1036,9 +1065,9 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
                 state, event_result = request_event_refresh(state, args, event=event)
             rendered = report(state)
             if args.command == "report" and (args.expected_head is not None or
-                                             args.required_check or args.required_status):
+                                             args.required_check or args.required_status or args.required_check_app):
                 rendered["required_ci"] = _evaluate_required_ci(
-                    state, args.expected_head, args.required_check, args.required_status)
+                    state, args.expected_head, args.required_check, args.required_status, args.required_check_app)
             if event_result is not None:
                 rendered = {"advisory_only": True, "grants_authority": False, **event_result, "report": rendered}
             output = canonical(rendered).decode("utf-8")

@@ -1527,6 +1527,93 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                 self.assertFalse(report["grants_authority"])
                 self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
 
+    def test_required_ci_app_selection_preserves_unknown_producers_and_duplicate_reruns(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            original = self.decide(self.ingest(generated=generated), generated=generated)
+            ordinary = self.run_cli("report", generated=generated).stdout
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            legacy = self.run_cli("report", "--expected-head", HEAD,
+                                  "--required-check-app", "15368:required", generated=generated)
+            row = json.loads(legacy.stdout)["required_ci"]["requirements"][0]
+            self.assertEqual((row["outcome"], row["matching_ids"], row["unknown_app_ids"]),
+                             ("unknown", [], [5]))
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            self.assertEqual(self.run_cli("report", generated=generated).stdout, ordinary)
+            value = snapshot()
+            value["ci"]["checks"][0]["app"] = {"id": 15368, "slug": "unretained-metadata"}
+            value["ci"]["checks"].append({"id": 95, "name": "required", "head_sha": HEAD,
+                                          "status": "completed", "conclusion": "failure", "app": {"id": 99}})
+            for extra, expected, matching, unknown in (
+                    (None, "success", [5], []),
+                    ({"id": 96, "app": None}, "unknown", [5], [96]),
+                    ({"id": 96}, "unknown", [5], [96]),
+                    ({"id": 96, "app": {"id": 15368}}, "ambiguous", [5, 96], [])):
+                with self.subTest(generated=generated, extra=extra):
+                    current = copy.deepcopy(value)
+                    if extra is not None:
+                        current["ci"]["checks"].append({**current["ci"]["checks"][0], **extra})
+                        if "app" not in extra:
+                            current["ci"]["checks"][-1].pop("app")
+                    self.ingest(current, generated=generated)
+                    before = self.state.read_bytes(), self.state.stat().st_ino
+                    result = self.run_cli("report", "--expected-head", HEAD,
+                                          "--required-check-app", "15368:required", generated=generated)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = json.loads(result.stdout)
+                    row = report["required_ci"]["requirements"][0]
+                    self.assertEqual((row["outcome"], row["matching_ids"], row["unknown_app_ids"]),
+                                     (expected, matching, unknown))
+                    self.assertEqual(report["required_ci"]["outcome"],
+                                     "success" if expected == "success" else "not_successful")
+                    self.assertEqual(self.item(report)["decision"], self.item(original)["decision"])
+                    self.assertFalse(report["grants_authority"])
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            self.ingest(value, generated=generated)
+            selected = self.run_cli("report", "--expected-head", HEAD,
+                                    "--required-check", "required",
+                                    "--required-check-app", "99:required",
+                                    "--required-check-app", "100:required", generated=generated)
+            self.assertEqual([row["outcome"] for row in json.loads(selected.stdout)["required_ci"]["requirements"]],
+                             ["ambiguous", "failure", "missing"])
+            value["ci"]["checks"][0]["name"] = "build:linux"
+            value["pull_request"].update(state="closed")
+            self.ingest(value, generated=generated)
+            closed = self.run_cli("report", "--expected-head", HEAD,
+                                  "--required-check-app", "15368:build:linux", generated=generated)
+            evaluation = json.loads(closed.stdout)["required_ci"]
+            self.assertEqual((evaluation["outcome"], evaluation["requirements"][0]["outcome"]),
+                             ("inactive_pr", "success"))
+
+    def test_required_ci_app_selection_and_malformed_metadata_refuse_without_replacement(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.ingest(generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            for selector in ("required", ":required", "0:required", "-1:required", "+1:required",
+                             "01:required", "1.0:required", "true:required", "１:required",
+                             "9223372036854775808:required", "1:", "1:" + "n" * 513):
+                refused = self.run_cli("report", "--expected-head", HEAD,
+                                       "--required-check-app", selector, generated=generated)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for arguments in (["--required-check-app", "1:required"],
+                              ["--expected-head", "e" * 40, "--required-check-app", "1:required"],
+                              ["--expected-head", HEAD, "--required-check-app", "1:required",
+                               "--required-check-app", "1:required"]):
+                self.assertNotEqual(self.run_cli("report", *arguments, generated=generated).returncode, 0)
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for app in ({}, [], False, "untrusted", {"id": True}, {"id": 0},
+                        {"id": -1}, {"id": "1"}, {"id": 1.0}, {"id": 2**63}):
+                value = snapshot()
+                value["ci"]["checks"][0]["app"] = app
+                self.input.write_text(json.dumps(value))
+                refused = self.run_cli("reconcile", "--snapshot", str(self.input), generated=generated)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
     def test_signed_non_utf8_envelopes_refuse_without_state_replacement(self) -> None:
         for generated in (False, True):
             self.state.unlink(missing_ok=True)
@@ -1919,5 +2006,24 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
             fixture.assertEqual(retained["pending_refresh_requests"], ["C", "event:edit"])
             fixture.assertTrue(retained["advisory_only"])
             fixture.assertFalse(retained["grants_authority"])
+            app_value = snapshot()
+            app_value["ci"]["checks"][0]["app"] = {"id": 15368}
+            app_value["ci"]["checks"].append({"id": 95, "name": "required", "head_sha": HEAD,
+                                              "status": "completed", "conclusion": "failure", "app": {"id": 99}})
+            for unknown, expected in ((False, "success"), (True, "unknown")):
+                if unknown:
+                    app_value["ci"]["checks"].append({"id": 96, "name": "required", "head_sha": HEAD,
+                                                      "status": "completed", "conclusion": "success"})
+                fixture.ingest(app_value, generated=True)
+                before = state.read_bytes(), state.stat().st_ino
+                scoped_ci = fixture.run_cli("report", "--expected-head", HEAD,
+                                            "--required-check-app", "15368:required", generated=True)
+                fixture.assertEqual(scoped_ci.returncode, 0, scoped_ci.stderr)
+                scoped = json.loads(scoped_ci.stdout)
+                fixture.assertEqual(scoped["required_ci"]["requirements"][0]["outcome"], expected)
+                fixture.assertEqual(scoped["required_ci"]["requirements"][0]["app_id"], 15368)
+                fixture.assertEqual(scoped["pending_refresh_requests"], ["C", "event:edit"])
+                fixture.assertFalse(scoped["grants_authority"])
+                fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
         finally:
             policy.write_bytes(original_policy)
