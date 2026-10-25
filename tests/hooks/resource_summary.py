@@ -138,6 +138,39 @@ def execution_state(
     }
 
 
+def execution_projection(manifest_digest: str | None = None) -> dict:
+    """Inert declared metadata, never a verified controller receipt."""
+    payload = execution_state(state="replan_required")
+    payload.update(schema_version=8, events=[], genesis_digest="sha256:" + "d" * 64)
+    payload["journal"] = {"event_count": 6, "path": "PRIVATE_JOURNAL_PATH"}
+    counters = {
+        "review_requests": 1, "formal_reviews": 1, "corrections_started": 1,
+        "corrections_completed": 0, "diagnosis_attempts": 0, "reconstructions": 0,
+    }
+    slots = (
+        "route", "preflight", "review", "assessment", "open_review", "open_correction",
+        "failure", "diagnosis", "focused", "authoritative", "hold", "accepted",
+        "classification", "interrupted_correction",
+    )
+    work = {slot: None for slot in slots}
+    def reference(sequence: int, target: str = "sha256:" + "a" * 64) -> dict:
+        return {
+            "sequence": sequence, "event_digest": digest_bytes(str(sequence).encode()),
+            "target_digest": target, "evidence": {"cause": "PRIVATE_EVIDENCE_BODY"},
+        }
+    for sequence, slot in enumerate(("route", "preflight", "review", "assessment"), 1):
+        work[slot] = reference(sequence, "" if slot == "route" else "sha256:" + "a" * 64)
+    work["review"]["evidence"].update(
+        finding_severities=["Medium"], manifest_digest=manifest_digest,
+        manifest_reference={"path": "PRIVATE_MANIFEST_PATH"},
+    )
+    work["interrupted_correction"] = {
+        "start": reference(5), "disposition": reference(6, "sha256:" + "b" * 64),
+    }
+    payload["current_work"] = {**work, **counters}
+    return payload
+
+
 def model_evidence_manifest(
     root: Path,
     run_id: str = "run-a",
@@ -449,6 +482,117 @@ class ResourceSummaryTest(unittest.TestCase):
                 ["parent_remediation_budget_exhausted"],
             )
             self.assertEqual(run["counters"]["parent_direct_remediation_rounds"], 1)
+
+    def test_projection_preserves_retained_targets_nulls_and_byte_correspondence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_json(root / "manifest.json", run_manifest())
+            original_digest = digest_bytes(manifest.read_bytes())
+            state = write_json(root / "state.json", execution_projection(original_digest))
+            original = state.read_bytes()
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    result = run_summary(str(state), str(manifest), "--format", fmt, command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    for private in ("PRIVATE_EVIDENCE_BODY", "PRIVATE_JOURNAL_PATH", "PRIVATE_MANIFEST_PATH"):
+                        self.assertNotIn(private, result.stdout)
+                    if fmt == "text":
+                        self.assertIn("declared_only", result.stdout)
+                        self.assertIn("/current_work/interrupted_correction/disposition", result.stdout)
+                        self.assertIn("matching_bytes", result.stdout)
+                        self.assertIn("journal_verified=not_observed", result.stdout)
+                        continue
+                    run = json.loads(result.stdout)["execution_runs"][0]
+                    self.assertEqual(run["source_digest"], digest_bytes(original))
+                    self.assertEqual(run["event_count"], 6)
+                    view = run["projection"]
+                    self.assertEqual(view["verification"], "declared_only")
+                    self.assertEqual(view["history"], "not_loaded")
+                    self.assertEqual(view["genesis_digest"], "sha256:" + "d" * 64)
+                    self.assertEqual(view["run_counts"]["corrections_completed"], 0)
+                    self.assertIn("/current_work/hold", view["null_slots"])
+                    references = view["retained_references"]
+                    self.assertEqual([r["sequence"] for r in references], [1, 2, 3, 4, 5, 6])
+                    by_pointer = {r["pointer"]: r for r in references}
+                    self.assertEqual(by_pointer["/current_work/route"]["target_digest"], "")
+                    self.assertEqual(by_pointer["/current_work/review"]["finding_severities"], ["Medium"])
+                    self.assertEqual(by_pointer["/current_work/review"]["manifest_input_match"], "matching_bytes")
+                    self.assertEqual(by_pointer["/current_work/interrupted_correction/start"]["target_digest"], "sha256:" + "a" * 64)
+                    self.assertEqual(by_pointer["/current_work/interrupted_correction/disposition"]["target_digest"], "sha256:" + "b" * 64)
+            # Same identity and path are not the same source bytes.
+            manifest.write_text(json.dumps(run_manifest(), indent=2))
+            changed = run_summary(str(state), str(manifest), "--format", "json")
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            references = json.loads(changed.stdout)["execution_runs"][0]["projection"]["retained_references"]
+            review = next(r for r in references if r["pointer"] == "/current_work/review")
+            self.assertEqual(review["manifest_input_match"], "no_matching_bytes")
+            self.assertEqual(state.read_bytes(), original)
+
+    def test_projection_retains_unknown_hold_and_rejects_malformed_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = execution_projection()
+            payload["current_work"]["hold"] = copy.deepcopy(payload["current_work"]["review"])
+            payload["current_work"]["hold"]["evidence"] = {"reason": "unknown"}
+            state = write_json(root / "state.json", payload)
+            result = run_summary(str(state), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            self.assertIn("/current_work/hold", [r["pointer"] for r in view["retained_references"]])
+            self.assertEqual(view["execution_authority"], "not_observed")
+            self.assertEqual(view["causal_attribution"], "not_observed")
+            for field, value in (
+                ("sequence", True), ("sequence", 0), ("sequence", 7),
+                ("event_digest", None), ("target_digest", None),
+                ("target_digest", "not-a-digest"),
+                ("evidence", []),
+            ):
+                with self.subTest(field=field, value=value):
+                    broken = copy.deepcopy(payload)
+                    broken["current_work"]["review"][field] = value
+                    write_json(state, broken)
+                    refused = run_summary(str(state), "--format", "json")
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertEqual(refused.stdout, "")
+            for corrupt in ("counter", "missing_slot", "embedded_history", "conflicting_sequence"):
+                with self.subTest(corrupt=corrupt):
+                    broken = copy.deepcopy(payload)
+                    if corrupt == "counter":
+                        broken["current_work"]["formal_reviews"] = None
+                    elif corrupt == "missing_slot":
+                        del broken["current_work"]["hold"]
+                    elif corrupt == "embedded_history":
+                        broken["events"] = [{"sequence": 1}]
+                    else:
+                        broken["current_work"]["assessment"]["sequence"] = 3
+                    write_json(state, broken)
+                    refused = run_summary(str(state))
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertEqual(refused.stdout, "")
+
+    def test_projection_requires_canonical_review_severities(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for severities, expected_status in (
+                ([], 0), (["Low"], 0), (["High", "Medium", "Low"], 0),
+                (["High", "High"], 1), (["Low", "High"], 1),
+                (["Medium", "Low", "High"], 1), (["Unknown"], 1),
+            ):
+                for fmt in ("json", "text"):
+                    with self.subTest(severities=severities, fmt=fmt):
+                        payload = execution_projection()
+                        payload["current_work"]["review"]["evidence"]["finding_severities"] = severities
+                        source = write_json(root / "state.json", payload)
+                        result = run_summary(str(source), "--format", fmt)
+                        self.assertEqual(result.returncode, expected_status, result.stderr)
+                        if expected_status:
+                            self.assertEqual(result.stdout, "")
+                        elif fmt == "json":
+                            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                            review = next(r for r in view["retained_references"]
+                                          if r["pointer"] == "/current_work/review")
+                            self.assertEqual(review["finding_severities"], severities)
+                            self.assertEqual(view["verification"], "declared_only")
 
     def test_billed_cost_and_derived_values_remain_not_observed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

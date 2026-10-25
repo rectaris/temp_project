@@ -137,6 +137,15 @@ EXECUTION_REASON_FIELDS = (
     "descope_pending_reason_codes",
     "review_reason_codes",
 )
+PROJECTION_COUNTERS = (
+    "review_requests", "formal_reviews", "corrections_started",
+    "corrections_completed", "diagnosis_attempts", "reconstructions",
+)
+PROJECTION_REFERENCE_SLOTS = (
+    "route", "preflight", "review", "assessment", "open_review", "open_correction",
+    "failure", "diagnosis", "focused", "authoritative", "hold", "accepted",
+    "classification", "interrupted_correction",
+)
 
 # Values this command never derives. A reader sees each one only when a supplied
 # record observes it directly, so an unobserved quantity never becomes a total.
@@ -677,8 +686,90 @@ def parse_candidate_manifest(payload: dict[str, Any], path: str, source_digest: 
     }
 
 
+def _projection_digest(
+    value: Any, label: str, *, nullable: bool = False, empty: bool = False,
+) -> str | None:
+    if nullable and value is None:
+        return None
+    if empty and value == "":
+        return ""
+    if not isinstance(value, str) or not DIGEST_PATTERN.fullmatch(value):
+        raise SummaryError(f"execution projection {label} must be a sha256 digest")
+    return value
+
+
+def _parse_execution_projection(payload: dict[str, Any]) -> dict[str, Any]:
+    """Select declared metadata, not journal/receipt verification or policy gates."""
+    if type(payload["schema_version"]) is not int or payload.get("events") != []:
+        raise SummaryError("execution projection requires schema8 and no embedded history")
+    journal, work = payload.get("journal"), payload.get("current_work")
+    if not isinstance(journal, dict) or not isinstance(work, dict):
+        raise SummaryError("execution projection requires journal and current_work metadata")
+    if set(work) != set(PROJECTION_COUNTERS) | set(PROJECTION_REFERENCE_SLOTS):
+        raise SummaryError("execution projection current_work slots are missing or unsupported")
+    count = require_bounded_counter(journal.get("event_count"), "journal event_count")
+    references: list[dict[str, Any]] = []
+    null_slots: list[str] = []
+    sequences: dict[int, tuple[Any, Any]] = {}
+    digests: dict[str, int] = {}
+
+    def reference(raw: Any, pointer: str, *, review: bool = False) -> None:
+        if (not isinstance(raw, dict)
+                or not {"sequence", "event_digest", "target_digest", "evidence"} <= raw.keys()
+                or not isinstance(raw["evidence"], dict)):
+            raise SummaryError("execution projection reference metadata is malformed")
+        sequence = require_bounded_counter(raw["sequence"], "reference sequence")
+        if not 1 <= sequence <= count:
+            raise SummaryError("execution projection reference sequence is outside journal count")
+        event = _projection_digest(raw["event_digest"], "event_digest")
+        target = _projection_digest(raw["target_digest"], "target_digest", empty=True)
+        identity = (event, target)
+        if ((sequence in sequences and sequences[sequence] != identity)
+                or (event in digests and digests[event] != sequence)):
+            raise SummaryError("execution projection has conflicting reference identities")
+        sequences[sequence], digests[event] = identity, sequence
+        row = {"pointer": pointer, "sequence": sequence, "event_digest": event,
+               "target_digest": target}
+        if review:
+            evidence = raw["evidence"]
+            severities = evidence.get("finding_severities")
+            if (not isinstance(severities, list)
+                    or severities != [s for s in ("High", "Medium", "Low") if s in severities]):
+                raise SummaryError("execution projection review severities are malformed")
+            row["finding_severities"] = list(severities)
+            row["manifest_digest"] = _projection_digest(
+                evidence.get("manifest_digest"), "manifest_digest", nullable=True,
+            )
+        references.append(row)
+
+    for slot in PROJECTION_REFERENCE_SLOTS:
+        raw, pointer = work[slot], "/current_work/" + slot
+        if raw is None:
+            null_slots.append(pointer)
+        elif slot == "interrupted_correction":
+            if not isinstance(raw, dict) or set(raw) != {"start", "disposition"}:
+                raise SummaryError("execution projection interrupted correction is malformed")
+            for part in ("start", "disposition"):
+                reference(raw[part], pointer + "/" + part)
+        else:
+            reference(raw, pointer, review=slot == "review")
+    references.sort(key=lambda row: (row["sequence"], row["pointer"]))
+    return {
+        "verification": "declared_only", "history": "not_loaded",
+        "journal_verified": "not_observed", "execution_authority": "not_observed",
+        "causal_attribution": "not_observed", "event_count_source": "declared_journal",
+        "genesis_digest": _projection_digest(payload.get("genesis_digest"), "genesis_digest"),
+        "journal_event_count": count, "counts_scope": "current_work_only",
+        "run_counts": {
+            key: require_bounded_counter(work[key], "current_work " + key)
+            for key in PROJECTION_COUNTERS
+        },
+        "null_slots": null_slots, "retained_references": references,
+    }
+
+
 def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str) -> dict[str, Any]:
-    if payload.get("schema_version") != EXECUTION_STATE_SCHEMA_VERSION:
+    if payload.get("schema_version") not in (EXECUTION_STATE_SCHEMA_VERSION, 8):
         raise SummaryError(
             f"execution state has an unsupported schema version: {payload.get('schema_version')}"
         )
@@ -705,6 +796,7 @@ def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str
         if event.get("event_type") != "elapsed_checkpoint":
             continue
         elapsed.append(require_duration(event.get("elapsed_seconds"), "elapsed checkpoint"))
+    projection = _parse_execution_projection(payload) if payload["schema_version"] == 8 else None
     return {
         "kind": "execution_state",
         "path": path,
@@ -714,8 +806,9 @@ def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str
         "state": state,
         "counters": counters,
         "reason_codes": reasons,
-        "event_count": len(events),
+        "event_count": projection["journal_event_count"] if projection else len(events),
         "elapsed_checkpoint_seconds": elapsed,
+        **({"projection": projection} if projection else {}),
     }
 
 
@@ -1296,12 +1389,36 @@ def summarize_model_evidence(
     }
 
 
+def _execution_run_report(record: dict[str, Any], manifests: set[str]) -> dict[str, Any]:
+    run = {
+        "run_id": record["identity"], "source_digest": record["source_digest"],
+        "plan_path": record["plan_path"], "state": record["state"],
+        "event_count": record["event_count"], "counters": record["counters"],
+        "reason_codes": record["reason_codes"],
+    }
+    if "projection" in record:
+        projection = record["projection"]
+        references = []
+        for reference in projection["retained_references"]:
+            manifest = reference.get("manifest_digest")
+            references.append({
+                **reference,
+                "manifest_input_match": (
+                    "not_observed" if manifest is None else
+                    "matching_bytes" if manifest in manifests else "no_matching_bytes"
+                ),
+            })
+        run["projection"] = {**projection, "retained_references": references}
+    return run
+
+
 def build_report(
     records: list[dict[str, Any]],
     inventory: list[dict[str, Any]],
     evidence: list[dict[str, Any]],
     recomputed: set[str],
 ) -> dict[str, Any]:
+    manifests = {record["source_digest"] for record in records if record["kind"] == "run_manifest"}
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "report_kind": "observed_run_resources",
@@ -1337,15 +1454,7 @@ def build_report(
             if record["kind"] == "candidate_manifest"
         ],
         "execution_runs": [
-            {
-                "run_id": record["identity"],
-                "source_digest": record["source_digest"],
-                "plan_path": record["plan_path"],
-                "state": record["state"],
-                "event_count": record["event_count"],
-                "counters": record["counters"],
-                "reason_codes": record["reason_codes"],
-            }
+            _execution_run_report(record, manifests)
             for record in records
             if record["kind"] == "execution_state"
         ],
@@ -1527,6 +1636,25 @@ def render_text(report: dict[str, Any]) -> str:
             f"- {run['run_id']}: state={run['state']} events={run['event_count']} "
             f"stop_reason_codes={stops or 'none'} source_digest={run['source_digest']}"
         )
+        if "projection" in run:
+            projection = run["projection"]
+            lines.append(
+                "  projection: verification=declared_only history=not_loaded "
+                "journal_verified=not_observed execution_authority=not_observed "
+                "causal_attribution=not_observed event_count_source=declared_journal "
+                f"genesis_digest={projection['genesis_digest']}"
+            )
+            lines.append(f"  current_work_only counts: {projection['run_counts']}")
+            lines.append(f"  null_slots: {projection['null_slots']}")
+            for reference in projection["retained_references"]:
+                lines.append(
+                    f"  {reference['pointer']}: sequence={reference['sequence']} "
+                    f"event_digest={reference['event_digest']} "
+                    f"target_digest={reference['target_digest'] or 'not_observed'} "
+                    f"finding_severities={reference.get('finding_severities', 'not_observed')} "
+                    f"manifest_digest={reference.get('manifest_digest') or 'not_observed'} "
+                    f"manifest_input_match={reference['manifest_input_match']}"
+                )
     lines.append("")
 
     billed = report["billed_cost"]

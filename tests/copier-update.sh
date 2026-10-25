@@ -870,6 +870,92 @@ _installed_scope_observation_case(Path(sys.argv[2]))
 PY_SOURCE_CASE
 }
 
+run_execution_projection_case() {
+  python3 - "$1" "${2:-.project-agent-workflow/scripts/summarize-agent-run.py}" <<'PY_EXECUTION_PROJECTION'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+project, entrypoint = Path(sys.argv[1]), Path(sys.argv[1]) / sys.argv[2]
+def digest(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as temporary:
+    root = Path(temporary)
+    metrics = {key: {"status": "not_observed", "value": None, "provenance": "not_observed"}
+               for key in ("provider_input_tokens", "provider_cached_input_tokens",
+                           "provider_output_tokens", "provider_reasoning_tokens",
+                           "model_response_count", "compaction_count", "helper_turn_count",
+                           "tool_call_count")}
+    manifest = {"run_id": "installed-source", "resource_observations": {
+        "schema_version": 1, "root_session_identity": {"status": "not_observed", "digest": None},
+        "evidence_digests": {"external_transcript": None, "codex_hooks": None}, "metrics": metrics}}
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    slots = ("route", "preflight", "review", "assessment", "open_review", "open_correction",
+             "failure", "diagnosis", "focused", "authoritative", "hold", "accepted",
+             "classification", "interrupted_correction")
+    work = {key: None for key in slots}
+    work.update(review_requests=1, formal_reviews=1, corrections_started=0,
+                corrections_completed=0, diagnosis_attempts=0, reconstructions=0)
+    work["review"] = {
+        "sequence": 1, "event_digest": digest(b"review"), "target_digest": "sha256:" + "a" * 64,
+        "evidence": {"finding_severities": ["Medium"], "manifest_digest": digest(manifest_path.read_bytes()),
+                     "manifest_reference": {"path": "PRIVATE_REFERENCE_PATH"},
+                     "cause": "PRIVATE_EVIDENCE_BODY"}}
+    work["hold"] = {
+        "sequence": 2, "event_digest": digest(b"hold"), "target_digest": "",
+        "evidence": {"reason": "unknown", "command": "PRIVATE_COMMAND_BODY"}}
+    state = {"schema_version": 8, "run_id": "installed-execution", "state": "active",
+             "plan_path": "docs/plan/active/277-example.md", "genesis_digest": "sha256:" + "d" * 64,
+             "events": [], "journal": {"event_count": 2, "path": "PRIVATE_JOURNAL_PATH"},
+             "current_work": work}
+    for key in ("candidate_generations", "correction_rounds", "parent_direct_remediation_rounds",
+                "focused_validation_events", "authoritative_validation_events"):
+        state[key] = 0
+    for key in ("repair_reason_codes", "replan_reason_codes", "descope_reason_codes",
+                "descope_pending_reason_codes", "review_reason_codes"):
+        state[key] = []
+    source = root / "state.json"
+    source.write_text(json.dumps(state))
+    original = source.read_bytes()
+    def run(fmt):
+        return subprocess.run([sys.executable, str(entrypoint), str(source), str(manifest_path),
+                               "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+    for fmt in ("json", "text"):
+        result = run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert not any(marker in result.stdout for marker in (
+            "PRIVATE_REFERENCE_PATH", "PRIVATE_EVIDENCE_BODY", "PRIVATE_COMMAND_BODY", "PRIVATE_JOURNAL_PATH"))
+        if fmt == "text":
+            assert "journal_verified=not_observed" in result.stdout and "declared_only" in result.stdout
+            assert "/current_work/hold" in result.stdout and "matching_bytes" in result.stdout
+            continue
+        report = json.loads(result.stdout)
+        observed = report["execution_runs"][0]
+        assert observed["source_digest"] == digest(original) and observed["event_count"] == 2
+        view = observed["projection"]
+        assert view["verification"] == "declared_only" and view["history"] == "not_loaded"
+        assert view["execution_authority"] == "not_observed" and view["causal_attribution"] == "not_observed"
+        assert view["run_counts"]["formal_reviews"] == 1 and view["run_counts"]["corrections_completed"] == 0
+        assert "/current_work/accepted" in view["null_slots"]
+        review, hold = view["retained_references"]
+        assert review["finding_severities"] == ["Medium"] and review["manifest_input_match"] == "matching_bytes"
+        assert hold["pointer"] == "/current_work/hold" and hold["target_digest"] == ""
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+    stale = run("json")
+    assert stale.returncode == 0, stale.stderr
+    assert json.loads(stale.stdout)["execution_runs"][0]["projection"]["retained_references"][0]["manifest_input_match"] == "no_matching_bytes"
+    assert source.read_bytes() == original
+    state["current_work"]["hold"]["sequence"] = 3
+    source.write_text(json.dumps(state))
+    refused = run("json")
+    assert refused.returncode == 1 and refused.stdout == ""
+PY_EXECUTION_PROJECTION
+}
+
 run_custom_tool_import_case() {
   python3 - "$1" "${2:-.project-agent-workflow/scripts/import-codex-transcript.py}" <<'PY_CUSTOM_TOOL_IMPORT'
 import hashlib
@@ -1450,12 +1536,16 @@ validate_common_lane() {
   echo "updated installed paired terminal elapsed descriptions passed: ${out##*/}" >&2
   run_custom_tool_import_case "$out"
   echo "updated installed custom tool transcript import passed: ${out##*/}" >&2
+  run_execution_projection_case "$out"
+  echo "updated installed execution projection observations passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
 # updated consumers or direct copies of the managed Python source.
 run_custom_tool_import_case "$root" scripts/import-codex-transcript.py
 echo "root custom tool transcript import passed" >&2
+run_execution_projection_case "$root" scripts/summarize-agent-run.py
+echo "root execution projection observations passed" >&2
 fresh_refresh_out="$tmp/pr-refresh-fresh"
 run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/fixtures/python.answers.yml" \
   "$update_source" "$fresh_refresh_out" >/dev/null
@@ -1467,6 +1557,8 @@ run_paired_elapsed_case "$fresh_refresh_out"
 echo "fresh installed paired terminal elapsed descriptions passed" >&2
 run_custom_tool_import_case "$fresh_refresh_out"
 echo "fresh installed custom tool transcript import passed" >&2
+run_execution_projection_case "$fresh_refresh_out"
+echo "fresh installed execution projection observations passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)

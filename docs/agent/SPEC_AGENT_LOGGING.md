@@ -235,6 +235,21 @@ Individual model statements stay on the records that reported them, as `metadata
 - Bind each statement to what its own source shape can observe. A shape reports only its declared evidence classes and its declared execution identities, so a runtime context statement can never arrive as a requested or provider-confirmed one, and a session-scoped shape can never name a turn. A statement that claims either is rejected.
 - `resource_observations` version 1 totals, provenance, maxima, coverage, and input limits stay exactly as they were. A model statement names an observed model, never its resource usage, so `per_model_token_totals`, `per_model_billed_cost`, and `per_model_completed_task_counts` are reported as unavailable rather than derived by dividing a run-wide total across model names.
 
+## Explicit Execution Snapshot Views
+
+The same positional input accepts legacy schema6 execution records and explicitly selected schema8 snapshots. A schema8 file supplies retained `current_work` references, not the journal itself:
+
+```sh
+python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" "$RUN_MANIFEST" --format json
+```
+
+- JSON adds `projection` to that execution run; default text carries the same metadata. Every schema8 statement, including its reported state and counts, remains `declared_only`. Journal integrity, receipt acceptance, causal attribution and execution authority are not verified. Use the adopted `plan-execution-state.py current-work` for actual workflow decisions.
+- `event_count` uses the declared journal count, with `event_count_source: declared_journal`; the empty compatibility `events` array is not zero lifetime activity. The six `run_counts` describe this snapshot's `current_work` only, never all historical consumption.
+- Retain every current-work reference slot, including interrupted-correction start and disposition, ordered by sequence with JSON pointers and exact event/target digests. An empty target string is the producer's unavailable-target marker. Null slots describe currently absent references, not proof that an operation never happened or that old failures disappeared. This is not complete operation history.
+- Emit only selected reference metadata and review severities, never evidence bodies, commands, causes, strategies or private journal/receipt/reference paths. Follow none of those paths. Missing counters, malformed reference metadata, impossible sequence bounds and contradictory reference identities reject the whole report before stdout.
+- An optionally supplied manifest matches only when its exact input-byte digest equals the review's declared `manifest_digest`. `matching_bytes` establishes bytes alone, not a verified receipt, review, session identity or target acceptance; changed bytes at the same name/path do not match. No declared manifest digest stays `not_observed`.
+- Explicit OMP inputs may accompany snapshots and manifests, but names, timestamps and display order never establish correspondence or a causal link between them. Existing legacy/resource/model/OMP behavior, measurement boundaries and input/output limits remain unchanged.
+
 ## Explicit OMP Session Views
 
 Use the existing `inspect-agent-session` skill for the read-only investigation order, not another state ledger. Supply only the selected local version3 JSONL files:
