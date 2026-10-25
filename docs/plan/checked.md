@@ -357,3 +357,4 @@ id	path
 490	docs/plan/checked/2026/10/16-31/490-evaluate-app-specific-retained-ci-checks.md
 492	docs/plan/checked/2026/10/16-31/492-complete-scope-fixture-canonical-catalog-inputs.md
 491	docs/plan/checked/2026/10/16-31/491-surface-governing-catalog-scope-references.md
+493	docs/plan/checked/2026/10/16-31/493-normalize-codex-custom-tool-transcripts.md
