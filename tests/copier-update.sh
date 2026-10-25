@@ -870,6 +870,63 @@ _installed_scope_observation_case(Path(sys.argv[2]))
 PY_SOURCE_CASE
 }
 
+run_custom_tool_import_case() {
+  python3 - "$1" "${2:-.project-agent-workflow/scripts/import-codex-transcript.py}" <<'PY_CUSTOM_TOOL_IMPORT'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+project = Path(sys.argv[1])
+entrypoint = project / sys.argv[2]
+with tempfile.TemporaryDirectory(prefix="installed-custom-tool-") as temporary:
+    root = Path(temporary)
+    source = root / "session.jsonl"
+    run = root / "installed-custom-tools"
+    freeform = "recorded fixture only\nnot parsed arguments"
+    payloads = [
+        {"type": "custom_tool_call", "name": "fixture", "namespace": "functions",
+         "call_id": "installed-call", "input": freeform},
+        {"type": "custom_tool_call_output", "name": "fixture",
+         "call_id": "installed-call",
+         "output": {"text": "installed result", "usage": {"input_tokens": 999}}},
+    ]
+    original = "".join(json.dumps({"type": "response_item", "payload": payload}) + "\n"
+                       for payload in payloads).encode()
+    source.write_bytes(original)
+    result = subprocess.run(
+        ["python3", str(entrypoint), str(source), "--run-id", "installed-custom-tools", "--run-dir", str(run)],
+        cwd=project, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    normalized = (run / "raw/transcript.jsonl").read_bytes()
+    records = [json.loads(line) for line in normalized.splitlines()]
+    assert [record["record_type"] for record in records] == ["tool_call", "tool_result"]
+    call = json.loads(records[0]["content"])
+    assert call["input"] == freeform and "arguments" not in call
+    assert [record["metadata"]["call_id"] for record in records] == ["installed-call", "installed-call"]
+    assert json.loads(records[1]["content"]) == {
+        "text": "installed result", "usage": {"input_tokens": "[REDACTED]"},
+    }
+    manifest = json.loads((run / "manifest.json").read_text())
+    resources = manifest["resource_observations"]
+    assert resources["metrics"]["tool_call_count"] == {
+        "status": "observed", "value": 1, "provenance": "deterministic_proxy",
+    }
+    assert resources["metrics"]["provider_input_tokens"]["status"] == "not_observed"
+    assert resources["metrics"]["provider_input_tokens"]["value"] is None
+    assert resources["evidence_digests"]["external_transcript"] == "sha256:" + hashlib.sha256(normalized).hexdigest()
+    assert source.read_bytes() == original
+    checked = subprocess.run(
+        ["python3", str(entrypoint.with_name("check-agent-log-manifest.py")), str(run / "manifest.json")],
+        cwd=project, capture_output=True, text=True, check=False,
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+PY_CUSTOM_TOOL_IMPORT
+}
+
 run_paired_elapsed_case() {
   python3 - "$root" "$1" <<'PY_PAIRED_ELAPSED_CASE'
 import importlib.util
@@ -1349,10 +1406,14 @@ validate_common_lane() {
   echo "updated installed Python source observation passed: ${out##*/}" >&2
   run_paired_elapsed_case "$out"
   echo "updated installed paired terminal elapsed descriptions passed: ${out##*/}" >&2
+  run_custom_tool_import_case "$out"
+  echo "updated installed custom tool transcript import passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
 # updated consumers or direct copies of the managed Python source.
+run_custom_tool_import_case "$root" scripts/import-codex-transcript.py
+echo "root custom tool transcript import passed" >&2
 fresh_refresh_out="$tmp/pr-refresh-fresh"
 run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/fixtures/python.answers.yml" \
   "$update_source" "$fresh_refresh_out" >/dev/null
@@ -1362,6 +1423,8 @@ run_python_source_case "$fresh_refresh_out"
 echo "fresh installed Python source observation passed" >&2
 run_paired_elapsed_case "$fresh_refresh_out"
 echo "fresh installed paired terminal elapsed descriptions passed" >&2
+run_custom_tool_import_case "$fresh_refresh_out"
+echo "fresh installed custom tool transcript import passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)

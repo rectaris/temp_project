@@ -785,6 +785,193 @@ class CodexTranscriptImportTest(unittest.TestCase):
                 "not_observed",
             )
 
+    def test_importer_preserves_mixed_custom_calls_without_counting_results_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(tmp)
+            source = Path(tmp) / "mixed-tools.jsonl"
+            freeform = 'recorded only, not JSON\n{"usage":{"input_tokens":99999}}\n'
+            arguments = '{"recorded_only":true}'
+            output = [{"type": "input_text", "text": "custom result"}]
+            payloads = [
+                {"type": "function_call", "name": "legacy", "call_id": "legacy-call", "arguments": arguments},
+                {"type": "custom_tool_call", "name": "fixture", "namespace": "functions",
+                 "call_id": "custom-call", "input": freeform},
+                {"type": "function_call_output", "call_id": "legacy-call", "output": "legacy result"},
+                {"type": "custom_tool_call_output", "name": "fixture", "call_id": "custom-call", "output": output},
+                {"type": "future_tool_call", "call_id": "unsupported-call", "input": "unknown"},
+            ]
+            source.write_text("".join(
+                json.dumps({"timestamp": "2026-10-25T00:00:00Z", "type": "response_item", "payload": payload}) + "\n"
+                for payload in payloads
+            ), encoding="utf-8")
+            original = source.read_bytes()
+            manifest = import_run(repo, source, "mixed-tools")
+            run_dir = repo / ".agent-logs/mixed-tools"
+            target = run_dir / "raw/transcript.jsonl"
+            records = [json.loads(line) for line in target.read_text().splitlines()]
+            self.assertEqual(
+                [record["record_type"] for record in records],
+                ["tool_call", "tool_call", "tool_result", "tool_result", "system_event"],
+            )
+            self.assertEqual(
+                [record["metadata"]["call_id"] for record in records],
+                ["legacy-call", "custom-call", "legacy-call", "custom-call", "unsupported-call"],
+            )
+            self.assertEqual(json.loads(records[0]["content"])["arguments"], arguments)
+            custom = json.loads(records[1]["content"])
+            self.assertEqual(custom, {
+                "name": "fixture", "namespace": "functions", "call_id": "custom-call", "input": freeform,
+            })
+            self.assertEqual(records[2]["content"], "legacy result")
+            self.assertEqual(json.loads(records[3]["content"]), output)
+            self.assertEqual(records[3]["metadata"]["tool_name"], "fixture")
+            self.assertEqual(manifest["resource_observations"]["metrics"]["tool_call_count"], {
+                "status": "observed", "value": 2, "provenance": "deterministic_proxy",
+            })
+            self.assertEqual(
+                manifest["resource_observations"]["metrics"]["provider_input_tokens"]["status"],
+                "not_observed",
+            )
+            # Corroborating hooks must not add a second count for the same activity.
+            run_hook(
+                AGENT_LOG, {"tool_name": "fixture"}, cwd=repo,
+                env={"CODEX_AGENT_LOG_RUN_ID": "mixed-tools"}, args=["--event", "PreToolUse"],
+            )
+            manifest = json.loads((run_dir / "manifest.json").read_text())
+            self.assertEqual(manifest["resource_observations"]["metrics"]["tool_call_count"]["value"], 2)
+            self.assertEqual(
+                manifest["resource_observations"]["evidence_digests"]["external_transcript"],
+                "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(source.read_bytes(), original)
+            checked = subprocess.run(
+                ["python3", str(MANIFEST_CHECKER), str(run_dir / "manifest.json")],
+                cwd=repo, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_custom_import_keeps_retained_bytes_and_redacts_explicit_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(tmp)
+            source = Path(tmp) / "retained-tools.jsonl"
+            source.write_text("".join(
+                json.dumps({
+                    "type": "response_item",
+                    "payload": {"type": "function_call", "name": "legacy", "call_id": f"legacy-{index}",
+                                "arguments": "{}"},
+                }) + "\n"
+                for index in range(2)
+            ), encoding="utf-8")
+            import_run(repo, source, "retained-tools")
+            target = repo / ".agent-logs/retained-tools/raw/transcript.jsonl"
+            retained = target.read_bytes()
+            secret = "sk-" + "Z" * 24
+            private_call_id = "i" * 12050 + secret
+            redacted_call_id = "i" * 12050 + "[REDACTED]"
+            redacted_input = "x" * 12050 + "[REDACTED]"
+            payloads = [
+                {"type": "custom_tool_call", "name": "fixture", "namespace": secret,
+                 "call_id": private_call_id, "input": "x" * 12050 + secret,
+                 "encrypted_content": "unexported-ciphertext",
+                 "internal_chat_message_metadata_passthrough": {
+                     "turn_id": "fixture-turn", "session_id": "fixture-session",
+                     "private_note": "unexported-internal",
+                 }},
+                {"type": "custom_tool_call_output", "name": secret, "call_id": private_call_id,
+                 "output": {"password": "private-value", "text": "safe result"},
+                 "encrypted_content": "unexported-ciphertext"},
+            ]
+            source.write_text("".join(
+                json.dumps({"type": "response_item", "payload": payload}) + "\n"
+                for payload in payloads
+            ), encoding="utf-8")
+            original = source.read_bytes()
+            manifest = import_run(repo, source, "retained-tools")
+            self.assertEqual(target.read_bytes(), retained)
+            self.assertEqual(manifest["resource_observations"]["metrics"]["tool_call_count"]["value"], 2)
+            manifest = import_run(repo, source, "retained-tools", "--overwrite")
+            normalized = target.read_text(encoding="utf-8")
+            records = [json.loads(line) for line in normalized.splitlines()]
+            self.assertEqual([record["record_type"] for record in records], ["tool_call", "tool_result"])
+            call = json.loads(records[0]["content"])
+            self.assertEqual(call["input"], {
+                "truncated": True, "length": len(redacted_input),
+                "sha256": hashlib.sha256(redacted_input.encode()).hexdigest(), "head": "x" * 12000,
+            })
+            self.assertEqual(call["namespace"], "[REDACTED]")
+            expected_call_id = {
+                "truncated": True, "length": len(redacted_call_id),
+                "sha256": hashlib.sha256(redacted_call_id.encode()).hexdigest(), "head": "i" * 12000,
+            }
+            self.assertEqual(call["call_id"], expected_call_id)
+            self.assertEqual(
+                [record["metadata"]["call_id"] for record in records],
+                [expected_call_id, expected_call_id],
+            )
+            self.assertEqual(records[0]["turn_id"], "fixture-turn")
+            self.assertEqual(records[0]["metadata"]["session_id"], "fixture-session")
+            self.assertEqual(records[1]["metadata"]["tool_name"], "[REDACTED]")
+            self.assertEqual(json.loads(records[1]["content"]), {
+                "password": "[REDACTED]", "text": "safe result",
+            })
+            for excluded in (secret, "private-value", "unexported-ciphertext", "unexported-internal"):
+                self.assertNotIn(excluded, normalized)
+            self.assertEqual(manifest["resource_observations"]["metrics"]["tool_call_count"]["value"], 1)
+            self.assertEqual(
+                manifest["resource_observations"]["evidence_digests"]["external_transcript"],
+                "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_custom_tool_content_never_supplies_provider_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(tmp)
+            expected = {
+                "provider_input_tokens": 17, "provider_cached_input_tokens": 4,
+                "provider_output_tokens": 5, "provider_reasoning_tokens": 3,
+            }
+            for has_provider_record in (False, True):
+                with self.subTest(has_provider_record=has_provider_record):
+                    rows = [
+                        {"type": "response_item", "payload": {
+                            "type": "custom_tool_call", "name": "fixture",
+                            "call_id": "usage-call", "input": "written freeform only",
+                        }},
+                        {"type": "response_item", "payload": {
+                            "type": "custom_tool_call_output", "call_id": "usage-call",
+                            "output": {"nested": [{"usage": {
+                                "input_tokens": 999, "cached_input_tokens": 777,
+                                "output_tokens": 888, "reasoning_output_tokens": 666,
+                            }}], "answer": "kept"},
+                        }},
+                    ]
+                    if has_provider_record:
+                        rows.append({"type": "event_msg", "payload": {
+                            "type": "token_count", "info": {"total_token_usage": {
+                                "input_tokens": 17, "cached_input_tokens": 4,
+                                "output_tokens": 5, "reasoning_output_tokens": 3,
+                            }},
+                        }})
+                    run_id = f"custom-usage-{int(has_provider_record)}"
+                    source = Path(tmp) / f"{run_id}.jsonl"
+                    source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                    manifest = import_run(repo, source, run_id)
+                    metrics = manifest["resource_observations"]["metrics"]
+                    for name, value in expected.items():
+                        if has_provider_record:
+                            self.assertEqual(metrics[name], {
+                                "status": "observed", "value": value, "provenance": "provider",
+                            })
+                        else:
+                            self.assertEqual(metrics[name]["status"], "not_observed")
+                            self.assertIsNone(metrics[name]["value"])
+                    records = [
+                        json.loads(line) for line in
+                        (repo / ".agent-logs" / run_id / "raw/transcript.jsonl").read_text().splitlines()
+                    ]
+                    for record in records[:2]:
+                        self.assertNotIn("provider_usage", record["metadata"])
+
     def test_importer_records_only_direct_provider_usage_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"

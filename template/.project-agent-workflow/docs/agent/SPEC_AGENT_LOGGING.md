@@ -70,6 +70,15 @@ The importer updates `manifest.json`, `coverage.external_transcript`, and `redac
 It writes normalized transcript records, excludes reasoning content items, and defaults automatic redaction to `pending_review`.
 Use `redacted` only after review or a deterministic project-specific check establishes that the stored data class is safe.
 
+For `response_item` records, legacy `function_call` and `custom_tool_call` become `tool_call`; their corresponding output records become `tool_result`.
+Custom call content keeps the written `name`, `call_id`, optional `namespace`, and freeform `input`, without presenting that input as parsed `arguments` or executed commands.
+The metadata copy of a custom call/result `call_id` uses the same bounded redaction as the ID in custom call content.
+An optional custom result name is retained through the same redactor in `metadata.tool_name`; its output content keeps the existing result format.
+These selected fields use the existing secret redaction and string bounds, not a wholesale export of `encrypted_content` or internal passthrough metadata; existing allowlisted turn/session identifiers stay supported.
+The deterministic tool-call proxy counts recognized call records, not results, unique call identities or successful executions, and does not infer unavailable usage or model execution.
+Custom tool payloads do not supply provider usage, even when structured result content contains `usage` keys; separate established telemetry records remain eligible.
+Existing legacy projections, input custody and no-overwrite/explicit-overwrite behavior stay unchanged; retained historical runs are not re-imported to upgrade their evidence.
+
 ## Hook Logging
 
 Generated projects include `.project-agent-workflow/hooks/agent_log_event.py`.
