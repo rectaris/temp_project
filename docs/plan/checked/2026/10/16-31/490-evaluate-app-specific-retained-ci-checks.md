@@ -1,6 +1,6 @@
 # Evaluate explicit App-specific check requirements against retained CI observations
 
-status: in_progress
+status: checked
 primary_invariant: Explicit App-specific check selection never treats another or unknown producer as unique success, preserves legacy state and name-only evaluation, and remains a nonmutating saved-observation report without CI freshness or action authority.
 task_types:
   - template_workflow
@@ -86,14 +86,27 @@ checked_summary_ja: 保存済みCIの必須checkをGitHub App IDで限定して�
 
 ## Tasks
 
-- [ ] Implement mirrored optional App retention and explicit App-specific report selection, retaining unknown and legacy behavior.
-- [ ] Extend consumer-visible root/generated and actual installed fresh/update checks for producer, ambiguity, malformed metadata and nonmutation boundaries.
-- [ ] Exercise actual CLI normal and counterexamples; then mirror the specification and changelog.
-- [ ] Obtain genuine exact-target independent review and every unchanged focused/full witness before product commit and acceptance.
-- [ ] Complete/archive, normally managed-publish and retire the exact task; update supported Issue checkboxes and select/start the next reachable authorized work.
+- [x] Implement mirrored optional App retention and explicit App-specific report selection, retaining unknown and legacy behavior.
+- [x] Extend consumer-visible root/generated and actual installed fresh/update checks for producer, ambiguity, malformed metadata and nonmutation boundaries.
+- [x] Exercise actual CLI normal and counterexamples; then mirror the specification and changelog.
+- [x] Obtain genuine exact-target independent review and every unchanged focused/full witness before product commit and acceptance.
+- [x] Complete/archive, normally managed-publish and retire the exact task; update supported Issue checkboxes and select/start the next reachable authorized work.
 
 ## Validation Notes
 
 - Actual maintained state restored accepted486, select_next_authorized_requirement and no current hold; retained478 remains separately non-runnable with High/Medium, unidentified refusal and unknown history.
 - Main selected this bounded feature after actual baseline CLI evidence and read-only Orca advisory source inspection. Named native profile invocation was unavailable through Orca; generic transport evidence is not formal review. Nested helper creation hit depth2/max1 with effectsApplied:false and was not retried or rerouted.
 - Full decision audit is in the parent conversation; advisory API referent contract and original authoring input remain local. No implementation starts from provisional plan bytes.
+- Checked authoring was published as d3a4e20280ca7ab245671aabe377923c17499b68 after both unchanged authoring commands passed in the direct task's own locked environment; the exact plan and index were staged before the tracked-file fixture ran. The manager confirmed direct-task checkout and branch removal before product preparation.
+- Fresh prospective execution issue23-app-check-490-20261025 inherited accepted486, necessity-1 and the existing canonical reviewer registry. Its actual stock route and execution admission passed before product edits. An initial caller-selected default account-home argument was rejected before any dispatch claim; only the original configured account was then used, with no account/provider switch.
+- Actual root CLI before/after evidence demonstrates legacy app-absent unknowns, one selected App success alongside another App's failure, missing known producer, successful matching row plus unknown producer remaining unknown, and same-App duplicate reruns remaining ambiguous. Every report kept state bytes/inode and advisory/no-authority fields.
+- The changed-path diagnostic ran55 PR intake tests successfully. Genuine native exact-target review then observed29 source-only commands with exit0 and returned REVIEW-VERDICT: none with0 inherited turns; Main inspected its original output and canonically admitted the unique receipt. Named-profile and provider-resolved-model execution remain unobserved.
+- Both focused declarations passed unchanged through this task's own locked environment: python3 tests/test-validation-tools.py ran664 tests, and tests/copier-update.sh --require-copier exercised real fresh and supported updated installed consumers, including the new known/unknown-App cases and existing project-owned preservation.
+- Both authoritative declarations passed unchanged in the same environment: scripts/lint-project-workflow.sh and tests/smoke.sh. Main verified output bytes and every capture's exact genesis643d3d6d83c247bb4664d95e95b969cd47e015ced48b048e1af5ddca0e57c26f and target7a674833da8ef66797e9f66511b295ce00c75f456bae88ac106102c470d9412f before admission; no diagnostic or older capture substituted for a declared witness.
+- Main accepted only reviewed product commit b7f61861d39d8d2e5ee7ba1f22b0cb7873b531e8, containing exactly the six declared paths. Canonical implementation_accepted and the completion operation check passed after that actual commit.
+- Parent-owned execution, original review/route proof, baseline/after smoke, targeted results and focused/full output captures remain outside checkouts under the issue23-app-check-490-20261025 execution directory; task-local native manifests/transcripts/hooks are retained for managed relocation. Parent full-turn transcript and hook sources were not ingested.
+- Orca source/effect and evaluation-feasibility roles were read-only, returned bounded evidence and were normally released with closed_agent_terminal. A further causal-evidence role settled failed with its exact Issue mapping incomplete; Main retained that outcome, completed only the bounded source484 mapping from original source evidence and released its terminal, without treating advisory evidence as formal review.
+- Actual existing agent-eval resolve confirmed eight balanced matrix rows without a model run, and the original compound Issue15 resource/cache/order condition was preserved while its already accepted balanced-rotation subcheck was published and read back. Resource-control prototypes remain separate unimplemented feasibility, not proof of Issue15 completion.
+- The next independently scoped product objective is the source484 governing-catalog correspondence omission: original scope extraction was used but suggested no catalog, independent diagnosis confirmed stale governing digests outside scope, and checked488 separately accepted the correction. Main reproduced absent catalog candidates and prepared an unnumbered six-path Tier1 authoring draft; no new plan or product execution was admitted before this task's publication.
+- Whole Issue23 live producer authentication, required-CI configuration, rerun freshness, delivery/repair/publication/reply/recovery and deployment remain incomplete. Source478 original refusal, candidate, High/Medium findings, cumulative observations and unknown effects stay retained and non-runnable; no code push, PR, release, model/provider/account or controller-adoption change occurred.
+- Final lifecycle checkbox edits are provisional transaction preparation, not publication or post-publication success evidence. Normal completion/finalization, final lifecycle-context checks and the manager must still publish the exact accepted tip and remove this task checkout/branch; Main must then update supported Issue23 checks and actually begin the next reachable objective before reporting those outcomes.

@@ -354,3 +354,4 @@ id	path
 487	docs/plan/checked/2026/10/16-31/487-observe-static-relative-import-relations.md
 488	docs/plan/checked/2026/10/16-31/488-integrate-paired-elapsed-governing-catalogs.md
 486	docs/plan/checked/2026/10/16-31/486-authenticate-notifications-before-retained-pr-refresh.md
+490	docs/plan/checked/2026/10/16-31/490-evaluate-app-specific-retained-ci-checks.md
