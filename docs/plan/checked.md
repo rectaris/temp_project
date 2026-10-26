@@ -362,3 +362,4 @@ id	path
 495	docs/plan/checked/2026/10/16-31/495-observe-retained-execution-references.md
 496	docs/plan/checked/2026/10/16-31/496-observe-explicit-execution-journal-events.md
 498	docs/plan/checked/2026/10/16-31/498-connect-authenticated-refresh-to-collection.md
+499	docs/plan/checked/2026/10/16-31/499-coalesce-pending-pr-acquisition.md

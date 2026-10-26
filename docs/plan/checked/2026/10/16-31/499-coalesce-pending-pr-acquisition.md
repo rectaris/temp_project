@@ -1,6 +1,6 @@
 # Coalesce and resume explicitly authorized pending PR acquisition
 
-status: in_progress
+status: checked
 primary_invariant: Explicit pending-only acquisition coalesces retained requests under the existing lock, skips an empty queue without provider effects and preserves pending hints, observations and decisions across interruption; no new authority or store is created.
 task_types:
   - template_workflow
@@ -81,12 +81,22 @@ checked_summary_ja: 未処理の取得要求を集約し、中断後に再開す
 
 ## Tasks
 
-- [ ] Implement explicit pending-only acquisition and a finite optional pre-lock collection window using the existing collector and state.
-- [ ] Exercise grouping, empty/no-network, concurrent drainers, late receipts and interruption before/after replacement through actual root/delivered CLIs and installed consumers.
-- [ ] Obtain exact-target independent review and every unchanged focused/full witness; accept scoped product, archive and normally publish/retire, then synchronize only proven Issue evidence.
+- [x] Implement explicit pending-only acquisition and a finite optional pre-lock collection window using the existing collector and state.
+- [x] Exercise grouping, empty/no-network, concurrent drainers, late receipts and interruption before/after replacement through actual root/delivered CLIs and installed consumers.
+- [x] Obtain exact-target independent review and every unchanged focused/full witness; accept scoped product, archive and normally publish/retire, then synchronize only proven Issue evidence.
 
 ## Validation Notes
 
 - Owner instruction: 提案の方針で進めよ。 The approved proposal separates implementation from deployment selection; full original requirements remain.
 - Unnumbered audit and original CLI evidence are retained outside lifecycle records; audit sha256:e8d5e7378be0dcd5e6390572b283029aaf6819ef61b9fcbd9500d0e094e5c6e3. Existing installed loop already imports the extended consumer helper.
 - Exact provisional plan/input/index bytes stayed unchanged through authoring validation in this task's own locked environment. Both original commands passed: lint output c9a60e8b57dc9d62c7e47e59cd2777c3dad464fdf61642e365c3869a256b1655 and smoke output 2440a09406a7e4267d04f756f20742ae2e2ea861abc72a9269514bfdea87fd4c. These are authoring prerequisites only; publish and retire this authoring task before admitting separate product execution.
+- Authoring9830c356fd1fd848c805d184ad84b8bcc858185c was normally published to local dev; its exact task checkout and temporary branch are absent. Separate product499 was admitted through the adopted necessity-1 parent-direct path and canonical cumulative reviewer registry, preserving all stopped histories and unknown consumption.
+- Five actual root/delivered consumer methods passed for empty/no-provider behavior, retained bot scope, missing authority, acquisition failure, fixed-window unlocked signed receipt, concurrent drainers, late hints and process interruption on both sides of replacement. Actual explicit PR24 acquisition served two caller hints together; an empty rerun succeeded with no gh on PATH and unchanged state bytes/inode. These are smoke/diagnostic observations, not the declared focused/full validation receipts.
+- The first early installed run exposed an obsolete initial-whitelist assumption in a new fixture assertion after an existing later reconciliation. Actual current enrollment was preserved. The original diagnostic is retained; only that new assertion was corrected to compare exact pre-batch state, without changing product behavior, existing tests or validation authority.
+- Read-only manual PR24 observation found all five inputs excluded by the current bot scope; exact-target classification refused without changing state. No bot permission or isolated repair authority was inferred. The comparison relay and account subscription/data-use/Extra Usage conditions remain unresolved; the browser account-read path was unavailable because its extension was not connected. Both broader requirements remain required and no model comparison or account change occurred.
+- All six source-frozen early diagnostics passed after the two retained corrections; report64c0beabbe51774523408f44df313d5caf03d283fb686e773dac3c82475a18b6. A genuine native read-only final-target review returned none and was admitted through the canonical registry. No review or failure history was reset.
+- Both original focused commands passed on targeta3c598f07dc79c64fe6e1895b39a7612ff0df6c0b1991c22d9af63b5c9731ce3: validation tools674 tests and fresh/all seven supported Copier updates. Captureb237d5258c38bbed1fa15245403ff4459dbb1dd86e0a36d8cc2d0a01b3faad4c retains complete output and ordered command digests.
+- Unchanged authoritative lint and smoke both passed in this exact task's own locked environment, with tracked source and index frozen. Lint ran674 validation-tool tests and85 lifecycle tests; output digests are5eabd1f245470f0776ea3201ef95c9baeeb549589a98670b63e3f8f27254e8e9 and2884ffdd2f7540d8d4c9f0fbc8f87acccccdce0962eaea323f5b771aaa36a3b2. The original full capture and completion coverage are retained in the accepted execution journal's external evidence directory.
+- Product662eb9a0662fd5b9faa679c6d93a0fb1bc95c80f contains only the exact reviewed six-path product and is canonically accepted. A local unsupported acceptance-flag request was retained; the existing continuation-evidence interface then admitted that same already-created commit, without another commit or validation replay.
+- Two exact reviewed local feedback drafts were prepared through template-feedback.py: current-enrollment4392c763b009172adffc6187a2393e91f95dd590deb042785dc26524b3fb581c and source-freezeaf6823de4cd12e4f63472d8ced9f88e06f17df21dbd3fb3fd462d2701707d5d1. Attribution and originating template revision remain unknown; no tracked feedback record or controller change was made.
+- The task markers above prepare only the unpublished lifecycle transaction. Observe normal completion/archive, managed publication to the exact local source and removal of this task checkout and branch before reporting success. Issue updates remain parent-owned subsequent effects and must preserve every broader unmet requirement. No remote code push, product-link change, operational deployment, repair authority or comparative benefit is claimed.
