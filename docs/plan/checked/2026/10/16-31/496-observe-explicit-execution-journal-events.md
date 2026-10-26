@@ -1,6 +1,6 @@
 # Observe explicitly selected execution journal events through the existing advisory summary
 
-status: in_progress
+status: checked
 primary_invariant: Explicit journal observations expose only source-bound operation metadata and supplied-snapshot correspondence, never controller replay, causal proof or execution authority; private bodies, legacy output and resource bounds remain preserved.
 task_types:
   - template_workflow
@@ -85,11 +85,11 @@ checked_summary_ja: 明示した実行記録の出来事と参照を集計する
 
 ## Tasks
 
-- [ ] Extend existing summary with the separate explicit journal metadata observer and source-bound supplied-snapshot correspondence.
-- [ ] Add consumer-visible normal/incomplete/contradictory/privacy/acquisition regressions and actual fresh/all supported installed scenarios; register the shipped dependency.
-- [ ] Exercise actual selected495 inputs and inert counterexamples, preserve legacy outputs, and mirror logging specification/changelog.
-- [ ] Obtain final-target independent clearing review and every unchanged declared focused/full witness; commit and accept only that product.
-- [ ] Complete/archive and managed-publish/retire the task, report actual remaining chronology/effect gaps and proceed to the other two authorized workstreams.
+- [x] Extend existing summary with the separate explicit journal metadata observer and source-bound supplied-snapshot correspondence.
+- [x] Add consumer-visible normal/incomplete/contradictory/privacy/acquisition regressions and actual fresh/all supported installed scenarios; register the shipped dependency.
+- [x] Exercise actual selected495 inputs and inert counterexamples, preserve legacy outputs, and mirror logging specification/changelog.
+- [x] Obtain final-target independent clearing review and every unchanged declared focused/full witness; commit and accept only that product.
+- [x] Complete/archive and managed-publish/retire the task, report actual remaining chronology/effect gaps and proceed to the other two authorized workstreams.
 
 ## Validation Notes
 
@@ -98,3 +98,10 @@ checked_summary_ja: 明示した実行記録の出来事と参照を集計する
 - Current-work restoration returned accepted495, advisory_only and select_next_authorized_requirement. Canonical reviewer history and unknown consumption remain retained; no stopped execution is reopened.
 - Native repository_exploration resolution succeeded for two advisory source slices, but the available task interface refused an explicit profile model before dispatch. No helper process started and no alternate model/backend was used; parent continues source research inline.
 - Exact provisional plan/input/index bytes stayed unchanged through the task checkout's own locked environment. Authoring lint (665 validation-tool tests and85 lifecycle tests) and smoke both exited0; complete outputs05221264810e73e1407ff56f6fc147436f75ed4d74dad4b2a6c0bd5e87c4142e anddd861bb8d9fcdf8cfe723b25fd0d2d98e5c6e94286a39e51aef6494f51315f83 are retained in the external authoring capture. These are authoring prerequisites, never product acceptance.
+- Parent actual final-target CLI observes accepted495's17 operations across18 source lines in JSON and default text, with exact supplied-snapshot reference correspondence. Evidencec2495bde88b4db93bde9c2d76d99abe02a1ad90d3e6585054f17b3c1888ba167; no private body/path, controller replay, source authentication or causal claim is implied. Unflagged actual JSON/text bytes remain unchanged.
+- Two exact-target independent reviews produced genuine Medium/Low findings. Two bounded same-invariant corrections retained those receipts: producer-supported colon IDs, increasing large integer monotonic values, finite nonnegative elapsed values and default-text source/prefix metadata now have actual CLI failing-before/passing-after evidence. Five consumer methods and the actual root installed-scenario smoke passed; third final-target review is pending.
+- Early diagnostics passed all8 selected checks, including fresh and supported updated consumers, on the earlier target. They are not current-target declared focused/full receipts. Both original focused commands and unchanged lint/smoke remain mandatory before acceptance.
+- The third review was Low-only for a stale privacy assertion after fixture IDs gained colons. A third bounded correction strengthened the actual JSON/text and installed-consumer privacy checks without changing product behavior; fourth independent exact-target review returned none. All4 genuine reviews,3 completed corrections and unknown historical consumption remain retained.
+- Final-target original focused commands passed:256 hook tests and actual fresh/all supported updated installed consumers. Unchanged authoritative lint (665 validation-tool and85 lifecycle tests) and smoke passed in this task checkout's own locked environment. Complete raw output digests were verified before canonical admission; parent coveragec70a4ca37fc31a6d7eb0339061acfb06246e23ff53fff666b00be95c82cef659 retains the exact bindings.
+- Product48460e30e62ac52d238448044538f9c0bff4e363 contains only the reviewed/validated ten paths and is canonically accepted. Local feedback380bf85e6a160443047857e41b9b38b2a370e85ed7eb73260a43fc79401e629b is an ignored draft only, with template revision and attribution unknown; no tracked record or policy change occurred.
+- The task markers above are unpublished lifecycle-transaction bookkeeping, not observations of future archive, local publication, checkout/branch retirement, Issue synchronization or next-plan admission. Observe those effects through the original gates and managed publisher before reporting success. No code push, link change, deployment, whole-Issue completion or efficiency claim is authorized.
