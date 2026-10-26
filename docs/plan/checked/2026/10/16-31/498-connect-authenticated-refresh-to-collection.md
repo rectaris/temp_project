@@ -1,6 +1,6 @@
 # Connect explicitly authorized authenticated refresh receipt to coherent original collection
 
-status: in_progress
+status: checked
 primary_invariant: Opt-in authenticated receipt triggers only the existing explicitly authorized same-enrollment coherent read; pending hints survive acquisition failure, no ignored/served notification triggers a read, and no write or deployment authority is created.
 task_types:
   - template_workflow
@@ -82,11 +82,11 @@ checked_summary_ja: 認証済みの再取得要求を既存の原本取得へ接
 
 ## Tasks
 
-- [ ] Connect explicit authenticated pending refresh receipt to the existing coherent collection under the same lock and authorization.
-- [ ] Add meaningful actual CLI eligible/ignored/served replay/failure/recovery/concurrency/privacy regressions and installed consumer cases; preserve current behavior.
-- [ ] Exercise changed actual CLI paths, mirror module/documentation and update changelog.
-- [ ] Obtain exact-target independent clearing review and every declared focused/full witness before scoped commit and canonical acceptance.
-- [ ] Complete/archive, normally publish/retire the exact task, update only proven Issue evidence and continue the remaining authorized work.
+- [x] Connect explicit authenticated pending refresh receipt to the existing coherent collection under the same lock and authorization.
+- [x] Add meaningful actual CLI eligible/ignored/served replay/failure/recovery/concurrency/privacy regressions and installed consumer cases; preserve current behavior.
+- [x] Exercise changed actual CLI paths, mirror module/documentation and update changelog.
+- [x] Obtain exact-target independent clearing review and every declared focused/full witness before scoped commit and canonical acceptance.
+- [x] Complete/archive, normally publish/retire the exact task, update only proven Issue evidence and continue the remaining authorized work.
 
 ## Validation Notes
 
@@ -96,3 +96,13 @@ checked_summary_ja: 認証済みの再取得要求を既存の原本取得へ接
 - Unnumbered method audit5114f34a1b088a13bd1b52e747eebdcdc9f89c4712a76a58e82ea240bcc75503 fixes reuse of the existing report, lock, pending custody, same-enrollment collector and actual installed/concurrency harnesses. No listener or second queue is needed.
 - Checked authoring inpute671d61efecae0362d423bb20f8df677c8bc96844bad3111fe898a5c64b5789a rendered the actual locked allocator identifier498; a parent assumption of preview497 failed after the successful render, with no second render or renumbering.
 - The exact provisional plan/input/index remained unchanged through original authoring lint and smoke, both exit0. Capture d0cd7b05e75efc1a85a2148af8b7e2b555a6181d85438e879524a23781273810 retains complete outputs f1c66cccd6ddd4c96c72fdf972a3432963f48fce5cb9e1989c1bd51c83d06b8b and 38db671e791aac5f762ec7125e763f96a96dd3c981da0fc4cf5dfc8b555fb552. These are authoring prerequisites only; actual plan commit/publication/retirement and a separate product execution must precede product changes.
+- Authoring60757a6d68f0826347904c46013a7cb735fb290e was normally published to exact local dev; its direct-task checkout/branch are absent. This separate product execution retains accepted496 ancestry, the adopted necessity-1 policy, canonical reviewer registry and unknown historical consumption.
+- Four actual CLI consumer methods passed across both layouts: eligible/served/ignored filtering, authorization and acquisition failures, pending replay recovery, enrolled bots, key non-inheritance, durable checkpoint and a later signed notification contending on the actual flock. Receive-only recorded/replayed/ignored stdout and state digests exactly match the before capture.
+- Actual changed CLI smoke used an owned inert signed notification and real coherent GET against previously selected already-merged PR26, in private disposable state only. The new request was served; the closed PR stayed inactive; served replay preserved bytes/inode and the original probe state remained unchanged. This is not authentic GitHub delivery, operational enrollment, repair or publication.
+- All six selected early diagnostics passed, including the actual fresh/supported Copier consumers. The existing tests/copier-update.sh loop is intentionally unchanged: its imported _installed_refresh_case now exercises the new acquisition/failure/replay boundaries, without redundant shell edits or copied-source equality tests.
+- One fresh exact-target native review returned none and was admitted through the canonical registry for targetbe1b7b4aafeb3ab7a561b0bb7cbaf07241cb6f3dc15fb69d454b3b1cb6ec2564. The local digest-transcription, omitted request-evidence and unsupported next-action requests were refused before provider dispatch or reservation; their original records remain outside plan lifecycle files. No review, consumption or history was reset.
+- The changed changelog lines have no advisory Japanese-prose findings; fourteen unrelated historical findings were left untouched. Both original focused commands passed on the exact cleared target: validation-tools669 tests and actual fresh/all seven supported Copier update lanes. Capture23733397257c287a13ef17d62740fa7bce08ac65ce3255d348062c1fd17788ef preserves the complete outputs and was canonically admitted.
+- The reviewed lesson use-existing-canonical-parent-interfaces was prepared only through template-feedback.py draft under agent_select_local. It describes observed parent-side request/result assumptions, keeps template revision and attribution unknown, and adds no tracked feedback record, duplicate rule, controller change or product authority.
+- Original authoritative lint and smoke both passed in this task's own locked environment, with validation-tools669 and lifecycle85 tests. Capture1f812e79bb812c811071e2e713862b224acfbfa74056c9c2ce75eb10842e30c4 and parent coverage0529304a63e84b4b4ebf6a8dc906d633f5b71b9f5a3a7903602e4df32aefcb94 bind the exact cleared target, commands, complete output digests, completion conditions and acceptance.
+- Productd820afd9027b94a8ec51687a0869ba2dccc96ebe contains only the reviewed six product paths and is canonically accepted. No product correction was needed; the one independent source review returned none. Parent preparation errors remain recorded separately rather than reset or described as product success.
+- Task markers above are unpublished lifecycle-transaction bookkeeping, not observations of future completion/archive, local publication, exact checkout/branch retirement or public Issue synchronization. Observe those effects through the original gates and managed publisher before reporting success. No remote code push, product-link change, operational deployment, whole-Issue completion or comparative effect is claimed.

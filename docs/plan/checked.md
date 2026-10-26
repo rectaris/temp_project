@@ -361,3 +361,4 @@ id	path
 494	docs/plan/checked/2026/10/16-31/494-describe-paired-elapsed-quartiles.md
 495	docs/plan/checked/2026/10/16-31/495-observe-retained-execution-references.md
 496	docs/plan/checked/2026/10/16-31/496-observe-explicit-execution-journal-events.md
+498	docs/plan/checked/2026/10/16-31/498-connect-authenticated-refresh-to-collection.md
