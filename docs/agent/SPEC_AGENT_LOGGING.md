@@ -250,6 +250,22 @@ python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" "$RUN_MANIFEST" --form
 - An optionally supplied manifest matches only when its exact input-byte digest equals the review's declared `manifest_digest`. `matching_bytes` establishes bytes alone, not a verified receipt, review, session identity or target acceptance; changed bytes at the same name/path do not match. No declared manifest digest stays `not_observed`.
 - Explicit OMP inputs may accompany snapshots and manifests, but names, timestamps and display order never establish correspondence or a causal link between them. Existing legacy/resource/model/OMP behavior, measurement boundaries and input/output limits remain unchanged.
 
+## Explicit Execution Journal Observations
+
+Supply a schema8 JSONL journal explicitly to observe its operation metadata. A snapshot is optional and is related only when it too is supplied:
+
+```sh
+python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" --execution-journal "$JOURNAL_JSONL" --format json
+```
+
+- Repeat `--execution-journal` for selected sources. Without it, existing output is unchanged. JSON adds `execution_journals`; default text carries the same source-bound observations.
+- Read the complete bounded file through the existing anchored no-follow acquisition primitive and hash those exact bytes. Never open the journal path declared by a snapshot, event evidence, receipts, record directories or other discovered sources. No controller is loaded or replayed.
+- After the supported genesis header, retain a contiguous prefix with supported event shapes/types, increasing recorded monotonic values and consistent recorded predecessor/content hashes. Show source digest, source lines, sequence, event/target digests, operation category counts, recorded elapsed/monotonic values and the latest observed event. These values do not measure provider latency, human time or wall-clock chronology.
+- `complete_jsonl_input` describes only this file's supported parsed prefix, not authenticated journal integrity, a valid controller transition, a complete real-world history or successful execution. A malformed/unsupported/duplicate/conflicting operation or truncated tail stops the observed prefix, emits a line/code diagnostic and returns nonzero; later rows are hashed but never resume the prefix. Unsafe acquisition, malformed genesis and source/line bound violations reject before stdout.
+- Relate only supplied schema8 snapshots with the same declared genesis. Compare each retained sequence/event/target reference against the observed prefix and retain its JSON pointer. Distinguish `matching_metadata`, `conflicting_metadata` and `not_observed`; uncovered declared prefixes or conflicting references return nonzero. Local hash relations and metadata correspondence are not source authentication, receipt acceptance, causal attribution or execution authority. Unmatched supplied snapshots remain explicitly unmatched.
+- Never emit event IDs, evidence bodies, commands, causes, credentials or private reference paths. Do not infer workflow state, allowed actions, resolution of findings or correspondence to OMP sessions. Use the adopted controller for actual current-work decisions.
+- Preserve the shared 32-input and256-KiB output limits. Each journal is bounded to8 MiB and each JSONL line to65536 bytes. Display at most20 event details with an explicit omitted count while category counts and latest observed metadata cover the observed prefix. These are parser/output safeguards, not operating or review ceilings. Identical source inputs count once; differing sources for one declared genesis refuse rather than merge.
+
 ## Explicit OMP Session Views
 
 Use the existing `inspect-agent-session` skill for the read-only investigation order, not another state ledger. Supply only the selected local version3 JSONL files:

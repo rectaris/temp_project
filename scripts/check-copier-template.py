@@ -4102,6 +4102,7 @@ def require_session_observation_distribution() -> None:
         "template/.project-agent-workflow/skills/inspect-agent-session/SKILL.md",
         "template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml",
         "template/.project-agent-workflow/scripts/omp_session_observations.py",
+        "template/.project-agent-workflow/scripts/execution_journal_observations.py",
         "template/.project-agent-workflow/scripts/summarize-agent-run.py",
         "template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md",
     ):

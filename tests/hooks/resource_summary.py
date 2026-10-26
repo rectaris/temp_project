@@ -171,6 +171,46 @@ def execution_projection(manifest_digest: str | None = None) -> dict:
     return payload
 
 
+def execution_journal(
+    count: int = 6, *, tick_base: int = 0, elapsed_base: float = 0.0,
+) -> tuple[dict, list[bytes]]:
+    """Inert source metadata with independent canonical content hashes."""
+    snapshot = execution_projection()
+    snapshot["journal"]["event_count"] = count
+    genesis = copy.deepcopy(snapshot)
+    genesis["journal"]["event_count"] = 0
+    genesis["current_work"] = {
+        key: 0 if isinstance(value, int) else None
+        for key, value in genesis["current_work"].items()
+    }
+    def encoded(value):
+        return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    rows = [encoded({"record_type": "prospective_execution_journal", "genesis": genesis})]
+    previous = snapshot["genesis_digest"]
+    kinds = ("review_route_checked", "adversarial_preflight", "parent_review",
+             "continuation_assessed", "correction_started", "scope_drift")
+    for sequence in range(1, count + 1):
+        event = {
+            "schema_version": 8, "sequence": sequence, "event_id": f"operation:{sequence}",
+            "event_type": kinds[(sequence - 1) % len(kinds)],
+            "target_digest": "" if sequence == 1 else "sha256:" + ("b" if sequence == 6 else "a") * 64,
+            "evidence": {"cause": "PRIVATE_EVIDENCE_BODY", "command": "PRIVATE_COMMAND_BODY",
+                         "path": "PRIVATE_REFERENCE_PATH", "unicode": "既存記録"},
+            "elapsed_seconds": elapsed_base + sequence / 2, "monotonic_ns": tick_base + sequence * 1000,
+            "previous_event_digest": previous,
+        }
+        event["event_digest"] = digest_bytes(encoded(event)[:-1])
+        previous = event["event_digest"]
+        rows.append(encoded(event))
+        if sequence <= 6:
+            slot = ("route", "preflight", "review", "assessment")[sequence - 1] if sequence <= 4 else None
+            reference = (snapshot["current_work"][slot] if slot else
+                         snapshot["current_work"]["interrupted_correction"][
+                             "start" if sequence == 5 else "disposition"])
+            reference["event_digest"] = event["event_digest"]
+    return snapshot, rows
+
+
 def model_evidence_manifest(
     root: Path,
     run_id: str = "run-a",
@@ -593,6 +633,178 @@ class ResourceSummaryTest(unittest.TestCase):
                                           if r["pointer"] == "/current_work/review")
                             self.assertEqual(review["finding_severities"], severities)
                             self.assertEqual(view["verification"], "declared_only")
+
+    def test_journal_preserves_source_order_privacy_and_snapshot_correspondence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot, rows = execution_journal()
+            state = write_json(root / "snapshot.json", snapshot)
+            journal = root / "selected.jsonl"
+            original = b"".join(rows)
+            journal.write_bytes(original)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    result = run_summary(str(state), "--execution-journal", str(journal),
+                                         "--format", fmt, command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    for marker in ("PRIVATE_EVIDENCE_BODY", "PRIVATE_COMMAND_BODY",
+                                   "PRIVATE_REFERENCE_PATH", "PRIVATE_JOURNAL_PATH", "operation:"):
+                        self.assertNotIn(marker, result.stdout)
+                    if fmt == "text":
+                        self.assertIn("selected_source_prefix_only", result.stdout)
+                        self.assertIn("causal_attribution=not_observed", result.stdout)
+                        continue
+                    view = json.loads(result.stdout)["execution_journals"]
+                    self.assertEqual(view["execution_authority"], "not_observed")
+                    observed = view["journals"][0]
+                    self.assertEqual(observed["source_digest"], digest_bytes(original))
+                    self.assertEqual(observed["observed_event_count"], 6)
+                    self.assertEqual([e["source_line"] for e in observed["events"]], list(range(2, 8)))
+                    self.assertEqual(observed["latest_observed_event"]["event_type"], "scope_drift")
+                    self.assertEqual(observed["events"][0]["target_digest"], "")
+                    self.assertEqual(observed["events"][2]["elapsed_seconds"], 1.5)
+                    self.assertEqual(observed["events"][2]["monotonic_ns"], 3000)
+                    related = observed["snapshot_correspondence"][0]
+                    self.assertTrue(related["complete_metadata_correspondence"])
+                    self.assertEqual([r["correspondence"] for r in related["retained_references"]],
+                                     ["matching_metadata"] * 6)
+                    self.assertEqual(related["retained_references"][-1]["pointer"],
+                                     "/current_work/interrupted_correction/disposition")
+            self.assertEqual(journal.read_bytes(), original)
+            duplicate = run_summary("--execution-journal", str(journal),
+                                    "--execution-journal", str(journal), "--format", "json")
+            view = json.loads(duplicate.stdout)["execution_journals"]
+            self.assertEqual(view["duplicate_inputs_ignored"], 1)
+            self.assertEqual(view["journals"][0]["event_type_counts"]["parent_review"], 1)
+
+    def test_journal_preserves_producer_time_values_and_text_source_completeness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for tick_base, elapsed_base in ((0, 31_536_001.0), (2**63, 0), (10**400, 0)):
+                with self.subTest(tick_base=tick_base, elapsed_base=elapsed_base):
+                    snapshot, rows = execution_journal(tick_base=tick_base, elapsed_base=elapsed_base)
+                    state = write_json(root / "snapshot.json", snapshot)
+                    journal = root / "journal.jsonl"
+                    original = b"".join(rows)
+                    journal.write_bytes(original)
+                    for command in (ROOT_SUMMARY, SUMMARY):
+                        for fmt in ("json", "text"):
+                            result = run_summary(str(state), "--execution-journal", str(journal),
+                                                 "--format", fmt, command=command)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            if fmt == "text":
+                                line = next(line for line in result.stdout.splitlines()
+                                            if line.startswith("- input="))
+                                fields = dict(token.split("=", 1) for token in line.split()[1:])
+                                self.assertEqual(int(fields["source_lines"]), 7)
+                                self.assertEqual(int(fields["source_bytes"]), len(original))
+                                self.assertEqual(fields["complete_jsonl_input"], "True")
+                            else:
+                                observed = json.loads(result.stdout)["execution_journals"]["journals"][0]
+                                latest = observed["latest_observed_event"]
+                                self.assertEqual(latest["monotonic_ns"], tick_base + 6000)
+                                self.assertEqual(latest["elapsed_seconds"], elapsed_base + 3)
+                                self.assertTrue(observed["complete_jsonl_input"])
+                                self.assertTrue(observed["complete"])
+
+    def test_journal_broken_tails_never_resume_or_claim_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot, rows = execution_journal()
+            state = write_json(root / "snapshot.json", snapshot)
+            second = json.loads(rows[2])
+            for corrupt in ("truncated", "duplicate_key", "sequence", "duplicate_id",
+                            "unknown_type", "time", "hash", "json"):
+                with self.subTest(corrupt=corrupt):
+                    bad = copy.deepcopy(second)
+                    if corrupt == "sequence":
+                        bad["sequence"] = 3
+                    elif corrupt == "duplicate_id":
+                        bad["event_id"] = "operation:1"
+                    elif corrupt == "unknown_type":
+                        bad["event_type"] = "PRIVATE_UNKNOWN_EVENT"
+                    elif corrupt == "time":
+                        bad["monotonic_ns"] = 1000
+                    elif corrupt == "hash":
+                        bad["event_digest"] = "sha256:" + "f" * 64
+                    raw = (json.dumps(bad, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                    if corrupt == "truncated":
+                        raw = raw[:-4]
+                    elif corrupt == "duplicate_key":
+                        raw = raw.replace(b'"sequence":2', b'"sequence":2,"sequence":2')
+                    elif corrupt == "json":
+                        raw = b'{"private":"PRIVATE_EVIDENCE_BODY"\n'
+                    journal = root / "broken.jsonl"
+                    original = b"".join(rows[:2]) + raw + b"".join(rows[3:])
+                    journal.write_bytes(original)
+                    for fmt in ("json", "text"):
+                        result = run_summary(str(state), "--execution-journal", str(journal), "--format", fmt)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertNotIn("PRIVATE_", result.stdout)
+                        if fmt == "text":
+                            self.assertIn("complete=False", result.stdout)
+                            continue
+                        observed = json.loads(result.stdout)["execution_journals"]["journals"][0]
+                        self.assertEqual(observed["observed_event_count"], 1)
+                        self.assertFalse(observed["complete_jsonl_input"])
+                        self.assertEqual(observed["latest_observed_event"]["sequence"], 1)
+                        self.assertEqual(observed["source_digest"], digest_bytes(original))
+                        self.assertFalse(observed["snapshot_correspondence"][0]["declared_prefix_observed"])
+
+    def test_journal_conflicting_snapshots_sources_and_bounded_details(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot, rows = execution_journal()
+            journal = root / "journal.jsonl"
+            journal.write_bytes(b"".join(rows))
+            snapshot["current_work"]["assessment"]["target_digest"] = "sha256:" + "c" * 64
+            state = write_json(root / "snapshot.json", snapshot)
+            result = run_summary(str(state), "--execution-journal", str(journal), "--format", "json")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            related = json.loads(result.stdout)["execution_journals"]["journals"][0]["snapshot_correspondence"][0]
+            self.assertFalse(related["complete_metadata_correspondence"])
+            self.assertEqual(related["retained_references"][3]["correspondence"], "conflicting_metadata")
+            other = root / "other.jsonl"
+            other.write_bytes(rows[0])
+            refused = run_summary("--execution-journal", str(journal), "--execution-journal", str(other))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            _, many = execution_journal(30)
+            journal.write_bytes(b"".join(many))
+            result = run_summary("--execution-journal", str(journal), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(result.stdout)["execution_journals"]["journals"][0]
+            self.assertEqual(observed["observed_event_count"], 30)
+            self.assertEqual(observed["event_details_omitted"], 10)
+            self.assertEqual(observed["events"][0]["sequence"], 11)
+            self.assertEqual(observed["latest_observed_event"]["sequence"], 30)
+            self.assertEqual(observed["event_type_counts"]["parent_review"], 5)
+
+    def test_journal_refuses_unsafe_acquisition_genesis_and_input_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, rows = execution_journal()
+            journal = root / "source.jsonl"
+            journal.write_bytes(b"".join(rows))
+            link = root / "linked.jsonl"
+            link.symlink_to(journal)
+            ancestor = root / "ancestor"
+            ancestor.symlink_to(root, target_is_directory=True)
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            for unsafe in (link, ancestor / journal.name, fifo):
+                refused = run_summary("--execution-journal", str(unsafe))
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            for raw in (b"", b"{}\n", rows[0][:-1], b'{"record_type":"prospective_execution_journal","genesis":{}}\n'):
+                journal.write_bytes(raw)
+                refused = run_summary("--execution-journal", str(journal))
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            with journal.open("wb") as stream:
+                stream.truncate(8 * 1024 * 1024 + 1)
+            refused = run_summary("--execution-journal", str(journal))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            refused = run_summary(*(["--execution-journal", str(root / "absent")] * 33))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            self.assertIn("at most 32", refused.stderr)
 
     def test_billed_cost_and_derived_values_remain_not_observed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

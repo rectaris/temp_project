@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_log_manifest  # noqa: E402
 import omp_session_observations  # noqa: E402
+import execution_journal_observations  # noqa: E402
 
 
 MAX_INPUT_FILES = 32
@@ -1701,16 +1702,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--omp-session", action="append", default=[], metavar="PATH",
         help="explicit local OMP version-3 JSONL; metadata-only observations, never authority",
     )
+    parser.add_argument(
+        "--execution-journal", action="append", default=[], metavar="PATH",
+        help="explicit schema-8 journal JSONL; source metadata only, never controller replay",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
-    if not args.inputs and not args.omp_session:
+    if not args.inputs and not args.omp_session and not args.execution_journal:
         parser.error("at least one explicit input is required")
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    supplied = list(args.inputs) + list(args.evidence) + list(args.omp_session)
+    supplied = list(args.inputs) + list(args.evidence) + list(args.omp_session) + list(args.execution_journal)
     try:
         if len(supplied) > MAX_INPUT_FILES:
             raise SummaryError(
@@ -1723,6 +1728,10 @@ def main(argv: list[str] | None = None) -> int:
         report = build_report(records, inventory, evidence, recomputed)
         if args.omp_session:
             report["omp_sessions"] = omp_session_observations.summarize(args.omp_session)
+        if args.execution_journal:
+            report["execution_journals"] = execution_journal_observations.summarize(
+                args.execution_journal, report["execution_runs"],
+            )
         try:
             if args.format == "json":
                 rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -1730,6 +1739,8 @@ def main(argv: list[str] | None = None) -> int:
                 rendered = render_text(report)
                 if args.omp_session:
                     rendered += "\n" + omp_session_observations.render(report["omp_sessions"]) + "\n"
+                if args.execution_journal:
+                    rendered += "\n" + execution_journal_observations.render(report["execution_journals"]) + "\n"
         except (ValueError, OverflowError, RecursionError, MemoryError) as exc:
             raise SummaryError(f"report could not be rendered: {exc}") from exc
         try:
@@ -1753,7 +1764,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         stream.write(encoded)
         stream.flush()
-    return 1 if args.omp_session and not report["omp_sessions"]["complete_jsonl_inputs"] else 0
+    incomplete = (
+        (args.omp_session and not report["omp_sessions"]["complete_jsonl_inputs"])
+        or (args.execution_journal and not report["execution_journals"]["complete"])
+    )
+    return 1 if incomplete else 0
 
 
 if __name__ == "__main__":

@@ -949,6 +949,69 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     assert stale.returncode == 0, stale.stderr
     assert json.loads(stale.stdout)["execution_runs"][0]["projection"]["retained_references"][0]["manifest_input_match"] == "no_matching_bytes"
     assert source.read_bytes() == original
+    # Observe the actual installed optional journal surface, not a copied source assertion.
+    import copy
+    initial = copy.deepcopy(state)
+    initial["journal"]["event_count"] = 0
+    initial["current_work"] = {
+        key: 0 if isinstance(value, int) else None for key, value in work.items()
+    }
+    def encoded(value):
+        return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    rows = [encoded({"record_type": "prospective_execution_journal", "genesis": initial})]
+    previous = state["genesis_digest"]
+    for sequence, (slot, kind) in enumerate(
+            (("review", "parent_review"), ("hold", "continuation_assessed")), 1):
+        event = {
+            "schema_version": 8, "sequence": sequence, "event_id": f"operation:{sequence}",
+            "event_type": kind, "target_digest": work[slot]["target_digest"],
+            "evidence": work[slot]["evidence"], "elapsed_seconds": 31_536_001 + sequence * 0.5,
+            "monotonic_ns": 2**63 + sequence * 1000, "previous_event_digest": previous,
+        }
+        event["event_digest"] = digest(encoded(event)[:-1])
+        previous = event["event_digest"]
+        work[slot]["event_digest"] = event["event_digest"]
+        rows.append(encoded(event))
+    source.write_text(json.dumps(state))
+    journal = root / "explicit.jsonl"
+    original_journal = b"".join(rows)
+    journal.write_bytes(original_journal)
+    def journal_run(fmt):
+        return subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--execution-journal", str(journal),
+             "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+    for fmt in ("json", "text"):
+        result = journal_run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert not any(marker in result.stdout for marker in (
+            "PRIVATE_REFERENCE_PATH", "PRIVATE_EVIDENCE_BODY", "PRIVATE_COMMAND_BODY", "PRIVATE_JOURNAL_PATH", "operation:"))
+        if fmt == "text":
+            assert "selected_source_prefix_only" in result.stdout and "execution_authority=not_observed" in result.stdout
+            line = next(line for line in result.stdout.splitlines() if line.startswith("- input="))
+            fields = dict(token.split("=", 1) for token in line.split()[1:])
+            assert int(fields["source_lines"]) == 3 and int(fields["source_bytes"]) == len(original_journal)
+            assert fields["complete_jsonl_input"] == "True"
+        else:
+            view = json.loads(result.stdout)["execution_journals"]["journals"][0]
+            assert view["observed_event_count"] == 2 and view["complete"]
+            assert view["latest_observed_event"]["event_type"] == "continuation_assessed"
+            assert view["events"][1]["source_line"] == 3 and view["events"][1]["monotonic_ns"] == 2**63 + 2000
+            assert view["events"][1]["elapsed_seconds"] == 31_536_002
+            assert view["snapshot_correspondence"][0]["complete_metadata_correspondence"]
+    journal.write_bytes(original_journal[:-5])
+    incomplete = journal_run("json")
+    assert incomplete.returncode == 1, incomplete.stderr
+    view = json.loads(incomplete.stdout)["execution_journals"]["journals"][0]
+    assert not view["complete"] and view["observed_event_count"] == 1
+    assert view["snapshot_correspondence"][0]["retained_references"][1]["correspondence"] == "not_observed"
+    journal.write_bytes(original_journal)
+    work["hold"]["target_digest"] = "sha256:" + "c" * 64
+    source.write_text(json.dumps(state))
+    conflict = journal_run("json")
+    assert conflict.returncode == 1, conflict.stderr
+    view = json.loads(conflict.stdout)["execution_journals"]["journals"][0]
+    assert view["snapshot_correspondence"][0]["retained_references"][1]["correspondence"] == "conflicting_metadata"
+    assert journal.read_bytes() == original_journal
     state["current_work"]["hold"]["sequence"] = 3
     source.write_text(json.dumps(state))
     refused = run("json")
