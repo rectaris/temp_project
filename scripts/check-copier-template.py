@@ -4209,6 +4209,8 @@ def require_pr_review_intake_alignment() -> None:
     for source, generated in (
         ("scripts/pr-review-intake.py", ".project-agent-workflow/scripts/pr-review-intake.py"),
         ("scripts/project_workflow/pr_review_intake.py", ".project-agent-workflow/scripts/pr_review_intake.py"),
+        ("scripts/pr-review-repair.py", ".project-agent-workflow/scripts/pr-review-repair.py"),
+        ("scripts/project_workflow/pr_review_repair.py", ".project-agent-workflow/scripts/pr_review_repair.py"),
         ("docs/agent/SPEC_PR_REVIEW_INTAKE.md", ".project-agent-workflow/docs/agent/SPEC_PR_REVIEW_INTAKE.md"),
     ):
         counterpart = "template/" + generated

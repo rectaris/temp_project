@@ -847,7 +847,7 @@ run_pr_refresh_case() {
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
-from validation_tools.pr_review_intake import _installed_refresh_case
+from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_case
 project = Path(sys.argv[2])
 state = project / ".agent-artifacts/pr-refresh-case/state.json"
 if sys.argv[3] == "exercise" and state.exists():
@@ -857,6 +857,8 @@ if sys.argv[3] == "exercise" and state.exists():
         raise AssertionError("post-update initialization fixture must start absent")
     _installed_refresh_case(project, new_state, "exercise")
 _installed_refresh_case(project, state, sys.argv[3])
+if sys.argv[3] == "exercise":
+    _installed_repair_case(project)
 PY_REFRESH_CASE
 }
 
@@ -1612,6 +1614,7 @@ echo "root execution projection observations passed" >&2
 fresh_refresh_out="$tmp/pr-refresh-fresh"
 run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/fixtures/python.answers.yml" \
   "$update_source" "$fresh_refresh_out" >/dev/null
+fixture_git "$fresh_refresh_out" init -b main >/dev/null
 run_pr_refresh_case "$fresh_refresh_out" exercise
 echo "fresh installed advisory refresh passed" >&2
 run_python_source_case "$fresh_refresh_out"

@@ -568,6 +568,7 @@ elif path=='repos/example/project/pulls/7':
     if mode=='head-change' and n%2: result['head']['sha']='f'*40
 elif path.endswith('/check-runs'): result={'check_runs':value['ci']['checks']}
 elif path.endswith('/statuses'): result=value['ci']['statuses']
+elif path=='repos/example/project/pulls/comments/7': result=value['review_comments'][0]
 else:
     key='review_comments' if path.endswith('/pulls/7/comments') else 'reviews' if path.endswith('/reviews') else 'conversation_comments'
     rows=value[key]; page=int(query.get('page',['1'])[0]); result=rows[(page-1)*100:page*100]
@@ -2170,6 +2171,527 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                             collector.kill()
                         collector.communicate(timeout=10)
                         os.close(ready_read); os.close(ready_write)
+
+
+    def repair_fixture(self, project: Path | None = None, *, validation_extras: tuple[str, ...] = ()) -> tuple:
+        """Use inert model data but real source, state, sandbox and validation."""
+        source = self.base / "repair-source"
+        source.mkdir()
+        (source / "src").mkdir()
+        original = b"def adult(age):\r\n    return age > 18\r\n"
+        (source / "src/calc.py").write_bytes(original)
+        (source / "support.py").write_text("def verify(values):\n    assert values == [False,True,True]\n")
+        for name in validation_extras:
+            target = source / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# Inert validation input\n")
+        (source / "checks.py").write_text(
+            "import os, socket\nfrom pathlib import Path\n"
+            "raw = Path('src/calc.py').read_bytes()\n"
+            "assert b'\\r\\n' in raw and raw.count(b'\\n') == raw.count(b'\\r\\n')\n"
+            "scope = {}\nexec(compile(raw, 'src/calc.py', 'exec'), scope)\n"
+            "helpers = {}\nexec(compile(Path('support.py').read_bytes(), 'support.py', 'exec'), helpers)\n"
+            "helpers['verify']([scope['adult'](age) for age in (17,18,19)])\n"
+            "assert not any(os.environ.get(key) for key in ('GITHUB_TOKEN','OPENAI_API_KEY','CODEX_HOME'))\n"
+            "connection = socket.socket()\nconnection.settimeout(0.1)\n"
+            "try:\n    connection.connect(('1.1.1.1',443))\n"
+            "except OSError:\n    pass\nelse:\n    raise AssertionError('network escaped')\n"
+            "finally:\n    connection.close()\n")
+        for command in (["init", "-q"], ["config", "user.name", "Isolated fixture"],
+                        ["config", "user.email", "fixture@example.invalid"],
+                        ["remote", "add", "origin", "https://github.com/example/project.git"],
+                        ["add", "."], ["commit", "-qm", "Inert boundary fixture"]):
+            result = subprocess.run(["git", *command], cwd=source, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+        value = snapshot()
+        value["pull_request"]["head"]["sha"] = head
+        value["ci"]["head_sha"] = head
+        value["ci"]["checks"][0]["head_sha"] = head
+        value["review_comments"][0].update(body="The adult boundary must include age18.", path="src/calc.py", line=2)
+        if project is not None:
+            self.generated = project
+            self.generated_cli = project / ".project-agent-workflow/scripts/pr-review-intake.py"
+        report = self.ingest(value, generated=project is not None)
+        item = self.item(report)
+        request = {"schema_version": 1, "repository": "example/project", "pr": 7,
+                   "item": item["item"], "revision": item["revision"], "head_sha": head,
+                   "target_digest": item["target_digest"], "requirements": ["adult(age) is true exactly when age >=18."],
+                   "read_scope": ["src/calc.py", "checks.py", "support.py", *validation_extras],
+                   "write_scope": ["src/calc.py"], "validation_scope": ["checks.py", "support.py"],
+                   "validation": [["python3", "-I", "-S", "-B", "checks.py"]], "timeout_seconds": 20}
+        request_path = self.base / "repair-request.json"
+        request_path.write_text(json.dumps(request))
+        request_path.chmod(0o600)
+        scripts = project / ".project-agent-workflow/scripts" if project is not None else ROOT / "scripts"
+        bootstrap = load_module(scripts / "pr-review-repair.py", "repair_bootstrap_fixture")
+        tool_root, _content, manifest = bootstrap.inventory(scripts)
+        manifest_path = self.base / "trusted-tools.json"
+        manifest_path.write_bytes(bootstrap.canonical(manifest))
+        manifest_path.chmod(0o600)
+        manifest_digest = bootstrap.digest(manifest_path.read_bytes())
+        self.repair_tool_context = {"trusted_tool_root": tool_root, "trusted_manifest_path": manifest_path,
+                                    "trusted_manifest_digest": manifest_digest}
+        self.repair_tool_flags = ["--tools-manifest", str(manifest_path), "--tools-digest", manifest_digest]
+        implementation = scripts / "pr_review_repair.py" if project is not None else scripts / "project_workflow/pr_review_repair.py"
+        module = load_module(implementation, "repair_consumer_" + str(project is not None))
+        return module, scripts, source, request_path, request, original
+
+    def repair_call(self, case: tuple, identity: str, *, judgment: str = "valid",
+                    invalid: str | None = None, replacement: str | None = None, live: bool = False) -> tuple:
+        module, scripts, source, request_path, request, _original = case
+        output = self.base / identity
+        def infer(_support, _args, _request, payload, _destination, stage):
+            if stage == "judgment":
+                row = payload["files"][0]
+                evidence = {"path": row["path"], "sha256": row["sha256"], "start_line": 1, "end_line": 2}
+                if invalid == "evidence":
+                    evidence["sha256"] = "sha256:" + "0" * 64
+                result = {"binding": payload["binding"], "judgment": judgment,
+                          "reason": "The required inclusive boundary contradicts the exact selected return expression.",
+                          "evidence": [evidence]}
+                if invalid == "binding":
+                    result["binding"] = {**payload["binding"], "head_sha": "f" * 40}
+                if invalid == "shape":
+                    result["extra"] = "not admitted"
+                if invalid == "source_changed":
+                    value = json.loads(self.input.read_bytes())
+                    value["review_comments"][0]["body"] = "Changed finding after inference."
+                    self.input.write_text(json.dumps(value))
+                if invalid == "code_changed":
+                    (source / "src/calc.py").write_text("changed after inference\n")
+                if invalid is not None and invalid.startswith("native-"):
+                    events = [{"type": "thread.started"}, {"type": "turn.started"},
+                              {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(result)}},
+                              {"type": "turn.completed"}]
+                    error_item = {"type": "item.completed", "item": {"type": "error", "message": "Declared runtime error."}}
+                    if invalid == "native-error-item":
+                        events.insert(2, error_item)
+                    elif invalid == "native-startup-error":
+                        events.insert(1, error_item)
+                    elif invalid == "native-unknown-event":
+                        events.insert(2, {"type": "future.event"})
+                    elif invalid == "native-unknown-item":
+                        events.insert(2, {"type": "item.completed", "item": {"type": "future_item"}})
+                    elif invalid == "native-error-event":
+                        events.insert(2, {"type": "error"})
+                    elif invalid == "native-extra-turn":
+                        events.insert(2, {"type": "turn.started"})
+                    elif invalid == "native-after-completion":
+                        events.append({"type": "item.completed", "item": {"type": "reasoning"}})
+                    elif invalid == "native-missing-thread":
+                        events.pop(0)
+                    else:
+                        raise AssertionError("unknown inert native-stream scenario")
+                    return module._native_result(_support, b"\n".join(json.dumps(event).encode() for event in events))
+                return result
+            row = payload["files"][0]
+            return {"binding": payload["binding"], "files": [
+                {"path": "checks.py" if invalid == "scope" else row["path"],
+                 "original_sha256": row["sha256"],
+                 "content": replacement if replacement is not None else "def adult(age):\r\n    return age >= 18\r\n"}]}
+        stdout, stderr = StringIO(), StringIO()
+        argv = ["run", "--state", str(self.state), "--request", str(request_path),
+                "--repository-root", str(source), "--snapshot", str(self.input),
+                "--output-dir", str(output), "--native-executable", str(Path(sys.executable).resolve()),
+                "--native-executable-digest", "sha256:" + "0" * 64,
+                "--provider-configured", "--task-authorized"]
+        if live:
+            offset = argv.index("--snapshot")
+            del argv[offset:offset + 2]
+        with patch.object(module, "_infer", side_effect=infer) as inference:
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = module.main(argv, script_dir=scripts, **self.repair_tool_context)
+        return status, stdout.getvalue(), stderr.getvalue(), output, inference.call_count
+
+    def test_repair_candidate_validates_without_source_apply_or_authority(self) -> None:
+        case = self.repair_fixture()
+        module, scripts, source, request_path, request, original = case
+        before = {path: (source / path).read_bytes() for path in request["read_scope"]}
+        # Preserve an older analyst judgment even if its assessor and content coincide.
+        report = json.loads(self.run_cli("report").stdout)
+        arguments = self.decision_args(report)
+        arguments[arguments.index("--head") + 1] = request["head_sha"]
+        result = self.run_cli("classify", *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        old = copy.deepcopy(json.loads(self.state.read_bytes())["items"][request["item"]]["versions"][-1]["decisions"])
+        status, stdout, stderr, output, calls = self.repair_call(case, "validated")
+        self.assertEqual(status, 0, stderr)
+        report = json.loads(stdout)
+        self.assertEqual(report["outcome"], "validated_candidate")
+        self.assertEqual(calls, 2)
+        self.assertEqual(report["candidate"]["changed_paths"], ["src/calc.py"])
+        self.assertTrue(report["candidate"]["validation_passed"])
+        self.assertEqual(report["candidate"]["validation"][0]["exit_status"], 0)
+        self.assertFalse(report["applied"])
+        self.assertFalse(report["grants_authority"])
+        self.assertIn(b"+    return age >= 18\r", (output / "candidate.patch").read_bytes())
+        self.assertEqual({path: (source / path).read_bytes() for path in request["read_scope"]}, before)
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip(), request["head_sha"])
+        decisions = json.loads(self.state.read_bytes())["items"][request["item"]]["versions"][-1]["decisions"]
+        self.assertEqual(decisions[:-1], old)
+        self.assertEqual(decisions[-1]["provenance"], "model_advisory")
+        checked = subprocess.run([sys.executable, "-B", scripts / "pr-review-repair.py", "check",
+            "--state", self.state, "--request", request_path, "--repository-root", source, *self.repair_tool_flags],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(json.loads(checked.stdout)["freshness"], "retained_observation_only")
+        self.assertEqual((source / "src/calc.py").read_bytes(), original)
+
+    def test_repair_nonvalid_judgments_never_generate_candidates(self) -> None:
+        case = self.repair_fixture()
+        for judgment in ("partly_valid", "unsubstantiated", "specification_decision"):
+            with self.subTest(judgment=judgment):
+                status, stdout, stderr, output, calls = self.repair_call(case, judgment, judgment=judgment)
+                self.assertEqual(status, 0, stderr)
+                self.assertEqual((json.loads(stdout)["outcome"], calls), ("no_candidate", 1))
+                self.assertFalse((output / "candidate.patch").exists())
+        decisions = json.loads(self.state.read_bytes())["items"][case[4]["item"]]["versions"][-1]["decisions"]
+        self.assertEqual([row["judgment"] for row in decisions],
+                         ["partly_valid", "unsubstantiated", "specification_decision"])
+
+    def test_repair_rejects_foreign_evidence_and_expanded_model_scope(self) -> None:
+        case = self.repair_fixture()
+        for invalid in ("evidence", "binding", "shape", "scope"):
+            with self.subTest(invalid=invalid):
+                before = self.state.read_bytes()
+                status, stdout, _stderr, output, calls = self.repair_call(case, invalid, invalid=invalid)
+                self.assertEqual((status, stdout), (1, ""))
+                self.assertEqual(json.loads((output / "report.json").read_bytes())["outcome"], "failed")
+                self.assertFalse((output / "candidate.patch").exists())
+                self.assertEqual(calls, 2 if invalid == "scope" else 1)
+                if invalid != "scope":
+                    self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_failed_validation_retains_candidate_but_never_reports_success(self) -> None:
+        case = self.repair_fixture()
+        wrong = "def adult(age):\r\n    return age >= 19\r\n"
+        status, stdout, _stderr, output, _calls = self.repair_call(case, "failed-validation", replacement=wrong)
+        self.assertEqual(status, 1)
+        report = json.loads(stdout)
+        self.assertEqual(report["outcome"], "candidate_validation_failed")
+        self.assertFalse(report["candidate"]["validation_passed"])
+        self.assertEqual(report["candidate"]["validation"][0]["exit_status"], 1)
+        self.assertFalse(report["applied"])
+        self.assertTrue((output / "candidate.patch").is_file())
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_rechecks_original_github_finding_and_rejects_inference_time_drift(self) -> None:
+        case = self.repair_fixture()
+        value = json.loads(self.input.read_bytes())
+        with patch.dict(os.environ, self.fake_github(value)):
+            status, stdout, stderr, _output, _calls = self.repair_call(case, "live-original", live=True)
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(json.loads(stdout)["input_provenance"], "github_get")
+        for invalid in ("source_changed", "code_changed"):
+            with self.subTest(invalid=invalid):
+                before = self.state.read_bytes()
+                status, stdout, _stderr, output, calls = self.repair_call(case, invalid, invalid=invalid)
+                self.assertEqual((status, stdout, calls), (1, "", 1))
+                self.assertEqual(self.state.read_bytes(), before)
+                self.assertFalse((output / "candidate.patch").exists())
+                self.input.write_text(json.dumps(value))
+                (case[2] / "src/calc.py").write_bytes(case[5])
+
+    def test_repair_actual_native_runtime_refusal_retains_no_candidate_or_decision(self) -> None:
+        case = self.repair_fixture()
+        _module, scripts, source, request_path, _request, original = case
+        output = self.base / "unavailable-native"
+        before = self.state.read_bytes()
+        result = subprocess.run([sys.executable, "-B", scripts / "pr-review-repair.py", "run",
+            "--state", self.state, "--request", request_path, "--repository-root", source,
+            "--snapshot", self.input, "--output-dir", output,
+            "--native-executable", self.base / "absent-runtime",
+            "--native-executable-digest", "sha256:" + "0" * 64,
+            "--provider-configured", "--task-authorized", *self.repair_tool_flags],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        report = json.loads((output / "report.json").read_bytes())
+        self.assertEqual((report["outcome"], report["phase"], report["candidate"]), ("failed", "judgment", None))
+        self.assertFalse((output / "candidate.patch").exists())
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual((source / "src/calc.py").read_bytes(), original)
+
+    def test_repair_stale_private_and_protected_inputs_stop_before_model(self) -> None:
+        case = self.repair_fixture()
+        module, scripts, source, request_path, request, _original = case
+        scenarios = []
+        for key, value in (("revision", "sha256:" + "0" * 64), ("head_sha", "f" * 40),
+                           ("write_scope", ["checks.py"]), ("read_scope", ["docs/agent/policy.md"]),
+                           ("validation", [["python3", "-I", "-S", "-B", "src/calc.py"]])):
+            changed = {**request, key: value}
+            scenarios.append((key, changed))
+        for number, operand in enumerate(("./src/calc.py", "src/../src/calc.py", "--file=./src/calc.py")):
+            scenarios.append(("validation-alias-" + str(number),
+                              {**request, "validation": [["python3", operand]]}))
+        for number, path in enumerate(("scripts/check-external-service-policy.py", "scripts/pr-review-intake.py",
+                                       "template/.project-agent-workflow/scripts/pr_review_intake.py")):
+            scenarios.append(("workflow-" + str(number), {**request, "read_scope": [path], "write_scope": [path]}))
+        for label, changed in scenarios:
+            with self.subTest(label=label):
+                request_path.write_text(json.dumps(changed))
+                status, stdout, _stderr, output, calls = self.repair_call(case, "refused-" + label)
+                self.assertEqual((status, stdout, calls), (1, "", 0))
+                self.assertFalse(output.exists())
+        request_path.write_text(json.dumps(request))
+        request_path.chmod(0o644)
+        status, stdout, _stderr, output, calls = self.repair_call(case, "public-request")
+        self.assertEqual((status, stdout, calls), (1, "", 0))
+        self.assertFalse(output.exists())
+        request_path.chmod(0o600)
+        (source / "src/calc.py").write_text("changed source\n")
+        status, stdout, _stderr, output, calls = self.repair_call(case, "dirty-source")
+        self.assertEqual((status, stdout, calls), (1, "", 0))
+        self.assertFalse(output.exists())
+
+
+    def test_repair_transitive_validation_and_configuration_authority_is_read_only(self) -> None:
+        extras = ("conftest.py", "pytest.ini", "tests/helper.py", "pyproject.toml",
+                  "Makefile", "GNUmakefile", "CMakeLists.txt", "pom.xml")
+        case = self.repair_fixture(validation_extras=extras)
+        request_path, original_request = case[3:5]
+        for number, path in enumerate(("support.py", *extras)):
+            with self.subTest(path=path):
+                request_path.write_text(json.dumps({**original_request, "write_scope": [path]}))
+                before = self.state.read_bytes()
+                status, stdout, _stderr, output, calls = self.repair_call(case, "validation-authority-" + str(number))
+                self.assertEqual((status, stdout, calls), (1, "", 0))
+                self.assertFalse(output.exists())
+                self.assertEqual(self.state.read_bytes(), before)
+        request_path.write_text(json.dumps({**original_request, "validation_scope": ["support.py"]}))
+        status, stdout, _stderr, output, calls = self.repair_call(case, "undeclared-entrypoint")
+        self.assertEqual((status, stdout, calls), (1, "", 0))
+        self.assertFalse(output.exists())
+
+    def test_repair_refuses_implicit_or_unisolated_validation_entrypoints(self) -> None:
+        case = self.repair_fixture(validation_extras=("--help", "-"))
+        request_path, request = case[3:5]
+        request = {**request, "validation_scope": [*request["validation_scope"], "--help", "-"]}
+        commands = (["make", "test"], ["python3", "-m", "checks"],
+                    ["python3", "-I", "-S", "-B", "-m", "checks"],
+                    ["python3", "checks.py"], ["python3", "-I", "-S", "-B", "checks.py", "extra"],
+                    ["python3", "-I", "-S", "-B", "--help"], ["python3", "-I", "-S", "-B", "-"],
+                    ["sh", "-c", "python3 checks.py"])
+        for number, command in enumerate(commands):
+            with self.subTest(command=command):
+                request_path.write_text(json.dumps({**request, "validation": [command]}))
+                before = self.state.read_bytes()
+                status, stdout, _stderr, output, calls = self.repair_call(case, "implicit-validation-" + str(number))
+                self.assertEqual((status, stdout, calls), (1, "", 0))
+                self.assertFalse(output.exists())
+                self.assertEqual(self.state.read_bytes(), before)
+
+
+    def test_repair_request_and_state_cannot_live_in_a_clean_ignored_pr_directory(self) -> None:
+        case = self.repair_fixture()
+        source = case[2]
+        private = source / "parent-inputs"
+        private.mkdir(mode=0o700)
+        exclusion = source / ".git/info/exclude"
+        exclusion.write_text(exclusion.read_text() + "\n/parent-inputs/\n")
+        inside_request, inside_state = private / "request.json", private / "state.json"
+        inside_request.write_bytes(case[3].read_bytes())
+        inside_state.write_bytes(self.state.read_bytes())
+        inside_request.chmod(0o600)
+        inside_state.chmod(0o600)
+        self.assertEqual(subprocess.check_output(["git", "status", "--porcelain=v1"], cwd=source), b"")
+        before = self.state.read_bytes(), inside_state.read_bytes()
+        nested_case = (*case[:3], inside_request, *case[4:])
+        status, stdout, _stderr, output, calls = self.repair_call(nested_case, "in-source-request")
+        self.assertEqual((status, stdout, calls), (1, "", 0))
+        self.assertFalse(output.exists())
+        external_state = self.state
+        try:
+            self.state = inside_state
+            status, stdout, _stderr, output, calls = self.repair_call(case, "in-source-state")
+            self.assertEqual((status, stdout, calls), (1, "", 0))
+            self.assertFalse(output.exists())
+        finally:
+            self.state = external_state
+        self.assertEqual((self.state.read_bytes(), inside_state.read_bytes()), before)
+
+    def test_repair_bootstrap_refuses_changed_tools_and_source_overlap_before_import(self) -> None:
+        case = self.repair_fixture()
+        clone = self.generated
+        shutil.copytree(ROOT / "template/.project-agent-workflow", clone / ".project-agent-workflow",
+                        dirs_exist_ok=True)
+        scripts = clone / ".project-agent-workflow/scripts"
+        launcher = scripts / "pr-review-repair.py"
+        managed = scripts / "pr_review_repair.py"
+        original = managed.read_bytes()
+        sentinel = self.base / "unsafe-host-import"
+        manifest = self.base / "accepted-clone-tools.json"
+        def pin():
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", launcher, "pin-tools"],
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest.write_bytes(result.stdout)
+            manifest.chmod(0o600)
+            return "sha256:" + hashlib.sha256(result.stdout).hexdigest()
+        def check(source, expected):
+            return subprocess.run([sys.executable, "-I", "-S", "-B", launcher, "check",
+                "--tools-manifest", manifest, "--tools-digest", expected, "--repository-root", source,
+                "--state", self.state, "--request", case[3]], capture_output=True, text=True, timeout=30)
+        expected = pin()
+        managed.write_text("from pathlib import Path\nPath(" + repr(str(sentinel)) + ").write_text('unsafe')\n")
+        changed = check(case[2], expected)
+        self.assertEqual((changed.returncode, changed.stdout), (1, ""))
+        self.assertFalse(sentinel.exists())
+        # Even caller-pinned bytes cannot execute if their tool tree is also PR source.
+        expected = pin()
+        overlapping = check(clone, expected)
+        self.assertEqual((overlapping.returncode, overlapping.stdout), (1, ""))
+        self.assertFalse(sentinel.exists())
+        managed.write_bytes(original)
+        expected = pin()
+        manifest.chmod(0o644)
+        public = check(case[2], expected)
+        self.assertEqual((public.returncode, public.stdout), (1, ""))
+        self.assertFalse(sentinel.exists())
+
+
+    def test_repair_bootstrap_rejects_mount_alias_views_before_custom_import(self) -> None:
+        case = self.repair_fixture()
+        bootstrap = load_module(case[1] / "pr-review-repair.py", "repair_mount_bootstrap")
+        raw, rows = bootstrap.mount_snapshot()
+        fd = os.open(case[2], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            with open(f"/proc/{os.getpid()}/fdinfo/{fd}", "r", encoding="ascii") as stream:
+                mount_id = next(line.split()[1] for line in stream if line.startswith("mnt_id:"))
+        finally:
+            os.close(fd)
+        partial = copy.deepcopy(rows)
+        partial[mount_id]["root"] = "/accepted/tools/descendant"
+        nested = copy.deepcopy(rows)
+        nested[str(max(map(int, rows)) + 1)] = {
+            **rows[mount_id], "root": "/accepted/tools/descendant", "point": case[2] / "vendor"}
+        argv = ["pr-review-repair.py", "check", *self.repair_tool_flags,
+                "--repository-root", str(case[2]), "--state", str(self.state), "--request", str(case[3])]
+        for name, view in (("partial-bind", partial), ("nested-bind", nested)):
+            with self.subTest(view=name), patch.object(sys, "argv", argv), \
+                    patch.object(bootstrap, "mount_snapshot", return_value=(raw, view)), \
+                    patch.object(bootstrap.importlib.util, "spec_from_file_location",
+                                 side_effect=AssertionError("custom import preceded physical separation")):
+                stdout, stderr = StringIO(), StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    status = bootstrap.main()
+                self.assertEqual((status, stdout.getvalue()), (1, ""))
+
+
+    def test_repair_shared_validation_authority_never_enters_write_scope(self) -> None:
+        extras = ("AGENTS.md", "Makefile", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
+                  "go.mod", "go.sum", "package.json", "package-lock.json", ".node-version", "pnpm-lock.yaml",
+                  "yarn.lock", "pyproject.toml", "poetry.lock", "uv.lock", "requirements.txt",
+                  "requirements-dev.txt", "setup.cfg", "pytest.ini", "noxfile.py", "tox.ini",
+                  "conftest.py", "sitecustomize.py", "usercustomize.py", "build.rs", "jest.config.js",
+                  "jest.config.cjs", "jest.config.mjs", "jest.config.ts", "vitest.config.js",
+                  "vitest.config.mjs", "vitest.config.ts", "vite.config.js", "vite.config.ts",
+                  "eslint.config.js", "eslint.config.mjs", "tsconfig.json", ".coveragerc",
+                  "nested/.pythonrc", "nested/tool.config.json", "nested/tsconfig.build.json",
+                  "nested/example.test.py", "nested/test_example.py", "scripts/validation.py", "tests/helper.py",
+                  ".github/workflows/check.yaml", ".codex/config.toml", ".project-agent-workflow/private.py",
+                  "template/validation.py", "docs/agent/check.md")
+        case = self.repair_fixture(validation_extras=extras)
+        request_path, original_request = case[3:5]
+        for number, path in enumerate(extras):
+            with self.subTest(path=path):
+                request_path.write_text(json.dumps({**original_request,
+                    "read_scope": ["src/calc.py", "checks.py", "support.py", path], "write_scope": [path]}))
+                before = self.state.read_bytes()
+                status, stdout, _stderr, output, calls = self.repair_call(case, "shared-authority-" + str(number))
+                self.assertEqual((status, stdout, calls), (1, "", 0))
+                self.assertFalse(output.exists())
+                self.assertEqual(self.state.read_bytes(), before)
+
+
+    def test_repair_native_errors_and_unknown_lifecycles_never_persist_judgments(self) -> None:
+        case = self.repair_fixture()
+        for invalid in ("native-error-item", "native-startup-error", "native-unknown-event",
+                        "native-unknown-item", "native-error-event", "native-extra-turn",
+                        "native-after-completion", "native-missing-thread"):
+            with self.subTest(stream=invalid):
+                before = self.state.read_bytes()
+                status, stdout, _stderr, output, calls = self.repair_call(case, invalid, invalid=invalid)
+                self.assertEqual((status, stdout, calls), (1, "", 1))
+                self.assertEqual(json.loads((output / "report.json").read_bytes())["outcome"], "failed")
+                self.assertFalse((output / "candidate.patch").exists())
+                self.assertEqual(self.state.read_bytes(), before)
+
+
+    def test_repair_bootstrap_ignores_worktree_tmpdir_and_refuses_linked_private_parent(self) -> None:
+        case = self.repair_fixture()
+        clone = self.generated
+        shutil.copytree(ROOT / "template/.project-agent-workflow", clone / ".project-agent-workflow",
+                        dirs_exist_ok=True)
+        subprocess.run(["git", "-C", clone, "-c", "core.hooksPath=/dev/null", "init", "-q", "-b", "main"],
+                       check=True, capture_output=True, timeout=30)
+        scripts = clone / ".project-agent-workflow/scripts"
+        managed = scripts / "pr_review_repair.py"
+        marker = self.base / "observed-private-runtime.json"
+        managed.write_text(managed.read_text() + "\nimport pathlib as _fixture_pathlib\n"
+            "import tempfile as _fixture_tempfile\n"
+            "import json as _fixture_json\n"
+            f"_fixture_marker = _fixture_pathlib.Path({str(marker)!r})\n"
+            "_fixture_marker.write_text(_fixture_json.dumps({'loaded_from': str(_fixture_pathlib.Path(__file__).absolute()), "
+            "'runtime_temporary': _fixture_tempfile.gettempdir()}))\n_fixture_marker.chmod(0o600)\n")
+        launcher = scripts / "pr-review-repair.py"
+        pin = subprocess.run([sys.executable, "-I", "-S", "-B", launcher, "pin-tools"],
+                             capture_output=True, timeout=30)
+        self.assertEqual(pin.returncode, 0, pin.stderr)
+        manifest = self.base / "accepted-private-runtime-tools.json"
+        manifest.write_bytes(pin.stdout)
+        manifest.chmod(0o600)
+        expected = "sha256:" + hashlib.sha256(pin.stdout).hexdigest()
+        for root in (case[2], clone):
+            with (root / ".git/info/exclude").open("a") as stream:
+                stream.write("\nignored-temp/\nparent-private/\n")
+            (root / "ignored-temp").mkdir(mode=0o700)
+        def check(manifest_path, temporary):
+            return subprocess.run([sys.executable, "-I", "-S", "-B", launcher, "check",
+                "--tools-manifest", manifest_path, "--tools-digest", expected, "--repository-root", case[2],
+                "--state", self.state, "--request", case[3]], env={**os.environ, "TMPDIR": str(temporary),
+                "TMP": str(temporary), "TEMP": str(temporary)}, capture_output=True, text=True, timeout=60)
+        for root in (case[2], clone):
+            checked = check(manifest, root / "ignored-temp")
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(json.loads(checked.stdout)["freshness"], "retained_observation_only")
+            observed = json.loads(marker.read_bytes())
+            for location in observed.values():
+                self.assertFalse(any(Path(location).is_relative_to(tree) for tree in (case[2], clone, ROOT)))
+        linked = self.base / "linked-source"
+        subprocess.run(["git", "-C", case[2], "-c", "core.hooksPath=/dev/null", "worktree", "add",
+                        "--detach", linked, "HEAD"], check=True, capture_output=True, timeout=30)
+        private = linked / "parent-private"
+        private.mkdir(mode=0o700)
+        linked_manifest = private / "accepted-tools.json"
+        linked_manifest.write_bytes(pin.stdout)
+        linked_manifest.chmod(0o600)
+        marker.unlink()
+        refused = check(linked_manifest, private)
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertFalse(marker.exists())
+
+
+def _installed_repair_case(project: Path) -> None:
+    """Exercise the installed complete candidate path with inert model data."""
+    fixture = PrReviewIntakeTest()
+    fixture.setUp()
+    try:
+        case = fixture.repair_fixture(project)
+        status, stdout, stderr, output, _calls = fixture.repair_call(case, "installed-validated")
+        fixture.assertEqual(status, 0, stderr)
+        report = json.loads(stdout)
+        fixture.assertEqual(report["outcome"], "validated_candidate")
+        fixture.assertTrue(report["candidate"]["validation_passed"])
+        fixture.assertFalse(report["applied"])
+        fixture.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+        fixture.assertIn(b"+    return age >= 18\r", (output / "candidate.patch").read_bytes())
+        status, stdout, _stderr, output, calls = fixture.repair_call(case, "installed-no-candidate", judgment="specification_decision")
+        fixture.assertEqual((status, json.loads(stdout)["outcome"], calls), (0, "no_candidate", 1))
+        fixture.assertFalse((output / "candidate.patch").exists())
+    finally:
+        fixture.tearDown()
 
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:

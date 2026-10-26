@@ -337,9 +337,139 @@ If the retained batch is already served, the next pending-only invocation skips 
 Process-restart checks establish this saved-state behavior, not power-loss durability or external-effect reconciliation.
 No command starts a background retry, authenticates a GitHub delivery or grants judgment, repair, publication or deployment authority.
 
+## Optional Source-Grounded Judgment And Isolated Candidate
+
+`scripts/pr-review-repair.py` is a separate explicit operator entrypoint.
+Generated projects use `.project-agent-workflow/scripts/pr-review-repair.py`.
+It connects one eligible retained finding to native model judgment and, only for `valid`, an unapplied repair candidate.
+The intake command itself retains its existing behavior and never starts this workflow.
+
+Invoke this launcher only from an independently accepted Git-backed tool checkout, physically separate from the PR source checkout.
+Never execute the launcher or create its trust input from PR-controlled workflow files.
+From that accepted tool checkout, describe the exact code/policy closure and retain its bytes privately outside every tool and product worktree:
+
+```sh
+umask 077
+python3 -I -S -B "$REPAIR" pin-tools >"$TOOLS_MANIFEST"
+```
+
+The parent independently accepts that closure and supplies the SHA-256 of those exact manifest bytes as `$TOOLS_DIGEST`.
+`pin-tools` describes bytes only: it proves neither independent acceptance nor permission and never authorizes adopting its own output.
+`check` and `run` require both `--tools-manifest` and `--tools-digest`.
+A standard-library bootstrap verifies the exact closed code/policy inventory and physical source/tool separation before any custom import.
+It loads only the already verified cached bytes of the standard-library-only process and authority helpers to reuse the existing placement guard, then materializes the remaining verified code in a private external snapshot.
+The snapshot also supplies subsequent helper code and policy, so later imports never read code from the PR checkout or reread mutable original tool files.
+Before those custom imports, the bootstrap independently reads its own Linux kernel mount table and descriptor mount IDs.
+It requires canonical full-filesystem `ext4`, `xfs` or `tmpfs` source/tool views with no nested mount attachment in either tree.
+Partial bind aliases, unsupported or unavailable physical views, and a mount table that changes before import are refused.
+Use canonical physical checkout paths rather than weakening this prerequisite or deriving accepted tools from the PR.
+The manifest's existing parent must be owned and mode0700.
+Before temporary allocation, the existing physical destination guard must exclude every linked worktree of both the source and tool repositories.
+A new private external workspace contains separate verified-code and runtime-temporary directories.
+The verified main runs in a child Python process whose only environment changes set `TMPDIR`, `TMP` and `TEMP` to that checked runtime directory; original account/provider/runtime context is retained.
+Ambient temporary-directory settings cannot place trusted bytes, model-input transport or candidate content in an ignored worktree directory.
+A changed closure requires a separately accepted new manifest; do not regenerate one automatically after a refusal.
+The digest is retained in the operation report, not treated as a formal review receipt.
+
+The parent supplies one private mode-0600 JSON request with exactly these fields:
+Both this request and the retained advisory state must be private parent-owned files physically outside every product and tool worktree, including ignored directories and linked worktrees.
+The workflow checks those boundaries before reading either authority-bearing input or opening the state lock.
+
+```json
+{
+  "schema_version": 1,
+  "repository": "example/project",
+  "pr": 7,
+  "item": "review_comment:7",
+  "revision": "sha256:<exact retained source revision>",
+  "head_sha": "<exact retained head commit>",
+  "target_digest": "sha256:<exact retained target digest>",
+  "requirements": ["The approved behavior to preserve or establish."],
+  "read_scope": ["src/calc.py", "checks.py"],
+  "write_scope": ["src/calc.py"],
+  "validation_scope": ["checks.py"],
+  "validation": [["python3", "-I", "-S", "-B", "checks.py"]],
+  "timeout_seconds": 300
+}
+```
+
+Replace the illustrative identity placeholders with the exact retained report values; they are not executable examples.
+Requirements, selected code, writable paths and validation are parent-owned inputs, never inferred authority from a PR comment or model result.
+Use one through 64 unique exact tracked regular UTF-8 source paths, at most 1 MiB per file and 8 MiB total.
+Write scope must be included in read scope.
+Root `scripts/`, `template/`, managed/agent configuration, credentials, Git and plan paths are refused in both layouts.
+Validation is one through 32 fixed argv arrays in the exact form `["python3", "-I", "-S", "-B", "<protected-script.py>"]`, using the available fixed system `python3`.
+The final operand must be a direct `.py` file in `validation_scope`, not an option or stdin selector; no additional arguments are admitted.
+Implicit make/build entrypoints, Python `-m`, shell commands, alternate options and unclassified execution are refused rather than discovered or wrapped automatically.
+Keep every validation entrypoint outside write scope; normalized path operands, including `./`, `..` segments and option values, cannot name a writable entrypoint.
+Declare every transitive validation code/configuration input in `validation_scope`; it must be a nonempty exact-path subset of `read_scope`, disjoint from `write_scope`.
+Every selected local validation command operand must belong to that protected scope.
+Recognized test directories, test modules, `conftest.py`, pytest/build/package configuration and lock files are never writable repair targets, even if omitted or mislabeled.
+These exclusions supplement rather than replace the parent's complete authority declaration; custom imported helpers and dynamic configuration still require explicit classification.
+If the parent cannot enumerate that complete authority safely, stop instead of guessing, executing PR discovery code or labeling unknown inputs as product source.
+Supply all needed validation source within read scope; the immutable head and source digests bind those inputs just as they bind product code.
+Each operation has a finite timeout from one through 3600 seconds.
+This path neither installs dependencies nor replaces the project's mandatory validation suite.
+
+The source checkout must be clean, have exactly the selected head as `HEAD`, and use a canonical matching GitHub origin.
+`check` reads only retained state and immutable local Git source; its `freshness` value is explicitly `retained_observation_only`.
+It makes no provider call and is not a freshness, permission or acceptance receipt:
+
+```sh
+python3 -I -S -B "$REPAIR" check --state "$STATE" --request "$REQUEST" \
+  --tools-manifest "$TOOLS_MANIFEST" --tools-digest "$TOOLS_DIGEST" --repository-root "$SOURCE_CHECKOUT"
+```
+
+After establishing the existing original subscription account, approved native ELF executable and digest, model/data-use suitability and exact provider/task authorization, explicitly run:
+
+```sh
+python3 -I -S -B "$REPAIR" run --state "$STATE" --request "$REQUEST" \
+  --tools-manifest "$TOOLS_MANIFEST" --tools-digest "$TOOLS_DIGEST" \
+  --repository-root "$SOURCE_CHECKOUT" --output-dir "$PRIVATE_EXTERNAL_RUN" \
+  --native-executable "$APPROVED_CODEX_ELF" --native-executable-digest "$APPROVED_DIGEST" \
+  --native-account-home "$ORIGINAL_CODEX_HOME" --provider-configured --task-authorized
+```
+
+Live mode uses the existing authorized coherent GitHub collector and separately rereads the exact finding body.
+It retains the enrolled bot allowlist and refuses another head, source revision, target, excluded author or inactive PR.
+For a bounded offline source acquisition, `--snapshot "$EXPLICIT_SNAPSHOT"` uses supplied input instead and reports `supplied_snapshot`; it never claims authenticated GitHub acquisition.
+Both modes bind the body to its retained digest and recheck source and finding after inference and candidate validation.
+The state lock is held for the operation; other intake writers may hit their existing bounded lock refusal.
+
+The model receives only inert finding data, explicit requirements and selected immutable source.
+Use the existing native subscription route with requested `gpt-5.6-terra` and medium effort, read-only execution, disabled tool features, bounded supervision and no retry, model/provider/account fallback or endpoint override.
+Unexpected tool execution, malformed or ambiguous output and runtime/service failures stop dependent effects.
+Require one ordered thread/turn lifecycle and one final agent message.
+Every native error item, unknown event/item type, duplicate or misplaced lifecycle record, and data after completion stops before persisting a judgment or generating a candidate, even when a later message and completion look successful.
+Do not special-case a startup configuration warning reported as an error; resolve its cause separately under the original account authority.
+Require an exact repository/PR/item/revision/head/target binding and one through 16 evidence entries with exact source path, SHA-256 and valid line interval.
+These checks establish structural correspondence, not semantic truth or model reliability.
+Persist the judgment as `model_advisory`, distinct from unchanged `analyst_declared` decisions and formal independent-review receipts.
+Keep earlier decisions and all original observations.
+`partly_valid`, `unsubstantiated` and `specification_decision` end with `no_candidate`.
+
+Only `valid` allows a separate model call returning complete replacement text for exact allowed files with matching original digests.
+Model output supplies no executable command, scope change or validation change.
+The existing sandbox runner's full validation-authority path predicate and the explicit parent-owned `validation_scope` both apply before inference; conservative additional exclusions never replace that predicate.
+The existing Bubblewrap exact-file shadows generate a patch in an inert temporary source snapshot, without credentials or shared network.
+Each fixed validation command runs separately in a fresh credential-free, network-isolated candidate snapshot.
+Only all observed zero exit statuses yield `validated_candidate`.
+A nonzero validation yields `candidate_validation_failed`, keeps the unapplied patch and observed command/exit/output digests, and returns nonzero.
+Missing results, interruption or another failure never establish validation success.
+
+All model/process evidence, the patch and the final report are private outside both the product and tool repository worktrees.
+The output directory is new, owned and mode0700; retained files are mode0600.
+Candidate workspaces are explicitly allocated beneath that already checked private output directory, never beneath ambient `TMPDIR`.
+Record requested model separately from `provider_resolved_model: not_observed` and explicitly retain missing external transcript/hook sources.
+After a missing output or interrupted run, inspect the retained report and advisory state before deciding any next explicit operation.
+The workflow has no automatic recovery or retry.
+Every result is `advisory_only`, with `grants_authority: false`, `applied: false` and no formal independent review.
+It never applies to the product checkout, changes its Git refs, commits, pushes, replies, merges or enables deployment.
+Independent review, complete project validation, candidate acceptance and any publication remain separately authorized parent operations.
+
 ## Remaining Integration
 
 
-Scheduled acquisition, debouncing, evidence-backed automated judgment, single remote-writer ownership, sandboxed repair, trusted publication, latest-required-CI closure and external-effect crash reconciliation remain separate required integration work.
+Scheduled acquisition, debouncing, operational judgment/repair orchestration, single remote-writer ownership, trusted publication, latest-required-CI closure and external-effect crash reconciliation remain separate required integration work.
 Before operating those paths, fix the deployment target, permitted authors/bots, write scope, mandatory checks, model/data-use suitability, finite operating allowance, authentication and durable Actions storage with the owner.
 Do not enable them by changing this advisory artifact or copying another project's permissions.

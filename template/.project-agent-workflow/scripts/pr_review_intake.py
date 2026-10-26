@@ -470,7 +470,7 @@ def validate_state(state: Any) -> None:
 
 def validate_decision(decision: Any) -> None:
     exact(decision, {"judgment", "reason", "evidence", "assessor", "recorded_at", "provenance"}, "advisory decision")
-    if decision["judgment"] not in JUDGMENTS or decision["provenance"] != "analyst_declared":
+    if decision["judgment"] not in JUDGMENTS or decision["provenance"] not in ("analyst_declared", "model_advisory"):
         raise IntakeError("advisory judgment is invalid")
     text(decision["reason"], "reason")
     text(decision["assessor"], "assessor")
@@ -481,7 +481,7 @@ def validate_decision(decision: Any) -> None:
         text(reference, "evidence reference")
 
 
-def classify(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+def classify(state: dict[str, Any], args: argparse.Namespace, *, provenance: str = "analyst_declared") -> dict[str, Any]:
     validate_state(state)
     if args.head != state["pull_request"]["head_sha"] or args.target_digest != state["target_digest"]:
         raise IntakeError("classification target is stale")
@@ -496,7 +496,7 @@ def classify(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     if exclusion(version["source"], state["self_login"], state["allowed_bots"]) is not None:
         raise IntakeError("classification source is excluded")
     decision = {"judgment": args.judgment, "reason": args.reason, "evidence": args.evidence,
-                "assessor": args.assessor, "recorded_at": now(), "provenance": "analyst_declared"}
+                "assessor": args.assessor, "recorded_at": now(), "provenance": provenance}
     validate_decision(decision)
     result = decode(canonical(state))
     decisions = result["items"][args.item]["versions"][-1]["decisions"]
