@@ -179,7 +179,7 @@ Its `served_observation` retains `target_digest`, `head_sha`, `base_sha`, `diff_
 The fingerprint binds the enrolled repository/PR IDs; it is not required to equal a later current target.
 Reports include the mapping and a sorted `pending_refresh_requests` list, separate from `pending_items` for unclassified review input.
 
-Identical repeated IDs return the retained status without rewriting state, reacquiring inputs or reopening served records.
+Request-only commands and receipt without `--collect-pending` return repeated IDs' retained status without rewriting state, reacquiring inputs or reopening served records.
 An operator needing another acquisition hint supplies a new ID; explicit `collect` still performs its existing read operation even with no pending hints.
 Collection captures pending IDs under the existing exclusive lock and saves their served metadata together with its complete coherent result.
 A request serialized after that collection stays pending.
@@ -233,11 +233,12 @@ Existing command outputs are unchanged.
 Render the complete envelope before saving a new hint; the existing pre/post-replacement uncertainty boundary remains.
 
 A caller-supplied refresh request identifier denotes one intended notification occurrence, not an authenticated event or source revision.
-Same-ID replay retains its original pending/served status and bytes, without reopening a served request.
-Every new intended occurrence or edit needs a fresh ID; reusing an old ID cannot request another acquisition.
+Request-only same-ID replay retains its original pending/served status and bytes, without reopening a served request.
+Every new intended occurrence or edit needs a fresh ID; reusing an already served ID cannot request another acquisition.
 Different IDs for duplicated source content may retain multiple hints, which one later coherent `collect` can serve together.
 No body hash or timestamp is an occurrence identifier, and no cross-delivery content deduplication, authenticated delivery or eventual collection is promised.
-Only the existing separately authorized coherent `collect` serves hints; event ingestion does not collect, schedule, call a model, install Actions, repair, push, reply or clear another execution's stop.
+`request-event-refresh` never collects; hints are served only by separately authorized coherent `collect` or the explicit signed-receipt opt-in below.
+No event ingestion schedules work, calls a model, installs Actions, repairs, pushes, replies or clears another execution's stop.
 Serving a hint names the observation actually saved, not confirmation that the payload head was acquired.
 Automatic reception and head-change/reopen acquisition remain integration work; supporting supplied event data installs no trigger or scheduler.
 
@@ -252,7 +253,8 @@ Changing the notification type, occurrence ID, payload or serialization requires
 Every command removes `PR_REVIEW_INTAKE_SIGNING_KEY` from its process environment at entry, so collection children cannot inherit it.
 Only signed receipt uses the local value, requiring 32 through 4096 UTF-8 bytes.
 Length is not a proof of key entropy or secure provisioning.
-It accepts no key argument or key file, invokes no child or provider, and never prints or retains the key, signature or raw notification.
+It accepts no key argument or key file and never prints or retains the key, signature or raw notification.
+Without the explicit collection opt-in below, it invokes no child or provider.
 Authentication precedes JSON parsing and state/lock access; missing keys, invalid signatures and malformed envelopes refuse without creating a state lock.
 Input uses the existing bounded, no-follow regular-file reader.
 
@@ -266,13 +268,43 @@ python3 "$INTAKE" receive-event-refresh --repository example/project --pr 7 \
 
 The command returns the existing recorded/replayed/ignored advisory envelope.
 It reuses the same private lock, enrolled-target checks, atomic replacement, self/bot filters and pending/served replay rules.
-Only separately authorized coherent `collect` can serve the hint.
+Only separately authorized coherent collection can serve the hint.
 A valid signature proves possession of the shared key, not GitHub provenance, trusted PR content, freshness, authorization or product acceptance.
 The existing request ID prevents reopening an already retained occurrence, not replay of content with another ID.
 
 This local receiver installs no Actions sender, HTTP endpoint, scheduler, debounce service, queue or credentials.
 Automatic authenticated Actions delivery, secret provisioning, transport/recovery, aggregation and live PR introduction remain integration work.
 The shared-key interface is not a selection or activation of the deployment's GitHub App, hosting, permissions or authentication settings.
+
+## Opt-in Original Collection
+
+After the same exact GitHub account/context preflight and read authorization required by `collect`, the parent may add:
+
+```sh
+python3 "$INTAKE" receive-event-refresh --repository example/project --pr 7 \
+  --envelope .agent-artifacts/pr-reviews/signed-envelope.json \
+  --signature "$SIGNATURE" --state .agent-artifacts/pr-reviews/pr7.json \
+  --collect-pending --provider-configured --task-authorized
+```
+
+The opt-in flags are local parent arguments, not signed payload fields or permissions granted by the sender.
+The receiver authenticates and filters first, then collects only when that eligible request is pending.
+Ignored notifications and served replays never collect, even when unrelated requests remain pending.
+A still-pending eligible replay may retry the authorized read; a new acquisition after serving still requires a new occurrence ID.
+Without `--collect-pending`, all existing receive-only outputs and effects remain unchanged.
+
+For a newly pending request, render its existing advisory envelope and durably save the pending hint before attempting collection, including before an authorization refusal.
+Keep the same exclusive lock across that checkpoint, the existing coherent collector and final replacement.
+The collector retains the enrolled repository/PR and allowed-bot scope; no opt-in bot override is exposed.
+One successful final replacement saves the coherent observation and served metadata for every pending ID captured under the lock.
+A notification serialized behind it remains pending.
+The response keeps the existing recorded/replayed/ignored envelope; request disposition describes receipt, while its report carries the pending/served outcome.
+
+Acquisition refusal or failure after the checkpoint returns nonzero with no report but retains the pending hint, old observation, source history and decisions.
+Failure before final replacement never records those pending requests as served.
+After a replacement, failed directory sync or output remains uncertain: inspect actual retained state instead of assuming rollback or acknowledgement.
+The existing input, state, report, subprocess and lock-wait limits apply unchanged, and signing keys never reach provider children.
+This connects local receipt to original retrieval only; it authenticates no GitHub transport, starts no background service or retry, and grants no repair, publication, acceptance or deployment authority.
 
 ## Remaining Integration
 

@@ -1031,6 +1031,9 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             if name == "receive-event-refresh":
                 command.add_argument("--envelope", required=True, type=Path)
                 command.add_argument("--signature", required=True)
+                command.add_argument("--collect-pending", action="store_true")
+                command.add_argument("--provider-configured", action="store_true")
+                command.add_argument("--task-authorized", action="store_true")
             else:
                 command.add_argument("--request-id", required=True)
             if name == "request-event-refresh":
@@ -1063,6 +1066,22 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
                 state = request_refresh(state, args.repository, args.pr, args.request_id)
             elif args.command in ("request-event-refresh", "receive-event-refresh"):
                 state, event_result = request_event_refresh(state, args, event=event)
+                if (args.command == "receive-event-refresh" and args.collect_pending
+                        and event_result["disposition"] != "ignored"
+                        and state["refresh_requests"][args.request_id]["status"] == "pending"):
+                    # Keep a renderable pending hint before any attempted read.
+                    # Failure must not lose it or replace the old observation.
+                    canonical({"advisory_only": True, "grants_authority": False,
+                               **event_result, "report": report(state)})
+                    if state is not previous:
+                        store_state(directory, args.state.name, state)
+                    pending_requests = tuple(
+                        identity for identity, record in state["refresh_requests"].items()
+                        if record["status"] == "pending")
+                    args.allow_bot = state["allowed_bots"]
+                    observation = collect(args, script_dir)
+                    state = reconcile(state, observation)
+                    _mark_collected_requests(state, pending_requests)
             rendered = report(state)
             if args.command == "report" and (args.expected_head is not None or
                                              args.required_check or args.required_status or args.required_check_app):

@@ -535,6 +535,7 @@ class PrReviewIntakeTest(unittest.TestCase):
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 if 'PR_REVIEW_INTAKE_SIGNING_KEY' in os.environ: sys.exit(94)
+if os.environ.get('INTAKE_CONTACT'): Path(os.environ['INTAKE_CONTACT']).touch()
 args=sys.argv[1:]
 if args[:5] != ['api','--hostname','github.com','--method','GET']: sys.exit(91)
 endpoint=args[5]
@@ -911,7 +912,8 @@ runpy.run_path(cli,run_name='__main__')
                     else:
                         self.assertEqual(actual["refresh_requests"]["C"], {"status": "pending", "served_observation": None})
 
-    def contending_request(self, identity: str, notification: int, *, generated: bool = False) -> subprocess.Popen:
+    def contending_request(self, identity: str, notification: int, *, generated: bool = False,
+                           arguments: list[str] | None = None, environment: dict | None = None) -> subprocess.Popen:
         # Observe a real failed flock, then forward its result unchanged to the
         # real CLI retry loop. No mocked acquisition or timing-based proof.
         program = """import fcntl,os,runpy,sys
@@ -932,10 +934,13 @@ sys.argv=sys.argv[2:]
 runpy.run_path(sys.argv[0],run_name='__main__')
 """
         cli = self.generated_cli if generated else CLI
+        arguments = arguments if arguments is not None else [
+            "request-refresh", "--state", str(self.state), "--repository", "example/project",
+            "--pr", "7", "--request-id", identity]
         return subprocess.Popen(
-            [sys.executable, "-B", "-c", program, str(notification), str(cli), "request-refresh",
-             "--state", str(self.state), "--repository", "example/project", "--pr", "7", "--request-id", identity],
-            pass_fds=(notification,), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            [sys.executable, "-B", "-c", program, str(notification), str(cli), *arguments],
+            pass_fds=(notification,), cwd=ROOT, env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def test_request_serialized_after_inflight_collection_remains_pending(self) -> None:
         for generated in (False, True):
@@ -1642,7 +1647,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertNotIn(key, result.stdout + result.stderr)
             self.assertNotIn(key.encode(), self.state.read_bytes())
 
-    def signed_request(self, event: dict, identity: str, *, event_type: str = "issue_comment",
+    def signed_request(self, event: dict, identity: str, *options: str, event_type: str = "issue_comment",
                        generated: bool = False, raw: bytes | None = None,
                        signature: str | None = None, key: str | None = "isolated-synthetic-reception-key-00000001",
                        environment: dict | None = None) -> subprocess.CompletedProcess:
@@ -1658,7 +1663,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         if key is not None:
             environment["PR_REVIEW_INTAKE_SIGNING_KEY"] = key
         return self.run_cli("receive-event-refresh", "--repository", "example/project", "--pr", "7",
-                            "--envelope", str(envelope), "--signature", signature,
+                            "--envelope", str(envelope), "--signature", signature, *options,
                             generated=generated, environment=environment)
 
     def test_signed_receipt_preserves_observations_and_authenticates_every_envelope_field(self) -> None:
@@ -1763,6 +1768,173 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             self.assertEqual(json.loads(replay.stdout)["disposition"], "replayed")
             self.assertEqual(json.loads(replay.stdout)["report"]["pending_refresh_requests"], [])
             self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+
+    def test_signed_collection_serves_pending_and_preserves_enrolled_bot_scope(self) -> None:
+        options = ("--collect-pending", "--provider-configured", "--task-authorized")
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            initial = snapshot()
+            initial["allowed_bots"] = ["review-bot[bot]"]
+            prior = self.decide(self.ingest(initial, generated=generated), generated=generated)
+            self.request("earlier", generated=generated)
+            latest = snapshot()
+            latest["pull_request"]["head"]["sha"] = "e" * 40
+            latest["ci"].update(head_sha="e" * 40, checks=[], statuses=[])
+            environment = self.fake_github(latest)
+            for kind, action in (("issue_comment", "created"), ("pull_request_review", "submitted"),
+                                 ("pull_request_review_comment", "edited"), ("pull_request", "synchronize")):
+                identity = "connected:" + kind
+                event = review_event(kind, action, author="review-bot[bot]", author_type="Bot")
+                result = self.signed_request(event, identity, *options, event_type=kind,
+                                             generated=generated, environment=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                received = json.loads(result.stdout)
+                current = received["report"]
+                self.assertEqual(received["disposition"], "recorded")
+                self.assertEqual(current["pending_refresh_requests"], [])
+                self.assertEqual(current["refresh_requests"][identity]["served_observation"]["head_sha"], "e" * 40)
+                self.assertEqual(current["refresh_requests"]["earlier"]["status"], "served")
+                self.assertEqual(self.item(current)["status"], "unclassified")
+                self.assertEqual(self.item(current, "review_comment:8")["status"], "unclassified")
+                saved = json.loads(self.state.read_bytes())
+                self.assertEqual(saved["allowed_bots"], ["review-bot[bot]"])
+                self.assertEqual(saved["items"]["review_comment:7"]["versions"][0]["decisions"][-1],
+                                 self.item(prior)["decision"])
+                self.assertFalse(current["grants_authority"])
+                if kind != "pull_request":
+                    self.assertNotIn(event["review" if kind == "pull_request_review" else "comment"]["body"],
+                                     result.stdout)
+            self.request("later", generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            count = (self.base / "count").read_bytes()
+            replay = self.signed_request(review_event("pull_request", "synchronize"), "connected:pull_request",
+                                        *options, event_type="pull_request", generated=generated, environment=environment)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["report"]["pending_refresh_requests"], ["later"])
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            self.assertEqual((self.base / "count").read_bytes(), count)
+
+    def test_signed_collection_failure_retains_hint_and_decisions_for_pending_replay(self) -> None:
+        authorized = ("--provider-configured", "--task-authorized")
+        for generated in (False, True):
+            for mode in ("no-authority", "missing-provider", "missing-task", "failure", "head-change", "foreign-pr"):
+                with self.subTest(generated=generated, mode=mode):
+                    self.state.unlink(missing_ok=True)
+                    (self.base / "count").unlink(missing_ok=True)
+                    self.decide(self.ingest(generated=generated), generated=generated)
+                    original = json.loads(self.state.read_bytes())
+                    value = snapshot()
+                    if mode == "foreign-pr":
+                        value["pull_request"]["id"] = 99
+                    flags = (() if mode == "no-authority" else
+                             ("--task-authorized",) if mode == "missing-provider" else
+                             ("--provider-configured",) if mode == "missing-task" else authorized)
+                    result = self.signed_request(review_event(), "recover", "--collect-pending", *flags,
+                                                 generated=generated, environment=self.fake_github(value, mode))
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    retained = json.loads(self.state.read_bytes())
+                    self.assertEqual(retained["refresh_requests"], {"recover": {"status": "pending", "served_observation": None}})
+                    self.assertEqual({key: retained[key] for key in original if key != "schema_version"},
+                                     {key: value for key, value in original.items() if key != "schema_version"})
+                    healthy = self.fake_github(snapshot())
+                    recovered = self.signed_request(review_event(), "recover", "--collect-pending", *authorized,
+                                                    generated=generated, environment=healthy)
+                    self.assertEqual(recovered.returncode, 0, recovered.stderr)
+                    envelope = json.loads(recovered.stdout)
+                    self.assertEqual(envelope["disposition"], "replayed")
+                    self.assertEqual(envelope["report"]["refresh_requests"]["recover"]["status"], "served")
+                    self.assertEqual(self.item(envelope["report"])["decision"], self.item(self.module.report(original))["decision"])
+
+    def test_signed_collection_never_acquires_ignored_or_unauthenticated_hints(self) -> None:
+        options = ("--collect-pending", "--provider-configured", "--task-authorized")
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.ingest(generated=generated)
+            self.request("unrelated", generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            contact = self.base / "provider-contact"
+            contact.unlink(missing_ok=True)
+            environment = self.fake_github(snapshot())
+            environment["INTAKE_CONTACT"] = str(contact)
+            ordinary = review_event()
+            ordinary["issue"].pop("pull_request")
+            for index, event in enumerate((review_event(author="operator"),
+                                           review_event(author="other[bot]", author_type="Bot"),
+                                           review_event(name="other/project", repo_id=23),
+                                           review_event(action="deleted"), ordinary)):
+                result = self.signed_request(event, f"ignored:{index}", *options,
+                                             generated=generated, environment=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["disposition"], "ignored")
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+                self.assertFalse(contact.exists())
+            refused = self.signed_request(review_event(), "unsigned", *options, signature="sha256=" + "0" * 64,
+                                           generated=generated, environment=environment)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            self.assertFalse(contact.exists())
+
+    def test_signed_collection_checkpoints_hint_and_serializes_later_signed_notification(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.decide(self.ingest(generated=generated), generated=generated)
+            environment = self.fake_github(snapshot(), "rendezvous")
+            address = self.base / "signed-barrier.sock"
+            address.unlink(missing_ok=True)
+            environment["INTAKE_BARRIER"] = str(address)
+            environment["PR_REVIEW_INTAKE_SIGNING_KEY"] = "isolated-synthetic-reception-key-00000001"
+            key = environment["PR_REVIEW_INTAKE_SIGNING_KEY"].encode()
+
+            def arguments(identity: str) -> list[str]:
+                raw = json.dumps({"event_type": "issue_comment", "request_id": identity, "event": review_event()}).encode()
+                path = self.base / (identity + "-envelope.json")
+                path.write_bytes(raw)
+                signature = "sha256=" + hmac.new(key, raw, hashlib.sha256).hexdigest()
+                return ["receive-event-refresh", "--state", str(self.state), "--repository", "example/project",
+                        "--pr", "7", "--envelope", str(path), "--signature", signature]
+
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(address)); server.listen(1); server.settimeout(10)
+            ready_read, ready_write = os.pipe()
+            cli = self.generated_cli if generated else CLI
+            collector = subprocess.Popen(
+                [sys.executable, "-B", str(cli), *arguments("A"), "--collect-pending",
+                 "--provider-configured", "--task-authorized"],
+                cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            request = connection = None
+            try:
+                connection, _ = server.accept()
+                connection.settimeout(10)
+                self.assertEqual(connection.recv(4), b"held")
+                retained = json.loads(self.state.read_bytes())
+                self.assertEqual(retained["refresh_requests"]["A"], {"status": "pending", "served_observation": None})
+                self.assertEqual(self.item(self.module.report(retained))["decision"]["judgment"], "valid")
+                request = self.contending_request("B", ready_write, generated=generated,
+                                                  arguments=arguments("B"), environment=environment)
+                self.assertTrue(select.select([ready_read], [], [], 10)[0], "signed receipt never contended")
+                self.assertEqual(os.read(ready_read, 1), b"B")
+                connection.sendall(b"R")
+                collected, errors = collector.communicate(timeout=20)
+                self.assertEqual(collector.returncode, 0, errors)
+                requested, errors = request.communicate(timeout=20)
+                self.assertEqual(request.returncode, 0, errors)
+                self.assertEqual(json.loads(collected)["report"]["refresh_requests"]["A"]["status"], "served")
+                final = json.loads(requested)["report"]
+                self.assertEqual(final["pending_refresh_requests"], ["B"])
+                self.assertEqual(final["refresh_requests"]["A"]["status"], "served")
+                self.assertEqual(final["refresh_requests"]["B"], {"status": "pending", "served_observation": None})
+                self.assertEqual(self.item(final)["decision"]["judgment"], "valid")
+            finally:
+                if connection is not None:
+                    connection.close()
+                server.close(); address.unlink(missing_ok=True)
+                os.close(ready_read); os.close(ready_write)
+                for process in (collector, request):
+                    if process is not None:
+                        if process.poll() is None:
+                            process.kill()
+                        process.communicate(timeout=10)
 
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
@@ -2025,5 +2197,34 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
                 fixture.assertEqual(scoped["pending_refresh_requests"], ["C", "event:edit"])
                 fixture.assertFalse(scoped["grants_authority"])
                 fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
+            original = json.loads(state.read_bytes())
+            flags = ("--collect-pending", "--provider-configured", "--task-authorized")
+            failure = fixture.signed_request(review_event(), "connected:installed", *flags, generated=True,
+                                              environment=fixture.fake_github(app_value, "failure"))
+            fixture.assertEqual((failure.returncode, failure.stdout), (1, ""))
+            failed = json.loads(state.read_bytes())
+            fixture.assertEqual(failed["items"], original["items"])
+            fixture.assertEqual(failed["target_digest"], original["target_digest"])
+            fixture.assertEqual(failed["refresh_requests"]["connected:installed"],
+                                {"status": "pending", "served_observation": None})
+            recovered = fixture.signed_request(review_event(), "connected:installed", *flags, generated=True,
+                                                environment=fixture.fake_github(app_value))
+            fixture.assertEqual(recovered.returncode, 0, recovered.stderr)
+            received = json.loads(recovered.stdout)
+            fixture.assertEqual(received["disposition"], "replayed")
+            fixture.assertEqual(received["report"]["pending_refresh_requests"], [])
+            fixture.assertEqual(received["report"]["refresh_requests"]["connected:installed"]["status"], "served")
+            saved = state.read_bytes(), state.stat().st_ino
+            environment = fixture.fake_github(app_value)
+            contact = fixture.base / "installed-provider-contact"
+            environment["INTAKE_CONTACT"] = str(contact)
+            for event, identity, disposition in (
+                    (review_event(), "connected:installed", "replayed"),
+                    (review_event(author="operator"), "ignored:connected", "ignored")):
+                repeated = fixture.signed_request(event, identity, *flags, generated=True, environment=environment)
+                fixture.assertEqual(repeated.returncode, 0, repeated.stderr)
+                fixture.assertEqual(json.loads(repeated.stdout)["disposition"], disposition)
+                fixture.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
+                fixture.assertFalse(contact.exists())
         finally:
             policy.write_bytes(original_policy)
