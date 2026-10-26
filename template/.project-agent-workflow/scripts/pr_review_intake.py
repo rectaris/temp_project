@@ -999,14 +999,17 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
     signing_key = os.environ.pop("PR_REVIEW_INTAKE_SIGNING_KEY", "")
     parser = IntakeArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("collect", "reconcile", "classify", "report", "request-refresh", "request-event-refresh",
-                 "receive-event-refresh"):
+    for name in ("collect", "collect-pending", "reconcile", "classify", "report", "request-refresh",
+                 "request-event-refresh", "receive-event-refresh"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state", required=True, type=Path)
-        if name == "collect":
+        if name in ("collect", "collect-pending"):
             command.add_argument("--repository", required=True)
             command.add_argument("--pr", required=True, type=int)
-            command.add_argument("--allow-bot", action="append", default=[])
+            if name == "collect":
+                command.add_argument("--allow-bot", action="append", default=[])
+            else:
+                command.add_argument("--wait-seconds", type=float, default=0)
             command.add_argument("--provider-configured", action="store_true")
             command.add_argument("--task-authorized", action="store_true")
         elif name == "reconcile":
@@ -1043,16 +1046,31 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
         args = parser.parse_args(argv)
         event = authenticated_event(args, signing_key) if args.command == "receive-event-refresh" else None
         signing_key = ""
+        if args.command == "collect-pending":
+            repository(args.repository)
+            positive(args.pr, "PR number")
+            if not math.isfinite(args.wait_seconds) or not 0 <= args.wait_seconds <= 30:
+                raise IntakeError("collection window must be finite and between zero and 30 seconds")
+            # Leave receipt writers free until the fixed acquisition window ends.
+            if args.wait_seconds:
+                time.sleep(args.wait_seconds)
         with state_lock(args.state) as directory:
             state = read_state(directory, args.state.name)
             previous = state
             event_result = None
+            if args.command == "collect-pending":
+                if state is None:
+                    raise IntakeError("advisory state is absent")
+                if args.repository != state["repository"]["full_name"] or args.pr != state["pull_request"]["number"]:
+                    raise IntakeError("pending collection belongs to another enrolled repository or PR")
+                args.allow_bot = state["allowed_bots"]
             pending_requests = tuple(
                 identity for identity, record in state["refresh_requests"].items() if record["status"] == "pending"
-            ) if args.command == "collect" and state is not None and state["schema_version"] == 2 else ()
+            ) if args.command in ("collect", "collect-pending") and state is not None and state["schema_version"] == 2 else ()
             # Acquisition and replacement share one lock, so a paused older
             # collector cannot replace a later coherent GitHub observation.
-            observation = (collect(args, script_dir) if args.command == "collect" else
+            observation = (collect(args, script_dir) if args.command == "collect" or (
+                           args.command == "collect-pending" and pending_requests) else
                            normalize(read_input(args.snapshot), "supplied_snapshot") if args.command == "reconcile" else None)
             if observation is not None:
                 state = reconcile(state, observation)

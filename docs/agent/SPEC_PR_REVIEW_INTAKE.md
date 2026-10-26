@@ -306,6 +306,37 @@ After a replacement, failed directory sync or output remains uncertain: inspect 
 The existing input, state, report, subprocess and lock-wait limits apply unchanged, and signing keys never reach provider children.
 This connects local receipt to original retrieval only; it authenticates no GitHub transport, starts no background service or retry, and grants no repair, publication, acceptance or deployment authority.
 
+## Grouped Pending Collection And Restart
+
+Keep notification receipt separate from acquisition when multiple hints should share one coherent read.
+After the same exact account/context preflight and read authorization, explicitly invoke:
+
+```sh
+python3 "$INTAKE" collect-pending --repository example/project --pr 7 \
+  --state .agent-artifacts/pr-reviews/pr7.json --wait-seconds 1 \
+  --provider-configured --task-authorized
+```
+
+`--wait-seconds` is an optional finite fixed window from zero through 30 seconds, defaulting to zero.
+The window runs before opening or locking state, so receipt writers remain free to persist hints during it.
+This is fixed-window grouping, not an inactivity debounce, scheduled job or promise of eventual acquisition.
+After the window, require existing private state for exactly the supplied enrolled repository and PR, retain its bot allowlist, then capture pending IDs under the existing exclusive lock.
+The command returns the existing advisory report, with no new envelope or state schema.
+
+If no requests are pending, return without provider calls or state replacement, including for legacy schema1 state.
+Provider/task read assertions are needed only when a read will actually occur.
+Concurrent pending-only callers reread state after acquiring the lock: a caller finding the previous batch served performs no second acquisition.
+Requests serialized behind an acquisition remain pending for a later explicit invocation.
+Keep the existing bounded lock wait; a busy caller may still refuse rather than queue indefinitely.
+Ordinary `collect` and immediate `receive-event-refresh --collect-pending` retain their existing behavior and do not acquire this optional window.
+
+A failed or interrupted attempt before final replacement retains the original pending hints, observations and decisions.
+A new explicit pending-only invocation can retry that retained work without replaying a notification.
+After replacement, an interrupted sync or missing output is not proof of rollback: inspect actual state first.
+If the retained batch is already served, the next pending-only invocation skips it.
+Process-restart checks establish this saved-state behavior, not power-loss durability or external-effect reconciliation.
+No command starts a background retry, authenticates a GitHub delivery or grants judgment, repair, publication or deployment authority.
+
 ## Remaining Integration
 
 

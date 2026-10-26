@@ -1936,6 +1936,241 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                             process.kill()
                         process.communicate(timeout=10)
 
+    def pending_collection(self, *flags: str, generated: bool = False,
+                           environment: dict | None = None) -> subprocess.CompletedProcess:
+        return self.run_cli("collect-pending", "--repository", "example/project", "--pr", "7",
+                            *flags, generated=generated, environment=environment)
+
+    def test_pending_collection_skips_empty_and_refuses_invalid_windows_or_scope(self) -> None:
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            self.ingest(generated=generated)
+            before = self.state.read_bytes(), self.state.stat().st_ino
+            contact = self.base / "pending-contact"
+            contact.unlink(missing_ok=True)
+            environment = self.fake_github(snapshot())
+            environment["INTAKE_CONTACT"] = str(contact)
+            empty = self.pending_collection(generated=generated, environment=environment)
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertEqual(json.loads(empty.stdout)["schema_version"], 1)
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            for flags in (("--wait-seconds", "nan"), ("--wait-seconds", "inf"),
+                          ("--wait-seconds", "-0.1"), ("--wait-seconds", "30.1"),
+                          ("--allow-bot", "other[bot]"), ("--repository", "another/project"),
+                          ("--pr", "8")):
+                refused = self.pending_collection(*flags, generated=generated, environment=environment)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+            self.assertFalse(contact.exists())
+            self.state.unlink()
+            absent = self.pending_collection(generated=generated, environment=environment)
+            self.assertEqual((absent.returncode, absent.stdout), (1, ""))
+            self.assertFalse(self.state.exists())
+            self.assertFalse(contact.exists())
+
+    def test_pending_collection_retains_failed_batch_and_recovers_without_bot_expansion(self) -> None:
+        authorized = ("--provider-configured", "--task-authorized")
+        for generated in (False, True):
+            for mode in ("missing-provider", "missing-task", "failure", "head-change", "foreign-pr"):
+                with self.subTest(generated=generated, mode=mode):
+                    self.state.unlink(missing_ok=True)
+                    (self.base / "count").unlink(missing_ok=True)
+                    initial = snapshot()
+                    initial["allowed_bots"] = ["review-bot[bot]"]
+                    self.decide(self.ingest(initial, generated=generated), generated=generated)
+                    self.request("A", generated=generated)
+                    self.request("B", generated=generated)
+                    before = self.state.read_bytes(), self.state.stat().st_ino
+                    latest = snapshot()
+                    latest["allowed_bots"] = ["other[bot]"]
+                    if mode == "foreign-pr":
+                        latest["pull_request"]["id"] = 99
+                    flags = (("--task-authorized",) if mode == "missing-provider" else
+                             ("--provider-configured",) if mode == "missing-task" else authorized)
+                    refused = self.pending_collection(*flags, generated=generated,
+                                                       environment=self.fake_github(latest, mode))
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+                    environment = self.fake_github(snapshot())
+                    environment["PR_REVIEW_INTAKE_SIGNING_KEY"] = "synthetic-key-must-not-reach-provider-0001"
+                    recovered = self.pending_collection(*authorized, generated=generated, environment=environment)
+                    self.assertEqual(recovered.returncode, 0, recovered.stderr)
+                    report = json.loads(recovered.stdout)
+                    self.assertEqual(report["pending_refresh_requests"], [])
+                    self.assertEqual(self.item(report)["decision"]["judgment"], "valid")
+                    saved = json.loads(self.state.read_bytes())
+                    self.assertEqual(saved["allowed_bots"], ["review-bot[bot]"])
+                    for identity in ("A", "B"):
+                        self.assertEqual(saved["refresh_requests"][identity]["status"], "served")
+                    self.assertFalse(report["grants_authority"])
+                    before = self.state.read_bytes(), self.state.stat().st_ino
+                    contact = self.base / "drained-contact"
+                    contact.unlink(missing_ok=True)
+                    environment["INTAKE_CONTACT"] = str(contact)
+                    empty = self.pending_collection(generated=generated, environment=environment)
+                    self.assertEqual(empty.returncode, 0, empty.stderr)
+                    self.assertEqual(json.loads(empty.stdout)["pending_refresh_requests"], [])
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_ino), before)
+                    self.assertFalse(contact.exists())
+
+    def test_pending_collection_window_leaves_signed_receipt_writers_unlocked(self) -> None:
+        program = """import os,runpy,sys,time
+ready,release=map(int,sys.argv[1:3])
+real_sleep=time.sleep
+def observe(seconds):
+    if seconds == 0.01:
+        os.write(ready,b'W')
+        if os.read(release,1)!=b'R': raise RuntimeError('window release missing')
+    real_sleep(seconds)
+time.sleep=observe
+sys.argv=sys.argv[3:]
+runpy.run_path(sys.argv[0],run_name='__main__')
+"""
+        for generated in (False, True):
+            self.state.unlink(missing_ok=True)
+            (self.base / "count").unlink(missing_ok=True)
+            self.decide(self.ingest(generated=generated), generated=generated)
+            environment = self.fake_github(snapshot())
+            ready_read, ready_write = os.pipe()
+            release_read, release_write = os.pipe()
+            cli = self.generated_cli if generated else CLI
+            collector = subprocess.Popen(
+                [sys.executable, "-B", "-c", program, str(ready_write), str(release_read), str(cli),
+                 "collect-pending", "--state", str(self.state), "--repository", "example/project", "--pr", "7",
+                 "--wait-seconds", "0.01", "--provider-configured", "--task-authorized"],
+                pass_fds=(ready_write, release_read), cwd=ROOT, env=environment,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([ready_read], [], [], 10)[0], "collection window never opened")
+                self.assertEqual(os.read(ready_read, 1), b"W")
+                for identity in ("window:A", "window:B"):
+                    received = self.signed_request(review_event(), identity, generated=generated)
+                    self.assertEqual(received.returncode, 0, received.stderr)
+                    self.assertEqual(json.loads(received.stdout)["report"]["refresh_requests"][identity]["status"],
+                                     "pending")
+                self.assertFalse((self.base / "count").exists())
+                os.write(release_write, b"R")
+                output, errors = collector.communicate(timeout=20)
+                self.assertEqual(collector.returncode, 0, errors)
+                report = json.loads(output)
+                self.assertEqual(report["pending_refresh_requests"], [])
+                for identity in ("window:A", "window:B"):
+                    self.assertEqual(report["refresh_requests"][identity]["status"], "served")
+                self.assertEqual((self.base / "count").read_text(), "2")
+            finally:
+                if collector.poll() is None:
+                    collector.kill()
+                collector.communicate(timeout=10)
+                for fd in (ready_read, ready_write, release_read, release_write):
+                    os.close(fd)
+
+    def test_pending_collection_serializes_drainers_and_late_receipts(self) -> None:
+        for generated in (False, True):
+            for contender in ("drainer", "receipt"):
+                with self.subTest(generated=generated, contender=contender):
+                    self.state.unlink(missing_ok=True)
+                    (self.base / "count").unlink(missing_ok=True)
+                    self.ingest(generated=generated)
+                    self.request("A", generated=generated)
+                    environment = self.fake_github(snapshot(), "rendezvous")
+                    address = self.base / "pending-barrier.sock"
+                    environment["INTAKE_BARRIER"] = str(address)
+                    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    server.bind(str(address)); server.listen(2); server.settimeout(10)
+                    ready_read, ready_write = os.pipe()
+                    cli = self.generated_cli if generated else CLI
+                    arguments = ["collect-pending", "--state", str(self.state), "--repository", "example/project",
+                                 "--pr", "7", "--provider-configured", "--task-authorized"]
+                    collector = subprocess.Popen(
+                        [sys.executable, "-B", str(cli), *arguments], cwd=ROOT, env=environment,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    second = connection = None
+                    try:
+                        connection, _ = server.accept()
+                        connection.settimeout(10)
+                        self.assertEqual(connection.recv(4), b"held")
+                        second = self.contending_request(
+                            "B", ready_write, generated=generated, environment=environment,
+                            arguments=arguments if contender == "drainer" else None)
+                        self.assertTrue(select.select([ready_read], [], [], 10)[0], "second caller never contended")
+                        self.assertEqual(os.read(ready_read, 1), b"B")
+                        connection.sendall(b"R")
+                        output, errors = collector.communicate(timeout=20)
+                        self.assertEqual(collector.returncode, 0, errors)
+                        self.assertEqual(json.loads(output)["pending_refresh_requests"], [])
+                        output, errors = second.communicate(timeout=20)
+                        self.assertEqual(second.returncode, 0, errors)
+                        final = json.loads(output)
+                        self.assertEqual(final["refresh_requests"]["A"]["status"], "served")
+                        self.assertEqual(final["pending_refresh_requests"], ["B"] if contender == "receipt" else [])
+                        self.assertEqual((self.base / "count").read_text(), "2")
+                    finally:
+                        if connection is not None:
+                            connection.close()
+                        server.close(); address.unlink(missing_ok=True)
+                        os.close(ready_read); os.close(ready_write)
+                        for process in (collector, second):
+                            if process is not None:
+                                if process.poll() is None:
+                                    process.kill()
+                                process.communicate(timeout=10)
+
+    def test_pending_collection_restart_reads_actual_state_before_or_after_replacement(self) -> None:
+        program = """import os,runpy,sys
+ready=int(sys.argv[1]);phase=sys.argv[2]
+real_replace=os.replace
+def observe(*args,**kwargs):
+    if phase=='after': real_replace(*args,**kwargs)
+    os.write(ready,b'S')
+    import signal
+    signal.pause()
+    if phase=='before': real_replace(*args,**kwargs)
+os.replace=observe
+sys.argv=sys.argv[3:]
+runpy.run_path(sys.argv[0],run_name='__main__')
+"""
+        for generated in (False, True):
+            for phase in ("before", "after"):
+                with self.subTest(generated=generated, phase=phase):
+                    self.state.unlink(missing_ok=True)
+                    (self.base / "count").unlink(missing_ok=True)
+                    self.decide(self.ingest(generated=generated), generated=generated)
+                    self.request("A", generated=generated)
+                    before = self.state.read_bytes()
+                    environment = self.fake_github(snapshot())
+                    ready_read, ready_write = os.pipe()
+                    cli = self.generated_cli if generated else CLI
+                    collector = subprocess.Popen(
+                        [sys.executable, "-B", "-c", program, str(ready_write), phase, str(cli),
+                         "collect-pending", "--state", str(self.state), "--repository", "example/project",
+                         "--pr", "7", "--provider-configured", "--task-authorized"],
+                        pass_fds=(ready_write,), cwd=ROOT, env=environment,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    try:
+                        self.assertTrue(select.select([ready_read], [], [], 15)[0], "replacement boundary not reached")
+                        self.assertEqual(os.read(ready_read, 1), b"S")
+                        collector.kill()
+                        output, _ = collector.communicate(timeout=10)
+                        self.assertEqual(output, "")
+                        if phase == "before":
+                            self.assertEqual(self.state.read_bytes(), before)
+                        else:
+                            retained = json.loads(self.state.read_bytes())
+                            self.assertEqual(retained["refresh_requests"]["A"]["status"], "served")
+                        recovered = self.pending_collection("--provider-configured", "--task-authorized",
+                                                             generated=generated, environment=environment)
+                        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+                        report = json.loads(recovered.stdout)
+                        self.assertEqual(report["pending_refresh_requests"], [])
+                        self.assertEqual(report["refresh_requests"]["A"]["status"], "served")
+                        self.assertEqual(self.item(report)["decision"]["judgment"], "valid")
+                        self.assertEqual((self.base / "count").read_text(), "4" if phase == "before" else "2")
+                    finally:
+                        if collector.poll() is None:
+                            collector.kill()
+                        collector.communicate(timeout=10)
+                        os.close(ready_read); os.close(ready_write)
+
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
     """Exercise actual disposable installed entrypoints, not source-copy equality."""
@@ -2226,5 +2461,29 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
                 fixture.assertEqual(json.loads(repeated.stdout)["disposition"], disposition)
                 fixture.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
                 fixture.assertFalse(contact.exists())
+            for identity in ("batch:A", "batch:B"):
+                fixture.request(identity, generated=True)
+            before = state.read_bytes(), state.stat().st_ino
+            authorized = ("--provider-configured", "--task-authorized")
+            failed = fixture.pending_collection(*authorized, generated=True,
+                                                 environment=fixture.fake_github(app_value, "failure"))
+            fixture.assertEqual((failed.returncode, failed.stdout), (1, ""))
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
+            count_before = int((fixture.base / "count").read_text())
+            collected = fixture.pending_collection(*authorized, "--wait-seconds", "0.01", generated=True,
+                                                    environment=fixture.fake_github(app_value))
+            fixture.assertEqual(collected.returncode, 0, collected.stderr)
+            grouped = json.loads(collected.stdout)
+            fixture.assertEqual(grouped["pending_refresh_requests"], [])
+            for identity in ("batch:A", "batch:B"):
+                fixture.assertEqual(grouped["refresh_requests"][identity]["status"], "served")
+            fixture.assertEqual(int((fixture.base / "count").read_text()), count_before + 2)
+            fixture.assertEqual(json.loads(state.read_bytes())["allowed_bots"], json.loads(before[0])["allowed_bots"])
+            saved = state.read_bytes(), state.stat().st_ino
+            empty = fixture.pending_collection(generated=True, environment=environment)
+            fixture.assertEqual(empty.returncode, 0, empty.stderr)
+            fixture.assertEqual(json.loads(empty.stdout)["pending_refresh_requests"], [])
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), saved)
+            fixture.assertFalse(contact.exists())
         finally:
             policy.write_bytes(original_policy)
