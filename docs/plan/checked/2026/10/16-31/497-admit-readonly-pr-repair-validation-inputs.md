@@ -1,6 +1,6 @@
 # Admit declared read-only workflow validators for isolated PR repair candidates
 
-status: in_progress
+status: checked
 primary_invariant: Only explicitly parent-declared immutable validation Python inputs may cross the workflow read exclusion; they remain unwritable and each fixed validation runs over a fresh credential-free network-isolated selected-file Git snapshot, without changing source, acceptance or publication authority.
 task_types:
   - template_workflow
@@ -90,11 +90,11 @@ checked_summary_ja: PR修正候補の既存検証を読取り専用の入力と�
 
 ## Tasks
 
-- [ ] Implement role-specific admission of exact declared read-only workflow Python validation inputs without relaxing writable/private/context exclusions.
-- [ ] Prepare fresh selected-candidate Git/index for each fixed sandbox validation and preserve actual failure results, source immutability and all existing model/source checks.
-- [ ] Exercise actual CLI and sandbox behavior plus meaningful safety/failure regressions and root/fresh/all supported updated consumers; mirror specification and changelog.
-- [ ] Obtain exact-target independent clearing review and every unchanged focused/authoritative witness; commit and canonically accept only the scoped product.
-- [ ] Complete/archive and normally publish/retire the exact task, then resume the separately retained real-PR evaluation with the newly accepted code; no remote write is authorized.
+- [x] Implement role-specific admission of exact declared read-only workflow Python validation inputs without relaxing writable/private/context exclusions.
+- [x] Prepare fresh selected-candidate Git/index for each fixed sandbox validation and preserve actual failure results, source immutability and all existing model/source checks.
+- [x] Exercise actual CLI and sandbox behavior plus meaningful safety/failure regressions and root/fresh/all supported updated consumers; mirror specification and changelog.
+- [x] Obtain exact-target independent clearing review and every unchanged focused/authoritative witness; commit and canonically accept only the scoped product.
+- [x] Complete/archive and normally publish/retire the exact task, then resume the separately retained real-PR evaluation with the newly accepted code; no remote write is authorized.
 
 ## Validation Notes
 
@@ -106,3 +106,9 @@ checked_summary_ja: PR修正候補の既存検証を読取り専用の入力と�
 - Original-subscription native read-only auxiliary assessment independently confirmed only this unpublished authoring input inconsistency, not a product defect or full-suite passage. Stage only the authored plan and canonical index before the next authoring attempt; preserve every failure and all original validation. No product execution ledger, formal receipt, repair plan or legacy stop is created or cleared by that preparation.
 - After coherent metadata preparation, both original authoring commands passed in this exact task's own locked environment with unchanged input, plan and index bytes. Capture remains at pr-acceptance-operating-20261027/authoring-attempt-02/authoring-validation-01; output digests are652e31369357251e51cf68e394f96abefc648edf59c4f3c9310cf08cda432c76 and450cd6c904f2b0ea3f2a151d6b5c76fd7a3b6832e9a289794b5ba03888604785. These are authoring prerequisites, not product validation.
 - Owner selected 明示CLIで1巡 for local operational verification: PR24 and the existing allowed bot, acquisition/judgment/unapplied candidates only. Do not start a resident service or infer push, PR-write, merge, account-switching or payment authority; preserve the separate formal-acceptance and operational-tool requirements.
+- Product3447bad111bba8243acb4500a08faead8acef2c8 is committed and canonically accepted against exact targetsha256:0d8cc74e30288f6e394d6a29511c660fcf57d19f33cfa6232451b02fcec72718. Root and template code/specification, meaningful consumer checks and changelog changed; the existing Copier consumer caller already covers fresh and all supported updated installations and stayed unchanged.
+- Actual sealed CLI and Bubblewrap candidate smoke passed without a model call or source mutation. A namespace-only system-attributes reproduction made the pre-correction actual candidate fail its first validator; disabling ambient attributes and initialization templates preserved exact CRLF/index bytes and both corrected validators passed. The earlier environment-only injection did not establish system-attribute use and remains explicitly non-evidence.
+- Original native independent review01 reported Medium for system attributes. The bounded same-plan correction retained that finding. Real review02 returned none but its copied duplicate journal event-id consumed the canonical reviewer claim before parent admission failed; the failed original and changed-id admission, distinct real session and immutable registry consumption remain retained. A newly necessary original-context review03 returned none and its genuine receipt was admitted with a preverified unique event-id. Three actual native reviews, two parent-admitted reviews and the failed request remain recorded; no receipt, budget, registry or execution was reset.
+- Both unchanged focused commands passed in this task's own locked environment: python3 tests/test-validation-tools.py outputsha256:43ce938edb941dbb78c2367d6ac444ff783fa94d11392ad006be23b619b3d06b; tests/copier-update.sh --require-copier outputsha256:e7246a28f52f9eaee92dbc6ab59d101ed47b0e9df86c6bfe01164ae628fc95c0. Both actual reports were canonically admitted.
+- Both unchanged authoritative commands passed with frozen source HEAD, index, plan and product bytes: scripts/lint-project-workflow.sh outputsha256:66c663784816aeea685adb579b0705fe27a43d5d5e987e8372cb5ae452e4beb1; tests/smoke.sh outputsha256:a58364440ee242fbc7a5630c88280910c5f85e1e58f3128b3c080ce5b81e59bd. Complete output bytes, actual environments and runtime review/registry evidence remain private under pr-acceptance-operating-20261027/implementation497.
+- The final lifecycle checklist item dispatches this completion/archive/publication transaction; only the actual managed publication and retirement receipt establishes its publication boundary. Resume the separately retained real-PR evaluation only after that receipt, using newly accepted tool bytes. This plan supplies no formal PR-candidate acceptance, resident service, remote write, account/provider change or payment authority.
