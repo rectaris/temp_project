@@ -847,7 +847,7 @@ run_pr_refresh_case() {
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
-from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_case
+from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_case, _installed_repair_restart_case
 project = Path(sys.argv[2])
 state = project / ".agent-artifacts/pr-refresh-case/state.json"
 if sys.argv[3] == "exercise" and state.exists():
@@ -859,6 +859,7 @@ if sys.argv[3] == "exercise" and state.exists():
 _installed_refresh_case(project, state, sys.argv[3])
 if sys.argv[3] == "exercise":
     _installed_repair_case(project)
+    _installed_repair_restart_case(project)
 PY_REFRESH_CASE
 }
 

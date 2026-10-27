@@ -2297,10 +2297,13 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                      project / ".project-agent-workflow/docs/agent/spec-index.yaml")
 
     def repair_call(self, case: tuple, identity: str, *, judgment: str = "valid",
-                    invalid: str | None = None, replacement: str | None = None, live: bool = False) -> tuple:
+                    invalid: str | None = None, replacement: str | None = None, live: bool = False,
+                    operation_id: str | None = None, infer_hook=None, collect_pending: bool = False) -> tuple:
         module, scripts, source, request_path, request, _original = case
         output = self.base / identity
         def infer(_support, _args, _request, payload, _destination, stage):
+            if infer_hook is not None:
+                infer_hook(stage)
             if stage == "judgment":
                 row = payload["files"][0]
                 evidence = {"path": row["path"], "sha256": row["sha256"], "start_line": 1, "end_line": 2}
@@ -2354,14 +2357,315 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                 "--repository-root", str(source), "--snapshot", str(self.input),
                 "--output-dir", str(output), "--native-executable", str(Path(sys.executable).resolve()),
                 "--native-executable-digest", "sha256:" + "0" * 64,
-                "--provider-configured", "--task-authorized"]
+                "--provider-configured", "--task-authorized", "--operation-id", operation_id or identity]
         if live:
             offset = argv.index("--snapshot")
             del argv[offset:offset + 2]
+        if collect_pending:
+            argv.append("--collect-pending")
         with patch.object(module, "_infer", side_effect=infer) as inference:
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 status = module.main(argv, script_dir=scripts, **self.repair_tool_context)
         return status, stdout.getvalue(), stderr.getvalue(), output, inference.call_count
+
+    def repair_operation_args(self, case: tuple, operation: str, *arguments: str) -> list[str]:
+        return [sys.executable, "-B", str(case[1] / "pr-review-repair.py"),
+                *self.repair_tool_flags, operation, "--state", str(self.state),
+                "--request", str(case[3]), "--repository-root", str(case[2]), *arguments]
+
+    def repair_worker(self, case: tuple) -> tuple:
+        """Pause inert judgment after durable progress; keep real process locks."""
+        ready_read, ready_write = os.pipe()
+        release_read, release_write = os.pipe()
+        result_path = self.base / "worker-result.json"
+        pid = os.fork()
+        if pid == 0:
+            os.close(ready_read)
+            os.close(release_write)
+            def barrier(stage):
+                if stage == "judgment":
+                    os.write(ready_write, b"R")
+                    if os.read(release_read, 1) != b"R":
+                        raise AssertionError("inert worker was not released")
+            try:
+                result = self.repair_call(case, "serialized", operation_id="stable", infer_hook=barrier)
+                result_path.write_text(json.dumps([result[0], result[1], result[2], result[4]]))
+                os._exit(0)
+            except BaseException:
+                os._exit(91)
+        os.close(ready_write)
+        os.close(release_read)
+        def cleanup():
+            try:
+                child, _status = os.waitpid(pid, os.WNOHANG)
+                if child == 0:
+                    os.kill(pid, 9)
+                    os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+            os.close(ready_read)
+            os.close(release_write)
+        self.addCleanup(cleanup)
+        self.assertEqual(select.select([ready_read], [], [], 30)[0], [ready_read])
+        self.assertEqual(os.read(ready_read, 1), b"R")
+        return pid, release_write, result_path
+
+    def test_repair_serializes_duplicate_processes_without_blocking_receipts(self) -> None:
+        case = self.repair_fixture()
+        pid, release, result_path = self.repair_worker(case)
+        self.request("during-inference")
+        second_output = self.base / "must-not-be-generated"
+        arguments = self.repair_operation_args(case, "run", "--operation-id", "stable",
+            "--snapshot", str(self.input), "--output-dir", str(second_output),
+            "--native-executable", str(Path(sys.executable).resolve()),
+            "--native-executable-digest", "sha256:" + "0" * 64,
+            "--provider-configured", "--task-authorized")
+        with subprocess.Popen(arguments, cwd=ROOT, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as second:
+            os.write(release, b"R")
+            child, status = os.waitpid(pid, 0)
+            self.assertEqual((child, os.waitstatus_to_exitcode(status)), (pid, 0))
+            stdout, stderr = second.communicate(timeout=60)
+            self.assertEqual(second.returncode, 0, stderr)
+        first = json.loads(result_path.read_bytes())
+        self.assertEqual((first[0], first[3]), (0, 2), first[2])
+        report = json.loads(stdout)
+        self.assertEqual(report["outcome"], "validated_candidate")
+        self.assertTrue(report["operation"]["reconciled"])
+        self.assertFalse(report["operation"]["inference_started"])
+        self.assertEqual(report["operation"]["output_dir"], str(self.base / "serialized"))
+        self.assertFalse(second_output.exists())
+        state = json.loads(self.state.read_bytes())
+        self.assertEqual(state["refresh_requests"]["during-inference"],
+                         {"status": "pending", "served_observation": None})
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_killed_inference_remains_unknown_and_cannot_replay(self) -> None:
+        case = self.repair_fixture()
+        pid, _release, _result_path = self.repair_worker(case)
+        os.kill(pid, 9)
+        child, status = os.waitpid(pid, 0)
+        self.assertEqual((child, os.waitstatus_to_exitcode(status)), (pid, -9))
+        self.assertFalse((self.base / "serialized/report.json").exists())
+        observed = subprocess.run(self.repair_operation_args(
+            case, "reconcile", "--operation-id", "stable"),
+            cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(observed.returncode, 1, observed.stderr)
+        report = json.loads(observed.stdout)
+        self.assertEqual((report["outcome"], report["phase"]), ("interrupted_unknown", "uncertain"))
+        self.assertFalse(report["reconciliation_started_inference"])
+        self.assertEqual(report["historical_inference_started"], "not_observed")
+        for identity, operation in (("same-unknown", "stable"), ("new-unknown", "different")):
+            result = self.repair_call(case, identity, operation_id=operation)
+            self.assertEqual((result[0], result[4]), (1, 0))
+            self.assertFalse(result[3].exists())
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_terminal_report_recovers_incomplete_progress_without_inference(self) -> None:
+        case = self.repair_fixture()
+        first = self.repair_call(case, "retained", operation_id="stable")
+        self.assertEqual((first[0], first[4]), (0, 2), first[2])
+        record = self.state.with_name(self.state.name + ".repair-operations") / (
+            hashlib.sha256(b"stable").hexdigest() + ".json")
+        progress = json.loads(record.read_bytes())
+        progress.update(phase="candidate_validation", report_digest=None)
+        record.write_text(json.dumps(progress))
+        original = (first[3] / "report.json").read_bytes()
+        observed = subprocess.run(self.repair_operation_args(
+            case, "reconcile", "--operation-id", "stable"),
+            cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        report = json.loads(observed.stdout)
+        self.assertEqual(report["operation"]["phase"], "complete")
+        self.assertFalse(report["operation"]["inference_started"])
+        self.assertFalse(report["grants_authority"])
+        self.assertFalse(report["applied"])
+        self.assertEqual((first[3] / "report.json").read_bytes(), original)
+        self.assertEqual(json.loads(record.read_bytes())["report_digest"],
+                         "sha256:" + hashlib.sha256(original).hexdigest())
+
+    def test_repair_reconciliation_refuses_changed_source_report_or_private_storage(self) -> None:
+        case = self.repair_fixture()
+        first = self.repair_call(case, "retained", operation_id="stable")
+        self.assertEqual(first[0], 0, first[2])
+        operation_root = self.state.with_name(self.state.name + ".repair-operations")
+        for path, replacement in ((first[3] / "report.json", b"{}\n"),
+                                  (case[2] / "src/calc.py", b"changed source\n"),
+                                  (operation_root, None)):
+            with self.subTest(path=path.name):
+                original = path.read_bytes() if replacement is not None else None
+                try:
+                    if replacement is None:
+                        path.chmod(0o755)
+                    else:
+                        path.write_bytes(replacement)
+                    observed = subprocess.run(self.repair_operation_args(
+                        case, "reconcile", "--operation-id", "stable"),
+                        cwd=ROOT, capture_output=True, text=True, timeout=30)
+                    self.assertEqual((observed.returncode, observed.stdout), (1, ""))
+                finally:
+                    if replacement is None:
+                        path.chmod(0o700)
+                    else:
+                        path.write_bytes(original)
+
+    def test_repair_collects_pending_hints_together_and_retains_later_receipt(self) -> None:
+        case = self.repair_fixture()
+        self.request("first")
+        self.request("second")
+        environment = self.fake_github(json.loads(self.input.read_bytes()))
+        def receipt(stage):
+            if stage == "judgment":
+                self.request("later")
+        with patch.dict(os.environ, environment):
+            result = self.repair_call(case, "collected", live=True, collect_pending=True, infer_hook=receipt)
+        self.assertEqual((result[0], result[4]), (0, 2), result[2])
+        retained = json.loads(self.state.read_bytes())["refresh_requests"]
+        self.assertEqual(retained["first"], retained["second"])
+        self.assertEqual(retained["first"]["status"], "served")
+        self.assertEqual(retained["first"]["served_observation"]["head_sha"], case[4]["head_sha"])
+        self.assertEqual(retained["later"], {"status": "pending", "served_observation": None})
+
+    def test_repair_request_change_during_inference_refuses_classification_and_replacement(self) -> None:
+        case = self.repair_fixture()
+        original_state = self.state.read_bytes()
+        def change_request(stage):
+            if stage == "judgment":
+                changed = {**case[4], "requirements": ["A different, unapproved requirement."]}
+                case[3].write_text(json.dumps(changed))
+        result = self.repair_call(case, "request-drift", infer_hook=change_request)
+        self.assertEqual((result[0], result[4]), (1, 1))
+        self.assertEqual(self.state.read_bytes(), original_state)
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+        self.assertFalse((result[3] / "candidate.patch").exists())
+
+    def test_repair_final_finding_read_cannot_hide_a_newer_retained_revision(self) -> None:
+        case = self.repair_fixture()
+        module = case[0]
+        original_finding = module._finding
+        changed = False
+        def late_revision(support, args, state, request):
+            nonlocal changed
+            observed = original_finding(support, args, state, request)
+            if not changed and (self.base / "late-revision/candidate.patch").exists():
+                value = json.loads(self.input.read_bytes())
+                value["review_comments"][0]["body"] = "A newer finding supersedes the completed read."
+                self.ingest(value)
+                changed = True
+            return observed
+        with patch.object(module, "_finding", side_effect=late_revision):
+            result = self.repair_call(case, "late-revision")
+        self.assertTrue(changed)
+        self.assertEqual((result[0], result[4]), (1, 2))
+        self.assertEqual(json.loads((result[3] / "report.json").read_bytes())["outcome"], "failed")
+        retained = json.loads(self.state.read_bytes())["items"][case[4]["item"]]
+        self.assertEqual(len(retained["versions"]), 2)
+        self.assertEqual(retained["versions"][0]["decisions"][-1]["judgment"], "valid")
+        self.assertEqual(retained["versions"][-1]["decisions"], [])
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_orphan_progress_cannot_be_skipped_by_another_operation(self) -> None:
+        case = self.repair_fixture()
+        first = self.repair_call(case, "operation-a")
+        self.assertEqual((first[0], first[4]), (0, 2), first[2])
+        directory = self.state.with_name(self.state.name + ".repair-operations")
+        pointer = directory / "active.json"
+        original_pointer = pointer.read_bytes()
+        original_store = case[0]._operation_store
+        def interrupted(support, parent, path, operation):
+            original_store(support, parent, path, operation)
+            if operation["operation_id"] == "operation-b" and operation["phase"] == "prepared":
+                raise OSError("post-record interruption")
+        with patch.object(case[0], "_operation_store", side_effect=interrupted):
+            stopped = self.repair_call(case, "operation-b")
+        self.assertEqual((stopped[0], stopped[4]), (1, 0))
+        # Retain an older durable pointer alongside the newer nonterminal record.
+        pointer.write_bytes(original_pointer)
+        observed = subprocess.run(self.repair_operation_args(
+            case, "reconcile", "--operation-id", "operation-b"),
+            cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(observed.returncode, 1)
+        blocked = self.repair_call(case, "operation-c")
+        self.assertEqual((blocked[0], blocked[4]), (1, 0))
+        self.assertFalse(blocked[3].exists())
+        self.assertEqual(pointer.read_bytes(), original_pointer)
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_missing_active_record_cannot_recreate_its_operation(self) -> None:
+        case = self.repair_fixture()
+        first = self.repair_call(case, "operation-a")
+        self.assertEqual((first[0], first[4]), (0, 2), first[2])
+        directory = self.state.with_name(self.state.name + ".repair-operations")
+        record = directory / (hashlib.sha256(b"operation-a").hexdigest() + ".json")
+        original_report = (first[3] / "report.json").read_bytes()
+        record.unlink()
+        before = self.state.read_bytes()
+        repeated = self.repair_call(case, "must-not-replay", operation_id="operation-a")
+        self.assertEqual((repeated[0], repeated[4]), (1, 0))
+        self.assertFalse(repeated[3].exists())
+        self.assertFalse(record.exists())
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual((first[3] / "report.json").read_bytes(), original_report)
+
+    def test_repair_changed_historical_report_blocks_new_generation(self) -> None:
+        case = self.repair_fixture()
+        first = self.repair_call(case, "history-a")
+        second = self.repair_call(case, "history-b")
+        self.assertEqual((first[0], second[0]), (0, 0))
+        report = first[3] / "report.json"
+        original = report.read_bytes()
+        for mode in ("changed", "missing"):
+            with self.subTest(mode=mode):
+                try:
+                    if mode == "missing":
+                        report.unlink()
+                    else:
+                        report.write_bytes(original + b"\n")
+                    blocked = self.repair_call(case, "blocked-" + mode)
+                    self.assertEqual((blocked[0], blocked[4]), (1, 0))
+                    self.assertFalse(blocked[3].exists())
+                    self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+                finally:
+                    report.write_bytes(original)
+                    report.chmod(0o600)
+
+    def test_repair_git_source_checks_leave_receipt_persistence_available(self) -> None:
+        case = self.repair_fixture()
+        original_source = case[0]._source
+        receipts = []
+        def receipt_during_source(*arguments):
+            identity = "source-scan-" + str(len(receipts) + 1)
+            self.request(identity)
+            receipts.append(identity)
+            return original_source(*arguments)
+        with patch.object(case[0], "_source", side_effect=receipt_during_source):
+            result = self.repair_call(case, "source-receipts")
+        self.assertEqual((result[0], result[4]), (0, 2), result[2])
+        retained = json.loads(self.state.read_bytes())["refresh_requests"]
+        self.assertEqual(retained, {identity: {"status": "pending", "served_observation": None}
+                                    for identity in receipts})
+        self.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+
+    def test_repair_private_artifact_permission_drift_refuses_reconciliation(self) -> None:
+        case = self.repair_fixture()
+        first = self.repair_call(case, "private-artifacts", operation_id="stable")
+        self.assertEqual(first[0], 0, first[2])
+        directory = self.state.with_name(self.state.name + ".repair-operations")
+        paths = (self.state, case[3], directory / "active.json",
+                 directory / (hashlib.sha256(b"stable").hexdigest() + ".json"),
+                 first[3] / "report.json", first[3] / "candidate.patch")
+        for path in paths:
+            with self.subTest(artifact=path.name):
+                original = path.read_bytes()
+                try:
+                    path.chmod(0o644)
+                    observed = subprocess.run(self.repair_operation_args(
+                        case, "reconcile", "--operation-id", "stable"),
+                        cwd=ROOT, capture_output=True, text=True, timeout=30)
+                    self.assertEqual((observed.returncode, observed.stdout), (1, ""))
+                    self.assertEqual(path.read_bytes(), original)
+                finally:
+                    path.chmod(0o600)
 
     def test_repair_candidate_validates_without_source_apply_or_authority(self) -> None:
         case = self.repair_fixture()
@@ -2830,6 +3134,53 @@ def _installed_repair_case(project: Path) -> None:
             raise AssertionError(observed.stderr or observed.stdout)
     finally:
         policy.write_bytes(original_policy)
+
+
+def _installed_repair_restart_case(project: Path) -> None:
+    """Recover retained artifacts through the actual installed sealed CLI."""
+    if project.resolve() == ROOT.resolve():
+        raise AssertionError("restart fixture must target its disposable project")
+    fixture = PrReviewIntakeTest()
+    fixture.setUp()
+    try:
+        case = fixture.repair_fixture(project)
+        first = fixture.repair_call(case, "installed-retained", operation_id="stable")
+        fixture.assertEqual((first[0], first[4]), (0, 2), first[2])
+        original = (first[3] / "report.json").read_bytes()
+        operation_root = fixture.state.with_name(fixture.state.name + ".repair-operations")
+        record = operation_root / (hashlib.sha256(b"stable").hexdigest() + ".json")
+        progress = json.loads(record.read_bytes())
+        progress.update(phase="candidate_validation", report_digest=None)
+        record.write_text(json.dumps(progress))
+        (operation_root / "active.json").unlink()
+        recovered = subprocess.run(fixture.repair_operation_args(
+            case, "reconcile", "--operation-id", "stable"),
+            cwd=project, capture_output=True, text=True, timeout=60)
+        fixture.assertEqual(recovered.returncode, 0, recovered.stderr)
+        report = json.loads(recovered.stdout)
+        fixture.assertEqual(report["outcome"], "validated_candidate")
+        fixture.assertEqual(report["operation"]["phase"], "complete")
+        fixture.assertFalse(report["operation"]["inference_started"])
+        fixture.assertFalse(report["grants_authority"])
+        fixture.assertFalse(report["applied"])
+        fixture.assertEqual(json.loads((operation_root / "active.json").read_bytes()),
+                            {"schema_version": 1, "operation_id": "stable"})
+        unused = fixture.base / "must-not-be-replayed"
+        repeated = subprocess.run(fixture.repair_operation_args(case, "run",
+            "--operation-id", "stable", "--snapshot", str(fixture.input),
+            "--output-dir", str(unused),
+            "--native-executable", str(Path(sys.executable).resolve()),
+            "--native-executable-digest", "sha256:" + "0" * 64,
+            "--provider-configured", "--task-authorized"),
+            cwd=project, capture_output=True, text=True, timeout=60)
+        fixture.assertEqual(repeated.returncode, 0, repeated.stderr)
+        fixture.assertFalse(json.loads(repeated.stdout)["operation"]["inference_started"])
+        fixture.assertFalse(unused.exists())
+        fixture.assertEqual((first[3] / "report.json").read_bytes(), original)
+        fixture.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+    finally:
+        fixture.tearDown()
+        fixture.doCleanups()
 
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:

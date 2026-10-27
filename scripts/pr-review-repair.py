@@ -168,7 +168,7 @@ def main() -> int:
     scripts = plain(Path(__file__).absolute().parent)
     try:
         if sys.argv[1:] == ["--help"]:
-            print("Usage: pr-review-repair.py pin-tools | {check,run,verify-acceptance} --tools-manifest PATH --tools-digest SHA256 --repository-root PATH [operation arguments]")
+            print("Usage: pr-review-repair.py pin-tools | {check,run,reconcile,verify-acceptance} --tools-manifest PATH --tools-digest SHA256 --repository-root PATH [operation arguments]")
             return 0
         tool_root, content, manifest = inventory(scripts)
         if sys.argv[1:] == ["pin-tools"]:

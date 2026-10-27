@@ -341,7 +341,9 @@ No command starts a background retry, authenticates a GitHub delivery or grants 
 
 `scripts/pr-review-repair.py` is a separate explicit operator entrypoint.
 Generated projects use `.project-agent-workflow/scripts/pr-review-repair.py`.
-It connects one eligible retained finding to native model judgment and, only for `valid`, an unapplied repair candidate.
+The implementation is `scripts/project_workflow/pr_review_repair.py`; its installable mirror is `template/.project-agent-workflow/scripts/pr_review_repair.py`, installed as `.project-agent-workflow/scripts/pr_review_repair.py`.
+These underscore-named modules are distinct from the hyphenated CLI wrappers above; both implementations and both wrappers are required for the same operation contract.
+The entrypoint connects one eligible retained finding to native model judgment and, only for `valid`, an unapplied repair candidate.
 The intake command itself retains its existing behavior and never starts this workflow.
 
 Invoke this launcher only from an independently accepted Git-backed tool checkout, physically separate from the PR source checkout.
@@ -355,7 +357,7 @@ python3 -I -S -B "$REPAIR" pin-tools >"$TOOLS_MANIFEST"
 
 The parent independently accepts that closure and supplies the SHA-256 of those exact manifest bytes as `$TOOLS_DIGEST`.
 `pin-tools` describes bytes only: it proves neither independent acceptance nor permission and never authorizes adopting its own output.
-`check` and `run` require both `--tools-manifest` and `--tools-digest`.
+`check`, `run`, `reconcile` and `verify-acceptance` require both `--tools-manifest` and `--tools-digest`.
 A standard-library bootstrap verifies the exact closed code/policy inventory and physical source/tool separation before any custom import.
 It loads only the already verified cached bytes of the standard-library-only process and authority helpers to reuse the existing placement guard, then materializes the remaining verified code in a private external snapshot.
 The snapshot also supplies subsequent helper code and policy, so later imports never read code from the PR checkout or reread mutable original tool files.
@@ -439,7 +441,10 @@ Live mode first rereads and binds the exact finding body, then runs the existing
 It retains the enrolled bot allowlist and refuses another head, source revision, target, excluded author or inactive PR.
 For a bounded offline source acquisition, `--snapshot "$EXPLICIT_SNAPSHOT"` uses supplied input instead and reports `supplied_snapshot`; it never claims authenticated GitHub acquisition.
 Both modes bind the body to its retained digest and recheck source and finding after inference and candidate validation.
-The state lock is held for the operation; other intake writers may hit their existing bounded lock refusal.
+A separate operation lock serializes repair processing for the enrolled private state.
+The intake state lock is released during inference, candidate validation and Git/source scans.
+Short locked reads check the exact retained request and finding binding on both sides of an unlocked source scan.
+Classification reloads the latest state under that lock, preserving receipts that arrived during inference.
 
 The model receives only inert finding data, explicit requirements and selected immutable source.
 Use the existing native subscription route with requested `gpt-5.6-terra` and medium effort, read-only execution, disabled tool features, bounded supervision and no retry, model/provider/account fallback or endpoint override.
@@ -475,6 +480,57 @@ The workflow has no automatic recovery or retry.
 Every result is `advisory_only`, with `grants_authority: false`, `applied: false` and no formal independent review.
 It never applies to the product checkout, changes its Git refs, commits, pushes, replies, merges or enables deployment.
 Independent review, complete project validation, candidate acceptance and any publication remain separately authorized parent operations.
+
+## Explicit Serialized Operation And Restart
+
+`run` is one explicit local cycle, not a scheduler or resident worker.
+Its optional `--operation-id` is a bounded plain identifier; without it, the canonical request digest supplies the identity.
+Repeating that identity returns its verified retained outcome without another model call, classification, candidate validation or output directory.
+The supplied new output path is unused for such a retained result.
+Only a separately explicit identifier can request another cycle, and only after the active operation has an intact terminal report.
+Neither a new identifier nor an edited request bypasses uncertain prior progress.
+Enrollment is the caller-selected private intake state; copying it elsewhere does not establish shared cross-state coordination.
+
+Add `--collect-pending` to a live `run` only after the unchanged exact GitHub read authorization.
+It reuses the existing grouped collection to serve the hints pending at that acquisition together before judgment.
+The existing later finding/head/source freshness checks remain required; this flag does not suppress those reads.
+Offline `--snapshot` cannot be combined with pending collection.
+Hints arriving during inference remain pending for a later explicit acquisition.
+
+Durable progress is stored beside the intake file in `<state filename>.repair-operations`, owned and mode0700.
+The separate persistent lock, active pointer and digest-named operation records use the existing owned, single-link, mode0600 atomic/fsynced storage.
+Readers enforce exact mode0600, ownership and single-link regular-file status on the opened descriptor before and after reading; permission drift never counts as private evidence.
+The state parent is fsynced before processing so the progress directory entry survives a filesystem crash, including concurrent first openers.
+A new generation durably reserves its active pointer before writing the prepared record; a missing active record or a nonterminal record disagreeing with that pointer refuses.
+Before a new operation, the reserved storage is checked for malformed or unresolved orphan records; they cannot be skipped by selecting another identifier.
+Every retained completed record's private report bytes must still match its stored digest before a new generation; older terminal reports cannot be skipped merely because another operation is active.
+Each record retains the operation identifier, exact canonical request digest, finding binding, source digests, original absolute output directory, tool-manifest digest, phase and terminal report digest.
+Phases are `prepared`, `finding`, `judgment`, `replacement`, `candidate_validation`, `complete` and `uncertain`.
+The tool digest identifies the closure recording that operation; a retrospectively adopted report separately retains its original generation-tool digest.
+Changed source, request, terminal report, unsafe private storage or invalid progress refuses instead of silently starting again.
+
+After restart, reconcile the original request and source explicitly:
+
+```sh
+python3 -I -S -B "$REPAIR" reconcile --state "$STATE" --request "$REQUEST" \
+  --tools-manifest "$TOOLS_MANIFEST" --tools-digest "$TOOLS_DIGEST" \
+  --repository-root "$SOURCE_CHECKOUT" --operation-id "$ORIGINAL_OPERATION_ID"
+```
+
+With no identifier, `reconcile` selects the active operation, or the canonical request identity when no pointer exists.
+It performs only local retained-input and artifact checks: no GitHub read, model call, candidate validation, source apply or formal acceptance.
+A complete, matching retained report completes progress even if the process stopped before its final progress write.
+A missing report or output directory becomes `interrupted_unknown`/`uncertain`, returns nonzero and blocks another generation; earlier model consumption remains unknown.
+Such output retains `historical_inference_started: not_observed` and separately reports `reconciliation_started_inference: false`; it never infers unused past model work.
+Preserve the original evidence for parent investigation; never delete progress or mint an identifier to reset that boundary.
+Malformed or changed evidence refuses without claiming completion.
+
+For one already completed pre-existing candidate, explicitly add `--candidate-dir "$ORIGINAL_CANDIDATE_DIR"` with an unused operation identifier.
+Adoption requires the exact existing `validated_candidate` report, request, source and candidate artifact bindings.
+It records those retained bytes without running inference or modifying the original report or source.
+It does not override an independent quality rejection or confer acceptance: `grants_authority` and `applied` remain false, and formal review remains `not_performed`.
+A complete reconciled outcome marks `operation.freshness: retained_observation_only` and `operation.inference_started: false` for this invocation only; it is neither a current GitHub observation nor a claim about zero historical consumption.
+The unchanged `verify-acceptance` path below is still required to check any separately completed formal parent acceptance.
 
 ## Verify An Existing Formal Parent Acceptance
 
@@ -519,6 +575,6 @@ A later separately authorized effect still needs a new source/permission check; 
 ## Remaining Integration
 
 
-Scheduled acquisition, debouncing, operational judgment/repair orchestration, single remote-writer ownership, trusted publication, latest-required-CI closure and external-effect crash reconciliation remain separate required integration work.
+Scheduled or resident acquisition/repair, cross-enrollment scheduling, single remote-writer ownership, trusted publication, latest-required-CI closure and external-effect crash reconciliation remain separate required integration work.
 Before operating those paths, fix the deployment target, permitted authors/bots, write scope, mandatory checks, model/data-use suitability, finite operating allowance, authentication and durable Actions storage with the owner.
 Do not enable them by changing this advisory artifact or copying another project's permissions.

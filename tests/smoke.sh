@@ -944,7 +944,7 @@ import subprocess
 import sys
 import tempfile
 sys.path.insert(0, str(Path(sys.argv[2]) / "tests"))
-from validation_tools.pr_review_intake import _installed_refresh_case
+from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_restart_case
 
 root = Path(sys.argv[1])
 command = [sys.executable, str(root / ".project-agent-workflow/scripts/pr-review-intake.py")]
@@ -992,6 +992,7 @@ with tempfile.TemporaryDirectory(prefix="pr-review-intake-") as directory:
     old = json.loads(state.read_text())["items"]["review_comment:7"]["versions"][0]
     assert old["decisions"][0]["judgment"] == "valid"
 _installed_refresh_case(root, root / ".agent-artifacts/pr-refresh-smoke/state.json", "exercise")
+_installed_repair_restart_case(root)
 print("generated advisory PR intake passed")
 PY_PR_INTAKE
 }
