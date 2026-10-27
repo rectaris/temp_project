@@ -1,6 +1,6 @@
 # Serialize explicit PR operations and reconcile durable progress after restart
 
-status: in_progress
+status: checked
 primary_invariant: For one enrolled PR and explicit operation identity, only its serialized exact request/source may advance durable advisory progress; receipt writers remain available, completed or uncertain stages never implicitly replay inference, and reconciliation preserves histories without application, formal acceptance or external-write authority.
 task_types:
   - template_workflow
@@ -94,12 +94,12 @@ checked_summary_ja: 明示したPR処理を直列化し保存結果から再開�
 
 ## Tasks
 
-- [ ] Implement private per-enrolled-PR operation serialization and exact source/request-bound durable phases around existing explicit run without long-held intake locks.
-- [ ] Implement non-inferencing reconciliation, stable-identity replay prevention and explicit retained-candidate adoption, preserving uncertain effects and original artifacts.
-- [ ] Connect optional existing coalesced acquisition and preserve queued receipt hints through compare-before-write classification; migrate existing callers and mirror CLI/specification.
-- [ ] Exercise actual root/generated and supported-update concurrency/crash/stale/no-replay behavior and retrospective real PR24 reconciliation without new inference; update the scoped changelog.
-- [ ] Obtain genuine exact-target independent clearance, run every unchanged full focused and authoritative command, then commit and canonically accept only this product.
-- [ ] Complete/archive and normally publish locally, retiring the exact task worktree/branch without remote or resident effects.
+- [x] Implement private per-enrolled-PR operation serialization and exact source/request-bound durable phases around existing explicit run without long-held intake locks.
+- [x] Implement non-inferencing reconciliation, stable-identity replay prevention and explicit retained-candidate adoption, preserving uncertain effects and original artifacts.
+- [x] Connect optional existing coalesced acquisition and preserve queued receipt hints through compare-before-write classification; migrate existing callers and mirror CLI/specification.
+- [x] Exercise actual root/generated and supported-update concurrency/crash/stale/no-replay behavior and retrospective real PR24 reconciliation without new inference; update the scoped changelog.
+- [x] Obtain genuine exact-target independent clearance, run every unchanged full focused and authoritative command, then commit and canonically accept only this product.
+- [x] Complete/archive and normally publish locally, retiring the exact task worktree/branch without remote or resident effects.
 
 ## Validation Notes
 
@@ -107,3 +107,12 @@ checked_summary_ja: 明示したPR処理を直列化し保存結果から再開�
 - Full unnumbered decision audit is private under explicit-pr-operating-integration-20261028/decision-audit.json. The earlier read-only audit is retained as history; this plan is implementation authorization only after checked authoring and publication.
 - The original structured input's integer tier representation was refused before effects; its bytes and refusal remain private. The second input uses the established string representation and passed the existing full requirement/scope/condition/witness check. No requirement, scope, acceptance or safety condition was changed.
 - Coherent staged plan/index authoring passed both unchanged scripts/lint-project-workflow.sh and tests/smoke.sh in this exact task's locked environment. Plan/index/HEAD/staged content and accepted501/old-stopped501 state stayed fixed; full private captures remain in explicit-pr-operating-integration-20261028/authoring-validation.json. These are authoring prerequisites, not operational product validation.
+- Accepted product commit: `c8f6a54e5f72223ffc4a3df026799698cb87fd4b`; exact reviewed target `sha256:fe49e79df4befbc94bb39a3ebe46840fc7b90d54c920b888c14152746997f315`. Canonical schema8 implementation acceptance event `sha256:9c27400e7643bc5236beab437a7c9ff4915ac878d10d3aa6ea97c528673ea3c3` binds the actual committed descendant and all current passing captures.
+- Four genuine original-native `gpt-5.6-sol` high review requests and their original receipts remain retained. Initial durability/history/liveness findings received failing-before/passing-after regressions. The third review's mirror-absence claim was contradicted by its own omitted-path command and actual tracked scoped evidence; its Low permission finding was reproduced and fixed. The fourth complete ten-path review cleared with no findings, receipt `sha256:51094357ea6153a66917667345964aa2a42e03e068451b0be0df22fc0b780094`.
+- Current bounded preflight: thirteen consumer-visible cases pass, including real concurrent processes, killed judgment, no replay, late finding/request changes, preserved receipt hints, historical report integrity and exact private permissions. An actual fsync trace confirms the private progress parent is synced before judgment; no host power-cut test was performed.
+- Full focused validation passed unchanged in this task's own locked environment: `python3 tests/test-validation-tools.py` (704 tests) and `tests/copier-update.sh --require-copier` (fresh and updated installed CLI behavior included). Exact output digests: `sha256:063fbfc02ffea6e48782275e9dd40870c468c3c4d59de75c32fcf77bc029e6ef` and `sha256:d9547832d5275441aa92c73901913f4f09990e031cfc72a3c1211603986d6c75`.
+- Full authoritative validation passed unchanged: `scripts/lint-project-workflow.sh` and `tests/smoke.sh`, output digests `sha256:528209e7bc84a49a8cc8d5b6b7540d48d415b6fa7109e421ae1d7863642ab6fe` and `sha256:d3f49953e33e5e1b2f32b8d950f3f004c3cc871645e5c5afc11880c298f89256`. Reviewed scoped bytes, executable bits, specification digests and direct-review identity remained unchanged across both full stages.
+- Actual retained PR24 was reconciled repeatedly through the sealed CLI with no native arguments or new inference. Its original source/request/intake/report digests stayed exact; the original unapplied quality rejection was not converted to formal acceptance. Interrupted historical consumption remains `not_observed`, separately from reconciliation starting no inference.
+- Full private execution, native, before/after and validation captures remain under `explicit-pr-operating-integration-20261028`. Original stopped501 and accepted501 histories are preserved; no model/account/provider/settings switch, second actual PR inference, remote write, push, merge, payment or resident service was authorized.
+- One local-only improvement draft records the observed reviewer path-selection omission under `.agent-artifacts/template-feedback/native-review-omitted-admitted-module-20261028.json`; template revision and attribution remain unknown. No tracked feedback record or external report is saved.
+- This final lifecycle checklist is provisional authoring for one managed local publication transaction. Completion is reported only after canonical completion/archive gates, local source-branch publication and exact task worktree/branch retirement succeed; it grants no remote-publication authority.
