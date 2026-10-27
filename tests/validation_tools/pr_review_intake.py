@@ -530,6 +530,7 @@ class PrReviewIntakeTest(unittest.TestCase):
 
     def fake_github(self, value: dict, mode: str = "normal") -> dict:
         data = self.base / "github.json"; data.write_text(json.dumps(value))
+        (self.base / "count.finding-body").unlink(missing_ok=True)
         binary = self.base / "gh"
         binary.write_text("#!" + sys.executable + "\n" + '''import json,os,sys
 from pathlib import Path
@@ -541,6 +542,7 @@ if args[:5] != ['api','--hostname','github.com','--method','GET']: sys.exit(91)
 endpoint=args[5]
 value=json.loads(Path(os.environ['INTAKE_FIXTURE']).read_text())
 mode=os.environ.get('INTAKE_MODE','normal')
+finding_read=Path(os.environ['INTAKE_COUNT']+'.finding-body')
 if mode=='rendezvous' and endpoint=='user':
     import socket
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as barrier:
@@ -566,9 +568,27 @@ elif path=='repos/example/project/pulls/7':
     counter=Path(os.environ['INTAKE_COUNT']); n=int(counter.read_text()) if counter.exists() else 0
     counter.write_text(str(n+1)); result=value['pull_request']
     if mode=='head-change' and n%2: result['head']['sha']='f'*40
-elif path.endswith('/check-runs'): result={'check_runs':value['ci']['checks']}
-elif path.endswith('/statuses'): result=value['ci']['statuses']
-elif path=='repos/example/project/pulls/comments/7': result=value['review_comments'][0]
+    if mode=='head-after-finding' and finding_read.exists(): result['head']['sha']='f'*40
+    if mode=='base-after-finding' and finding_read.exists(): result['base']['sha']='f'*40
+elif path.endswith('/check-runs'):
+    result={'check_runs':[] if mode=='head-after-finding' and finding_read.exists() else value['ci']['checks']}
+elif path.endswith('/statuses'):
+    result=[] if mode=='head-after-finding' and finding_read.exists() else value['ci']['statuses']
+elif path=='repos/example/project/pulls/comments/7':
+    result=value['review_comments'][0]
+    if mode in ('head-after-finding','base-after-finding'): finding_read.touch()
+    if mode=='mutate-canonical-evidence':
+        evidence=Path(os.environ['INTAKE_CANONICAL_EVIDENCE'])
+        evidence.write_bytes(evidence.read_bytes()+b'\\ninvalidated canonical evidence\\n')
+    if mode in ('replace-candidate-report','remove-candidate-report'):
+        candidate_report=Path(os.environ['INTAKE_CANDIDATE_REPORT'])
+        if mode=='remove-candidate-report': candidate_report.unlink()
+        else:
+            report=json.loads(candidate_report.read_text())
+            report['judgment']['reason']='Concurrent same-owner report replacement.'
+            replacement=candidate_report.with_name('report.replacement.json')
+            replacement.write_text(json.dumps(report)); replacement.chmod(0o600)
+            os.replace(replacement,candidate_report)
 else:
     key='review_comments' if path.endswith('/pulls/7/comments') else 'reviews' if path.endswith('/reviews') else 'conversation_comments'
     rows=value[key]; page=int(query.get('page',['1'])[0]); result=rows[(page-1)*100:page*100]
@@ -2761,6 +2781,17 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         self.assertFalse(marker.exists())
 
 
+    def test_formal_candidate_verification_requires_canonical_acceptance_and_fresh_head(self) -> None:
+        canonical = load_module(ROOT / "tests/test-plan-execution-state.py", "pr_candidate_consumer_fixture")
+        fixture = canonical.NecessityExecutionTest()
+        fixture.setUp()
+        try:
+            fixture.assert_candidate_acceptance_cli(fixture.candidate_acceptance_fixture())
+        finally:
+            fixture.tearDown()
+            fixture.doCleanups()
+
+
 def _installed_repair_case(project: Path) -> None:
     """Exercise the installed complete candidate path with inert model data."""
     for workflow_validation in (False, True):
@@ -2782,6 +2813,23 @@ def _installed_repair_case(project: Path) -> None:
             fixture.assertFalse((output / "candidate.patch").exists())
         finally:
             fixture.tearDown()
+    if project.resolve() == ROOT.resolve():
+        raise AssertionError("installed acceptance fixture must target its disposable project")
+    policy = project / "docs/agent/external-services.yaml"
+    original_policy = policy.read_bytes()
+    try:
+        # Match the installed refresh fixture's explicit, restored grant for
+        # its GET-only fake provider; never bypass the real local policy gate.
+        policy.write_bytes((ROOT / "docs/agent/external-services.yaml").read_bytes())
+        observed = subprocess.run([
+            sys.executable, "-B", str(ROOT / "tests/test-plan-execution-state.py"),
+            "--installed-scripts", str(project / ".project-agent-workflow/scripts"),
+            "NecessityExecutionTest.test_generated_pr_candidate_mapping_preserves_source_and_formal_history",
+        ], cwd=project, capture_output=True, text=True, timeout=180)
+        if observed.returncode:
+            raise AssertionError(observed.stderr or observed.stdout)
+    finally:
+        policy.write_bytes(original_policy)
 
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:

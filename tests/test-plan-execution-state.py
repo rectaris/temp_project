@@ -14143,6 +14143,338 @@ class NecessityExecutionTest(unittest.TestCase):
         (self.repo / "allowed.txt").write_text("first product target\n")
         self.route()
 
+    def candidate_acceptance_fixture(self, *, generated=False, source_filter_attributes=False):
+        from types import SimpleNamespace
+        from validation_tools.pr_review_intake import PrReviewIntakeTest, snapshot as pr_snapshot
+
+        (self.repo / "checks.py").write_text("# Inert selected validation input, never executed by verification.\n")
+        if source_filter_attributes:
+            (self.repo / ".gitattributes").write_text("unselected.txt filter=acceptance_fixture\n")
+            (self.repo / "unselected.txt").write_text("original unselected source\n")
+        self.setup_policy(generated=generated, validation=["git diff --check"], single=True)
+        self.f.plan.write_text(self.f.plan.read_text().replace(
+            "focused_validation:\n  - true\n", "focused_validation:\n  - git diff --check\n"))
+        public_head = self.commit("Declare real allowlisted validation for the disposable candidate")
+        original = (self.repo / "allowed.txt").read_bytes()
+        (self.repo / "allowed.txt").write_text("first product target\n")
+        patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", public_head,
+                                         "--", "allowed.txt"], cwd=self.repo)
+        (self.repo / "allowed.txt").write_bytes(original)
+        intake = PrReviewIntakeTest()
+        intake.setUp()
+        self.addCleanup(intake.tearDown)
+        observation = pr_snapshot()
+        observation["pull_request"]["head"]["sha"] = public_head
+        observation["ci"]["head_sha"] = public_head
+        observation["ci"]["checks"][0]["head_sha"] = public_head
+        observation["review_comments"][0].update(path="allowed.txt", line=1,
+                                                body="Preserve the exact requested text change.")
+        selected = intake.item(intake.ingest(observation))
+        request = {
+            "schema_version": 1, "repository": "example/project", "pr": 7,
+            "item": selected["item"], "revision": selected["revision"],
+            "head_sha": public_head, "target_digest": selected["target_digest"],
+            "requirements": ["Change only allowed.txt to the first product target and preserve other bytes."],
+            "read_scope": ["allowed.txt", "checks.py"], "write_scope": ["allowed.txt"],
+            "validation_scope": ["checks.py"],
+            "validation": [["python3", "-I", "-S", "-B", "checks.py"]], "timeout_seconds": 20,
+        }
+        request_digest = digest(json.dumps(request, sort_keys=True, separators=(",", ":")) + "\n")
+        decisions = (
+            f"- Bind advisory PR request {request_digest} and patch {digest(patch)}.\n"
+            + "".join("- Candidate requirement: " + text + "\n" for text in request["requirements"])
+        )
+        text = self.f.plan.read_text()
+        if "\n## Decisions\n" in text:
+            text = text.replace("\n## Decisions\n", "\n## Decisions\n\n" + decisions, 1)
+        else:
+            text = text.replace("\n## Tasks\n", "\n## Decisions\n\n" + decisions + "\n## Tasks\n", 1)
+        self.f.plan.write_text(text)
+        self.source = self.commit("Bind exact disposable candidate requirements")
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("first product target\n")
+        self.route()
+        self.review()
+        self.accept_and_archive("docs/plan/active/001-test.md")
+        # These are offline canonical fixtures, not operational service evidence.
+        # Add inert remote identity only for the subsequent read-only bridge.
+        subprocess.run(["git", "config", "remote.origin.url", "https://github.com/example/project.git"],
+                       cwd=self.repo, check=True)
+        public = self.base / "candidate-public-source"
+        subprocess.run(["git", "worktree", "add", "--detach", str(public), public_head],
+                       cwd=self.repo, check=True, capture_output=True)
+        parent_scripts = INSTALLED_SCRIPTS or ROOT / "scripts"
+        common = parent_scripts if parent_scripts.parent.name == ".project-agent-workflow" else parent_scripts / "project_workflow"
+        spec = importlib.util.spec_from_file_location("candidate_bridge_repair_fixture", common / "pr_review_repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = repair
+        spec.loader.exec_module(repair)
+        tool_root = parent_scripts.parent.parent if INSTALLED_SCRIPTS else ROOT
+        support = repair._support(parent_scripts, tool_root=tool_root,
+                                  manifest_path=self.base / "unused-parent-pin.json", manifest_digest=digest("fixture pin"))
+        support.scripts = self.driver.parent
+        args = SimpleNamespace(accepted_repository_root=self.repo, accepted_execution_state=self.state,
+                               repository_root=public)
+        candidate = {"candidate": {"changed_paths": ["allowed.txt"], "patch_digest": digest(patch)}}
+        files = repair._source(support, public, request)
+        output = self.base / "private-candidate-index"
+        output.mkdir(mode=0o700)
+        cli_scripts = parent_scripts
+        if generated and not INSTALLED_SCRIPTS:
+            shutil.copytree(ROOT / "template/.project-agent-workflow",
+                            intake.generated / ".project-agent-workflow", dirs_exist_ok=True)
+            shutil.copy2(self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml",
+                         intake.generated / ".project-agent-workflow/docs/agent/spec-index.yaml")
+            subprocess.run(["git", "init", "-q", str(intake.generated)], check=True, capture_output=True)
+            cli_scripts = intake.generated / ".project-agent-workflow/scripts"
+        bootstrap = repair._load(cli_scripts / "pr-review-repair.py", "acceptance_bootstrap_fixture")
+        _root, _content, manifest = bootstrap.inventory(cli_scripts)
+        manifest_path = intake.base / "accepted-verifier-tools.json"
+        manifest_path.write_bytes(bootstrap.canonical(manifest))
+        manifest_path.chmod(0o600)
+        request_path = intake.base / "bound-request.json"
+        request_path.write_bytes(support.intake.canonical(request))
+        request_path.chmod(0o600)
+        candidate_dir = intake.base / "unapplied-candidate"
+        candidate_dir.mkdir(mode=0o700)
+        (candidate_dir / "candidate.patch").write_bytes(patch)
+        (candidate_dir / "candidate.patch").chmod(0o600)
+        binding = {key: request[key] for key in ("repository", "pr", "item", "revision", "head_sha", "target_digest")}
+        original_source = next(row for row in files if row["path"] == "allowed.txt")
+        candidate_report = {
+            "schema_version": 1, "advisory_only": True, "grants_authority": False, "applied": False,
+            "formal_review": "not_performed", "outcome": "validated_candidate", "phase": "complete",
+            "binding": binding, "request_digest": request_digest,
+            "tool_manifest_digest": digest("explicit synthetic advisory generation, not service proof"),
+            "judgment": {"binding": binding, "judgment": "valid", "reason": "Owned offline input data.",
+                         "evidence": [{"path": "allowed.txt", "sha256": original_source["sha256"],
+                                       "start_line": 1, "end_line": 1}]},
+            "candidate": {**candidate["candidate"], "validation_passed": True, "validation": [
+                {"command": request["validation"][0], "exit_status": 0,
+                 "stdout_digest": digest(b""), "stderr_digest": digest(b"")}]},
+        }
+        (candidate_dir / "report.json").write_bytes(support.intake.canonical(candidate_report))
+        (candidate_dir / "report.json").chmod(0o600)
+        return SimpleNamespace(repair=repair, support=support, args=args,
+                               request=request, candidate=candidate, files=files, patch=patch,
+                               public=public, output=output, intake=intake, observation=observation,
+                               cli_scripts=cli_scripts, manifest=manifest_path,
+                               manifest_digest=bootstrap.digest(manifest_path.read_bytes()),
+                               request_path=request_path, candidate_dir=candidate_dir)
+
+    def candidate_acceptance_cli(self, case, label, *, mode="normal", canonical_evidence=None):
+        environment = case.intake.fake_github(case.observation, mode)
+        if mode in ("replace-candidate-report", "remove-candidate-report"):
+            environment["INTAKE_CANDIDATE_REPORT"] = str(case.candidate_dir / "report.json")
+        if canonical_evidence is not None:
+            environment["INTAKE_CANONICAL_EVIDENCE"] = str(canonical_evidence)
+        return subprocess.run([
+            sys.executable, "-I", "-S", "-B", str(case.cli_scripts / "pr-review-repair.py"), "verify-acceptance",
+            "--state", str(case.intake.state), "--request", str(case.request_path),
+            "--repository-root", str(case.public), "--candidate-dir", str(case.candidate_dir),
+            "--accepted-repository-root", str(self.repo), "--accepted-execution-state", str(self.state),
+            "--output-dir", str(case.intake.base / label),
+            "--tools-manifest", str(case.manifest), "--tools-digest", case.manifest_digest,
+            "--provider-configured", "--task-authorized",
+        ], cwd=case.cli_scripts.parent, env=environment, capture_output=True, text=True, timeout=120)
+
+    def assert_candidate_acceptance_cli(self, case):
+        source_before = {row["path"]: (case.public / row["path"]).read_bytes() for row in case.files}
+        state_before, intake_before = self.state.read_bytes(), case.intake.state.read_bytes()
+        checked = self.candidate_acceptance_cli(case, "verified")
+        failure = checked.stderr
+        failure_report = case.intake.base / "verified/verification.json"
+        if checked.returncode and failure_report.exists():
+            failure += failure_report.read_text()
+        self.assertEqual(checked.returncode, 0, failure)
+        report = json.loads(checked.stdout)
+        self.assertTrue(report["formal_acceptance_verified"])
+        self.assertEqual(report["outcome"], "verified_existing_parent_acceptance")
+        self.assertFalse(report["applied"] or report["grants_authority"])
+        stale = self.candidate_acceptance_cli(case, "stale-head", mode="head-change")
+        self.assertNotEqual(stale.returncode, 0)
+        refused = json.loads((case.intake.base / "stale-head/verification.json").read_text())
+        self.assertFalse(refused["formal_acceptance_verified"])
+        for mode in ("head-after-finding", "base-after-finding"):
+            with self.subTest(late_revision_change=mode):
+                late = self.candidate_acceptance_cli(case, mode, mode=mode)
+                self.assertNotEqual(late.returncode, 0)
+                refused = json.loads((case.intake.base / mode / "verification.json").read_text())
+                self.assertFalse(refused["formal_acceptance_verified"])
+        self.assertEqual(self.state.read_bytes(), state_before)
+        self.assertEqual(case.intake.state.read_bytes(), intake_before)
+        self.assertEqual(source_before, {path: (case.public / path).read_bytes() for path in source_before})
+
+    def assert_candidate_report_snapshot_bound(self, case):
+        retained = case.candidate_dir / "report.json"
+        original = retained.read_bytes()
+        patch_before = (case.candidate_dir / "candidate.patch").read_bytes()
+        state_before, intake_before = self.state.read_bytes(), case.intake.state.read_bytes()
+        for mode in ("replace-candidate-report", "remove-candidate-report"):
+            with self.subTest(concurrent_report_change=mode):
+                try:
+                    changed = self.candidate_acceptance_cli(case, mode, mode=mode)
+                    if mode == "remove-candidate-report":
+                        self.assertFalse(retained.exists())
+                    else:
+                        self.assertNotEqual(retained.read_bytes(), original)
+                    self.assertNotEqual(changed.returncode, 0)
+                    report = json.loads((case.intake.base / mode / "verification.json").read_text())
+                    self.assertFalse(report["formal_acceptance_verified"])
+                    self.assertEqual((case.candidate_dir / "candidate.patch").read_bytes(), patch_before)
+                    self.assertEqual(self.state.read_bytes(), state_before)
+                    self.assertEqual(case.intake.state.read_bytes(), intake_before)
+                finally:
+                    retained.write_bytes(original)
+                    retained.chmod(0o600)
+        unchanged = self.candidate_acceptance_cli(case, "report-snapshot-bound")
+        self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+        report = json.loads(unchanged.stdout)
+        self.assertTrue(report["formal_acceptance_verified"])
+        self.assertEqual(report.get("candidate_report_digest"), digest(original))
+
+    def test_pr_candidate_acceptance_binds_report_snapshot_and_refuses_concurrent_changes(self):
+        self.assert_candidate_report_snapshot_bound(self.candidate_acceptance_fixture())
+
+    def assert_canonical_evidence_remains_valid(self, case):
+        state_before, intake_before = self.state.read_bytes(), case.intake.state.read_bytes()
+        for label, retained in (
+                ("policy", self.repo / "docs/agent/delegation-policy.json"),
+                ("journal", Path(str(self.state) + ".events.jsonl"))):
+            original = retained.read_bytes()
+            with self.subTest(canonical_dependency=label):
+                try:
+                    changed = self.candidate_acceptance_cli(
+                        case, "changed-canonical-" + label, mode="mutate-canonical-evidence",
+                        canonical_evidence=retained)
+                    self.assertNotEqual(retained.read_bytes(), original)
+                    self.assertNotEqual(changed.returncode, 0)
+                    report = json.loads((case.intake.base / ("changed-canonical-" + label) /
+                                         "verification.json").read_text())
+                    self.assertFalse(report["formal_acceptance_verified"])
+                    self.assertEqual(self.state.read_bytes(), state_before)
+                    self.assertEqual(case.intake.state.read_bytes(), intake_before)
+                finally:
+                    retained.write_bytes(original)
+        unchanged = self.candidate_acceptance_cli(case, "canonical-still-valid")
+        self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+        self.assertTrue(json.loads(unchanged.stdout)["formal_acceptance_verified"])
+
+    def test_pr_candidate_acceptance_rechecks_canonical_evidence_after_live_refresh(self):
+        self.assert_canonical_evidence_remains_valid(self.candidate_acceptance_fixture())
+
+    def test_generated_pr_candidate_acceptance_rechecks_canonical_evidence_after_live_refresh(self):
+        self.assert_canonical_evidence_remains_valid(self.candidate_acceptance_fixture(generated=True))
+
+    def assert_candidate_acceptance_mapping(self, case):
+        state_before = self.state.read_bytes()
+        public_before = {row["path"]: (case.public / row["path"]).read_bytes() for row in case.files}
+        repository, _path, _initial, state, proof = case.repair._accept_canonical(
+            case.support, case.args, case.request, case.candidate)
+        mapped = case.repair._accept_mapping(case.support, case.request, case.files,
+                                             case.patch, case.candidate, repository, state, case.output)
+        self.assertEqual(set(mapped), {"allowed.txt"})
+        self.assertNotEqual(mapped["allowed.txt"]["before"]["object_id"], mapped["allowed.txt"]["after"]["object_id"])
+        self.assertEqual(proof["accepted_source_head"], state["accepted_source_head"])
+        self.assertEqual(state_before, self.state.read_bytes())
+        self.assertEqual(public_before, {path: (case.public / path).read_bytes() for path in public_before})
+
+    def test_pr_candidate_mapping_requires_exact_accepted_requirements_and_blobs(self):
+        case = self.candidate_acceptance_fixture()
+        self.assert_candidate_acceptance_mapping(case)
+        changed_request = dict(case.request, requirements=["A different requirement for the identical file change."])
+        with self.assertRaises(case.repair.RepairError):
+            case.repair._accept_canonical(case.support, case.args, changed_request, case.candidate)
+        repository, _path, _initial, state, _proof = case.repair._accept_canonical(
+            case.support, case.args, case.request, case.candidate)
+        altered = case.patch.replace(b"first product target", b"other product target")
+        with self.assertRaises(case.repair.RepairError):
+            case.repair._accept_mapping(case.support, case.request, case.files,
+                                        altered, case.candidate, repository, state, case.output)
+        evidence = state["current_work"]["review"]["evidence"]
+        with chdir(self.repo):
+            manifest = STATE_MODULE.necessity_resolve_manifest(evidence["manifest_reference"],
+                                                              evidence["manifest_digest"], state)
+        payload = json.loads(manifest.read_text())
+        transcript = manifest.parent / payload[STATE_MODULE.RESOURCE_EVIDENCE_SOURCES["external_transcript"]]
+        transcript.write_bytes(transcript.read_bytes() + b"{}\n")
+        with self.assertRaises(case.repair.RepairError):
+            case.repair._accept_canonical(case.support, case.args, case.request, case.candidate)
+
+    def assert_candidate_git_drivers_ignored(self, case):
+        state_before = self.state.read_bytes()
+        attributes = self.repo / ".git/info/attributes"
+        for driver in ("external", "textconv"):
+            with self.subTest(driver=driver):
+                marker = self.base / (driver + "-executed")
+                program = self.base / (driver + "-fixture-driver")
+                program.write_text("#!" + sys.executable + "\nfrom pathlib import Path\n"
+                                   + f"Path({str(marker)!r}).write_text('executed')\n"
+                                   + "print('untrusted configured driver output')\n")
+                program.chmod(0o700)
+                key = "diff.external" if driver == "external" else "diff.acceptance_fixture.textconv"
+                subprocess.run(["git", "config", key, str(program)], cwd=self.repo, check=True)
+                if driver == "textconv":
+                    attributes.write_text("allowed.txt diff=acceptance_fixture\n")
+                try:
+                    try:
+                        _repository, _path, _initial, state, proof = case.repair._accept_canonical(
+                            case.support, case.args, case.request, case.candidate)
+                    finally:
+                        self.assertFalse(marker.exists(), "read-only acceptance executed a configured Git driver")
+                    self.assertEqual(proof["accepted_source_head"], state["accepted_source_head"])
+                    self.assertEqual(state_before, self.state.read_bytes())
+                finally:
+                    subprocess.run(["git", "config", "--unset", key], cwd=self.repo, check=True)
+                    if driver == "textconv":
+                        attributes.unlink()
+
+    def assert_candidate_source_filters_refused(self, case):
+        source = case.public / "unselected.txt"
+        original = source.read_bytes()
+        state_before, intake_before = self.state.read_bytes(), case.intake.state.read_bytes()
+        for suffix in ("clean", "process"):
+            with self.subTest(filter=suffix):
+                marker = self.base / (suffix + "-filter-executed")
+                program = self.base / (suffix + "-fixture-filter")
+                program.write_text("#!" + sys.executable + "\nfrom pathlib import Path\n"
+                                   + f"Path({str(marker)!r}).write_text('executed')\n"
+                                   + "raise SystemExit(1)\n")
+                program.chmod(0o700)
+                key = "filter.acceptance_fixture." + suffix
+                subprocess.run(["git", "config", key, str(program)], cwd=case.public, check=True)
+                # A size mismatch can be rejected without content conversion.
+                dirty = b"X" * len(original)
+                source.write_bytes(dirty)
+                stamp = source.stat().st_mtime_ns - 2_000_000_000
+                os.utime(source, ns=(stamp, stamp))
+                try:
+                    with self.assertRaises(case.repair.RepairError):
+                        case.repair._source(case.support, case.public, case.request)
+                    self.assertFalse(marker.exists(), "source checking executed a configured Git filter")
+                    self.assertEqual(source.read_bytes(), dirty)
+                    self.assertEqual(self.state.read_bytes(), state_before)
+                    self.assertEqual(case.intake.state.read_bytes(), intake_before)
+                finally:
+                    subprocess.run(["git", "config", "--unset", key], cwd=case.public, check=True)
+                    source.write_bytes(original)
+        self.assertEqual(case.repair._source(case.support, case.public, case.request), case.files)
+
+    def test_pr_candidate_source_refuses_filters_on_unselected_tracked_files(self):
+        self.assert_candidate_source_filters_refused(
+            self.candidate_acceptance_fixture(source_filter_attributes=True))
+
+    def test_pr_candidate_acceptance_never_executes_configured_git_drivers(self):
+        self.assert_candidate_git_drivers_ignored(self.candidate_acceptance_fixture())
+
+    def test_generated_pr_candidate_mapping_preserves_source_and_formal_history(self):
+        case = self.candidate_acceptance_fixture(generated=True, source_filter_attributes=True)
+        self.assert_candidate_git_drivers_ignored(case)
+        self.assert_candidate_source_filters_refused(case)
+        self.assert_candidate_acceptance_mapping(case)
+        self.assert_candidate_acceptance_cli(case)
+        self.assert_candidate_report_snapshot_bound(case)
+
     def capture(self, stage):
         with chdir(self.repo):
             commands = STATE_MODULE.plan_list_field(self.snapshot(), "focused_validation" if stage == "focused_validation" else "validation")

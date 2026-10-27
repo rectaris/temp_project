@@ -77,8 +77,15 @@ def inventory(scripts: Path) -> tuple:
     common = prefix if installed else prefix + "project_workflow/"
     paths = [prefix + "pr-review-repair.py", prefix + "run-sandboxed-plan-worker.py",
              prefix + "check-external-service-policy.py", "docs/agent/external-services.yaml"]
-    paths += [common + name for name in ("pr_review_repair.py", "pr_review_intake.py", "parent_authority.py",
-              "process_runtime.py", "native_review_execution.py", "worker_backends.py")]
+    paths += [common + name for name in ("pr_review_repair.py", "pr_review_intake.py",
+              "parent_authority.py", "process_runtime.py", "native_review_execution.py", "worker_backends.py",
+              "worktree_guard.py", "repair_validation.py")]
+    paths += [prefix + name for name in ("plan-execution-state.py", "check-agent-log-manifest.py",
+              "plan_validation_commands.py", "restructure-plan.py", "parallel-plan-state.py")]
+    paths += ([prefix + "agent_log_manifest.py", ".project-agent-workflow/docs/agent/spec-index.yaml"]
+              if installed else ["template/.project-agent-workflow/scripts/agent_log_manifest.py",
+                                 "template/.project-agent-workflow/scripts/check-agent-log-manifest.py",
+                                 "docs/agent/spec-index.yaml"])
     paths += ([prefix + "template-feedback.py"] if installed else [
         "template/.project-agent-workflow/scripts/template-feedback.py",
         "template/.project-agent-workflow/scripts/check-external-service-policy.py"])
@@ -161,7 +168,7 @@ def main() -> int:
     scripts = plain(Path(__file__).absolute().parent)
     try:
         if sys.argv[1:] == ["--help"]:
-            print("Usage: pr-review-repair.py pin-tools | {check,run} --tools-manifest PATH --tools-digest SHA256 --repository-root PATH [operation arguments]")
+            print("Usage: pr-review-repair.py pin-tools | {check,run,verify-acceptance} --tools-manifest PATH --tools-digest SHA256 --repository-root PATH [operation arguments]")
             return 0
         tool_root, content, manifest = inventory(scripts)
         if sys.argv[1:] == ["pin-tools"]:
@@ -221,7 +228,7 @@ def main() -> int:
                 target = snapshot / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-                target.chmod(0o400)
+                target.chmod(0o500 if (tool_root / relative).stat(follow_symlinks=False).st_mode & 0o111 else 0o400)
             frozen_scripts = snapshot / relative_scripts
             path = snapshot / relative_common / "pr_review_repair.py"
             if mount_disjoint(tool_root, source) != mount_view:

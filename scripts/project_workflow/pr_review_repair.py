@@ -1,10 +1,11 @@
-"""Source-grounded advisory PR judgment and unapplied isolated repair candidates.
+"""Source-grounded advisory PR judgment, isolated candidates and read-only acceptance.
 
 The parent supplies all scope and validation. Model output is data, not authority.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import os
 from pathlib import Path
@@ -183,6 +184,11 @@ def _git(s, root, *args, limit=MAX_TOTAL):
 def _source(s, root, request):
     if _git(s, root, "rev-parse", "HEAD").decode().strip() != request["head_sha"]:
         raise RepairError("local source HEAD differs from the reviewed PR head")
+    # Status normalizes the whole checkout, including unselected tracked paths.
+    filters = s.processes.immutable_git_capture(root, "config", "--get-regexp",
+        r"^filter\..*\.(clean|process)$", limit=MAX_TOTAL, keep_stderr=False)
+    if filters.returncode != 1:
+        raise RepairError("source cleanliness requires no configured clean/process filter executors")
     if _git(s, root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"):
         raise RepairError("source checkout must remain clean")
     origin = _git(s, root, "config", "--get", "remote.origin.url").decode().strip()
@@ -229,10 +235,6 @@ def _finding(s, args, state, request):
             raise RepairError("supplied finding is missing or ambiguous")
         body = rows[0].get("body") or ""
         return body, "supplied_snapshot"
-    collected = s.intake.collect(argparse.Namespace(
-        repository=request["repository"], pr=request["pr"], allow_bot=state["allowed_bots"],
-        provider_configured=True, task_authorized=True), s.scripts)
-    _same_observation(s, state, collected, request)
     source = state["items"][request["item"]]["versions"][-1]["source"]
     kind = source["kind"]
     suffix = {"review_comment": "pulls/comments/", "review": f"pulls/{request['pr']}/reviews/",
@@ -255,6 +257,10 @@ def _finding(s, args, state, request):
               "context": s.intake.source_context(row, kind), "url": row.get("html_url")}
     if s.intake.canonical(actual) != s.intake.canonical(source):
         raise RepairError("finding changed while its original text was read")
+    collected = s.intake.collect(argparse.Namespace(
+        repository=request["repository"], pr=request["pr"], allow_bot=state["allowed_bots"],
+        provider_configured=True, task_authorized=True), s.scripts)
+    _same_observation(s, state, collected, request)
     return body, "github_get"
 
 
@@ -543,6 +549,295 @@ def _run(s, args):
             s.io.sync_directory(destination)
 
 
+def _accept_external(s, roots, path, *, exists=True):
+    value = s.io.plain_path(path, exists=exists)
+    for root in roots:
+        s.io.external_destination(root, value)
+    return value
+
+
+def _accept_report(s, directory, request, binding, files):
+    raw = s.io.read_owned(directory / "report.json", limit=MAX_TOTAL)
+    report = s.intake.object_value(s.intake.decode(raw, strict_utf8=True), "candidate report")
+    if (type(report.get("schema_version")) is not int or report["schema_version"] != 1
+            or report.get("advisory_only") is not True or report.get("grants_authority") is not False
+            or report.get("applied") is not False or report.get("formal_review") != "not_performed"
+            or report.get("outcome") != "validated_candidate" or report.get("phase") != "complete"
+            or report.get("binding") != binding
+            or report.get("request_digest") != s.io.digest(s.intake.canonical(request))):
+        raise RepairError("candidate is not the exact complete unapplied advisory result")
+    s.intake.fingerprint(report.get("tool_manifest_digest"), "generation tool provenance")
+    judgment = _judgment(s, report.get("judgment"), binding, files)
+    if judgment["judgment"] != "valid":
+        raise RepairError("a non-valid judgment cannot establish an accepted candidate")
+    candidate = report.get("candidate")
+    _exact(s, candidate, "patch_digest changed_paths validation validation_passed", "candidate result")
+    changed = candidate["changed_paths"]
+    if (not isinstance(changed, list) or not changed or len(changed) > len(request["write_scope"])
+            or len(set(changed)) != len(changed) or not set(changed) <= set(request["write_scope"])):
+        raise RepairError("candidate changed paths exceed the original parent scope")
+    for path in changed:
+        _path(s, path)
+    rows = candidate["validation"]
+    if (candidate["validation_passed"] is not True or not isinstance(rows, list)
+            or len(rows) != len(request["validation"])):
+        raise RepairError("candidate selected validation is incomplete")
+    for row, command in zip(rows, request["validation"]):
+        _exact(s, row, "command exit_status stdout_digest stderr_digest", "candidate validation")
+        if row["command"] != command or type(row["exit_status"]) is not int or row["exit_status"] != 0:
+            raise RepairError("candidate selected validation did not pass unchanged")
+        for field in ("stdout_digest", "stderr_digest"):
+            s.intake.fingerprint(row[field], field)
+    patch = s.io.read_owned(directory / "candidate.patch", limit=MAX_TOTAL)
+    if not patch or s.io.digest(patch) != candidate["patch_digest"]:
+        raise RepairError("candidate patch is missing or changed")
+    return report, patch, s.io.digest(raw)
+
+
+def _accept_policy(s, repository, raw):
+    policy = s.intake.object_value(raw.get("execution_policy"), "parent execution policy")
+    value = s.intake.object_value(policy.get("value"), "adopted execution policy")
+    if (type(raw.get("schema_version")) is not int or raw["schema_version"] != 8
+            or raw.get("implementation_mode") != "parent_direct"
+            or value.get("execution_mode") != "parent_direct" or value.get("policy_version") != "necessity-1"):
+        raise RepairError("only the existing adopted canonical parent-direct execution is supported")
+    s.intake.fingerprint(policy.get("digest"), "adopted policy digest")
+    if policy["path"] != "docs/agent/delegation-policy.json":
+        raise RepairError("canonical policy input is not the declared project authority")
+    expected = _git(s, repository, "show", "HEAD:" + policy["path"])
+    descriptor = s.io.open_regular(repository / policy["path"])
+    try:
+        current = s.intake.read_fd(descriptor)
+    finally:
+        os.close(descriptor)
+    if (current != expected or s.io.digest(current) != policy["digest"]
+            or s.intake.decode(current, strict_utf8=True) != policy["value"]):
+        raise RepairError("current adopted policy differs from the parent-owned execution binding")
+
+
+def _accept_decision_binding(s, repository, state, request, candidate):
+    raw = _git(s, repository, "show", state["source_head"] + ":" + state["plan_path"])
+    if s.io.digest(raw) != state["plan_digest"]:
+        raise RepairError("original parent plan differs from its admitted bytes")
+    sections = raw.decode("utf-8").split("\n## Decisions\n")
+    if len(sections) != 2:
+        raise RepairError("parent plan has no unique protected candidate decision")
+    lines = sections[1].split("\n## ", 1)[0].splitlines()
+    request_digest = s.io.digest(s.intake.canonical(request))
+    binding = f"- Bind advisory PR request {request_digest} and patch {candidate['candidate']['patch_digest']}."
+    requirements = {"- Candidate requirement: " + text for text in request["requirements"]}
+    if lines.count(binding) != 1 or any(lines.count(line) != 1 for line in requirements):
+        raise RepairError("formal parent plan does not explicitly bind this exact candidate request and requirements")
+
+
+def _accept_changed(s, repository, before, after):
+    raw = _git(s, repository, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", before, after, "--")
+    return set(raw.decode("utf-8").split("\0")[:-1])
+
+
+def _accept_tree(s, repository, revision, paths):
+    raw = _git(s, repository, "ls-tree", "-z", revision, "--", *paths)
+    entries = {}
+    for record in raw.split(b"\0")[:-1]:
+        header, name = record.split(b"\t", 1)
+        mode, kind, object_id = header.decode("ascii").split()
+        path = name.decode("utf-8")
+        if kind != "blob" or mode not in ("100644", "100755") or path in entries:
+            raise RepairError("accepted source contains a nonregular or ambiguous selected path")
+        s.intake.sha(object_id, "committed blob")
+        entries[path] = {"mode": mode, "object_id": object_id}
+    if set(entries) != set(paths):
+        raise RepairError("accepted source is missing a selected path")
+    return entries
+
+
+def _accept_canonical(s, args, request, candidate):
+    repository = s.io.plain_path(args.accepted_repository_root)
+    if _git(s, repository, "rev-parse", "--show-toplevel").decode().strip() != str(repository):
+        raise RepairError("accepted repository must be its exact canonical checkout root")
+    origin = _git(s, repository, "config", "--get", "remote.origin.url").decode().strip()
+    match = re.fullmatch(r"(?:git@github\.com:|https://github\.com/)([^/]+/[^/]+?)(?:\.git)?", origin)
+    if match is None or match[1].lower() != request["repository"].lower():
+        raise RepairError("accepted repository belongs to another GitHub target")
+    state_path = _accept_external(s, (s.tool_root, repository, args.repository_root), args.accepted_execution_state)
+    initial = s.io.read_owned(state_path)
+    raw = s.intake.object_value(s.intake.decode(initial, strict_utf8=True), "parent execution")
+    # Establish the parent-owned policy before canonical code selects adopted modules.
+    _accept_policy(s, repository, raw)
+    api = _load(s.scripts / "plan-execution-state.py", "canonical_acceptance")
+    try:
+        with contextlib.chdir(repository):
+            state = api.read_state(state_path)
+            api.necessity_projection(state)
+            if state["execution_policy"] != raw["execution_policy"] or state["state"] != "accepted":
+                raise RepairError("parent execution is not the exact already accepted authority")
+            api.necessity_accepted_history(state)
+            target = state["accepted_candidate_digest"]
+            api.necessity_require_completion(state, target)
+            if set(api.plan_write_scope(state)) != set(request["write_scope"]):
+                raise RepairError("parent accepted scope differs from the exact candidate scope")
+            _accept_decision_binding(s, repository, state, request, candidate)
+            api.require_predecessor_ancestry(request["head_sha"], state["source_head"])
+            metadata = {state["plan_path"], "docs/plan/plan.md"}
+            if _accept_changed(s, repository, request["head_sha"], state["source_head"]) - metadata:
+                raise RepairError("parent source changed product or control before candidate admission")
+            product = _accept_changed(s, repository, state["source_head"], state["accepted_source_head"]) - metadata
+            if product != set(candidate["candidate"]["changed_paths"]):
+                raise RepairError("accepted product has different or unrelated candidate changes")
+            patch = _git(s, repository, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index",
+                                state["source_head"], state["accepted_source_head"], "--", *api.plan_write_scope(state))
+            if s.io.digest(patch) != target:
+                raise RepairError("immutable accepted commit differs from the reviewed canonical target")
+            review = state["current_work"]["review"]["evidence"]
+            receipt = review["receipt"]
+            # accepted_history already checks maintained evidence with archived-plan
+            # bindings. Fresh-admission readers require the original live plan path.
+            registry = api.snapshot_reviewer_registry(Path(state["reviewer_registry_path"]))
+            api.validate_reviewer_registry_reference(review["registry_reference"], registry, exact=False)
+            admission = registry["reviewers"].get(receipt["reviewer_session_digest"])
+            expected = {"plan_digest": state["plan_digest"], "run_id": state["run_id"],
+                        "execution_genesis_digest": state["genesis_digest"], "review_receipt_digest": review["receipt_digest"]}
+            if admission is None or any(admission[field] != value for field, value in expected.items()):
+                raise RepairError("independent reviewer admission belongs to different authority")
+            proof = {"execution_genesis_digest": state["genesis_digest"], "event_chain_digest": state["event_chain_digest"],
+                     "accepted_source_head": state["accepted_source_head"], "source_head": state["source_head"],
+                     "canonical_product_diff_digest": target, "review_receipt_digest": review["receipt_digest"],
+                     "review_manifest_digest": review["manifest_digest"], "registry_reference": review["registry_reference"],
+                     "focused_event_digest": state["current_work"]["focused"]["event_digest"],
+                     "authoritative_event_digest": state["current_work"]["authoritative"]["event_digest"]}
+    except api.StateError as exc:
+        raise RepairError("canonical accepted evidence refused: " + str(exc)) from exc
+    return repository, state_path, initial, state, proof
+
+
+def _accept_index(s, directory, prefix, environment):
+    observed = s.processes.capture([*prefix, "ls-files", "--stage", "-z"], cwd=directory,
+                                   env=environment, limit=MAX_TOTAL, keep_stderr=False)
+    if observed.returncode:
+        raise RepairError("private candidate index could not be observed")
+    entries = {}
+    for record in observed.stdout.split(b"\0")[:-1]:
+        header, name = record.split(b"\t", 1)
+        mode, object_id, stage = header.decode("ascii").split()
+        path = name.decode("utf-8")
+        if stage != "0" or mode not in ("100644", "100755") or path in entries:
+            raise RepairError("private candidate index has an unsafe mode or conflict")
+        s.intake.sha(object_id, "candidate blob")
+        entries[path] = {"mode": mode, "object_id": object_id}
+    return entries
+
+
+def _accept_mapping(s, request, files, patch, candidate, repository, state, destination):
+    git, bwrap = shutil.which("git", path=os.defpath), shutil.which("bwrap", path=os.defpath)
+    if git is None or bwrap is None:
+        raise RepairError("the existing system Git and isolated sandbox are required")
+    object_format = _git(s, repository, "rev-parse", "--show-object-format").decode().strip()
+    if object_format not in ("sha1", "sha256"):
+        raise RepairError("accepted Git object format is unsupported")
+    environment = s.processes.local_environment()
+    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_CONFIG_SYSTEM=os.devnull, GIT_ATTR_NOSYSTEM="1")
+    prefix = [git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+              "-c", "core.attributesFile=/dev/null", "-c", "init.defaultObjectFormat=" + object_format]
+    with tempfile.TemporaryDirectory(prefix="pr-acceptance-index-", dir=destination) as temporary:
+        workspace = Path(temporary)
+        root, scratch = workspace / "source", workspace / "scratch"
+        root.mkdir()
+        scratch.mkdir()
+        _materialize(files, root)
+        _prepare_git(s, root, prefix, environment)
+        before = _accept_index(s, root, prefix, environment)
+        argv = s.runner.build_bwrap_command(bwrap_bin=bwrap, clone_dir=root, scratch_dir=scratch,
+            command=[*prefix, "apply", "--cached", "-"], env_vars=environment,
+            writable_clone=True, network_enabled=False)
+        applied = _local(s, argv, root, data=patch, timeout=request["timeout_seconds"])
+        if applied.returncode:
+            raise RepairError("candidate patch does not apply exactly to its private original index")
+        after = _accept_index(s, root, prefix, environment)
+        if set(before) != set(after) or set(before) != set(request["read_scope"]):
+            raise RepairError("candidate patch creates, removes or escapes a selected file")
+        changed = {path for path in before if before[path] != after[path]}
+        if changed != set(candidate["candidate"]["changed_paths"]) or not changed <= set(request["write_scope"]):
+            raise RepairError("actual candidate changes differ from the declared product scope")
+        for path in changed:
+            if before[path]["mode"] != after[path]["mode"]:
+                raise RepairError("candidate patch changes a file mode")
+            blob = _git(s, root, "cat-file", "blob", after[path]["object_id"], limit=MAX_SOURCE)
+            s.intake.reject_secret_text(blob.decode("utf-8"), "candidate postimage")
+        public = _accept_tree(s, repository, request["head_sha"], request["read_scope"])
+        baseline = _accept_tree(s, repository, state["source_head"], request["read_scope"])
+        accepted = _accept_tree(s, repository, state["accepted_source_head"], request["read_scope"])
+        if before != public or before != baseline or after != accepted:
+            raise RepairError("candidate pre/post blobs or modes differ from the accepted product")
+        return {path: {"before": before[path], "after": after[path]} for path in sorted(changed)}
+
+
+def _verify_acceptance(s, args):
+    source = s.io.plain_path(args.repository_root)
+    accepted = s.io.plain_path(args.accepted_repository_root)
+    roots = (source, accepted, s.tool_root)
+    for path in (args.state, args.request, args.accepted_execution_state, s.manifest_path):
+        _accept_external(s, roots, path)
+    candidate_dir = _accept_external(s, roots, args.candidate_dir)
+    info = candidate_dir.stat()
+    if not candidate_dir.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RepairError("candidate artifacts require an owner-only private directory")
+    destination = _accept_external(s, roots, args.output_dir, exists=False)
+    if (destination.is_relative_to(candidate_dir) or candidate_dir.is_relative_to(destination)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", destination.name)):
+        raise RepairError("verification output must not replace retained candidate artifacts")
+    request = _request(s, args.request)
+    with s.intake.state_lock(args.state) as directory:
+        state = s.intake.read_state(directory, args.state.name)
+        if state is None:
+            raise RepairError("current advisory observation is absent")
+        binding, _version = _binding(s, state, request)
+        files = _source(s, source, request)
+        candidate, patch, report_digest = _accept_report(s, candidate_dir, request, binding, files)
+        destination.mkdir(mode=0o700)
+        result = {"schema_version": 1, "binding": binding, "outcome": "incomplete", "phase": "canonical",
+                  "formal_acceptance_verified": False, "grants_authority": False, "applied": False,
+                  "current_verifier_tool_manifest_digest": s.manifest_digest,
+                  "generation_tool_manifest_digest": candidate["tool_manifest_digest"],
+                  "candidate_report_digest": report_digest,
+                  "generation_provenance_grants_authority": False, "candidate_patch_digest": s.io.digest(patch)}
+        try:
+            repository, state_path, initial, canonical, proof = _accept_canonical(s, args, request, candidate)
+            result["phase"] = "mapping"
+            mapping = _accept_mapping(s, request, files, patch, candidate, repository, canonical, destination)
+            result["phase"] = "fresh_source"
+            if not args.provider_configured or not args.task_authorized:
+                raise RepairError("fresh GitHub verification requires the original configured provider and exact task authority")
+            body, provenance = _finding(s, args, state, request)
+            if provenance != "github_get" or _source(s, source, request) != files:
+                raise RepairError("fresh source verification or immutable input changed")
+            final_repository, final_path, final_raw, final_state, final_proof = _accept_canonical(
+                s, args, request, candidate)
+            if (final_repository != repository or final_path != state_path
+                    or final_raw != initial or final_proof != proof):
+                raise RepairError("canonical parent acceptance changed during verification")
+            if _accept_mapping(s, request, files, patch, candidate, final_repository,
+                               final_state, destination) != mapping:
+                raise RepairError("canonical candidate mapping changed during verification")
+            if s.io.read_owned(state_path) != initial:
+                raise RepairError("parent acceptance projection changed during verification")
+            if s.io.digest(s.io.read_owned(candidate_dir / "candidate.patch", limit=MAX_TOTAL)) != result["candidate_patch_digest"]:
+                raise RepairError("retained candidate changed during verification")
+            if s.io.digest(s.io.read_owned(candidate_dir / "report.json", limit=MAX_TOTAL)) != report_digest:
+                raise RepairError("retained candidate report changed during verification")
+            result.update(outcome="verified_existing_parent_acceptance", phase="complete",
+                          formal_acceptance_verified=True, canonical_acceptance=proof,
+                          candidate_mapping=mapping, current_finding_body_digest=s.io.digest(body.encode("utf-8")),
+                          freshness="coherent_current_github_get; recheck before any separately authorized effect")
+            return result, 0
+        except BaseException as exc:
+            result.update(outcome="failed", failure_type=type(exc).__name__, failure_reason=str(exc)[:1000])
+            raise
+        finally:
+            s.io.write_new(destination / "verification.json", s.io.canonical(result))
+            s.io.sync_directory(destination)
+
+
 def main(argv=None, *, script_dir: Path, trusted_tool_root: Path,
          trusted_manifest_path: Path, trusted_manifest_digest: str) -> int:
     s = _support(script_dir, tool_root=trusted_tool_root, manifest_path=trusted_manifest_path,
@@ -550,7 +845,7 @@ def main(argv=None, *, script_dir: Path, trusted_tool_root: Path,
     os.environ.pop("PR_REVIEW_INTAKE_SIGNING_KEY", None)
     parser = s.intake.IntakeArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "run"):
+    for name in ("check", "run", "verify-acceptance"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state", required=True, type=Path)
         command.add_argument("--request", required=True, type=Path)
@@ -563,9 +858,20 @@ def main(argv=None, *, script_dir: Path, trusted_tool_root: Path,
             command.add_argument("--native-account-home")
             command.add_argument("--provider-configured", action="store_true")
             command.add_argument("--task-authorized", action="store_true")
+        elif name == "verify-acceptance":
+            command.set_defaults(snapshot=None)
+            command.add_argument("--candidate-dir", required=True, type=Path)
+            command.add_argument("--accepted-repository-root", required=True, type=Path)
+            command.add_argument("--accepted-execution-state", required=True, type=Path)
+            command.add_argument("--output-dir", required=True, type=Path)
+            command.add_argument("--provider-configured", action="store_true")
+            command.add_argument("--task-authorized", action="store_true")
     try:
         args = parser.parse_args(argv)
-        result, status = _run(s, args)
+        if args.command == "verify-acceptance":
+            result, status = _verify_acceptance(s, args)
+        else:
+            result, status = _run(s, args)
         print(s.intake.canonical(result).decode(), end="")
         return status
     except (RepairError, s.intake.IntakeError, s.io.AuthorityError, s.processes.CommandError,

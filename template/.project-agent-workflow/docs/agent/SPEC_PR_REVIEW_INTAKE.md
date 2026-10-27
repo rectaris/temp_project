@@ -415,6 +415,8 @@ Each operation has a finite timeout from one through 3600 seconds.
 This path neither installs dependencies nor replaces the project's mandatory validation suite.
 
 The source checkout must be clean, have exactly the selected head as `HEAD`, and use a canonical matching GitHub origin.
+Before the whole-checkout cleanliness command, any configured Git `filter.*.clean` or `filter.*.process` executor, or an unavailable configuration query, refuses.
+This includes handlers selected by unselected tracked files; never execute them, override the original configuration, or treat a failed filtered comparison as a safe read.
 `check` reads only retained state and immutable local Git source; its `freshness` value is explicitly `retained_observation_only`.
 It makes no provider call and is not a freshness, permission or acceptance receipt:
 
@@ -433,7 +435,7 @@ python3 -I -S -B "$REPAIR" run --state "$STATE" --request "$REQUEST" \
   --native-account-home "$ORIGINAL_CODEX_HOME" --provider-configured --task-authorized
 ```
 
-Live mode uses the existing authorized coherent GitHub collector and separately rereads the exact finding body.
+Live mode first rereads and binds the exact finding body, then runs the existing authorized coherent GitHub collector and exact observation reconciliation.
 It retains the enrolled bot allowlist and refuses another head, source revision, target, excluded author or inactive PR.
 For a bounded offline source acquisition, `--snapshot "$EXPLICIT_SNAPSHOT"` uses supplied input instead and reports `supplied_snapshot`; it never claims authenticated GitHub acquisition.
 Both modes bind the body to its retained digest and recheck source and finding after inference and candidate validation.
@@ -473,6 +475,46 @@ The workflow has no automatic recovery or retry.
 Every result is `advisory_only`, with `grants_authority: false`, `applied: false` and no formal independent review.
 It never applies to the product checkout, changes its Git refs, commits, pushes, replies, merges or enables deployment.
 Independent review, complete project validation, candidate acceptance and any publication remain separately authorized parent operations.
+
+## Verify An Existing Formal Parent Acceptance
+
+`pr-review-repair.py verify-acceptance` connects one retained advisory candidate to an already accepted canonical parent execution.
+It performs no new review, validation, source apply, commit, lifecycle transition or remote write.
+The parent must first use the unchanged project workflow for independent exact-target review, every declared mandatory validation command, commit and canonical implementation acceptance.
+Selected candidate validation and auxiliary quality assessments never replace those gates.
+
+Use the existing sealed tool manifest flags, `--state`, `--request` and `--repository-root` for the unchanged public-head source checkout.
+Supply the private `--candidate-dir`, the canonical parent `--accepted-repository-root`, its external `--accepted-execution-state`, and a new private `--output-dir`.
+The input artifacts must be owned, regular and private outside the tool, immutable-source and accepted-repository worktrees.
+The accepted repository must retain the adopted `necessity-1` parent-direct controller and policy bound by that execution; missing, incompatible or changed controls refuse without automatic adoption or fallback.
+The sealed closure includes the existing canonical history readers and their control dependencies; copied code stays read-only while preserving executable metadata required by the existing adoption verifier.
+
+The original published parent plan must bind the exact request, patch and original requirements in its protected `## Decisions` section:
+
+```text
+- Bind advisory PR request sha256:<request-digest> and patch sha256:<patch-digest>.
+- Candidate requirement: <each original requirement verbatim>
+```
+
+Use the retained report's actual `request_digest` and candidate `patch_digest`, not a hand-reconstructed JSON encoding.
+Each binding and original requirement line occurs exactly once in that protected section; mutable Validation Notes or similar prose are not substitutes.
+The parent source may differ from the public PR head only in its exact plan and active-plan index.
+Its exact declared product scope and every actual accepted product change must match the candidate.
+Every accepted-repository diff uses `--no-ext-diff --no-textconv`; local external-diff and text-conversion drivers never run during this read-only verification.
+Patch data is interpreted only in a new private network-isolated Git index, never applied to either source.
+Original and resulting regular-file modes and blobs, including unchanged validation inputs, must equal the immutable canonical source and accepted commits.
+
+The existing canonical readers verify the accepted history, maintained genuine independent-review evidence and clearing verdict, registry prefix and reviewer admission, and complete unchanged focused/authoritative witnesses.
+Archived plans and relocated evidence use the existing maintained-history verifier, not fresh-admission readers or recreated records.
+Historical generation-tool provenance remains distinct from the current verifier closure and never grants authority.
+The result binds the exact original owned report bytes in `candidate_report_digest`; the same bounded report is reread before success, and changed or missing bytes refuse rather than substituting a newer report.
+Before success, `--provider-configured --task-authorized` permits only a coherent fresh GitHub GET observation of the same repository, PR, head, finding, revision and target, using the live-mode ordering above.
+After the fresh observation, rerun the complete canonical history verification and candidate mapping and require their proof, state bytes and mapping to match the initial result.
+Missing or invalidated control, journal, archived plan, review, registry or validation evidence must refuse even when the top-level execution-state bytes remain unchanged.
+Missing, stale, different, tampered or incomplete evidence refuses and preserves the source, intake state, parent execution and original candidate.
+Only complete matching evidence emits `outcome: verified_existing_parent_acceptance` and `formal_acceptance_verified: true` in the private `verification.json`.
+This reports the existing parent decision; `grants_authority` and `applied` remain false.
+A later separately authorized effect still needs a new source/permission check; this observation neither authorizes publication nor closes latest-required-CI or external-effect recovery obligations.
 
 ## Remaining Integration
 
