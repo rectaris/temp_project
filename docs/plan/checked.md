@@ -365,3 +365,4 @@ id	path
 499	docs/plan/checked/2026/10/16-31/499-coalesce-pending-pr-acquisition.md
 500	docs/plan/checked/2026/10/16-31/500-connect-pr-judgment-to-isolated-repair.md
 497	docs/plan/checked/2026/10/16-31/497-admit-readonly-pr-repair-validation-inputs.md
+502	docs/plan/checked/2026/10/16-31/502-repair-rendered-routing-in-bootstrap-fixtures.md

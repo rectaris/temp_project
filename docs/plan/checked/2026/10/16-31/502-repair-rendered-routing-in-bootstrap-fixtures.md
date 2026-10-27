@@ -1,6 +1,6 @@
 # Repair rendered routing inputs in installed bootstrap security fixtures
 
-status: in_progress
+status: checked
 primary_invariant: Formal verification requires the exact PR source, product scope and candidate pre/post blob/mode changes to match one genuinely accepted parent execution with maintained independent review and complete unchanged mandatory validation, plus a coherent fresh matching PR head and finding; verification grants no apply, lifecycle or publication authority.
 task_types:
   - template_workflow
@@ -74,10 +74,10 @@ checked_summary_ja: bootstrapの検証fixtureへ展開済み設定を渡す
 
 ## Tasks
 
-- [ ] Supply actual rendered routing input in both hand-built installed bootstrap security fixtures before pin-tools, retaining every existing assertion.
-- [ ] Exercise real bootstrap acceptance/refusal scenarios and the complete focused suite; update the scoped changelog without weakening or changing any production gate.
-- [ ] Obtain genuine exact-target independent review and every unchanged mandatory root validation, then commit and canonically accept only this repair.
-- [ ] Complete and archive the repair through the canonical workflow and managed local publication/retirement; do not apply or validate inside the stopped Source501 run.
+- [x] Supply actual rendered routing input in both hand-built installed bootstrap security fixtures before pin-tools, retaining every existing assertion.
+- [x] Exercise real bootstrap acceptance/refusal scenarios and the complete focused suite; update the scoped changelog without weakening or changing any production gate.
+- [x] Obtain genuine exact-target independent review and every unchanged mandatory root validation, then commit and canonically accept only this repair.
+- [x] Complete and archive the repair through the canonical workflow and managed local publication/retirement; do not apply or validate inside the stopped Source501 run.
 
 ## Validation Notes
 
@@ -87,3 +87,7 @@ checked_summary_ja: bootstrapの検証fixtureへ展開済み設定を渡す
 - Preserve the current repair_required state and every old ledger byte. Passing narrow smoke or old source captures are not formal completion; after this repair is checked, Source501 needs published activation and a fresh exact-target source execution with its full original suite.
 - Provisional502 uses checked structured inputsha256:13757506163117ca6ad9be211b1b056a6df3011217a5f80cf3cf0500ccd2b61d. Original admitted input/write evidence stays retained; the only provisional clarification names remote PR merge explicitly and changes no actual authority, requirement, scope, condition, acceptance or witness.
 - Coherent three-path authoring passed unchanged scripts/lint-project-workflow.sh and tests/smoke.sh in this exact task's own locked environment. Raw output digests are sha256:8b488047bf5b57a659167023cd8fcee9fb6682c870745c673e3346b4bd630ba2 and sha256:922083ddbbf4ec24dbd129fde8578f2f13484eab6abce001aae8fb373fc6ddca; plan/index/HEAD/staged tree and original stopped501 state/journal stayed fixed. Complete capture sha256:0fd1e884ef960a054c81af831183e4f277d7ca88ced33352628b3a9cd31f0b85 is an authoring prerequisite, not repair product acceptance.
+- Independent review01 reported Medium for copying root routing rather than actual generated policy data; receiptsha256:a60f5a988f3083d07378f8ca85abc3b9ed2ddc07b40cdf1b3304c07413db78c6 remains retained. One bounded correction uses the existing isolated Copier copy interface and only copies its generated routing index; all original security assertions remain unchanged. Fresh native review02 cleared exact targetsha256:72c8bb0176c4b8d45d7c5ed677ae5a295c8153214466de873adbd61294c2c0a3 with receiptsha256:640e30afbec03697c241a89c66561ed9c0926d7888410314906f68b3a3ee2924.
+- All three existing real bootstrap CLI security scenarios passed with genuinely generated routing. A separate actual installed pin-tools/check against the retained real PR24 source also passed with model_executed:false and grants_authority:false; the private record preserves two earlier incomplete smoke-layout refusals instead of discarding them. No second actual PR inference or candidate application was performed.
+- The complete unchanged focused command python3 tests/test-validation-tools.py passed691tests; outputsha256:0a98016300eca0c099b9918eb8d041b7b28bb7e0e6de774e6c4e97d16d550bdc. Both unchanged authoritative commands passed: lint outputsha256:502c6c5c25a05c4ef1a7e6d4e2fdde0e29ab9e3a0c25afb2f36101150846a2d1 and smoke outputsha256:93b77672aee93df4566fb37974239ae2511f9fd52eb57e346778d7b3a560e778. Smoke retained its existing generated context-consumer BrokenPipeError while the whole command exited0; it was not suppressed or rerun.
+- Product/plan/index/HEAD/index-content stayed fixed during each complete stage, proofsha256:5f7560b7968ec175b59b5fc77c6f3076fb8ed29ea806eca36d20fa9b4b46036d. The canonical parent accepted only exact reviewed product commitd7230bf97b1f598a74b689af3591313232ec90ef after both full captures. Stopped Source501 state/journal remained byte-identical; this repair's proof does not transfer to its future fresh execution.

@@ -10,4 +10,3 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 501	docs/plan/active/501-bind-pr-candidates-to-canonical-acceptance.md	deferred
-502	docs/plan/active/502-repair-rendered-routing-in-bootstrap-fixtures.md	in_progress
