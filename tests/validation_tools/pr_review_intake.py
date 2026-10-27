@@ -2173,7 +2173,8 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                         os.close(ready_read); os.close(ready_write)
 
 
-    def repair_fixture(self, project: Path | None = None, *, validation_extras: tuple[str, ...] = ()) -> tuple:
+    def repair_fixture(self, project: Path | None = None, *, validation_extras: tuple[str, ...] = (),
+                       workflow_validation: bool = False) -> tuple:
         """Use inert model data but real source, state, sandbox and validation."""
         source = self.base / "repair-source"
         source.mkdir()
@@ -2185,7 +2186,12 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             target = source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("# Inert validation input\n")
-        (source / "checks.py").write_text(
+        validation_paths = ["checks.py"]
+        if workflow_validation:
+            prefix = ".project-agent-workflow/scripts" if project is not None else "scripts"
+            validation_paths = [prefix + "/checks.py", prefix + "/snapshot.py"]
+        read_paths = ["src/calc.py", validation_paths[0], "support.py", *validation_paths[1:], *validation_extras]
+        check_content = (
             "import os, socket\nfrom pathlib import Path\n"
             "raw = Path('src/calc.py').read_bytes()\n"
             "assert b'\\r\\n' in raw and raw.count(b'\\n') == raw.count(b'\\r\\n')\n"
@@ -2197,10 +2203,31 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             "try:\n    connection.connect(('1.1.1.1',443))\n"
             "except OSError:\n    pass\nelse:\n    raise AssertionError('network escaped')\n"
             "finally:\n    connection.close()\n")
+        checker = source / validation_paths[0]
+        checker.parent.mkdir(parents=True, exist_ok=True)
+        if workflow_validation:
+            check_content += (
+                "import subprocess\n"
+                "assert subprocess.check_output(['git','show',':src/calc.py']) == raw\n"
+                "assert subprocess.check_output(['git','hash-object','--path=src/calc.py','src/calc.py']).strip() == subprocess.check_output(['git','rev-parse',':src/calc.py']).strip()\n"
+                "assert subprocess.run(['git','config','--get','remote.origin.url'],capture_output=True).returncode != 0\n"
+                "Path('src/calc.py').write_text('first validator mutation\\n')\n"
+                "Path('cross-validation-marker').write_text('must not survive')\n")
+            (source / validation_paths[1]).write_text(
+                "import subprocess\nfrom pathlib import Path\n"
+                "assert not Path('cross-validation-marker').exists()\n"
+                "raw = Path('src/calc.py').read_bytes()\n"
+                "scope = {}\nexec(compile(raw,'src/calc.py','exec'),scope)\n"
+                "assert [scope['adult'](age) for age in (17,18,19)] == [False,True,True]\n"
+                "assert subprocess.check_output(['git','show',':src/calc.py']) == raw\n"
+                f"assert set(subprocess.check_output(['git','ls-files','-z']).decode().split('\\0')[:-1]) == set({read_paths!r})\n"
+                "assert subprocess.run(['git','rev-parse','--verify','HEAD'],capture_output=True).returncode != 0\n"
+                "assert subprocess.run(['git','config','--get','remote.origin.url'],capture_output=True).returncode != 0\n")
+        checker.write_text(check_content)
         for command in (["init", "-q"], ["config", "user.name", "Isolated fixture"],
                         ["config", "user.email", "fixture@example.invalid"],
                         ["remote", "add", "origin", "https://github.com/example/project.git"],
-                        ["add", "."], ["commit", "-qm", "Inert boundary fixture"]):
+                        ["add", "-f", "."], ["commit", "-qm", "Inert boundary fixture"]):
             result = subprocess.run(["git", *command], cwd=source, capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
@@ -2217,9 +2244,10 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         request = {"schema_version": 1, "repository": "example/project", "pr": 7,
                    "item": item["item"], "revision": item["revision"], "head_sha": head,
                    "target_digest": item["target_digest"], "requirements": ["adult(age) is true exactly when age >=18."],
-                   "read_scope": ["src/calc.py", "checks.py", "support.py", *validation_extras],
-                   "write_scope": ["src/calc.py"], "validation_scope": ["checks.py", "support.py"],
-                   "validation": [["python3", "-I", "-S", "-B", "checks.py"]], "timeout_seconds": 20}
+                   "read_scope": read_paths,
+                   "write_scope": ["src/calc.py"], "validation_scope": [*validation_paths, "support.py"],
+                   "validation": [["python3", "-I", "-S", "-B", path] for path in validation_paths],
+                   "timeout_seconds": 20}
         request_path = self.base / "repair-request.json"
         request_path.write_text(json.dumps(request))
         request_path.chmod(0o600)
@@ -2337,6 +2365,53 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(json.loads(checked.stdout)["freshness"], "retained_observation_only")
         self.assertEqual((source / "src/calc.py").read_bytes(), original)
+
+    def test_repair_declared_workflow_validators_use_fresh_git_candidate_snapshots(self) -> None:
+        case = self.repair_fixture(workflow_validation=True)
+        _module, scripts, source, request_path, request, _original = case
+        before = {path: (source / path).read_bytes() for path in request["read_scope"]}
+        checked = subprocess.run([sys.executable, "-B", scripts / "pr-review-repair.py", "check",
+            "--state", self.state, "--request", request_path, "--repository-root", source, *self.repair_tool_flags],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        status, stdout, stderr, _output, _calls = self.repair_call(case, "workflow-validated")
+        self.assertEqual(status, 0, stderr)
+        report = json.loads(stdout)
+        self.assertEqual(report["outcome"], "validated_candidate")
+        self.assertEqual([(row["command"], row["exit_status"]) for row in report["candidate"]["validation"]],
+                         [(command, 0) for command in request["validation"]])
+        self.assertFalse(report["applied"])
+        self.assertEqual({path: (source / path).read_bytes() for path in request["read_scope"]}, before)
+        status, stdout, _stderr, _output, _calls = self.repair_call(
+            case, "workflow-failed", replacement="def adult(age):\r\n    return age >= 19\r\n")
+        self.assertEqual(status, 1)
+        failed = json.loads(stdout)
+        self.assertEqual(failed["outcome"], "candidate_validation_failed")
+        self.assertEqual([row["command"] for row in failed["candidate"]["validation"]], request["validation"][:1])
+        self.assertNotEqual(failed["candidate"]["validation"][0]["exit_status"], 0)
+        self.assertEqual({path: (source / path).read_bytes() for path in request["read_scope"]}, before)
+
+    def test_repair_workflow_validation_inputs_never_grant_writes_or_private_reads(self) -> None:
+        private_paths = ("scripts/.env.py", "scripts/.codex/forbidden.py", "docs/agent/forbidden.py")
+        case = self.repair_fixture(workflow_validation=True, validation_extras=private_paths)
+        request_path, original = case[3:5]
+        original = {**original, "read_scope": [path for path in original["read_scope"] if path not in private_paths]}
+        scenarios = [
+            {**original, "write_scope": [original["validation"][0][-1]]},
+            {**original, "validation_scope": ["support.py"]},
+        ]
+        for path in private_paths:
+            scenarios.append({**original, "read_scope": [*original["read_scope"], path],
+                              "validation_scope": [*original["validation_scope"], path]})
+        before = self.state.read_bytes()
+        for number, request in enumerate(scenarios):
+            with self.subTest(number=number):
+                request_path.write_text(json.dumps(request))
+                status, stdout, _stderr, output, calls = self.repair_call(case, "workflow-refused-" + str(number))
+                self.assertEqual((status, stdout, calls), (1, "", 0))
+                self.assertFalse(output.exists())
+                self.assertEqual(self.state.read_bytes(), before)
+
 
     def test_repair_nonvalid_judgments_never_generate_candidates(self) -> None:
         case = self.repair_fixture()
@@ -2675,23 +2750,25 @@ runpy.run_path(sys.argv[0],run_name='__main__')
 
 def _installed_repair_case(project: Path) -> None:
     """Exercise the installed complete candidate path with inert model data."""
-    fixture = PrReviewIntakeTest()
-    fixture.setUp()
-    try:
-        case = fixture.repair_fixture(project)
-        status, stdout, stderr, output, _calls = fixture.repair_call(case, "installed-validated")
-        fixture.assertEqual(status, 0, stderr)
-        report = json.loads(stdout)
-        fixture.assertEqual(report["outcome"], "validated_candidate")
-        fixture.assertTrue(report["candidate"]["validation_passed"])
-        fixture.assertFalse(report["applied"])
-        fixture.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
-        fixture.assertIn(b"+    return age >= 18\r", (output / "candidate.patch").read_bytes())
-        status, stdout, _stderr, output, calls = fixture.repair_call(case, "installed-no-candidate", judgment="specification_decision")
-        fixture.assertEqual((status, json.loads(stdout)["outcome"], calls), (0, "no_candidate", 1))
-        fixture.assertFalse((output / "candidate.patch").exists())
-    finally:
-        fixture.tearDown()
+    for workflow_validation in (False, True):
+        fixture = PrReviewIntakeTest()
+        fixture.setUp()
+        try:
+            case = fixture.repair_fixture(project, workflow_validation=workflow_validation)
+            status, stdout, stderr, output, _calls = fixture.repair_call(case, "installed-validated")
+            fixture.assertEqual(status, 0, stderr)
+            report = json.loads(stdout)
+            fixture.assertEqual(report["outcome"], "validated_candidate")
+            fixture.assertTrue(report["candidate"]["validation_passed"])
+            fixture.assertEqual([row["command"] for row in report["candidate"]["validation"]], case[4]["validation"])
+            fixture.assertFalse(report["applied"])
+            fixture.assertEqual((case[2] / "src/calc.py").read_bytes(), case[5])
+            fixture.assertIn(b"+    return age >= 18\r", (output / "candidate.patch").read_bytes())
+            status, stdout, _stderr, output, calls = fixture.repair_call(case, "installed-no-candidate", judgment="specification_decision")
+            fixture.assertEqual((status, json.loads(stdout)["outcome"], calls), (0, "no_candidate", 1))
+            fixture.assertFalse((output / "candidate.patch").exists())
+        finally:
+            fixture.tearDown()
 
 
 def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:

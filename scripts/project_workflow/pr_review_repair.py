@@ -86,9 +86,11 @@ def _exact(s, value, keys, label):
     return s.intake.exact(value, set(keys.split()), label)
 
 
-def _path(s, value: Any) -> str:
+def _path(s, value: Any, *, validation: bool = False) -> str:
     path = s.inputs.normalize_input_path(value)
-    if path.startswith(PROTECTED) or any(part.startswith(".git") for part in path.split("/")):
+    workflow_validation = (validation and path.startswith(("scripts/", ".project-agent-workflow/scripts/"))
+                           and path.endswith(".py"))
+    if (path.startswith(PROTECTED) and not workflow_validation) or any(part.startswith(".git") for part in path.split("/")):
         raise RepairError("workflow, configuration or version-control paths are protected")
     return path
 
@@ -111,12 +113,13 @@ def _request(s, path: Path):
         raise RepairError("parent-declared requirements are required")
     for requirement in requirements:
         s.intake.text(requirement, "requirement")
-    for key in ("read_scope", "write_scope", "validation_scope"):
+    for key in ("validation_scope", "read_scope", "write_scope"):
         paths = value[key]
         if not isinstance(paths, list) or not 1 <= len(paths) <= 64:
             raise RepairError("scope requires one through 64 exact paths")
         for item in paths:
-            _path(s, item)
+            validation_input = key == "validation_scope" or (key == "read_scope" and item in value["validation_scope"])
+            _path(s, item, validation=validation_input)
         if len(set(paths)) != len(paths):
             raise RepairError("scope repeats a path")
     if not set(value["write_scope"]) <= set(value["read_scope"]):
@@ -390,6 +393,13 @@ def _materialize(files, root):
         path.chmod(0o755 if row["mode"] == "100755" else 0o644)
 
 
+def _prepare_git(s, root, git_prefix, environment):
+    for command in ([*git_prefix, "init", "--template=", "-q"], [*git_prefix, "add", "--", "."]):
+        result = s.processes.capture(command, cwd=root, env=environment, keep_stderr=False)
+        if result.returncode:
+            raise RepairError("inert Git snapshot could not be prepared")
+
+
 def _candidate(s, request, files, replacements, destination):
     bwrap = shutil.which("bwrap", path=os.defpath)
     git = shutil.which("git", path=os.defpath)
@@ -404,11 +414,9 @@ def _candidate(s, request, files, replacements, destination):
         git_prefix = [git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
                       "-c", "core.attributesFile=/dev/null"]
         environment = s.processes.local_environment()
-        environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
-        for command in ([*git_prefix, "init", "-q"], [*git_prefix, "add", "--", "."]):
-            result = s.processes.capture(command, cwd=clone, env=environment, keep_stderr=False)
-            if result.returncode:
-                raise RepairError("inert candidate baseline could not be prepared")
+        environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                           GIT_CONFIG_SYSTEM=os.devnull, GIT_ATTR_NOSYSTEM="1")
+        _prepare_git(s, clone, git_prefix, environment)
         shadows = s.runner.prepare_writable_shadows(clone_dir=clone, scratch_dir=scratch,
             scope_entries=[row["path"] for row in replacements])
         # The executable program is constant; all model text is stdin data.
@@ -436,9 +444,11 @@ def _candidate(s, request, files, replacements, destination):
             test_root.mkdir()
             test_scratch.mkdir()
             _materialize(candidate_files, test_root)
+            _prepare_git(s, test_root, git_prefix, environment)
             executable = shutil.which(command[0], path=os.defpath)
             argv = s.runner.build_bwrap_command(bwrap_bin=bwrap, clone_dir=test_root, scratch_dir=test_scratch,
-                command=[executable, *command[1:]], env_vars={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+                command=[executable, *command[1:]],
+                env_vars={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1", "GIT_ATTR_NOSYSTEM": "1"},
                 writable_clone=True, network_enabled=False)
             observed = _local(s, argv, test_root, timeout=request["timeout_seconds"])
             row = {"command": command, "exit_status": observed.returncode,

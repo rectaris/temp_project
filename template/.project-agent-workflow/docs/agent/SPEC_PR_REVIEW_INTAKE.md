@@ -397,7 +397,10 @@ Replace the illustrative identity placeholders with the exact retained report va
 Requirements, selected code, writable paths and validation are parent-owned inputs, never inferred authority from a PR comment or model result.
 Use one through 64 unique exact tracked regular UTF-8 source paths, at most 1 MiB per file and 8 MiB total.
 Write scope must be included in read scope.
-Root `scripts/`, `template/`, managed/agent configuration, credentials, Git and plan paths are refused in both layouts.
+Workflow, managed/agent configuration, credentials, Git and plan paths remain protected repair writes and ordinary source reads in both layouts.
+The sole additional read class is exact Python files beneath `scripts/` or `.project-agent-workflow/scripts/` that the parent explicitly includes in both `validation_scope` and `read_scope`.
+Shared credential/private/instruction exclusions still apply before that exception; `template/` and other managed or policy paths gain no read permission.
+These frozen files are inert model/validation inputs, never code imported by the trusted launcher or permission to change them.
 Validation is one through 32 fixed argv arrays in the exact form `["python3", "-I", "-S", "-B", "<protected-script.py>"]`, using the available fixed system `python3`.
 The final operand must be a direct `.py` file in `validation_scope`, not an option or stdin selector; no additional arguments are admitted.
 Implicit make/build entrypoints, Python `-m`, shell commands, alternate options and unclassified execution are refused rather than discovered or wrapped automatically.
@@ -453,6 +456,10 @@ Model output supplies no executable command, scope change or validation change.
 The existing sandbox runner's full validation-authority path predicate and the explicit parent-owned `validation_scope` both apply before inference; conservative additional exclusions never replace that predicate.
 The existing Bubblewrap exact-file shadows generate a patch in an inert temporary source snapshot, without credentials or shared network.
 Each fixed validation command runs separately in a fresh credential-free, network-isolated candidate snapshot.
+Before each validation, the parent initializes a new Git repository/index from only those selected candidate files; it never copies original Git metadata, history, remote configuration, hooks, user configuration or credentials.
+Synthetic repositories use an empty initialization template, and parent Git operations and validation environments disable system attributes so ambient attributes cannot normalize the selected bytes.
+Git-dependent validators therefore inspect a synthetic selected-file repository, not the original full project or its history.
+This bounded check does not replace any complete project mandatory validation.
 Only all observed zero exit statuses yield `validated_candidate`.
 A nonzero validation yields `candidate_validation_failed`, keeps the unapplied patch and observed command/exit/output digests, and returns nonzero.
 Missing results, interruption or another failure never establish validation success.
