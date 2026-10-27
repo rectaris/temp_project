@@ -2265,6 +2265,17 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         module = load_module(implementation, "repair_consumer_" + str(project is not None))
         return module, scripts, source, request_path, request, original
 
+    def copy_generated_routing(self, project: Path) -> None:
+        rendered = self.base / "rendered-routing"
+        result = subprocess.run([sys.executable, "-I", "-m", "copier", "copy",
+            "--quiet", "--trust", "--defaults", "--vcs-ref", "HEAD",
+            "-d", "project_name=Bootstrap security fixture",
+            "-d", "project_slug=bootstrap-security-fixture", ROOT, rendered],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shutil.copy2(rendered / ".project-agent-workflow/docs/agent/spec-index.yaml",
+                     project / ".project-agent-workflow/docs/agent/spec-index.yaml")
+
     def repair_call(self, case: tuple, identity: str, *, judgment: str = "valid",
                     invalid: str | None = None, replacement: str | None = None, live: bool = False) -> tuple:
         module, scripts, source, request_path, request, _original = case
@@ -2591,6 +2602,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         clone = self.generated
         shutil.copytree(ROOT / "template/.project-agent-workflow", clone / ".project-agent-workflow",
                         dirs_exist_ok=True)
+        self.copy_generated_routing(clone)
         scripts = clone / ".project-agent-workflow/scripts"
         launcher = scripts / "pr-review-repair.py"
         managed = scripts / "pr_review_repair.py"
@@ -2699,6 +2711,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         clone = self.generated
         shutil.copytree(ROOT / "template/.project-agent-workflow", clone / ".project-agent-workflow",
                         dirs_exist_ok=True)
+        self.copy_generated_routing(clone)
         subprocess.run(["git", "-C", clone, "-c", "core.hooksPath=/dev/null", "init", "-q", "-b", "main"],
                        check=True, capture_output=True, timeout=30)
         scripts = clone / ".project-agent-workflow/scripts"
