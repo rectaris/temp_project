@@ -1,6 +1,6 @@
 # Verify selected CI from the same fresh accepted-candidate observation
 
-status: in_progress
+status: checked
 primary_invariant: An optional combined PR verification succeeds only when the exact candidate retains canonical parent acceptance and every caller-selected CI in the same fresh coherent observation is uniquely successful; these distinct facts confer no new authority.
 task_types:
   - template_workflow
@@ -82,15 +82,24 @@ checked_summary_ja: 正式受入れを確認した候補の最新PR観測で指�
 
 ## Tasks
 
-- [ ] Expose existing repeatable check, App-specific check and status selectors only on verify-acceptance and reject invalid selections before external reads.
-- [ ] Retain the one fresh complete observation and reuse existing CI evaluation while preserving all source, canonical-history and candidate-artifact checks.
-- [ ] Keep proven parent acceptance and selected-CI outcomes separate, preserving selector-free behavior and non-inferencing/nonmutating boundaries.
-- [ ] Exercise actual CLI fresh/saved divergence, unsuccessful/ambiguous/unknown producers, head drift and concurrent canonical invalidation through root and installed consumers; mirror specification and changelog.
-- [ ] Obtain genuine exact-target independent clearance, run every unchanged focused and authoritative command, commit and canonically accept the product.
-- [ ] Complete and archive the plan, publish locally and retire its exact task checkout/branch; update only evidence-backed Issue subconditions and select the next independent remaining feature.
+- [x] Expose existing repeatable check, App-specific check and status selectors only on verify-acceptance and reject invalid selections before external reads.
+- [x] Retain the one fresh complete observation and reuse existing CI evaluation while preserving all source, canonical-history and candidate-artifact checks.
+- [x] Keep proven parent acceptance and selected-CI outcomes separate, preserving selector-free behavior and non-inferencing/nonmutating boundaries.
+- [x] Exercise actual CLI fresh/saved divergence, unsuccessful/ambiguous/unknown producers, head drift and concurrent canonical invalidation through root and installed consumers; mirror specification and changelog.
+- [x] Obtain genuine exact-target independent clearance, run every unchanged focused and authoritative command, commit and canonically accept the product.
+- [x] Complete and archive the plan, publish locally and retire its exact task checkout/branch; update only evidence-backed Issue subconditions and select the next independent remaining feature.
 
 ## Validation Notes
 
 - Owner instruction: 提案の方針で、 Issue にある機能の残件や未確認事項を減らすように作業を進めよ。 The owner also requests Orca supervised orchestration, closing settled tabs, evidence-backed Issue updates and autonomous next-target selection.
 - Orca run run_ae4dab1f2777 created one subordinate orchestrator. Both attempted nested read-only starts refused depth2/max1 without effects; preserve the limit and use accepted sequential inline mapping.
 - Unnumbered decision audit is private at issue-orca-development-20261028/fresh-ci-decision-audit.txt. The advisory referent contract separates existing formal acceptance, the selected fresh CI record and its success predicate.
+- Product commit: `96ac992894ec117aa3388b33644611ad489acd5c`; canonical necessity-1 acceptance: `fresh-ci505-accepted01` in external run `issue23-fresh-ci-505-20261028`. Exact reviewed target: `sha256:b895566366484c57b06c84fa233bbed7d496c4c1af45ebfc4a246c44f642739c`.
+- Actual sealed CLI before the change refused the unavailable selector. After the change, controlled GitHub responses proved stale-saved/fresh-failed CI returns exit 1 with formal acceptance true, and fresh-successful CI returns exit 0 with both predicates true. Canonical history, source and artifacts stayed unchanged. This is not live operational GitHub CI.
+- The shared root/generated/installed counterexamples cover App identity, unknown/duplicate/unfinished/missing CI, status failure, malformed selectors before GET/output, changed head, foreign CI head and canonical policy/journal invalidation during refresh. Three initial selective execution tests passed; later full declared commands supersede that diagnostic result.
+- Genuine native route and exact-target review used existing dispatch/collect and parent admission with the canonical independent registry. Review `fresh-ci505-review01` reported no findings; reviewer session `sha256:77441c191685147008b558d6a2e1ef410f2324acad5d596c4371b7fb5c6432c4` was admitted once. Native execution does not establish unobserved provider-side identity.
+- All declared focused commands passed unchanged in this task checkout through `uv run --locked`: `python3 tests/test-plan-execution-state.py`, `python3 tests/test-validation-tools.py`, `tests/copier-update.sh --require-copier`. All declared authoritative commands passed unchanged: `scripts/lint-project-workflow.sh`, `tests/smoke.sh`. Their actual output digests and ordered exits are retained in the external focused/authoritative receipts and admitted to the canonical journal.
+- Early selected checks also passed; they did not replace any formal command. The formal capture process measured 4074.05 seconds for all five commands and their receipt operations, not provider or human preparation time.
+- One optional-evidence preparation refused caller-created mode-0664 summaries before native claim or provider execution. The unsuitable originals and refusal were retained unchanged; they were not copied or chmodded into admissibility. The successful exact-source request omitted those optional inputs and retained all mandatory plan/specification/diff content. A reviewed local feedback draft records the operating omission, unknown template attribution and earlier application of existing secure-evidence guidance; it is not a saved tracked record.
+- Managed closure/publication and Issue updates are parent-owned handoff actions; no remote push, deployment, real CI operation or whole-Issue23 completion is authorized or claimed by this product. Next independent candidate: source-bound other importers in the existing observed static subgraph for #16, not actual responsibility separation or complete runtime impact.
+- A supplementary post-archive lint invocation was interrupted by the caller's 300-second process deadline. It did not finish, supplies no additional passing validation claim and never reached its chained Git staging/commit. No test failure exit was observed. The exact product target had already passed both unchanged formal validation stages and canonical implementation acceptance; those retained receipts are not replaced or rerun by this interrupted extra invocation.
