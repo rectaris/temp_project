@@ -370,3 +370,4 @@ id	path
 503	docs/plan/checked/2026/10/16-31/503-serialize-explicit-pr-operations-and-reconcile-restarts.md
 504	docs/plan/checked/2026/10/16-31/504-import-pr24-research-provenance-clarification.md
 505	docs/plan/checked/2026/10/16-31/505-verify-selected-ci-from-fresh-pr-observation.md
+506	docs/plan/checked/2026/10/16-31/506-show-observed-static-import-dependents.md
