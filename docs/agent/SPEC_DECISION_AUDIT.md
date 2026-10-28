@@ -208,6 +208,26 @@ members rather than enumerating every simple cycle. An empty `cycles` list
 means no cycle was found in that observed subgraph only, never complete-project
 or executed acyclicity. Unavailable nodes and unresolved imports remain visible;
 per-file stability is still no atomic cross-file or executed-source guarantee.
+
+The reverse_dependents view contains one path-sorted row for each declared Python observation, with its captured target path/digest, status and reason; unknown targets retain null direct and transitive sets.
+
+Direct dependents are other declared parsed sources with a recorded relative-import edge to the target.
+
+Transitive dependents include direct dependents and other declared parsed sources reaching the target through recorded relative-import edges.
+
+Each parsed row's `direct` and `transitive` arrays contain distinct path-sorted
+`{"path": ..., "sha256": ...}` endpoints from the existing observations.
+Both sets exclude the target itself, including self-loops and mutual cycles;
+the original relations and cycles still retain that evidence.
+Unavailable or unparseable targets retain their original unknown status,
+reason and captured digest (possibly null), with both dependent sets null.
+Empty arrays for parsed targets mean only that no other source was found in
+this supplied subgraph. Unresolved imports can still hide actual consumers.
+Derive this view only from the already captured nodes and relations, with no
+new file acquisition, inferred paths, module resolution or source execution.
+These are candidates for inspection, not complete runtime dependencies,
+mandatory edits, forbidden dependencies or responsibility-separation proof.
+
 The aggregate grants no scope, policy, execution, review or acceptance authority.
 Ordinary checks, existing source/candidate rows and authoring decisions remain
 unchanged; full runtime dependency and responsibility-separation work is retained.

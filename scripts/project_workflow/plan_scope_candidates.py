@@ -315,9 +315,34 @@ def _describe_relative_import_relations(observations: list[dict[str, Any]]) -> d
         for potential in row["potential_runtime_loads"]:
             unresolved.append({"source": origin, **potential, "reason": "potential_runtime_load",
                                "execution_context": "unknown"})
+    reverse: dict[str, set[str]] = {path: set() for path in adjacency}
+    for origin, destinations in adjacency.items():
+        for destination in destinations:
+            reverse[destination].add(origin)
+    reverse_dependents = []
+    for path, row in sorted(indexed.items()):
+        direct = transitive = None
+        if row["status"] == "parsed":
+            seen, pending = {path}, [path]
+            while pending:
+                for origin in reverse[pending.pop()]:
+                    if origin not in seen:
+                        seen.add(origin)
+                        pending.append(origin)
+            seen.remove(path)
+            direct = [{"path": origin, "sha256": indexed[origin]["sha256"]}
+                      for origin in sorted(reverse[path]) if origin != path]
+            transitive = [{"path": origin, "sha256": indexed[origin]["sha256"]}
+                          for origin in sorted(seen)]
+        reverse_dependents.append({
+            "target": {"path": path, "sha256": row["sha256"]},
+            "status": row["status"], "reason": row["reason"],
+            "direct": direct, "transitive": transitive,
+        })
     return {
         "scope": "observed_static_subgraph", "advisory_only": True, "grants_authority": False,
         "nodes": nodes, "relations": relations, "unresolved": unresolved,
+        "reverse_dependents": reverse_dependents,
         "cycles": [{"members": [{"path": path, "sha256": indexed[path]["sha256"]}
                                   for path in members]}
                    for members in _observed_cycle_components(adjacency)],
@@ -326,8 +351,11 @@ def _describe_relative_import_relations(observations: list[dict[str, Any]]) -> d
             "Imported attributes, wildcard exports and attribute-versus-submodule selection are unknown.",
             "All execution contexts are unknown, including conditional, nested and type-only imports.",
             "Cycles are observed static subgraph components, not executed cycles or complete-project absence proofs.",
-            "Absolute, undeclared, unavailable, ambiguous, dynamic and indirect relationships remain unverified.",
+            "Absolute, undeclared, unavailable, ambiguous, dynamic and runtime-indirect relationships remain unverified.",
             "Per-file stable observations do not prove an atomic cross-file snapshot or executed-source identity.",
+            "Reverse dependents describe other parsed sources in this observed subgraph, not complete runtime consumers or required edits.",
+            "Transitive dependents include direct ones; the target itself is excluded even in cycles.",
+            "Unknown target observations have unknown dependent sets, not evidence of no consumers.",
         ],
     }
 

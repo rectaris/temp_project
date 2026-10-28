@@ -121,6 +121,7 @@ def _exercise_relative_import_cli(script: Path, profile: str) -> None:
                          + "from .undeclared import value\n__import__('dynamic')\n"),
             "pkg/b.py": "from .a import value\n",
             "pkg/self.py": "from .self import value\n",
+            "pkg/upstream.py": "from .a import value\n",
             "pkg/leaf.py": "value = 1\n",
             "pkg/nested/deep.py": "from ..leaf import value\n",
             "pkg/package/__init__.py": "from ..leaf import value\n",
@@ -166,6 +167,7 @@ def _exercise_relative_import_cli(script: Path, profile: str) -> None:
             ("pkg/a.py", "pkg/package/__init__.py"), ("pkg/b.py", "pkg/a.py"),
             ("pkg/self.py", "pkg/self.py"), ("pkg/nested/deep.py", "pkg/leaf.py"),
             ("pkg/package/__init__.py", "pkg/leaf.py"),
+            ("pkg/upstream.py", "pkg/a.py"),
         }, pairs)
         case.assertEqual([["pkg/a.py", "pkg/b.py"], ["pkg/self.py"]],
                          [[node["path"] for node in cycle["members"]] for cycle in graph["cycles"]])
@@ -200,6 +202,45 @@ def _exercise_relative_import_cli(script: Path, profile: str) -> None:
             for member in cycle["members"]:
                 case.assertEqual("sha256:" + hashlib.sha256((root / member["path"]).read_bytes()).hexdigest(),
                                  member["sha256"])
+
+        def assert_reverse(record, direct, transitive):
+            rows = record["reverse_dependents"]
+            case.assertEqual(declared, [row["target"]["path"] for row in rows])
+            unknown = {"pkg/absent.py": "source_unavailable",
+                       "pkg/broken.py": "syntax_or_parser_limit"}
+
+            def endpoints(paths):
+                return [{"path": path, "sha256": "sha256:" + hashlib.sha256(
+                    (root / path).read_bytes()).hexdigest()} for path in sorted(paths)]
+
+            for row in rows:
+                path = row["target"]["path"]
+                expected_target = endpoints([path])[0] if path in sources else {
+                    "path": path, "sha256": None}
+                case.assertEqual(expected_target, row["target"])
+                if path in unknown:
+                    case.assertEqual("unknown", row["status"])
+                    case.assertEqual(unknown[path], row["reason"])
+                    case.assertIsNone(row["direct"])
+                    case.assertIsNone(row["transitive"])
+                else:
+                    case.assertEqual("parsed", row["status"])
+                    case.assertIsNone(row["reason"])
+                    case.assertEqual(endpoints(direct.get(path, [])), row["direct"])
+                    case.assertEqual(endpoints(transitive.get(path, [])), row["transitive"])
+
+        assert_reverse(graph, {
+            "pkg/a.py": ["pkg/b.py", "pkg/upstream.py"],
+            "pkg/b.py": ["pkg/a.py"],
+            "pkg/leaf.py": ["pkg/a.py", "pkg/nested/deep.py", "pkg/package/__init__.py"],
+            "pkg/package/__init__.py": ["pkg/a.py"],
+        }, {
+            "pkg/a.py": ["pkg/b.py", "pkg/upstream.py"],
+            "pkg/b.py": ["pkg/a.py", "pkg/upstream.py"],
+            "pkg/leaf.py": ["pkg/a.py", "pkg/b.py", "pkg/nested/deep.py",
+                            "pkg/package/__init__.py", "pkg/upstream.py"],
+            "pkg/package/__init__.py": ["pkg/a.py", "pkg/b.py", "pkg/upstream.py"],
+        })
         # Removing the observed back edges changes this subgraph only; unresolved facts remain.
         (root / "pkg/b.py").write_text("value = 1\n")
         (root / "pkg/self.py").write_text("value = 1\n")
@@ -211,6 +252,18 @@ def _exercise_relative_import_cli(script: Path, profile: str) -> None:
         case.assertTrue(acyclic_graph["unresolved"])
         case.assertEqual(before_acyclic, snapshot())
         case.assertFalse(marker.exists())
+        assert_reverse(acyclic_graph, {
+            "pkg/a.py": ["pkg/upstream.py"],
+            "pkg/b.py": ["pkg/a.py"],
+            "pkg/leaf.py": ["pkg/a.py", "pkg/nested/deep.py", "pkg/package/__init__.py"],
+            "pkg/package/__init__.py": ["pkg/a.py"],
+        }, {
+            "pkg/a.py": ["pkg/upstream.py"],
+            "pkg/b.py": ["pkg/a.py", "pkg/upstream.py"],
+            "pkg/leaf.py": ["pkg/a.py", "pkg/nested/deep.py", "pkg/package/__init__.py",
+                            "pkg/upstream.py"],
+            "pkg/package/__init__.py": ["pkg/a.py", "pkg/upstream.py"],
+        })
 
 
 def _exercise_catalog_scope_cli(script: Path, profile: str) -> None:
