@@ -226,24 +226,24 @@ def _source(s, root, request):
 
 def _same_observation(s, state, observation, request):
     current = s.intake.reconcile(state, observation)
-    binding, version = _binding(s, current, request)
+    _binding(s, current, request)
     if current["repository"] != state["repository"] or current["allowed_bots"] != state["allowed_bots"]:
         raise RepairError("observation changed repository identity or bot scope")
-    return binding, version
+    return current
 
 
 def _finding(s, args, state, request):
     if args.snapshot is not None:
         snapshot = s.intake.read_input(args.snapshot)
         observation = s.intake.normalize(snapshot, "supplied_snapshot")
-        _same_observation(s, state, observation, request)
+        current = _same_observation(s, state, observation, request)
         kind, identity = request["item"].split(":")
         field = {"review_comment": "review_comments", "review": "reviews", "conversation_comment": "conversation_comments"}[kind]
         rows = [row for row in snapshot[field] if row["id"] == int(identity)]
         if len(rows) != 1:
             raise RepairError("supplied finding is missing or ambiguous")
         body = rows[0].get("body") or ""
-        return body, "supplied_snapshot"
+        return body, "supplied_snapshot", current
     source = state["items"][request["item"]]["versions"][-1]["source"]
     kind = source["kind"]
     suffix = {"review_comment": "pulls/comments/", "review": f"pulls/{request['pr']}/reviews/",
@@ -269,8 +269,8 @@ def _finding(s, args, state, request):
     collected = s.intake.collect(argparse.Namespace(
         repository=request["repository"], pr=request["pr"], allow_bot=state["allowed_bots"],
         provider_configured=True, task_authorized=True), s.scripts)
-    _same_observation(s, state, collected, request)
-    return body, "github_get"
+    current = _same_observation(s, state, collected, request)
+    return body, "github_get", current
 
 
 def _gate(s, service, operation, target):
@@ -726,7 +726,7 @@ def _run(s, args):
             return _operation_snapshot(s, args, request, files)[0]
         try:
             phase("finding")
-            body, provenance = _finding(s, args, state, request)
+            body, provenance, _current = _finding(s, args, state, request)
             if s.intake.digest(body.encode()) != version["source"]["body_digest"]:
                 raise RepairError("finding text does not match retained source")
             s.intake.reject_secret_text(body, "finding text")
@@ -1027,6 +1027,10 @@ def _verify_acceptance(s, args):
         if state is None:
             raise RepairError("current advisory observation is absent")
         binding, _version = _binding(s, state, request)
+        selectors = (args.required_check, args.required_status, args.required_check_app)
+        if any(selectors):
+            # Validate selection syntax only; retained CI never decides fresh success.
+            s.intake._evaluate_required_ci(state, request["head_sha"], *selectors)
         files = _source(s, source, request)
         candidate, patch, report_digest = _accept_report(s, candidate_dir, request, binding, files)
         destination.mkdir(mode=0o700)
@@ -1043,7 +1047,7 @@ def _verify_acceptance(s, args):
             result["phase"] = "fresh_source"
             if not args.provider_configured or not args.task_authorized:
                 raise RepairError("fresh GitHub verification requires the original configured provider and exact task authority")
-            body, provenance = _finding(s, args, state, request)
+            body, provenance, fresh_state = _finding(s, args, state, request)
             if provenance != "github_get" or _source(s, source, request) != files:
                 raise RepairError("fresh source verification or immutable input changed")
             final_repository, final_path, final_raw, final_state, final_proof = _accept_canonical(
@@ -1064,6 +1068,15 @@ def _verify_acceptance(s, args):
                           formal_acceptance_verified=True, canonical_acceptance=proof,
                           candidate_mapping=mapping, current_finding_body_digest=s.io.digest(body.encode("utf-8")),
                           freshness="coherent_current_github_get; recheck before any separately authorized effect")
+            if any(selectors):
+                selected_ci = s.intake._evaluate_required_ci(fresh_state, request["head_sha"], *selectors)
+                selected_ci.update(scope="fresh_github_observation", provenance=provenance)
+                successful = selected_ci["outcome"] == "success"
+                result.update(
+                    outcome=("verified_existing_parent_acceptance_and_selected_ci"
+                             if successful else "selected_ci_not_successful"),
+                    selected_ci=selected_ci, selected_ci_verified=successful)
+                return result, 0 if successful else 1
             return result, 0
         except BaseException as exc:
             result.update(outcome="failed", failure_type=type(exc).__name__, failure_reason=str(exc)[:1000])
@@ -1107,6 +1120,9 @@ def main(argv=None, *, script_dir: Path, trusted_tool_root: Path,
             command.add_argument("--output-dir", required=True, type=Path)
             command.add_argument("--provider-configured", action="store_true")
             command.add_argument("--task-authorized", action="store_true")
+            command.add_argument("--required-check", action="append", default=[])
+            command.add_argument("--required-status", action="append", default=[])
+            command.add_argument("--required-check-app", action="append", default=[])
     try:
         args = parser.parse_args(argv)
         if args.command == "verify-acceptance":

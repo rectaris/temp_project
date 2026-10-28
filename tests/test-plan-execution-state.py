@@ -14262,8 +14262,9 @@ class NecessityExecutionTest(unittest.TestCase):
                                manifest_digest=bootstrap.digest(manifest_path.read_bytes()),
                                request_path=request_path, candidate_dir=candidate_dir)
 
-    def candidate_acceptance_cli(self, case, label, *, mode="normal", canonical_evidence=None):
+    def candidate_acceptance_cli(self, case, label, *, mode="normal", canonical_evidence=None, selectors=()):
         environment = case.intake.fake_github(case.observation, mode)
+        environment["INTAKE_CONTACT"] = str(case.intake.base / (label + "-contact"))
         if mode in ("replace-candidate-report", "remove-candidate-report"):
             environment["INTAKE_CANDIDATE_REPORT"] = str(case.candidate_dir / "report.json")
         if canonical_evidence is not None:
@@ -14276,6 +14277,7 @@ class NecessityExecutionTest(unittest.TestCase):
             "--output-dir", str(case.intake.base / label),
             "--tools-manifest", str(case.manifest), "--tools-digest", case.manifest_digest,
             "--provider-configured", "--task-authorized",
+            *selectors,
         ], cwd=case.cli_scripts.parent, env=environment, capture_output=True, text=True, timeout=120)
 
     def assert_candidate_acceptance_cli(self, case):
@@ -14303,6 +14305,92 @@ class NecessityExecutionTest(unittest.TestCase):
                 self.assertFalse(refused["formal_acceptance_verified"])
         self.assertEqual(self.state.read_bytes(), state_before)
         self.assertEqual(case.intake.state.read_bytes(), intake_before)
+        self.assertEqual(source_before, {path: (case.public / path).read_bytes() for path in source_before})
+        self.assert_candidate_acceptance_selected_ci(case)
+
+    def assert_candidate_acceptance_selected_ci(self, case):
+        original_observation = json.loads(json.dumps(case.observation))
+        original_state = case.intake.state.read_bytes()
+        parent_before = self.state.read_bytes()
+        candidate_before = (case.candidate_dir / "candidate.patch").read_bytes()
+        source_before = {row["path"]: (case.public / row["path"]).read_bytes() for row in case.files}
+        check = original_observation["ci"]["checks"][0]
+        scenarios = [
+            ("fresh-failure", [{**check, "conclusion": "failure"}], [], ("--required-check", "required"), "failure"),
+            ("fresh-app-success", [{**check, "app": {"id": 19}}], [],
+             ("--required-check-app", "19:required"), "success"),
+            ("fresh-other-app", [{**check, "app": {"id": 77}}], [],
+             ("--required-check-app", "19:required"), "missing"),
+            ("fresh-unknown-app", [{**check, "app": {"id": 19}}, {**check, "id": 96}], [],
+             ("--required-check-app", "19:required"), "unknown"),
+            ("fresh-rerun", [{**check, "app": {"id": 19}}, {**check, "id": 96, "app": {"id": 19}}], [],
+             ("--required-check-app", "19:required"), "ambiguous"),
+            ("fresh-queued", [{**check, "status": "queued", "conclusion": None}], [],
+             ("--required-check", "required"), "queued"),
+            ("fresh-null", [{**check, "conclusion": None}], [],
+             ("--required-check", "required"), "unknown"),
+            ("fresh-missing", [], [], ("--required-check", "required"), "missing"),
+            ("fresh-status", [check], original_observation["ci"]["statuses"],
+             ("--required-status", "legacy"), "pending"),
+        ]
+        try:
+            for label, checks, statuses, selectors, outcome in scenarios:
+                with self.subTest(selected_ci=label):
+                    case.observation = json.loads(json.dumps(original_observation))
+                    case.observation["ci"].update(checks=checks, statuses=statuses)
+                    observed = self.candidate_acceptance_cli(case, label, selectors=selectors)
+                    self.assertEqual(observed.returncode, 0 if outcome == "success" else 1, observed.stderr)
+                    report = json.loads(observed.stdout)
+                    self.assertTrue(report["formal_acceptance_verified"])
+                    self.assertEqual(report["selected_ci_verified"], outcome == "success")
+                    self.assertEqual(report["selected_ci"]["requirements"][0]["outcome"], outcome)
+                    self.assertEqual(report["selected_ci"]["scope"], "fresh_github_observation")
+                    self.assertEqual(report["selected_ci"]["provenance"], "github_get")
+                    self.assertFalse(report["applied"] or report["grants_authority"])
+                    self.assertEqual(report, json.loads((case.intake.base / label / "verification.json").read_bytes()))
+                    self.assertEqual(case.intake.state.read_bytes(), original_state)
+            saved_failure = json.loads(json.dumps(original_observation))
+            saved_failure["ci"]["checks"][0]["conclusion"] = "failure"
+            case.intake.ingest(saved_failure)
+            saved_bytes = case.intake.state.read_bytes()
+            case.observation = json.loads(json.dumps(original_observation))
+            case.observation["ci"]["statuses"][0]["state"] = "success"
+            success = self.candidate_acceptance_cli(
+                case, "saved-failure-fresh-success",
+                selectors=("--required-check", "required", "--required-status", "legacy"))
+            self.assertEqual(success.returncode, 0, success.stderr)
+            report = json.loads(success.stdout)
+            self.assertEqual(report["outcome"], "verified_existing_parent_acceptance_and_selected_ci")
+            self.assertTrue(report["formal_acceptance_verified"] and report["selected_ci_verified"])
+            self.assertEqual([row["outcome"] for row in report["selected_ci"]["requirements"]], ["success", "success"])
+            self.assertEqual(case.intake.state.read_bytes(), saved_bytes)
+            for index, selectors in enumerate((
+                    ("--required-check", ""),
+                    ("--required-check", "required", "--required-check", "required"),
+                    ("--required-check-app", "019:required"))):
+                label = "invalid-ci-selection-" + str(index)
+                refused = self.candidate_acceptance_cli(case, label, selectors=selectors)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertFalse((case.intake.base / label).exists())
+                self.assertFalse((case.intake.base / (label + "-contact")).exists())
+            for mode in ("head-change", "head-after-finding"):
+                label = "selected-ci-" + mode
+                refused = self.candidate_acceptance_cli(
+                    case, label, mode=mode, selectors=("--required-check", "required"))
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertFalse(json.loads((case.intake.base / label / "verification.json").read_bytes())[
+                    "formal_acceptance_verified"])
+            case.observation["ci"]["checks"][0]["head_sha"] = "f" * 40
+            stale = self.candidate_acceptance_cli(
+                case, "selected-ci-foreign-head", selectors=("--required-check", "required"))
+            self.assertEqual((stale.returncode, stale.stdout), (1, ""))
+            self.assertFalse(json.loads((case.intake.base / "selected-ci-foreign-head/verification.json").read_bytes())[
+                "formal_acceptance_verified"])
+        finally:
+            case.observation = original_observation
+            case.intake.state.write_bytes(original_state)
+        self.assertEqual(self.state.read_bytes(), parent_before)
+        self.assertEqual((case.candidate_dir / "candidate.patch").read_bytes(), candidate_before)
         self.assertEqual(source_before, {path: (case.public / path).read_bytes() for path in source_before})
 
     def assert_candidate_report_snapshot_bound(self, case):
@@ -14342,20 +14430,26 @@ class NecessityExecutionTest(unittest.TestCase):
                 ("policy", self.repo / "docs/agent/delegation-policy.json"),
                 ("journal", Path(str(self.state) + ".events.jsonl"))):
             original = retained.read_bytes()
-            with self.subTest(canonical_dependency=label):
-                try:
-                    changed = self.candidate_acceptance_cli(
-                        case, "changed-canonical-" + label, mode="mutate-canonical-evidence",
-                        canonical_evidence=retained)
-                    self.assertNotEqual(retained.read_bytes(), original)
-                    self.assertNotEqual(changed.returncode, 0)
-                    report = json.loads((case.intake.base / ("changed-canonical-" + label) /
-                                         "verification.json").read_text())
-                    self.assertFalse(report["formal_acceptance_verified"])
-                    self.assertEqual(self.state.read_bytes(), state_before)
-                    self.assertEqual(case.intake.state.read_bytes(), intake_before)
-                finally:
-                    retained.write_bytes(original)
+            original_conclusion = case.observation["ci"]["checks"][0]["conclusion"]
+            for conclusion in (None, "success", "failure"):
+                identity = label + "-" + str(conclusion)
+                with self.subTest(canonical_dependency=label, selected_ci=conclusion):
+                    try:
+                        case.observation["ci"]["checks"][0]["conclusion"] = conclusion or original_conclusion
+                        changed = self.candidate_acceptance_cli(
+                            case, "changed-canonical-" + identity, mode="mutate-canonical-evidence",
+                            canonical_evidence=retained,
+                            selectors=() if conclusion is None else ("--required-check", "required"))
+                        self.assertNotEqual(retained.read_bytes(), original)
+                        self.assertEqual((changed.returncode, changed.stdout), (1, ""))
+                        report = json.loads((case.intake.base / ("changed-canonical-" + identity) /
+                                             "verification.json").read_text())
+                        self.assertFalse(report["formal_acceptance_verified"])
+                        self.assertEqual(self.state.read_bytes(), state_before)
+                        self.assertEqual(case.intake.state.read_bytes(), intake_before)
+                    finally:
+                        retained.write_bytes(original)
+                        case.observation["ci"]["checks"][0]["conclusion"] = original_conclusion
         unchanged = self.candidate_acceptance_cli(case, "canonical-still-valid")
         self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
         self.assertTrue(json.loads(unchanged.stdout)["formal_acceptance_verified"])

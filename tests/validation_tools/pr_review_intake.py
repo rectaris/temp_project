@@ -3090,7 +3090,9 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         fixture = canonical.NecessityExecutionTest()
         fixture.setUp()
         try:
-            fixture.assert_candidate_acceptance_cli(fixture.candidate_acceptance_fixture())
+            case = fixture.candidate_acceptance_fixture()
+            fixture.assert_candidate_acceptance_cli(case)
+            fixture.assert_canonical_evidence_remains_valid(case)
         finally:
             fixture.tearDown()
             fixture.doCleanups()

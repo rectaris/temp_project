@@ -568,9 +568,35 @@ Before success, `--provider-configured --task-authorized` permits only a coheren
 After the fresh observation, rerun the complete canonical history verification and candidate mapping and require their proof, state bytes and mapping to match the initial result.
 Missing or invalidated control, journal, archived plan, review, registry or validation evidence must refuse even when the top-level execution-state bytes remain unchanged.
 Missing, stale, different, tampered or incomplete evidence refuses and preserves the source, intake state, parent execution and original candidate.
-Only complete matching evidence emits `outcome: verified_existing_parent_acceptance` and `formal_acceptance_verified: true` in the private `verification.json`.
+Without CI selectors, complete matching evidence emits `outcome: verified_existing_parent_acceptance` and `formal_acceptance_verified: true` in the private `verification.json`.
 This reports the existing parent decision; `grants_authority` and `applied` remain false.
 A later separately authorized effect still needs a new source/permission check; this observation neither authorizes publication nor closes latest-required-CI or external-effect recovery obligations.
+
+### Optional Caller-Selected CI In The Fresh Observation
+
+Only `verify-acceptance` accepts repeatable `--required-check NAME`, `--required-status CONTEXT` and `--required-check-app APP_ID:NAME`.
+Select at least one to request a combined result; the expected head comes from the exact bound request.
+No selectors preserve the existing output, exit behavior and absence of a CI claim.
+Validate selector syntax, uniqueness and bounds through the existing CI evaluator before creating an output directory or contacting GitHub.
+That preliminary evaluation uses retained state only to validate the selection; its saved outcome never decides current CI success.
+
+Evaluate the same coherent normalized GitHub observation already acquired for this verification, without another collection or a persistent intake-state replacement.
+Reuse the existing exact-name, App-ID, missing, unknown-producer, ambiguous-rerun and unfinished/failed outcome rules.
+The `selected_ci` record carries that evaluator's head, target, observation time, matching IDs, outcomes and `requirements_source: caller_declared`, with `scope: fresh_github_observation` and `provenance: github_get`.
+This record does not establish actual branch-protection requirements, authenticated check execution, a latest rerun or future freshness.
+Separate GitHub endpoints still do not form an atomic snapshot.
+
+Complete every existing post-acquisition canonical-history, source, mapping, state, patch and report check before returning either combined outcome.
+Only intact canonical proof sets `formal_acceptance_verified: true`.
+With that proof intact, all selected CI uniquely successful yields `selected_ci_verified: true`, `outcome: verified_existing_parent_acceptance_and_selected_ci` and exit0.
+An unsuccessful selection instead yields `selected_ci_verified: false`, `outcome: selected_ci_not_successful` and exit1, with the existing verified parent acceptance retained separately.
+Both outcomes are structured on stdout and in the private `verification.json`; neither grants authority or applies a patch.
+Invalid selectors or failed acquisition/source/canonical evidence keep the existing refusal path and never claim a completed combined result.
+In particular, unsuccessful CI cannot short-circuit a later canonical-evidence refusal into confirmed acceptance.
+
+This adds no inference, scheduler, remote writer, push, CI configuration, reply or deployment.
+A successful combined observation remains subject to fresh checks and separate authority immediately before any later external effect.
+
 
 ## Remaining Integration
 
