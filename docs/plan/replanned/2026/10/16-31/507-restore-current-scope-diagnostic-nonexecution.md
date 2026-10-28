@@ -1,7 +1,6 @@
 # Restore bounded nonexecuting scope diagnostics on the current local source
 
-status: in_progress
-primary_invariant: The current source scope diagnostic observes declared files only as bounded data, never executes inspected source or leaves an owned diagnostic group alive, and grants no authority; unrelated private authoring, safety and validation contracts remain unchanged.
+status: replanned
 task_types:
   - template_workflow
   - planning_docs
@@ -72,6 +71,18 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:9c092f7e81924dee0716f6893c9d6dc146846350436c664df4c1f5f031a893d9","stage":"focused","witness":"python3 tests/test-validation-tools.py PlanAuthoringTest"}
   - {"acceptance_sha256":"sha256:78eb5c6569c3bdf1413ba0309d9b588d0cfaeb272f25a5ebc55fc47763860109","stage":"focused","witness":"python3 tests/test-validation-tools.py PlanAuthoringTest"}
   - {"acceptance_sha256":"sha256:0f84be8731d7ab9ef6248d4e74b812b5ef140c125b90fa79ed0de484a579160a","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/507-restore-current-scope-diagnostic-nonexecution.md
+replan_contract: docs/plan/replanned/contracts/507-scope-runtime-alias-and-probe-lifetime.json
+integration_gates:
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/508-close-scope-runtime-alias-and-probe-lifetime-gaps.md
+inherited_acceptance_digests:
+  - sha256:9c092f7e81924dee0716f6893c9d6dc146846350436c664df4c1f5f031a893d9
+  - sha256:78eb5c6569c3bdf1413ba0309d9b588d0cfaeb272f25a5ebc55fc47763860109
+  - sha256:0f84be8731d7ab9ef6248d4e74b812b5ef140c125b90fa79ed0de484a579160a
 checked_summary_ja: 現行ローカル版の診断で対象コードを実行しないよう修正し、出力制限と子プロセスの終了管理を揃えた。
 
 ## Decisions
