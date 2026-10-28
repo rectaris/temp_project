@@ -1,6 +1,6 @@
 # Import the research proposal with admission-before-mutation clarification
 
-status: in_progress
+status: checked
 primary_invariant: The root-only unadopted research proposal preserves its exact original content except the provenance clarification, which refuses insufficient evidence before formal admission without registry or ledger mutation; no governing control or external authority changes.
 task_types:
   - planning_docs
@@ -60,12 +60,21 @@ checked_summary_ja: 未採用の調査文書を取り込み、出所不足をadm
 
 ## Tasks
 
-- [ ] Import the exact retained research document with only the approved admission-before-mutation clarification; preserve all unrelated bytes and historical facts.
-- [ ] Exercise the actual imported file with the private exact-content consumer smoke, record the narrow change in changelog, and obtain genuine independent exact-target clearance.
-- [ ] Run the focused witness and both unchanged mandatory suites in the task environment; commit and canonically accept only the reviewed local scope.
-- [ ] Complete/archive and locally publish to dev, retiring the exact task worktree and branch. Do not claim PR24 correspondence or perform any remote write.
+- [x] Import the exact retained research document with only the approved admission-before-mutation clarification; preserve all unrelated bytes and historical facts.
+- [x] Exercise the actual imported file with the private exact-content consumer smoke, record the narrow change in changelog, and obtain genuine independent exact-target clearance.
+- [x] Run the focused witness and both unchanged mandatory suites in the task environment; commit and canonically accept only the reviewed local scope.
+- [x] Complete/archive and locally publish to dev, retiring the exact task worktree and branch. Do not claim PR24 correspondence or perform any remote write.
 
 ## Validation Notes
 
 - Owner baseline choice: 最新ローカルdevで文書修正. PR24 public-head correspondence is deferred by that explicit choice. Original source policy absence and no-mutation diagnostic are retained privately, not bypassed.
 - Private evidence: /home/rectaris/.local/state/project-agent-workflow/executions/pr24-local-application-20261028/. Unchanged unknown historical consumption and prior observations remain retained.
+- Accepted local product: cce0f67d9bb1b16b0841e05568060fdc10477ea2; exact target sha256:eee62090b03e38ea78a714d9906697d6e57b3e6fa6feb52f11f3090fec5a0601. Schema8 execution.json records implementation_accepted at sequence8, event sha256:1bfeaf29d83c57cf9e6b3a3e43f40352d74817da587d1c9c5f233ae421f1f53d.
+- Genuine independent native review round1 cleared with no findings. The parent admitted its runtime-backed receipt through the canonical reviewer registry and independently verified exact original-plus-clarification correspondence with the one-off consumer witness.
+- Focused witness, scripts/lint-project-workflow.sh and tests/smoke.sh all exited0 in this task's own locked environment on that unchanged target. Lint included 704 validation-tool tests and 85 verification-tool tests, both passing. Negative disposable fixtures rejected missing clarification and unrelated time-semantics edits.
+- Before implementation, provisional authoring lint failed because its tracked-file overlay omitted the unstaged new plan. The failed output and concrete source-input cause remain retained; staging only the plan and index made unchanged authoring lint and smoke pass. No test, policy or validation declaration was changed.
+- A refused initial preparation created an unused private reviewer registry but no execution, lifecycle or continuation registry. It remains retained. The successful preparation reused the existing canonical reviewer registry; no prior state or budget was reset.
+- Private evidence includes initial-document-smoke.json, document-negative-smoke.json, private-witness-source.json, native-review-01/receipt.json, focused-report.json and authoritative-report.json. The temporary witness is removed after its exact source bytes and actual results are retained; no permanent wording test is added.
+- PR24 public-head correspondence remains required but deferred under owner-baseline-choice.json and deferred-pr24-correspondence.json. Original request, source, rejected candidate, intake and old execution bytes remain unchanged. No extra native candidate generation, push, PR update or merge occurred.
+- Only an ignored local template-feedback draft was prepared for the observed authoring input omission; template revision and attribution remain unknown. No feedback record or policy repair is persisted by this task.
+- This unpublished lifecycle transaction is complete only when managed publication returns success for refs/heads/dev and removes this exact task worktree and temporary branch; do not infer publication from these provisional checked boxes.

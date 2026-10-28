@@ -368,3 +368,4 @@ id	path
 502	docs/plan/checked/2026/10/16-31/502-repair-rendered-routing-in-bootstrap-fixtures.md
 501	docs/plan/checked/2026/10/16-31/501-bind-pr-candidates-to-canonical-acceptance.md
 503	docs/plan/checked/2026/10/16-31/503-serialize-explicit-pr-operations-and-reconcile-restarts.md
+504	docs/plan/checked/2026/10/16-31/504-import-pr24-research-provenance-clarification.md
