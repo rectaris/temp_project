@@ -10,4 +10,3 @@ id	path	status
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 510	docs/plan/active/510-admit-explicit-accepted-public-base-history.md	deferred
-511	docs/plan/active/511-repair-plan510-test-blank-line-whitespace.md	in_progress

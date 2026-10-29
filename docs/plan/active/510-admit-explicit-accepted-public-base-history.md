@@ -68,7 +68,7 @@ validation_witness_map:
 checked_summary_ja: 公開baseを明示して作業ツリーの取込み履歴を検査できるようにした。
 completion_deferred_reason: Original authoritative lint284 failed on three whitespace-only new test lines. Fresh independent diagnosis158 confirms the single native text-hygiene defect; parent classification290 requires a separate independently accepted repair on retained unaccepted private topic cb1c5a4. Keep source284 stopped and all protected source requirements and authority unchanged until the numbered repair is uniquely checked.
 predecessor_plans:
-  - docs/plan/active/511-repair-plan510-test-blank-line-whitespace.md
+  - docs/plan/checked/2026/10/16-31/511-repair-plan510-test-blank-line-whitespace.md
 
 ## Decisions
 
