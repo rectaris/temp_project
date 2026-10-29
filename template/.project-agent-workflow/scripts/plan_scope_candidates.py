@@ -1,20 +1,119 @@
 """Advisory scope correspondence from existing registrations, never write authority."""
 
-from __future__ import annotations
+import _thread
+import posix as _bootstrap_os
+import sys
 
-import ast
-import hashlib
-import json
-import os
-import re
-import stat
-import time
-from pathlib import Path, PurePosixPath
-from typing import Any
+
+class _RuntimeDataGuard:
+    """Keep future runtime reads and execution disjoint from declared data."""
+
+    def __init__(self, root: "Path", paths: list[str]):
+        root_name = _bootstrap_os.fspath(root).rstrip("/")
+        self.sources = tuple((filename, self.identity(filename))
+                             for filename in (root_name + "/" + path for path in paths))
+        self.reader = _thread._local()
+        self.installed = False
+        self.active = False
+
+    @staticmethod
+    def identity(path: "Any", *, follow_symlinks: bool = False) -> tuple[int, ...] | None:
+        try:
+            value = _bootstrap_os.stat(path, follow_symlinks=follow_symlinks)
+        except (OSError, ValueError, TypeError):
+            return None
+        return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+
+    def open_data_descriptor(self, path: "Any", flags: int, *, dir_fd: int | None = None) -> int:
+        """Allow only this thread's one descriptor acquisition, never runtime loads."""
+        if not self.active:
+            return os.open(path, flags, dir_fd=dir_fd)
+        filename = os.fspath(path)
+        flags |= os.O_CLOEXEC
+        if getattr(self.reader, "opening", None) is not None:
+            raise ImportError("scope diagnostic data acquisition is already active")
+        self.reader.opening = (filename, flags)
+        descriptor = -1
+        try:
+            descriptor = os.open(filename, flags, dir_fd=dir_fd)
+            if self.reader.opening is not None:
+                os.close(descriptor)
+                raise ImportError("scope diagnostic descriptor acquisition was not guarded")
+            return descriptor
+        finally:
+            self.reader.opening = None
+
+    def __call__(self, event: str, arguments: tuple["Any", ...]) -> None:
+        if event == "project_agent_workflow.scope_guard_ready":
+            if arguments and arguments[0] is self:
+                self.installed = True
+            return
+        if not self.active:
+            return
+        if event == "open":
+            filename = arguments[0]
+            permit = getattr(self.reader, "opening", None)
+            if permit is not None and (filename, arguments[2]) == permit:
+                self.reader.opening = None
+                return
+        elif event == "exec":
+            filename = arguments[0].co_filename
+        elif event == "import":
+            filename = arguments[1]
+        else:
+            return
+        if not isinstance(filename, (str, bytes)):
+            return
+        identities = set()
+        for path, original in self.sources:
+            current = self.identity(path)
+            if current != original:
+                raise ImportError("scope diagnostic inspected data changed during runtime observation")
+            if current is not None:
+                identities.add(current[:2])
+        runtime = self.identity(filename, follow_symlinks=True)
+        if runtime is not None and runtime[:2] in identities:
+            raise ImportError("scope diagnostic runtime overlaps inspected data")
+
+
+_runtime_data_guard: _RuntimeDataGuard | None = None
+_runtime_data_guard_lock = _thread.allocate_lock()
+_bootstrap_scope: tuple[str, tuple[str, ...]] | None = None
+
+if __name__ == "__main__":
+    if (len(sys.argv) < 2 or not sys.flags.isolated or not sys.flags.no_site
+            or not sys.dont_write_bytecode):
+        raise ValueError("scope helper requires isolated non-caching declared-scope bootstrap")
+    _bootstrap_scope = (sys.argv[1], tuple(sys.argv[2:]))
+    _runtime_data_guard = _RuntimeDataGuard(_bootstrap_scope[0], list(_bootstrap_scope[1]))
+    sys.addaudithook(_runtime_data_guard)
+    sys.audit("project_agent_workflow.scope_guard_ready", _runtime_data_guard)
+    if not _runtime_data_guard.installed:
+        raise ValueError("scope diagnostic runtime guard is unavailable")
+    _runtime_data_guard.active = True
+    # Restore isolated runtime site support only after declared identities are guarded.
+    import site
+
+    site.main()
+
+# These filesystem-backed dependencies must load only after the bootstrap guard.
+import ast  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import stat  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path, PurePosixPath  # noqa: E402
+from typing import Any  # noqa: E402
 
 
 MAX_SOURCE_BYTES = 512 * 1024
 MAX_PYTHON_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_PYTHON_RECORDS = 1024
+MAX_TOTAL_PYTHON_RECORDS = 4096
+MAX_PYTHON_OBSERVATION_BYTES = 128 * 1024
+MAX_DIAGNOSTIC_BYTES = 8 * 1024 * 1024
 UPDATE_INVENTORY = "tests/fixtures/orchestration/copier-update-source-inventory.txt"
 
 
@@ -25,13 +124,15 @@ class Source:
         self.digest: str | None = None
         descriptor = -1
         directory = -1
+        guard = _runtime_data_guard
+        open_source = guard.open_data_descriptor if guard is not None else os.open
         try:
-            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            directory = open_source(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             for part in Path(path).parts[:-1]:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                child = open_source(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
                 os.close(directory)
                 directory = child
-            descriptor = os.open(Path(path).name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            descriptor = open_source(Path(path).name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             before = os.fstat(descriptor)
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
                 return
@@ -169,7 +270,7 @@ def pattern_matches(path: str, pattern: str) -> bool:
     return re.fullmatch(re.escape(pattern).replace(r"\*", "[^/]*"), path) is not None
 
 
-def _describe_python_source(src: Source) -> dict[str, Any]:
+def _describe_python_source(src: Source, *, record_budget: int = MAX_PYTHON_RECORDS) -> dict[str, Any]:
     """Describe one bounded data snapshot, never imported or executed code."""
     result: dict[str, Any] = {
         "path": src.path, "sha256": src.digest, "byte_limit": MAX_PYTHON_SOURCE_BYTES,
@@ -193,8 +294,23 @@ def _describe_python_source(src: Source) -> dict[str, Any]:
     runtime_names = {"__import__", "import_module", "spec_from_file_location",
                      "spec_from_loader", "module_from_spec", "exec_module",
                      "load_module", "exec", "eval"}
+    records = 0
     try:
         for node in ast.walk(ast.parse(text, filename=src.path)):
+            call_name = None
+            if isinstance(node, ast.Call):
+                function = node.func
+                call_name = (function.id if isinstance(function, ast.Name) else
+                             function.attr if isinstance(function, ast.Attribute) else None)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                records += 1
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                records += 1 + len(node.names)
+            elif call_name in runtime_names:
+                records += 1
+            if records > record_budget:
+                result["reason"] = "observation_record_limit"
+                return result
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 kind = ("class" if isinstance(node, ast.ClassDef) else
                         "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function")
@@ -207,13 +323,9 @@ def _describe_python_source(src: Source) -> dict[str, Any]:
                     "names": [{"name": alias.name, "asname": alias.asname} for alias in node.names],
                     "line": node.lineno, "end_line": node.end_lineno,
                 })
-            elif isinstance(node, ast.Call):
-                function = node.func
-                name = (function.id if isinstance(function, ast.Name) else
-                        function.attr if isinstance(function, ast.Attribute) else None)
-                if name in runtime_names:
-                    runtime_loads.append({"spelling": name, "line": node.lineno,
-                                          "end_line": node.end_lineno})
+            elif call_name in runtime_names:
+                runtime_loads.append({"spelling": call_name, "line": node.lineno,
+                                      "end_line": node.end_lineno})
     except (SyntaxError, ValueError, RecursionError):
         result["reason"] = "syntax_or_parser_limit"
         return result
@@ -221,6 +333,9 @@ def _describe_python_source(src: Source) -> dict[str, Any]:
                   definitions=sorted(definitions, key=lambda row: row["line"]),
                   imports=sorted(imports, key=lambda row: row["line"]),
                   potential_runtime_loads=sorted(runtime_loads, key=lambda row: row["line"]))
+    if len(json.dumps(result, ensure_ascii=True, sort_keys=True).encode("utf-8")) > MAX_PYTHON_OBSERVATION_BYTES:
+        result.update(status="unknown", reason="observation_output_limit",
+                      definitions=None, imports=None, potential_runtime_loads=None)
     return result
 
 
@@ -361,6 +476,46 @@ def _describe_relative_import_relations(observations: list[dict[str, Any]]) -> d
 
 
 def render_candidates(root: Path, paths: list[str], profile: str) -> str:
+    """Guard one loaded helper instance; refuse its concurrent or nested renders."""
+    import sys
+
+    global _runtime_data_guard
+    if not _runtime_data_guard_lock.acquire(blocking=False):
+        raise ValueError("scope diagnostic requires a separate process for concurrent observations")
+    try:
+        if _runtime_data_guard is None:
+            guard = _RuntimeDataGuard(root, [])
+            sys.addaudithook(guard)
+            sys.audit("project_agent_workflow.scope_guard_ready", guard)
+            if not guard.installed:
+                raise ValueError("scope diagnostic runtime guard is unavailable")
+            _runtime_data_guard = guard
+        guard = _runtime_data_guard
+        previous_sources, previous_active = guard.sources, guard.active
+        guard.active = True
+        try:
+            guard.sources = tuple((root / path, guard.identity(root / path)) for path in paths)
+            import sysconfig
+
+            runtime_directories = {
+                Path(sysconfig.get_path(name)).resolve()
+                for name in ("stdlib", "platstdlib", "purelib", "platlib")
+            }
+            for relative in paths:
+                if any(
+                    (root / relative).resolve().is_relative_to(directory)
+                    for directory in runtime_directories
+                ):
+                    raise ValueError("scope diagnostic runtime overlaps inspected data; select an independent runtime")
+            return _render_candidates(root, paths, profile)
+        finally:
+            guard.sources = previous_sources
+            guard.active = previous_active
+    finally:
+        _runtime_data_guard_lock.release()
+
+
+def _render_candidates(root: Path, paths: list[str], profile: str) -> str:
     """Return diagnostic rows without changing input, reservations, files or scope."""
     started = time.monotonic()
     sources: dict[tuple[str, int], Source] = {}
@@ -595,17 +750,53 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
                 "Catalog path/digest declaration only. Covered means catalog scope correspondence, not digest agreement or a required edit. Referenced assets are not read; profile validity and execution authority remain unproved.",
                 [snapshot.evidence()])
     add("", "", "dynamic_consumers", "unknown", "Static candidates cannot prove arbitrary runtime callers, complete change scope, semantic necessity, Tier, acceptance or authority; parent review remains required.", [])
-    lines = ["scope-candidates-purpose: advisory only; no scope expansion, required edit, Tier decision or acceptance"]
-    lines.extend("scope-candidate: " + json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows)
+    lines = []
+    response_bytes = 0
+
+    def append_line(line: str) -> None:
+        nonlocal response_bytes
+        response_bytes += len(line.encode("utf-8")) + 1
+        if response_bytes > MAX_DIAGNOSTIC_BYTES:
+            raise ValueError("scope diagnostic exceeded its response byte budget")
+        lines.append(line)
+
+    append_line("scope-candidates-purpose: advisory only; no scope expansion, required edit, Tier decision or acceptance")
+    for row in rows:
+        append_line("scope-candidate: " + json.dumps(row, ensure_ascii=True, sort_keys=True))
     observations = []
+    remaining_records = MAX_TOTAL_PYTHON_RECORDS
     for path in sorted(declared):
         if path.endswith(".py"):
-            observed = _describe_python_source(source(path, limit=MAX_PYTHON_SOURCE_BYTES))
+            observed = _describe_python_source(
+                source(path, limit=MAX_PYTHON_SOURCE_BYTES),
+                record_budget=min(MAX_PYTHON_RECORDS, remaining_records),
+            )
+            if observed["status"] == "parsed":
+                remaining_records -= (
+                    len(observed["definitions"]) + len(observed["potential_runtime_loads"])
+                    + sum(1 + len(row["names"]) for row in observed["imports"])
+                )
             observations.append(observed)
-            lines.append("python-source-observation: " + json.dumps(observed, ensure_ascii=False, sort_keys=True))
+            append_line("python-source-observation: " + json.dumps(observed, ensure_ascii=True, sort_keys=True))
     if observations:
         # python-relative-import-relations is an advisory aggregate, never runtime dependency proof.
-        lines.append("python-relative-import-relations: " + json.dumps(
-            _describe_relative_import_relations(observations), ensure_ascii=False, sort_keys=True))
-    lines.append(f"scope-diagnostic-elapsed-seconds: {time.monotonic() - started:.6f}")
+        append_line("python-relative-import-relations: " + json.dumps(
+            _describe_relative_import_relations(observations), ensure_ascii=True, sort_keys=True))
+    append_line(f"scope-diagnostic-elapsed-seconds: {time.monotonic() - started:.6f}")
     return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    if _bootstrap_scope is None:
+        raise ValueError("scope helper requires its declared-scope bootstrap")
+    request = json.load(sys.stdin)
+    if (request["root"], tuple(request["paths"])) != _bootstrap_scope:
+        raise ValueError("scope helper request differs from its guarded bootstrap scope")
+    sys.stdout.write(render_candidates(
+        Path(request["root"]), request["paths"], request["profile"]
+    ))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

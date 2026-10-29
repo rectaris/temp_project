@@ -66,7 +66,7 @@ case "$1" in
     [ -n "$input" ] || { usage; exit 2; }
     if [ "$mode" = "check" ]; then
       if [ "$scope_candidates" = "1" ]; then
-        exec python3 "$authoring" check --profile generated --input "$input" --scope-candidates
+        exec python3 -B "$authoring" check --profile generated --input "$input" --scope-candidates
       fi
       exec python3 "$authoring" check --profile generated --input "$input"
     fi
