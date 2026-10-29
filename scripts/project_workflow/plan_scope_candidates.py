@@ -105,6 +105,7 @@ import re  # noqa: E402
 import stat  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path, PurePosixPath  # noqa: E402
+from types import ModuleType  # noqa: E402
 from typing import Any  # noqa: E402
 
 
@@ -495,6 +496,43 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
         guard.active = True
         try:
             guard.sources = tuple((root / path, guard.identity(root / path)) for path in paths)
+            runtime_paths = {Path(__file__).resolve()}
+            runtime_files = [sys.argv[0], sys.executable]
+            for module in tuple(sys.modules.values()):
+                if module is None:
+                    continue
+                try:
+                    namespace = ModuleType.__dict__["__dict__"].__get__(module, ModuleType)
+                except (AttributeError, TypeError):
+                    continue
+                runtime_files.extend((namespace.get("__file__"), namespace.get("__cached__")))
+            for filename in runtime_files:
+                if filename is None:
+                    continue
+                if type(filename) is bytes:
+                    filename = os.fsdecode(filename)
+                elif type(filename) is not str:
+                    raise ValueError("scope diagnostic runtime metadata path is unsupported")
+                try:
+                    runtime_paths.add(Path(filename).resolve(strict=True))
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            runtime_identities = set()
+            for path in runtime_paths:
+                try:
+                    metadata = path.stat()
+                    runtime_identities.add((metadata.st_dev, metadata.st_ino))
+                except OSError:
+                    pass
+            for relative in paths:
+                target = root / relative
+                try:
+                    metadata = target.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if (target.resolve() in runtime_paths
+                        or (metadata.st_dev, metadata.st_ino) in runtime_identities):
+                    raise ValueError("scope diagnostic runtime overlaps inspected data; select an independent runtime")
             import sysconfig
 
             runtime_directories = {
@@ -513,6 +551,7 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
             guard.active = previous_active
     finally:
         _runtime_data_guard_lock.release()
+
 
 
 def _render_candidates(root: Path, paths: list[str], profile: str) -> str:

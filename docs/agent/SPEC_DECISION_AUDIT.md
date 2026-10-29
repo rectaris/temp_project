@@ -148,9 +148,13 @@ the full profile checker and every existing admission gate remain unchanged.
 Choose the analyzer code and Python runtime independently of untrusted inspected
 data. The diagnostic refuses a declared file overlapping the selected helper,
 entrypoint, interpreter executable or known module source/cache by path or file
-identity, regardless of its suffix. Stored module namespace metadata is read
-without invoking deferred module attribute hooks. Before metadata/YAML
-observation, the isolated child also refuses declared paths inside its actual
+identity, regardless of its suffix. Direct shared renderer calls apply these
+known-role refusals before opening any declared source, not only directory checks.
+Stored module namespaces use the built-in ModuleType dictionary descriptor, so
+subclass and lazy attribute hooks are not consulted. Exact str and bytes metadata
+paths are accepted; other nonnull values refuse without conversion callbacks.
+None import-blocking entries are skipped before namespace inspection. Before
+metadata/YAML observation, the isolated child also refuses declared paths inside its actual
 stdlib/platstdlib/purelib/platlib directories, including later dependencies.
 These refusals make no non-execution claim for an overlapping runtime. To inspect
 those same files,

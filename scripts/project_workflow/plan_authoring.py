@@ -1600,18 +1600,25 @@ def _scope_candidate_report(root: Path, paths: list[str], profile: str, deadline
     runtime_paths = {helper.resolve(), Path(__file__).resolve()}
     runtime_files = [sys.argv[0], sys.executable]
     for module in tuple(sys.modules.values()):
+        if module is None:
+            continue
         try:
             # Stored metadata must not invoke a lazy module's attribute hooks.
-            namespace = ModuleType.__getattribute__(module, "__dict__")
+            namespace = ModuleType.__dict__["__dict__"].__get__(module, ModuleType)
         except (AttributeError, TypeError):
             continue
         runtime_files.extend((namespace.get("__file__"), namespace.get("__cached__")))
     for filename in runtime_files:
-        if isinstance(filename, str):
-            try:
-                runtime_paths.add(Path(filename).resolve(strict=True))
-            except (OSError, RuntimeError, ValueError):
-                pass
+        if filename is None:
+            continue
+        if type(filename) is bytes:
+            filename = os.fsdecode(filename)
+        elif type(filename) is not str:
+            raise AuthoringError("scope diagnostic runtime metadata path is unsupported")
+        try:
+            runtime_paths.add(Path(filename).resolve(strict=True))
+        except (OSError, RuntimeError, ValueError):
+            pass
     runtime_identities = set()
     for path in runtime_paths:
         try:
@@ -1747,6 +1754,7 @@ def _scope_candidate_report(root: Path, paths: list[str], profile: str, deadline
             + (detail[-1] if detail else f"exit {process.returncode}")
         )
     return buffers["stdout"].decode("utf-8")
+
 
 
 def check_authoring_input(

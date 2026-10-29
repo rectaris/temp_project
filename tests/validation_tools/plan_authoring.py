@@ -583,6 +583,139 @@ def _exercise_scope_success_group_cli(script: Path, profile: str, *, closed_stdi
                     pass
 
 
+def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
+    import sysconfig
+
+    program = (
+        'import importlib.util,json,os,runpy,sys\n'
+        'from pathlib import Path\n'
+        'helper,root,profile,role,module_path,cache,target=sys.argv[1:]\n'
+        'renderer=runpy.run_path(helper)["render_candidates"]\n'
+        'if role=="entrypoint":\n'
+        '    sys.modules["__main__"].__file__=None\n'
+        '    sys.modules["__main__"].__cached__=None\n'
+        "if role in ('loaded_module_source','loaded_module_cache'):\n"
+        "    spec=importlib.util.spec_from_file_location('shared_runtime_fixture',module_path)\n"
+        '    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
+        '    assert module.VALUE==1\n'
+        'runtime=(sys.argv[0] if role=="entrypoint" else sys.executable if role=="interpreter_image" '
+        'else helper if role=="helper_source" else module_path if role=="loaded_module_source" else cache)\n'
+        'os.link(runtime,target)\n'
+        'refused=False\n'
+        'try:renderer(Path(root),["data/runtime.bin"],profile)\n'
+        'except (ValueError,ImportError):refused=True\n'
+        'print(json.dumps({"refused":refused}))\n'
+    )
+    for role in ("interpreter_image", "helper_source", "entrypoint",
+                 "loaded_module_source", "loaded_module_cache"):
+        with tempfile.TemporaryDirectory(prefix="shared-runtime-role-") as temporary:
+            base = Path(temporary)
+            selected = base / "analyzer/helper.py"
+            selected.parent.mkdir()
+            shutil.copyfile(helper, selected)
+            root = base / "project"
+            (root / "data").mkdir(parents=True)
+            target = root / "data/runtime.bin"
+            runtime = base / "runtime"
+            module_path = runtime / "module.py"
+            cache = runtime / "unused.pyc"
+            if role == "interpreter_image":
+                venv.EnvBuilder(with_pip=False, symlinks=False).create(runtime)
+                python = runtime / "bin/python"
+                assert not python.is_symlink()
+                if sysconfig.get_config_var("Py_ENABLE_SHARED"):
+                    library_name = sysconfig.get_config_var("INSTSONAME")
+                    shutil.copyfile(Path(sysconfig.get_config_var("LIBDIR")) / library_name,
+                                    runtime / "lib" / library_name)
+                original = python
+            elif role == "helper_source":
+                python = Path(sys.executable)
+                original = selected
+            elif role == "entrypoint":
+                python = Path(sys.executable)
+                entrypoint = base / "owned-entry.py"
+                entrypoint.write_text(program)
+                original = entrypoint
+            else:
+                python = Path(sys.executable)
+                runtime.mkdir()
+                module_path.write_text("VALUE=1\n")
+                cache = Path(py_compile.compile(str(module_path), doraise=True))
+                original = module_path if role == "loaded_module_source" else cache
+            before = original.read_bytes()
+            invocation = [str(entrypoint)] if role == "entrypoint" else ["-c", program]
+            result = subprocess.run(
+                [str(python), "-I", "-B", *invocation, str(selected), str(root), profile,
+                 role, str(module_path), str(cache), str(target)],
+                cwd=root, capture_output=True, text=True, timeout=10,
+            )
+            assert result.returncode == 0, (profile, role, result.stderr)
+            assert json.loads(result.stdout)["refused"] is True, (profile, role, result.stdout)
+            assert target.read_bytes() == before, (profile, role)
+
+
+def _exercise_runtime_metadata_paths(script: Path, helper: Path, profile: str) -> None:
+    program = (
+        'import contextlib,importlib.util,io,json,os,runpy,sys\n'
+        'from pathlib import Path\n'
+        'script,helper,root,profile,source,module_path,cache,target,marker,consumer,field,representation=sys.argv[1:]\n'
+        'sys.path.insert(0,os.path.dirname(script))\n'
+        'entry=runpy.run_path(script,run_name="owned_typed_entry")\n'
+        'sys.modules["owned_blocked_metadata_fixture"]=None\n'
+        'renderer=runpy.run_path(helper)["render_candidates"]\n'
+        'spec=importlib.util.spec_from_file_location("typed_runtime_fixture",module_path)\n'
+        'module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
+        'args=["--root",root,"check"]+(["--profile",profile] if profile=="generated" else [])+["--input",source]\n'
+        'with contextlib.redirect_stdout(io.StringIO()):\n'
+        '    if consumer=="cli":control=entry["main"](args+["--scope-candidates"])\n'
+        '    else:renderer(Path(root),["src/runtime.bin"],profile);control=0\n'
+        'origin=module_path if field=="__file__" else cache\n'
+        'class MetadataPath:\n'
+        '    def __fspath__(self):Path(marker).write_text("coercion");return origin\n'
+        'class MetadataString(str):\n'
+        '    def __str__(self):Path(marker).write_text("string dispatch");return origin\n'
+        '    def __fspath__(self):Path(marker).write_text("path dispatch");return origin\n'
+        'value=os.fsencode(origin) if representation=="bytes" else MetadataPath() if representation=="pathlike" else MetadataString(origin)\n'
+        'module.__file__=None;module.__cached__=None;setattr(module,field,value)\n'
+        'os.link(origin,target)\n'
+        'with contextlib.redirect_stdout(io.StringIO()):ordinary=entry["main"](args+["--print-digest"])\n'
+        'refused=False\n'
+        'try:\n'
+        '    with contextlib.redirect_stdout(io.StringIO()):\n'
+        '        if consumer=="cli":refused=entry["main"](args+["--scope-candidates"])==1\n'
+        '        else:renderer(Path(root),["src/runtime.bin"],profile)\n'
+        'except (ValueError,ImportError):refused=True\n'
+        'print(json.dumps({"control":control,"ordinary":ordinary,"refused":refused,"callback":Path(marker).exists()}))\n'
+    )
+    for consumer in ("cli", "shared"):
+        for field in ("__file__", "__cached__"):
+            for representation in ("bytes", "pathlike", "str_subclass"):
+                with tempfile.TemporaryDirectory(prefix="typed-runtime-role-") as temporary:
+                    base = Path(temporary)
+                    root = base / "project"
+                    _, source = PlanAuthoringTest().scope_fixture(root, "src/runtime.bin", profile)
+                    target = root / "src/runtime.bin"
+                    target.parent.mkdir()
+                    module_path = base / "runtime.py"
+                    module_path.write_text("VALUE=1\n")
+                    cache = Path(py_compile.compile(str(module_path), doraise=True))
+                    original = module_path if field == "__file__" else cache
+                    before = original.read_bytes()
+                    marker = base / "metadata-callback"
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", "-c", program, str(script), str(helper),
+                         str(root), profile, str(source), str(module_path), str(cache),
+                         str(target), str(marker), consumer, field, representation],
+                        cwd=root, capture_output=True, text=True, timeout=10,
+                    )
+                    case = (profile, consumer, field, representation)
+                    assert result.returncode == 0, (case, result.stderr)
+                    observed = json.loads(result.stdout)
+                    assert observed["control"] == 0 and observed["ordinary"] == 0, (case, observed)
+                    assert observed["refused"] is True and observed["callback"] is False, (case, observed)
+                    assert target.read_bytes() == before, case
+
+
 def _installed_scope_observation_case(project: Path) -> None:
     _exercise_python_source_cli(
         project / ".project-agent-workflow/scripts/plan_authoring.py", "generated"
@@ -601,6 +734,13 @@ def _installed_scope_observation_case(project: Path) -> None:
             project / ".project-agent-workflow/scripts/plan_authoring.py",
             "generated", closed_stdio=closed_stdio,
         )
+    _exercise_shared_runtime_role_refusal(
+        project / ".project-agent-workflow/scripts/plan_scope_candidates.py", "generated"
+    )
+    _exercise_runtime_metadata_paths(
+        project / ".project-agent-workflow/scripts/plan_authoring.py",
+        project / ".project-agent-workflow/scripts/plan_scope_candidates.py", "generated",
+    )
 
 
 class PlanAuthoringTest(unittest.TestCase):
@@ -1143,6 +1283,23 @@ class PlanAuthoringTest(unittest.TestCase):
                     if role == "loaded_module_cache":
                         self.assertTrue(opened.exists())
 
+    def test_scope_runtime_metadata_paths_refuse_without_custom_dispatch(self):
+        for profile, script, helper in (
+            ("root", ROOT_COMMAND, ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py",
+             ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_runtime_metadata_paths(script, helper, profile)
+
+    def test_scope_shared_renderer_refuses_known_runtime_data_aliases(self):
+        for profile, helper in (
+            ("root", ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_shared_runtime_role_refusal(helper, profile)
+
     def test_scope_runtime_metadata_does_not_trigger_deferred_source(self):
         program = (
             'import importlib.util,os,runpy,sys\n'
@@ -1177,6 +1334,48 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertFalse(marker.exists())
                 self.assertEqual(before, target.read_bytes())
+
+        property_program = (
+            'import os,runpy,sys,types\n'
+            'from pathlib import Path\n'
+            'script,helper,root,profile,source,target,marker,consumer=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(script))\n'
+            'entry=runpy.run_path(script,run_name="owned_entry")\n'
+            'renderer=runpy.run_path(helper)["render_candidates"] if consumer=="shared" else None\n'
+            'class DeferredNamespace(types.ModuleType):\n'
+            '    @property\n'
+            '    def __dict__(self):\n'
+            '        Path(marker).write_text("unexpected metadata callback")\n'
+            '        raise RuntimeError("module namespace property executed")\n'
+            'module=DeferredNamespace("deferred_namespace_fixture");module.__file__=target\n'
+            'sys.modules[module.__name__]=module\n'
+            'if consumer=="shared":renderer(Path(root),["src/deferred.py"],profile)\n'
+            'else:raise SystemExit(entry["main"](["--root",root,"check"]+(["--profile",profile] if profile=="generated" else [])+["--input",source,"--scope-candidates"]))\n'
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for consumer in ("cli", "shared"):
+                with self.subTest(profile=profile, consumer=consumer), tempfile.TemporaryDirectory() as temporary:
+                    base = Path(temporary)
+                    selected = _copy_scope_cli(base / "tools", profile, script)
+                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
+                                                if profile == "root" else "plan_scope_candidates.py")
+                    root = base / "project"
+                    _, source = self.scope_fixture(root, "src/deferred.py", profile)
+                    target = root / "src/deferred.py"
+                    target.parent.mkdir()
+                    marker = base / "namespace-property-executed"
+                    target.write_text("from pathlib import Path\n"
+                                      + f"Path({str(marker)!r}).write_text('executed')\n")
+                    before = target.read_bytes()
+                    result = _instrumented_scope_cli(
+                        property_program, [str(selected), str(helper), str(root), profile,
+                                           str(source), str(target), str(marker), consumer], root)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(before, target.read_bytes())
 
     def test_scope_budget_unknowns_and_unicode_framing_in_actual_clis(self):
         for profile, script in (
