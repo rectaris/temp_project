@@ -1,6 +1,6 @@
 # Admit one explicitly pinned accepted public base in serial task history
 
-status: in_progress
+status: deferred
 primary_invariant: Only an explicitly parent-accepted same-origin tracked base can extend serial task history, every other parent and stale or changed pin still refuses before effects, default controls and ownership records remain unchanged, and the maintenance candidate grants no operational adoption or external authority.
 task_types:
   - template_workflow
@@ -66,6 +66,9 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:5ca867b6094684b41ef413f2ad2c516d519f2f9af3abfc91f56fa49d3414adfd","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:93811762664b3c1122f0eba24fab23698a4c32cec86cc0d0e7567dac90e4e48f","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
 checked_summary_ja: 公開baseを明示して作業ツリーの取込み履歴を検査できるようにした。
+completion_deferred_reason: Original authoritative lint284 failed on three whitespace-only new test lines. Fresh independent diagnosis158 confirms the single native text-hygiene defect; parent classification290 requires a separate independently accepted repair on retained unaccepted private topic cb1c5a4. Keep source284 stopped and all protected source requirements and authority unchanged until the numbered repair is uniquely checked.
+predecessor_plans:
+  - docs/plan/active/511-repair-plan510-test-blank-line-whitespace.md
 
 ## Decisions
 
@@ -105,3 +108,6 @@ checked_summary_ja: 公開baseを明示して作業ツリーの取込み履歴�
 - Ordinary read-only check262 passes. Original258 target985e/6596 actual lint1379.667s and smoke142.693s both0 remain only old-target evidence. Fresh unchanged mandatory checks and independent clearing bind this strengthened target; historical outcomes and all actual reviewer admissions stay retained.
 - Actual fourth source opinion155 finds that forbidden-lifecycle singleflag rows do not prove supported selector validation. Add explicit otherwise-eligible partial/unused/short/local/symbolic/noncommit cases and require a genuinely needed positive allowance. Preserve every prior opinion and same510/protected fields/scope/witnesses/parent. Clarify existing strict-journal and pre-publication recheck cases too; no new feature, successor, budget reset or adoption.
 - Ordinary same-plan selector check267 passes with no writes. No265 mandatory command ran on the not-cleared263 target. Obtain independent exact source clearance first, then run both unchanged complete mandatory suites; all prior actual old-target results and unknown runtime/adoption facts remain intact.
+- Original authoritative284 lint exit1, exact failed-operation35d3babe/741bdab and fresh independent diagnosis158 remain retained. Parent actual classification290 is repair_required for one native blank-at-eol invariant. The normal unaccepted private topic checkpoint cb1c5a4 preserves the exact eight-file failed product and is not feature acceptance or dev publication.
+- Existing Independent Repair Prerequisite defers this same source plan and index to separately allocated511. Source primary invariant, Tier2, eight product paths, acceptance, conditions, witness maps, safety and all four original validation commands remain unchanged; only permitted status/reason/predecessor lifecycle fields and these truthful notes change. No replan contract, stopped-run reopening, fabricated ledger or reviewer/budget reset.
+- Repair511 publishes only its three-line whitespace correction and own checked metadata back to the retained private plan510 topic using adopted immutable7501 control, never inheriting feature acceptance or operational adoption. Source resumption is gated on uniquely checked511 and a fresh actual source attempt with every original scope/validation/authority condition retained. Held public413/494 and reserved exact-version owner adoption are unchanged.
