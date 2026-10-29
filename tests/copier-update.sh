@@ -869,7 +869,9 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
 from validation_tools.plan_authoring import _installed_scope_observation_case
+from validation_tools.worktrees import _installed_accepted_base_case
 _installed_scope_observation_case(Path(sys.argv[2]))
+_installed_accepted_base_case(Path(sys.argv[2]))
 PY_SOURCE_CASE
 }
 

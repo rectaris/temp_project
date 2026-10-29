@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -58,6 +59,51 @@ def install_executable(repository: Path, relative: str) -> Path:
     path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _accepted_base_state(repository: Path, allowed_root: Path, paths: dict) -> dict:
+    """Observe owned fixture data, not lock-file timestamps or Git internals."""
+
+    def files(root: Path) -> dict | None:
+        if not root.exists():
+            return None
+        observed = {}
+        for parent, directories, names in os.walk(root, followlinks=False):
+            directories[:] = sorted(name for name in directories if name != ".git")
+            for name in sorted(directories + names):
+                if name == ".git":
+                    continue
+                path = Path(parent) / name
+                metadata = path.lstat()
+                value = (
+                    ("link", os.readlink(path)) if path.is_symlink()
+                    else ("file", path.read_bytes()) if path.is_file()
+                    else ("directory",)
+                )
+                observed[str(path.relative_to(root))] = (metadata.st_mode, value)
+        return observed
+
+    records = {}
+    for key in ("record", "journal", "publication"):
+        path = paths[key]
+        if path.exists():
+            metadata = path.stat()
+            records[key] = (
+                path.read_bytes(), metadata.st_mode, metadata.st_ino,
+                metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_nlink,
+            )
+        else:
+            records[key] = None
+    return {
+        "records": records,
+        "refs": git(repository, "for-each-ref", "--format=%(refname) %(objectname)").stdout,
+        "worktrees": git(repository, "worktree", "list", "--porcelain").stdout,
+        "source_index": git(repository, "diff", "--cached", "--binary", "HEAD").stdout,
+        "source": files(repository),
+        "managed": files(allowed_root),
+    }
+
+
 
 
 class ManagedPlanWorktreesTest(unittest.TestCase):
@@ -1474,6 +1520,41 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
 
     # -- cases ----------------------------------------------------------
 
+    def test_accepted_base_session_operations_remain_closed(self) -> None:
+        member = self.session("session-278")
+        paths = WORKTREE_MODULE.metadata_paths(
+            WORKTREE_MODULE.repository_identity(self.repository), plan_selector(self.PLAN),
+        )
+        owner = "parent"
+        script = getattr(self, "manager_script", SCRIPT)
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", self.head)
+        for command in ("prepare", "resume"):
+            variants = (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                        ["--accepted-base-commit", self.head],
+                        ["--accepted-base-ref", "refs/remotes/origin/dev", "--accepted-base-commit", self.head])
+            for options in variants:
+                before = _accepted_base_state(self.repository, self.allowed_root, paths)
+                state = self.state.read_bytes()
+                result = self.in_session(
+                    member, script, command, self.PLAN, "--allowed-root", str(self.allowed_root),
+                    "--owner-id", owner, *options,
+                )
+                self.assertNotEqual(result["returncode"], 0, result)
+                self.assertEqual(self.state.read_bytes(), state)
+                self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, paths), before)
+            control = self.in_session(
+                member, script, command, self.PLAN, "--allowed-root", str(self.allowed_root),
+                "--owner-id", owner,
+            )
+            self.assertEqual(control["returncode"], 0, control)
+            if command == "prepare":
+                stopped = self.in_session(
+                    member, self.AUTHORITY, "session-stop", str(self.state),
+                    "--member", self.PLAN, "--session-id", "session-278", owner=False,
+                )
+                self.assertEqual(stopped["returncode"], 0, stopped)
+
+
     def test_member_worktree_of_a_uv_locked_project_is_not_provisioned(self) -> None:
         member = self.session("session-278")
         started = self.in_session(
@@ -2153,7 +2234,7 @@ class TaskPublicationTest(unittest.TestCase):
 
     def run_command(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *arguments],
+            [sys.executable, str(getattr(self, "manager_script", SCRIPT)), *arguments],
             cwd=self.repository,
             env={**os.environ, "HOME": str(self.home)},
             text=True,
@@ -2179,6 +2260,368 @@ class TaskPublicationTest(unittest.TestCase):
         git(worktree, "add", name)
         git(worktree, "commit", "-qm", f"add {name}")
         return git(worktree, "rev-parse", "HEAD").stdout.strip()
+
+    def _accepted_base_options(self, commit: str, ref: str = "refs/remotes/origin/dev") -> list[str]:
+        return ["--accepted-base-ref", ref, "--accepted-base-commit", commit]
+
+    def _accepted_base_command(self, command: str, *extra: str) -> subprocess.CompletedProcess[str]:
+        arguments = [command, self.plan, "--allowed-root", str(self.allowed_root)]
+        if command != "inspect":
+            arguments.extend(["--owner-id", "owner-a"])
+        return self.run_command(*arguments, *extra)
+
+    def _accepted_base_refusal(self, command: str, *extra: str) -> None:
+        before = _accepted_base_state(self.repository, self.allowed_root, self.paths)
+        result = self._accepted_base_command(command, *extra)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(
+            _accepted_base_state(self.repository, self.allowed_root, self.paths), before,
+            (command, extra, result.stderr),
+        )
+
+    def _accepted_base_side_commit(self, parent: str, name: str) -> str:
+        side = self.base / "accepted-side"
+        git(self.repository, "worktree", "add", "--detach", str(side), parent)
+        (side / name).write_text(f"{name}\n", encoding="utf-8")
+        git(side, "add", name)
+        git(side, "commit", "-qm", f"add {name}")
+        commit = git(side, "rev-parse", "HEAD").stdout.strip()
+        git(self.repository, "worktree", "remove", str(side))
+        return commit
+
+    def _accepted_base_history(self, *, merge: bool = True) -> tuple[Path, str]:
+        self.accepted_common = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        (self.repository / "start.txt").write_text("bound source\n", encoding="utf-8")
+        git(self.repository, "add", "start.txt")
+        git(self.repository, "commit", "-qm", "bound source")
+        self.accepted_start = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        base = self._accepted_base_side_commit(self.accepted_common, "public-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", base)
+        worktree = self.prepare()
+        self.commit_task_work(worktree)
+        if merge:
+            git(worktree, "merge", "--no-ff", "-qm", "accepted base", base)
+        return worktree, base
+
+    def _accepted_base_interrupted_publication(self, worktree: Path, base: str) -> Path:
+        logs = worktree / ".agent-logs"
+        logs.mkdir()
+        (logs / "run.log").write_text("current evidence\n", encoding="utf-8")
+        collision = self.repository / ".agent-logs/retired-tasks" / worktree.name
+        collision.mkdir(parents=True)
+        (collision / "prior.log").write_text("prior evidence\n", encoding="utf-8")
+        tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = self._accepted_base_command("publish", *self._accepted_base_options(base))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertTrue(self.paths["publication"].is_file())
+        self.assertTrue(worktree.exists())
+        self.assertEqual((collision / "prior.log").read_text(), "prior evidence\n")
+        return collision
+
+    def _accepted_base_write_publication(self, payload: dict) -> None:
+        unsigned = {key: value for key, value in payload.items() if key != "content_digest"}
+        raw = json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        value = {**unsigned, "content_digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        self.paths["publication"].write_text(json.dumps(value), encoding="utf-8")
+        self.paths["publication"].chmod(0o600)
+
+    def test_accepted_base_renewal_never_widens_default_history(self) -> None:
+        worktree, base = self._accepted_base_history()
+        pins = self._accepted_base_options(base)
+        record = json.loads(self.paths["record"].read_text())
+        for command in ("inspect", "resume", "prepare"):
+            self._accepted_base_refusal(command)
+            result = self._accepted_base_command(command, *pins)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(self.paths["record"].read_text())
+            self.assertEqual(observed["accepted_tip"], self.accepted_start)
+            self.assertEqual(set(observed), set(record))
+            self._accepted_base_refusal(command)
+        self._accepted_base_refusal("publish")
+        tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = self._accepted_base_command("publish", *pins)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), tip)
+        for name, content in (("start.txt", "bound source\n"),
+                              ("public-base.txt", "public-base.txt\n"),
+                              ("feature.txt", "task work\n")):
+            self.assertEqual((self.repository / name).read_text(), content)
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["record"].exists())
+        self.assertNotEqual(git(self.repository, "show-ref", "--verify", record["branch_ref"], check=False).returncode, 0)
+
+    def test_accepted_base_supported_partial_and_unused_selectors(self) -> None:
+        worktree = self.prepare()
+        self.commit_task_work(worktree)
+        start = json.loads(self.paths["record"].read_text())["start_commit"]
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", start)
+        control = self._accepted_base_command("inspect")
+        self.assertEqual(control.returncode, 0, control.stderr)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            for options in (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                            ["--accepted-base-commit", start], self._accepted_base_options(start)):
+                with self.subTest(command=command, options=options):
+                    self._accepted_base_refusal(command, *options)
+
+    def test_accepted_base_ref_forms_and_changed_pin(self) -> None:
+        
+        _, base = self._accepted_base_history()
+        git(self.repository, "update-ref", "refs/heads/local-base", base)
+        git(self.repository, "update-ref", "refs/remotes/other/dev", base)
+        git(self.repository, "symbolic-ref", "refs/remotes/origin/alias", "refs/remotes/origin/dev")
+        blob = git(self.repository, "hash-object", "-w", "file.txt").stdout.strip()
+        git(self.repository, "update-ref", "refs/remotes/origin/blob", blob)
+        git(self.repository, "-c", "tag.gpgSign=false", "tag", "-a", "selector-tag", base, "-m", "selector fixture")
+        tag = git(self.repository, "rev-parse", "refs/tags/selector-tag").stdout.strip()
+        git(self.repository, "update-ref", "refs/remotes/origin/tag", tag)
+        selectors = [
+            ("origin/dev", base), ("refs/heads/local-base", base),
+            ("refs/remotes/other/dev", base), ("refs/remotes/origin/alias", base),
+            ("refs/remotes/origin/blob", blob),
+            ("refs/remotes/origin/tag", tag),
+            ("refs/remotes/origin/dev", self.accepted_start),
+            ("refs/remotes/origin/dev", "0" * 39),
+            ("refs/remotes/origin/dev", ""),
+        ]
+        for ref, commit in selectors:
+            for command in ("inspect", "resume", "prepare", "publish"):
+                with self.subTest(command=command, ref=ref, commit=commit):
+                    self._accepted_base_refusal(command, *self._accepted_base_options(commit, ref))
+        newer = self._accepted_base_side_commit(base, "newer-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", newer)
+        for selected in (base, newer):
+            self._accepted_base_refusal("publish", *self._accepted_base_options(selected))
+    def test_accepted_base_third_and_newer_parents_are_refused(self) -> None:
+        worktree, base = self._accepted_base_history()
+        valid_tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        for parent, name in ((self.accepted_common, "third-history.txt"), (base, "newer-history.txt")):
+            extra = self._accepted_base_side_commit(parent, name)
+            git(worktree, "merge", "--no-ff", "-qm", name, extra)
+            for command in ("inspect", "resume", "prepare", "publish"):
+                self._accepted_base_refusal(command, *self._accepted_base_options(base))
+            git(worktree, "reset", "--hard", valid_tip)
+
+    def test_accepted_base_orphan_source_is_refused(self) -> None:
+        worktree, _ = self._accepted_base_history(merge=False)
+        tree_source = self._accepted_base_side_commit(self.accepted_common, "orphan.txt")
+        tree = git(self.repository, "rev-parse", f"{tree_source}^{{tree}}").stdout.strip()
+        orphan = git(self.repository, "commit-tree", tree, "-m", "unrelated accepted source").stdout.strip()
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", orphan)
+        git(worktree, "merge", "--allow-unrelated-histories", "--no-ff", "-qm", "orphan source", orphan)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(orphan))
+
+    def test_accepted_base_missing_bound_start_is_refused(self) -> None:
+        worktree, base = self._accepted_base_history(merge=False)
+        git(worktree, "reset", "--hard", base)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
+    def test_accepted_base_omitted_advanced_tip_is_refused(self) -> None:
+        worktree, base = self._accepted_base_history(merge=False)
+        advanced = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        renewed = self._accepted_base_command("resume")
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        self.assertEqual(json.loads(self.paths["record"].read_text())["accepted_tip"], advanced)
+        git(worktree, "reset", "--hard", self.accepted_start)
+        git(worktree, "merge", "--no-ff", "-qm", "base without admitted work", base)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
+    def test_accepted_base_pending_resume_survives_refusal(self) -> None:
+        worktree, base = self._accepted_base_history()
+        self.paths["journal"].write_bytes(self.paths["record"].read_bytes())
+        self.paths["journal"].chmod(0o600)
+        newer = self._accepted_base_side_commit(base, "stale-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", newer)
+        for command in ("resume", "prepare"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", base)
+        extra = self._accepted_base_side_commit(self.accepted_common, "forbidden-history.txt")
+        git(worktree, "merge", "--no-ff", "-qm", "forbidden history", extra)
+        for command in ("resume", "prepare"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
+    def test_accepted_base_replay_requires_exact_ref_and_commit(self) -> None:
+        worktree, base = self._accepted_base_history()
+        collision = self._accepted_base_interrupted_publication(worktree, base)
+        git(self.repository, "update-ref", "refs/remotes/origin/same-base", base)
+        self._accepted_base_refusal("publish", *self._accepted_base_options(base, "refs/remotes/origin/same-base"))
+        self._accepted_base_refusal("publish")
+        collision.rename(self.base / "preserved-prior-evidence")
+        tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = self._accepted_base_command("publish", *self._accepted_base_options(base))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["publication"].exists())
+        self.assertEqual((collision / "run.log").read_text(), "current evidence\n")
+        self.assertEqual((self.base / "preserved-prior-evidence/prior.log").read_text(), "prior evidence\n")
+
+    def test_accepted_base_journal_corruption_preserves_transaction(self) -> None:
+        worktree, base = self._accepted_base_history()
+        collision = self._accepted_base_interrupted_publication(worktree, base)
+        collision.rename(self.base / "preserved-prior-evidence")
+        original = self.paths["publication"].read_bytes()
+        variants = []
+        extra_outer = json.loads(original)
+        extra_outer["unexpected"] = True
+        variants.append(extra_outer)
+        for replacement in ({"ref": "refs/remotes/origin/dev", "commit": base, "unexpected": True},
+                            {"ref": 42, "commit": base}, None):
+            changed = json.loads(original)
+            changed["accepted_base"] = replacement
+            variants.append(changed)
+        for changed in variants:
+            self._accepted_base_write_publication(changed)
+            self._accepted_base_refusal("publish", *self._accepted_base_options(base))
+        self.paths["publication"].write_bytes(original)
+        result = self._accepted_base_command("publish", *self._accepted_base_options(base))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["publication"].exists())
+
+    def test_accepted_base_historical_publication_payload_still_resumes(self) -> None:
+        worktree = self.prepare()
+        accepted = self.commit_task_work(worktree)
+        record = json.loads(self.paths["record"].read_text())
+        self._accepted_base_write_publication({
+            "operation": "publish", "repository_identity": record["repository_identity"],
+            "task": record["task"], "source_ref": record["source_ref"],
+            "branch_ref": record["branch_ref"], "worktree_path": record["worktree_path"],
+            "source_tip_before": record["start_commit"], "accepted_commit": accepted,
+        })
+        result = self._accepted_base_command("publish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), accepted)
+        self.assertEqual((self.repository / "feature.txt").read_text(), "task work\n")
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["publication"].exists())
+        self.assertFalse(self.paths["record"].exists())
+        self.assertNotEqual(git(self.repository, "show-ref", "--verify", record["branch_ref"], check=False).returncode, 0)
+
+    def test_accepted_base_ref_is_rechecked_before_source_publication(self) -> None:
+        
+        _, base = self._accepted_base_history()
+        newer = self._accepted_base_side_commit(base, "later-public-base.txt")
+        marker = self.base / "ref-moved"
+        runner = self.base / "ref-interleaving.py"
+        runner.write_text(
+            "import importlib.util,subprocess,sys\n"
+            "from pathlib import Path\n"
+            "script,repository,replacement,marker=sys.argv[1:5]\n"
+            "arguments=sys.argv[5:]\n"
+            "spec=importlib.util.spec_from_file_location('interleaved_manager',script)\n"
+            "module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n"
+            "original=module.validate_accepted_base\n"
+            "def interleave(*args,**kwargs):\n"
+            " value=original(*args,**kwargs)\n"
+            " if value is not None and not Path(marker).exists():\n"
+            "  subprocess.run(['git','-C',repository,'update-ref',value['ref'],replacement],check=True)\n"
+            "  Path(marker).write_text(replacement)\n"
+            " return value\n"
+            "module.validate_accepted_base=interleave\n"
+            "sys.argv=[script,*arguments]\n"
+            "raise SystemExit(module.main())\n", encoding="utf-8",
+        )
+        before = _accepted_base_state(self.repository, self.allowed_root, self.paths)
+        result = subprocess.run(
+            [sys.executable, str(runner), str(getattr(self, "manager_script", SCRIPT)),
+             str(self.repository), newer, str(marker), "publish", self.plan,
+             "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+             *self._accepted_base_options(base)], cwd=self.repository,
+            env={**os.environ, "HOME": str(self.home)}, text=True, capture_output=True, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(marker.read_text(), newer)
+        before["refs"] = before["refs"].replace(f"refs/remotes/origin/dev {base}", f"refs/remotes/origin/dev {newer}")
+        self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, self.paths), before)
+
+    def test_accepted_base_retained_mode_stops_before_transition_loading(self) -> None:
+        
+        _, base = self._accepted_base_history()
+        marker = self.base / "transition-entered"
+        runner = self.base / "retained-interleaving.py"
+        runner.write_text(
+            "import importlib.util,sys\nfrom pathlib import Path\n"
+            "script,marker=sys.argv[1:3];arguments=sys.argv[3:]\n"
+            "spec=importlib.util.spec_from_file_location('retained_manager',script)\n"
+            "module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n"
+            "original=module.load_restructure_module\n"
+            "def observe(*args,**kwargs):\n"
+            " Path(marker).write_text('entered')\n"
+            " return original(*args,**kwargs)\n"
+            "module.load_restructure_module=observe\n"
+            "sys.argv=[script,*arguments]\nraise SystemExit(module.main())\n", encoding="utf-8",
+        )
+        transition = self.base / "transition.json"
+        transition.write_text("{}\n", encoding="utf-8")
+        for options in (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                        ["--accepted-base-commit", base], self._accepted_base_options(base)):
+            before = _accepted_base_state(self.repository, self.allowed_root, self.paths)
+            result = subprocess.run(
+                [sys.executable, str(runner), str(getattr(self, "manager_script", SCRIPT)),
+                 str(marker), "publish", self.plan, "--allowed-root", str(self.allowed_root),
+                 "--owner-id", "owner-a", "--retain-worktree", "--transition-journal", str(transition),
+                 *options], cwd=self.repository, env={**os.environ, "HOME": str(self.home)},
+                text=True, capture_output=True, timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse(marker.exists())
+            self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, self.paths), before)
+
+    def test_accepted_base_fresh_create_and_retire_remain_closed(self) -> None:
+        base = self._accepted_base_side_commit(git(self.repository, "rev-parse", "HEAD").stdout.strip(), "public-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", base)
+        variants = (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                    ["--accepted-base-commit", base], self._accepted_base_options(base))
+        for options in variants:
+            self._accepted_base_refusal("prepare", *options)
+            self._accepted_base_refusal(
+                "create", "--worktree", str(self.allowed_root / "not-created"),
+                "--branch", "not-created", *options,
+            )
+        worktree = self.prepare()
+        for options in variants:
+            self._accepted_base_refusal("retire", "--stopped", *options)
+        control = self._accepted_base_command("retire", "--stopped")
+        self.assertEqual(control.returncode, 0, control.stderr)
+        self.assertFalse(worktree.exists())
+
+    def test_accepted_base_schema_one_enrolment_remains_closed(self) -> None:
+        label = "docs/plan/execution-groups/base-pair.json"
+        first = (
+            "status: in_progress\nplan_purpose: implementation\n"
+            "primary_invariant: preserve first fixture scope\n"
+            f"execution_group: {label}\nwrite_scope:\n  - feature.txt\n"
+            "context_files:\n  - AGENTS.md\n"
+        )
+        (self.repository / self.plan).write_text(first, encoding="utf-8")
+        git(self.repository, "add", self.plan)
+        git(self.repository, "commit", "-qm", "group-ready unchanged member")
+        _, base = self._accepted_base_history()
+        partner = "docs/plan/active/312-partner.md"
+        second = first.replace("first fixture", "second fixture").replace("feature.txt", "partner.txt")
+        (self.repository / partner).write_text(second, encoding="utf-8")
+        group = GUARD_MODULE.parallel_group_module()
+        members = []
+        for path, body, scope in ((self.plan, first, "feature.txt"), (partner, second, "partner.txt")):
+            members.append({"plan_id": Path(path).name[:3], "plan_path": path,
+                            "plan_digest": group.digest(body),
+                            "write_scope_digest": group.canonical_digest([scope])})
+        description = self.repository / label
+        description.parent.mkdir(parents=True)
+        description.write_text(json.dumps({
+            "schema_version": 1, "group_id": "base-pair", "target_ref": SOURCE_REF,
+            "declared_independence": "disjoint fixture product paths", "members": members,
+        }) + "\n", encoding="utf-8")
+        git(self.repository, "add", partner, label)
+        git(self.repository, "commit", "-qm", "enrol existing member")
+        self.assertIsNotNone(group.enrolled_member(self.repository, self.plan))
+        for command in ("prepare", "resume", "inspect", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
 
     def test_retained_transition_accepts_plan_only_commit_and_dirty_snapshot(
         self,
@@ -3094,3 +3537,30 @@ class PlanIdentifierReservationTest(unittest.TestCase):
             ),
             [1, 2, 3, 4, 5, 6, 7],
         )
+
+
+def _installed_accepted_base_case(project: Path) -> None:
+    script = project / ".project-agent-workflow/scripts/manage-plan-worktrees.py"
+    cases = [
+        TaskPublicationTest('test_accepted_base_renewal_never_widens_default_history'),
+        TaskPublicationTest('test_accepted_base_supported_partial_and_unused_selectors'),
+        TaskPublicationTest('test_accepted_base_ref_forms_and_changed_pin'),
+        TaskPublicationTest('test_accepted_base_third_and_newer_parents_are_refused'),
+        TaskPublicationTest('test_accepted_base_missing_bound_start_is_refused'),
+        TaskPublicationTest('test_accepted_base_omitted_advanced_tip_is_refused'),
+        TaskPublicationTest('test_accepted_base_pending_resume_survives_refusal'),
+        TaskPublicationTest('test_accepted_base_replay_requires_exact_ref_and_commit'),
+        TaskPublicationTest('test_accepted_base_journal_corruption_preserves_transaction'),
+        TaskPublicationTest('test_accepted_base_historical_publication_payload_still_resumes'),
+        TaskPublicationTest('test_accepted_base_ref_is_rechecked_before_source_publication'),
+        TaskPublicationTest('test_accepted_base_retained_mode_stops_before_transition_loading'),
+        TaskPublicationTest('test_accepted_base_fresh_create_and_retire_remain_closed'),
+        TaskPublicationTest('test_accepted_base_schema_one_enrolment_remains_closed'),
+        TaskPublicationTest("test_accepted_base_orphan_source_is_refused"),
+        ParentDirectMemberHandoffTest("test_accepted_base_session_operations_remain_closed"),
+    ]
+    for case in cases:
+        case.manager_script = script
+    result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(cases))
+    if not result.wasSuccessful():
+        raise AssertionError("installed manager accepted-base scenarios failed")
