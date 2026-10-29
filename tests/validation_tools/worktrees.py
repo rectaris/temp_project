@@ -2365,7 +2365,7 @@ class TaskPublicationTest(unittest.TestCase):
                     self._accepted_base_refusal(command, *options)
 
     def test_accepted_base_ref_forms_and_changed_pin(self) -> None:
-        
+
         _, base = self._accepted_base_history()
         git(self.repository, "update-ref", "refs/heads/local-base", base)
         git(self.repository, "update-ref", "refs/remotes/other/dev", base)
@@ -2502,7 +2502,7 @@ class TaskPublicationTest(unittest.TestCase):
         self.assertNotEqual(git(self.repository, "show-ref", "--verify", record["branch_ref"], check=False).returncode, 0)
 
     def test_accepted_base_ref_is_rechecked_before_source_publication(self) -> None:
-        
+
         _, base = self._accepted_base_history()
         newer = self._accepted_base_side_commit(base, "later-public-base.txt")
         marker = self.base / "ref-moved"
@@ -2539,7 +2539,7 @@ class TaskPublicationTest(unittest.TestCase):
         self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, self.paths), before)
 
     def test_accepted_base_retained_mode_stops_before_transition_loading(self) -> None:
-        
+
         _, base = self._accepted_base_history()
         marker = self.base / "transition-entered"
         runner = self.base / "retained-interleaving.py"
