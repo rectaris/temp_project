@@ -1,6 +1,6 @@
 # Cover checked-repair history restoration after actual managed task publication
 
-status: in_progress
+status: checked
 primary_invariant: One existing consumer regression composes a separate checked repair, fresh source admission in its same managed task, actual publication/retirement and a different receiver; valid advisory history restores while corrupted relocated proof and inherited old effect custody refuse, preserving stopped/accepted records and candidate without live-provider or changed control authority claims.
 task_types:
   - template_workflow
@@ -71,13 +71,23 @@ checked_summary_ja: 修復後再開の管理退役と別task復元を既存回�
 
 ## Tasks
 
-- [ ] Publish this checked bounded plan before product changes and prepare its exact plan-bound task without reopening accepted515 or retained stops.
-- [ ] Add the concrete managed checked-repair composition to the existing consumer suite, exercise its actual CLI path and preservation/refusal transitions, then update existing development reference and changelog.
-- [ ] Obtain genuine exact-target independent clearance, run the unchanged declared focused and mandatory commands in the task-owned locked environment and accept only the matching product commit.
-- [ ] Record exact proof and complete/archive normally. Later managed source publication/retirement and Issue updates remain outside these completion checkboxes.
+- [x] Publish this checked bounded plan before product changes and prepare its exact plan-bound task without reopening accepted515 or retained stops.
+- [x] Add the concrete managed checked-repair composition to the existing consumer suite, exercise its actual CLI path and preservation/refusal transitions, then update existing development reference and changelog.
+- [x] Obtain genuine exact-target independent clearance, run the unchanged declared focused and mandatory commands in the task-owned locked environment and accept only the matching product commit.
+- [x] Record exact proof and complete/archive normally. Later managed source publication/retirement and Issue updates remain outside these completion checkboxes.
 
 ## Validation Notes
 
 - Owner requests autonomous reduction of remaining Issue features and unknowns under Orca supervision. This requirement adds a permanent consumer regression for Issue28 after an actual successful pre-plan composition; no new product defect, complete provider proof or efficiency gain is asserted.
 - Decision audit is outside active plans at issue28-managed-repair-regression-decision-audit.txt under parent external evidence. Completed real-CLI investigation and owned teardown are retained in issue28-managed-checked-repair-composition-complete.json and issue28-managed-composition-teardown.json.
 - Current source is accepted515 checked publication e6f6e5a4db1c86af89a14ec450623481bb8a42c2. Main used readonly helper advice only after reading original451/460 records and running the concrete composition itself; permanent test creation has not yet begun.
+- The authored plan was published as f91b3d926c74d92679f9b3228fa005f5c6ee52d7 before product edits, and its exact plan-bound task resumed normally. The authoring lint/smoke commands both passed in its own locked environment. Accepted515 remained closed; this work did not reopen a stopped source or adopt a different controller.
+- The new existing-class consumer ran as one selected-method diagnostic (exit0, 41.614 seconds), followed by the unchanged declared full focused command python3 tests/test-plan-execution-state.py (404 tests, exit0, 1618.000 seconds). The actual pre-plan composition remains separate evidence, not a renamed product test or live-provider result. Original registered selector permissions and all mandatory commands stayed unchanged.
+- Product abdf2887e94c90ac46ce7bb6247809f2ec5cbf51 was accepted through implementation_accepted for target sha256:2949674088cd0d41570d6c630b8c0d990d47b58b2f829705c7dbe1d2a0e88c6a. Its scope is exactly the existing root test, development reference and changelog; no installed code, controller, policy, registry or test registration changed.
+- One genuine native read-only review returned REVIEW-VERDICT: none on that exact target and was admitted through the canonical registry. Receipt sha256:4e412768e82e341c77b7eaf0238ca766668ac3b8c607f948b350e7a128bb84c1 binds the actual source/plan/specification target; no correction was required. Requested profile metadata is not observed named-profile execution or provider-resolved model identity.
+- The declared full focused capture is sha256:e48f9233e0c0ada2661f8413a724dbf55ec50d3d8a1a7a15e443c343123cda6d. Both unchanged authoritative commands passed through uv run --locked in this task's own .venv: scripts/lint-project-workflow.sh output sha256:ee942a7e7c459e86e6b48b49c7d9981bb63cfaa632601c77643186aec2a14370 and tests/smoke.sh output sha256:2282d0952a23ac8d342304c9cf07da394aebaff842ca5668d16e56768399d29a. Expected negative-fixture diagnostics and fixture environment warnings remain in the private actual captures.
+- Existing setup/CLI/receipt/archive/manager helpers provide the composed path; only short local task-manager helpers were added. Positive restoration, actually corrupted relocated transcript refusal and exact-byte recovery, retired effect-custody refusal, physical producer retirement, stopped/journal and accepted-record preservation, unknown history and retained candidate are asserted together. Offline synthesized fixture receipts prove no live provider, operational adoption, whole-Issue completion or productivity gain.
+- Main owns the implementation, actual captures, native admission, validation and acceptance. Read-only LifecycleEvidence and JournalCoverage advice had empty write scopes; main read the original accepted records and ran the composition before choosing this regression. Later UncertaintyBoundary and ResourceCacheBoundary scouts likewise had empty write scopes and concern future independent Issue15 feasibility, not this accepted product.
+- Preserve adopted necessity-1 Git7501/B2, the canonical registry, known/unknown cumulative history, all eight deferred obligations and non-runnable source478 with its unresolved findings and actual service refusal. Private captures and parent-only scripts stay outside tracked product files; no new reusable template-feedback finding requires a tracked record.
+- The final completion checkbox is provisional metadata for this one normal closing transaction. Do not report success before normal completion/archive, managed source publication and confirmed removal of the exact task checkout and temporary branch. Subsequent actual restoration and Issue updates are separate actions, not promises treated as completed tasks.
+- The parent's first completion check refused a rewrite of the pre-existing Validation Notes before any lifecycle operation ran. Restore that original historical note byte-unchanged and append final evidence instead; the accepted product/review/validation is unchanged. This was a refused metadata edit, not an authoritative-validation failure or permission to reopen the accepted execution.
