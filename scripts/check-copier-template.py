@@ -1838,6 +1838,30 @@ def require_plan_authoring_entrypoint_alignment() -> None:
             fail(f"generated plan creation must route through the checked input: {marker}")
 
 
+def require_plan_execution_state_alignment() -> None:
+    root_execution_state = ROOT / "scripts/plan-execution-state.py"
+    template_execution_state = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py"
+    if root_execution_state.read_bytes() != template_execution_state.read_bytes():
+        fail("plan execution state root/template scripts differ")
+    if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
+        fail("plan execution state root/template script modes differ")
+    execution_state_text = root_execution_state.read_text(encoding="utf-8")
+    for marker in (
+        '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
+        '"authoritative_failure"', '"failure_diagnosis"',
+        "def load_authoritative_failure", "def load_diagnosis_evidence",
+        '"diagnosis_read"', '"repair_plan"',
+        "def initialize_reviewer_registry", "def admit_reviewer_session",
+        '"registry-init"', '"--reviewer-registry"',
+        '"reviewer_registry"', '"event_chain_digest"',
+        '"execution_genesis_digest"', '"predecessor_checkpoint_bound"',
+        '"migrate-checkpoint"', '"session_checkpoint_migrated"',
+        "MAX_MIGRATION_COMPATIBILITY_EVENTS", "reserved event capacity",
+    ):
+        if marker not in execution_state_text:
+            fail(f"plan execution state missing confirmed-diagnosis marker: {marker}")
+
+
 def require_sandboxed_plan_worker_alignment() -> None:
     root_runner = read("scripts/run-sandboxed-plan-worker.py")
     template_runner = read("template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
@@ -1869,27 +1893,7 @@ def require_sandboxed_plan_worker_alignment() -> None:
     if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
         fail("repair validation root/template library modes differ")
     require_plan_authoring_entrypoint_alignment()
-    root_execution_state = ROOT / "scripts/plan-execution-state.py"
-    template_execution_state = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py"
-    if root_execution_state.read_bytes() != template_execution_state.read_bytes():
-        fail("plan execution state root/template scripts differ")
-    if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
-        fail("plan execution state root/template script modes differ")
-    execution_state_text = root_execution_state.read_text(encoding="utf-8")
-    for marker in (
-        '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
-        '"authoritative_failure"', '"failure_diagnosis"',
-        "def load_authoritative_failure", "def load_diagnosis_evidence",
-        '"diagnosis_read"', '"repair_plan"',
-        "def initialize_reviewer_registry", "def admit_reviewer_session",
-        '"registry-init"', '"--reviewer-registry"',
-        '"reviewer_registry"', '"event_chain_digest"',
-        '"execution_genesis_digest"', '"predecessor_checkpoint_bound"',
-        '"migrate-checkpoint"', '"session_checkpoint_migrated"',
-        "MAX_MIGRATION_COMPATIBILITY_EVENTS", "reserved event capacity",
-    ):
-        if marker not in execution_state_text:
-            fail(f"plan execution state missing confirmed-diagnosis marker: {marker}")
+    require_plan_execution_state_alignment()
     for marker in (
         'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
         'DEFAULT_CODEX_REASONING = "medium"',
