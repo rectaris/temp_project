@@ -377,3 +377,4 @@ id	path
 510	docs/plan/checked/2026/10/16-31/510-admit-explicit-accepted-public-base-history.md
 512	docs/plan/checked/2026/10/16-31/512-separate-plan-authoring-alignment-checks.md
 513	docs/plan/checked/2026/10/16-31/513-separate-execution-state-alignment-checks.md
+514	docs/plan/checked/2026/10/16-31/514-place-plan-source-checks-in-a-root-module.md
