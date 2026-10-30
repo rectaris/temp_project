@@ -122,6 +122,68 @@ class PlanValidationCommandsTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(directory), "commit", "-qm", "update"], check=True)
 
+    def test_root_policy_plan_source_import_boundary(self) -> None:
+        cases = (
+            ("stdlib", "from pathlib import Path\nfrom typing import Callable\n", True),
+            (
+                "other-stdlib-aliases",
+                "from __future__ import annotations\nimport collections.abc as abc, os.path\n",
+                True,
+            ),
+            ("project", "import project_workflow.plan_authoring\n", False),
+            ("from-project", "from project_workflow import plan_authoring\n", False),
+            ("relative", "from . import plan_authoring\n", False),
+            ("relative-stdlib-name", "from .typing import Callable\n", False),
+            ("mixed-aliases", "import os, project_workflow.plan_authoring as authoring\n", False),
+            ("nested", "if False:\n    import project_workflow.plan_authoring\n", False),
+            ("third-party", "import uninstalled_third_party\n", False),
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            source = directory / "scripts/project_workflow/copier_plan_alignment.py"
+            source.parent.mkdir(parents=True)
+            marker = directory / "target-executed"
+            module = self.load_root_policy(directory)
+            for name, imports, accepted in cases:
+                with self.subTest(case=name):
+                    source.write_text(
+                        imports
+                        + "from pathlib import Path\n"
+                        + f"Path({str(marker)!r}).write_text('executed')\n",
+                        encoding="utf-8",
+                    )
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        if accepted:
+                            module.check_plan_source_module_imports()
+                        else:
+                            with self.assertRaises(SystemExit) as stopped:
+                                module.check_plan_source_module_imports()
+                            self.assertEqual(stopped.exception.code, 1)
+                    self.assertFalse(marker.exists(), "policy inspection executed its target")
+
+    def test_root_policy_plan_source_import_read_failures(self) -> None:
+        cases = (
+            ("missing", None),
+            ("directory", None),
+            ("invalid-utf8", b"\xff"),
+            ("invalid-syntax", b"import (\n"),
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            for name, data in cases:
+                with self.subTest(case=name):
+                    directory = Path(raw) / name
+                    source = directory / "scripts/project_workflow/copier_plan_alignment.py"
+                    source.parent.mkdir(parents=True)
+                    if name == "directory":
+                        source.mkdir()
+                    elif data is not None:
+                        source.write_bytes(data)
+                    module = self.load_root_policy(directory)
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit) as stopped:
+                            module.check_plan_source_module_imports()
+                    self.assertEqual(stopped.exception.code, 1)
+
     def test_root_policy_accepts_a_valid_execution_group(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw) / "repo"
