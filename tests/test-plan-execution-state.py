@@ -16282,6 +16282,183 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["observed_consumption"]["diagnosis_attempts"], 5)
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
+    def test_checked_repair_resume_restores_after_managed_publication(self):
+        """Actual managed history composition; receipts remain explicitly offline."""
+        self.setup_policy(validation=["git diff --check"])
+        self.policy["unknown_historical_consumption"] = True
+        self.policy_file.write_text(json.dumps(self.policy))
+        publication = self.repo
+        source_ref = subprocess.check_output(
+            ["git", "symbolic-ref", "HEAD"], cwd=publication, text=True).strip()
+        guard = self.governed_checkout()
+        source = self.repo
+        source_record = json.loads(self.ownership.read_bytes())
+        source_path = "docs/plan/active/001-test.md"
+        repair_path = "docs/plan/active/002-child.md"
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+        def prepare_task(task, owner, *, direct=False):
+            selector = ["--direct-task", task] if direct else [task]
+            process = subprocess.run(
+                [sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+                 "prepare", *selector, "--source-ref", source_ref,
+                 "--allowed-root", str(self.base / "managed-tasks"), "--owner-id", owner,
+                 "--purpose", "Exercise the bounded managed checked-repair history fixture."],
+                cwd=publication, text=True, capture_output=True, env=environment)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            result = json.loads(process.stdout)
+            worktree = Path(result["worktree"])
+            record = json.loads(Path(result["record"]).read_bytes())
+            for label, path in guard.metadata_paths(guard.repository_identity(worktree), record["task"]).items():
+                if label != "directory":
+                    self.addCleanup(path.unlink, missing_ok=True)
+            return worktree, result
+
+        def publish_task(task, owner, worktree, prepared, *, direct=False):
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+            selector = ["--direct-task", task] if direct else [task]
+            process = subprocess.run(
+                [sys.executable, "-B", str(worktree / "scripts/manage-plan-worktrees.py"),
+                 "publish", *selector, "--owner-id", owner, "--accepted-commit", head],
+                cwd=worktree, text=True, capture_output=True, env=environment)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            result = json.loads(process.stdout)
+            self.assertTrue(result["worktree_removed"])
+            self.assertTrue(result["branch_removed"])
+            self.assertFalse(worktree.exists())
+            branch = subprocess.run(
+                ["git", "show-ref", "--verify", "--quiet", prepared["branch_ref"]],
+                cwd=publication, capture_output=True)
+            self.assertNotEqual(branch.returncode, 0)
+
+        self.initialize()
+        self.confirm_current_repair_failure()
+        self.record("repair_classification", self.repair_classification())
+        stopped = self.snapshot()
+        protected = {
+            self.state: self.state.read_bytes(),
+            Path(stopped["journal"]["path"]): Path(stopped["journal"]["path"]).read_bytes(),
+        }
+        candidate = (source / "allowed.txt").read_bytes()
+        original_view = json.loads(self.cli("current-work").stdout)
+
+        declaration, declaration_record = prepare_task(
+            "checked-repair-declaration", "repair-declaration-owner", direct=True)
+        original_plan = (declaration / source_path).read_text()
+        deferred_plan = original_plan.replace("status: in_progress\n", "status: deferred\n").replace(
+            "primary_invariant: one invariant\n",
+            "primary_invariant: one invariant\npredecessor_plans:\n  - " + repair_path + "\n")
+        deferred_index = (
+            "# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path
+            + "\tdeferred\n002\t" + repair_path + "\tin_progress\n")
+        (declaration / source_path).write_text(deferred_plan)
+        (declaration / repair_path).write_text(original_plan)
+        (declaration / "docs/plan/plan.md").write_text(deferred_index)
+        (source / source_path).write_text(deferred_plan)
+        (source / "docs/plan/plan.md").write_text(deferred_index)
+        subprocess.run(
+            ["git", "add", "--", source_path, repair_path, "docs/plan/plan.md"],
+            cwd=declaration, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-qm", "Publish the classified separate repair"],
+            cwd=declaration, check=True, capture_output=True)
+        publish_task(
+            "checked-repair-declaration", "repair-declaration-owner",
+            declaration, declaration_record, direct=True)
+
+        repair, repair_record = prepare_task(repair_path, "separate-repair-owner")
+        self.repo = self.f.repo = repair
+        self.f.plan, self.f.child_plan = repair / source_path, repair / repair_path
+        self.driver = repair / "scripts/plan-execution-state.py"
+        self.policy_file = repair / "docs/agent/delegation-policy.json"
+        self.initialize_plan(repair_path, "managed-separate-repair")
+        (repair / "allowed.txt").write_text("repaired\n")
+        self.route()
+        self.review(session="managed-separate-repair-offline-review")
+        repair_archive = self.accept_and_archive(repair_path)
+        repair_accepted = self.snapshot()
+        protected[self.state] = self.state.read_bytes()
+        publish_task(repair_path, "separate-repair-owner", repair, repair_record)
+
+        activation, activation_record = prepare_task(
+            "checked-source-activation", "source-activation-owner", direct=True)
+        (activation / source_path).write_text(
+            (activation / source_path).read_text().replace(
+                "status: deferred\n", "status: in_progress\n").replace(repair_path, repair_archive))
+        (activation / "docs/plan/plan.md").write_text(
+            "# Active Plan\n\nid\tpath\tstatus\n001\t" + source_path + "\tin_progress\n")
+        subprocess.run(
+            ["git", "add", "--", source_path, "docs/plan/plan.md"],
+            cwd=activation, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-qm", "Bind the exact checked repair before source resumption"],
+            cwd=activation, check=True, capture_output=True)
+        publish_task(
+            "checked-source-activation", "source-activation-owner",
+            activation, activation_record, direct=True)
+        subprocess.run(
+            ["git", "stash", "push", "-m", "Retain the original stopped candidate"],
+            cwd=source, check=True, capture_output=True)
+        stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source, text=True).strip()
+        self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=source), candidate)
+        subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source, check=True, capture_output=True)
+        resumed_task, _ = prepare_task(source_path, "necessity-fixture-owner")
+        self.assertEqual(resumed_task, source)
+
+        self.repo = self.f.repo = source
+        self.f.plan, self.f.child_plan = source / source_path, source / repair_path
+        self.driver = source / "scripts/plan-execution-state.py"
+        self.policy_file = source / "docs/agent/delegation-policy.json"
+        self.initialize_plan(source_path, "managed-fresh-source-resume")
+        transition = self.snapshot()["prior_execution"]["transition"]
+        self.assertEqual(transition["kind"], "checked_repair_resume")
+        self.assertEqual(transition["source_genesis_digest"], stopped["genesis_digest"])
+        self.assertEqual(transition["repair_genesis_digest"], repair_accepted["genesis_digest"])
+        (source / "allowed.txt").write_text("repaired\nsource continuation\n")
+        self.route()
+        self.review(session="managed-source-resume-offline-review")
+        self.accept_and_archive(source_path)
+        protected[self.state] = self.state.read_bytes()
+        accepted_view = json.loads(self.cli("current-work").stdout)
+        publish_task(source_path, "necessity-fixture-owner", source, source_record)
+
+        receiver, _ = prepare_task("checked-repair-history-reader", "history-reader-owner", direct=True)
+        self.repo = self.f.repo = receiver
+        self.driver = receiver / "scripts/plan-execution-state.py"
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["authority"], "advisory_only")
+        self.assertEqual(restored["acceptance"], original_view["acceptance"])
+        self.assertEqual(restored["prior_execution"]["transition"], transition)
+        self.assertEqual(restored["observed_consumption"], accepted_view["observed_consumption"])
+        self.assertTrue(restored["unknown_historical_consumption"])
+        self.assertNotEqual(self.cli(
+            "check", self.state, "--run-id", self.run_id, "--operation", "archive", check=False).returncode, 0)
+        for path, original in protected.items():
+            self.assertEqual(path.read_bytes(), original)
+
+        transcript = Path(restored["review_evidence"]["transcript"])
+        if not transcript.is_absolute():
+            transcript = receiver / transcript
+        transcript_bytes = transcript.read_bytes()
+        try:
+            transcript.write_bytes(transcript_bytes + b"{}\n")
+            self.assertNotEqual(self.cli("current-work", check=False).returncode, 0)
+            for path, original in protected.items():
+                self.assertEqual(path.read_bytes(), original)
+        finally:
+            transcript.write_bytes(transcript_bytes)
+        recovered = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(recovered["authority"], "advisory_only")
+        self.assertEqual(recovered["acceptance"], original_view["acceptance"])
+        self.assertEqual(recovered["prior_execution"]["transition"], transition)
+        self.assertEqual(recovered["observed_consumption"], accepted_view["observed_consumption"])
+        for path, original in protected.items():
+            self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(subprocess.check_output(
+            ["git", "show", stash + ":allowed.txt"], cwd=publication), candidate)
+        # The receiver made no commit; existing fixture teardown owns its cleanup,
+        # not a fabricated empty-commit publication or inherited source custody.
+
     def independent_setup(self, *, generated=False, managed=False, changed_policy=False):
         self.setup_policy(generated=generated)
         source_guard = self.governed_checkout() if managed else None

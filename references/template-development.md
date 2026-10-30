@@ -33,6 +33,16 @@ The helper and checker are root-only; neither is installed in generated projects
 
 Run the actual checker with `uv run --locked python3 scripts/check-copier-template.py`, then retain both required commands, `uv run --locked scripts/lint-project-workflow.sh` and `uv run --locked tests/smoke.sh`, in the task worktree's own environment. A helper-only result is not full validation. When claiming runtime source identity, observe selected code and module origin with cold and existing caches and a different cwd; a static filename or source digest alone does not prove execution. Keep instrumented observations separate from ordinary CLI results and do not infer whole-runtime isolation or maintenance-time savings.
 
+## Managed Checked-Repair History Regression
+
+`NecessityExecutionTest.test_checked_repair_resume_restores_after_managed_publication` in `tests/test-plan-execution-state.py` composes the existing real CLI paths: a stopped managed source, a separately accepted checked repair, fresh `checked_repair_resume` in the original task, actual producer publication/retirement, and advisory restoration from another managed task. It preserves the stopped state/journal, original candidate and both accepted records; corrupting the actually selected relocated transcript refuses restoration, while restoring its exact bytes succeeds. The receiver cannot inherit the retired source task's effect custody.
+
+For this boundary, read that method and its short local manager helpers, then the existing `setup_policy`, `governed_checkout`, `confirm_current_repair_failure`, `initialize_plan` and `accept_and_archive` helpers. Follow the existing Independent Repair Prerequisite in `docs/agent/SPEC_PLAN_WORKFLOW.md`, task ownership in `docs/agent/SPEC_GIT_RETIREMENT.md`, and the referenced `current-work`/manager entrypoints rather than the unrelated historical test bodies in full.
+
+The receipts are explicitly offline fixture inputs, not live-provider reviews or operational adoption. Metadata authoring and both producer tasks use actual manager publication; the no-change reader uses the existing fixture teardown, not an empty-commit publication. This is one composed consumer boundary, not proof of all lifecycle cases or an investigation-time improvement.
+
+Run the already registered full focused command `uv run --locked python3 tests/test-plan-execution-state.py`; retain the mandatory lint/smoke pair above in the task's own locked environment and obtain independent review of the exact final product. A selected-method diagnostic or this offline path never replaces those gates.
+
 ## Update-Safe Design
 
 - Treat preservation of downstream product code, repository policy, configuration, plan history, and validation viability as a template-development invariant for every supported copy and update path.
