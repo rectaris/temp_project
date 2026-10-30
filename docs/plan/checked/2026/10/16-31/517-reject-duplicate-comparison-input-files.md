@@ -1,6 +1,6 @@
 # Reject duplicate explicit input files in the shared harness comparison CLI
 
-status: in_progress
+status: checked
 primary_invariant: One shared advisory comparison invocation rejects ambiguous repeated protocol flags and repeated physical explicit input files before stdout, including aliases/cross-role reuse; distinct same-byte files, valid ordinary/paired output, all bounds, coverage and existing decision authority remain unchanged. No transactional input snapshot or new control permission is claimed.
 task_types:
   - template_workflow
@@ -76,10 +76,10 @@ checked_summary_ja: 比較CLIで同じ入力ファイルの重複指定を拒否
 
 ## Tasks
 
-- [ ] Publish the checked bounded plan and prepare its exact task checkout after accepted516 without reopening prior sources.
-- [ ] Repair only the existing comparison explicit-input uniqueness predicate and its existing behavioral/installed-consumer tests; exercise actual same-input before/after CLI and update the existing changelog after smoke proof.
-- [ ] Obtain genuine final-target independent clearance and pass both unchanged declared focused and mandatory commands in the task-owned locked environment, including actual fresh/update consumers, then accept the matching product commit.
-- [ ] Append exact proof without rewriting old Validation Notes, complete/archive normally and commit the closing transaction. Later managed source publication/retirement and Issue updates are separate actions, not completed promises.
+- [x] Publish the checked bounded plan and prepare its exact task checkout after accepted516 without reopening prior sources.
+- [x] Repair only the existing comparison explicit-input uniqueness predicate and its existing behavioral/installed-consumer tests; exercise actual same-input before/after CLI and update the existing changelog after smoke proof.
+- [x] Obtain genuine final-target independent clearance and pass both unchanged declared focused and mandatory commands in the task-owned locked environment, including actual fresh/update consumers, then accept the matching product commit.
+- [x] Append exact proof without rewriting old Validation Notes, complete/archive normally and commit the closing transaction. Later managed source publication/retirement and Issue updates are separate actions, not completed promises.
 
 ## Validation Notes
 
@@ -88,3 +88,24 @@ checked_summary_ja: 比較CLIで同じ入力ファイルの重複指定を拒否
 - Source is checked516 publication22ddd54a29258f640bdaf3dd3b7b4f36e23442e3. Actual post-retirement current-work restored accepted516, eight retained obligations, cumulative corrections80/diagnoses8/formal reviews128/reconstructions5/requests139 and unknown historical consumption. No held source, account/provider, payment or permission was changed.
 - The first provisional authoring check refused a self-declared overlap between writable shared comparator and readonly context_files before any plan write. Retain original input and actual refusal; the corrected input removes only that redundant context entry, not any accepted protected input, requirement, product scope or validation command.
 - Before publication, the parent corrected one provisional feasibility sentence: the real existing product CLI did run, while no provider call or product change occurred. Earlier private authoring inputs and check outputs are retained; this factual correction changes no requirement, scope, acceptance, witness or reserved plan identity.
+- 製品は4つの宣言済みpathだけを変更した`220915c3e06fb6b157b4ae51d4542282e5b60803`で受け入れた。
+  最終対象は`sha256:4949354285db61b2a2d8c21d7710607a05cebdd231bce36aded6472fb883829a`で、共有実装はtemplate側の一つの比較器を保持している。
+- 実際の旧CLIで重複指定の受理を再現し、追加した永続回帰は修正前に7件失敗、修正後に比較85件すべてが通過した。
+  同じ入力bytesによる有効なJSON／textの40出力は完全一致し、別ファイルの同一内容を許す2経路と、root／配布側の不正入力14件のstdoutなし拒否を実CLIで確認した。
+  最初の再生では親がJSON key順を変えて入力bytesを変えたため、原本の入力digestを照合して回復した別証拠を使い、失敗した再生を隠していない。
+- 独立レビューの初回Medium／Lowはそのまま記録した。
+  Mediumのindex解釈は実ファイルの役割と旧CLIのexit0に一致しなかったため、誤ったindexへの変更ではなくattestationの役割を名前で明示した。
+  Lowの日本語行分割も同じscope内で修正し、補正1回の後、新しい実sessionの最終レビューは指摘なしだった。
+  レビュー要求3回にはruntime前の証拠binding不足による失敗1回を含み、正式レビュー2回や過去の既知／未知の消費をリセットしていない。
+- 最終対象の宣言済みfocusedは比較85件、profile18件がexit0だった。
+  元の`uv run --locked scripts/lint-project-workflow.sh`と`uv run --locked tests/smoke.sh`も当該task環境で変更せず実行し、両方のexit0を正規台帳へ記録した。
+  出力digestは順に`sha256:3d0e2fe1798d9dd607f699627ff782416058f32ac7ca88fae29494e71f8293d8`、`sha256:1d653f12f201c63343368231eccb7d19755a65e4f4014a49f4e4c2c3d0541d6e`で、製品受入eventは`sha256:21d95eb610c9e92a7aabcc7a38985cda3536785c39cea2937c5e731eb84ae7f7`である。
+- 補正後の実Copierはroot、fresh、対応7更新先の入力同一性のpassed表示と最終`copier update test passed`まで737.04秒で到達した。
+  生出力と根拠は`checker-517-ordinary-installed-consumers02.json`に保持し、保存されなかった別個の数値process statusは補っていない。
+  project-ownedの方針・履歴保持と既存migrationの検証を削除せず、実下流への更新も行っていない。
+- 先行するprefix付き早期診断は、親が作ったcacheと隔離childの実cacheが異なる既存fixtureで失敗した。
+  通常contextの成功でこの失敗を解決済みにせず、実cacheの対照probeと、同じ不変条件を使う別の既存fixtureの失敗を別証拠として保持した。
+  production guardは変更せず、別taskでの限定修正候補に分離した。
+- 呼出し側の短いdeadline、未対応の試験selector、CLIの必須event-id不足、再生serializationの誤りなどの親の追加負担も外部証拠に残した。
+  合成入力の成功、要求profileや実レビューを、provider側のモデル同一性、cgroup／warm cache、不確実性推定、実OpenCode比較、実作業の効率改善、Issue全体の完了へ読み替えない。
+- この追記は旧Validation Notesの全bytesを保持した完了transactionであり、sourceへの管理反映、checkout／一時branchの退役、Issue15／17の更新は後続の実操作として別に確認する。

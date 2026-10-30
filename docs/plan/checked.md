@@ -380,3 +380,4 @@ id	path
 514	docs/plan/checked/2026/10/16-31/514-place-plan-source-checks-in-a-root-module.md
 515	docs/plan/checked/2026/10/16-31/515-check-root-plan-source-import-boundary.md
 516	docs/plan/checked/2026/10/16-31/516-cover-managed-checked-repair-history-restoration.md
+517	docs/plan/checked/2026/10/16-31/517-reject-duplicate-comparison-input-files.md
