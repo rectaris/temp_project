@@ -1,6 +1,6 @@
 # Admit one explicitly pinned accepted public base in serial task history
 
-status: deferred
+status: in_progress
 primary_invariant: Only an explicitly parent-accepted same-origin tracked base can extend serial task history, every other parent and stale or changed pin still refuses before effects, default controls and ownership records remain unchanged, and the maintenance candidate grants no operational adoption or external authority.
 task_types:
   - template_workflow
@@ -66,7 +66,6 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:5ca867b6094684b41ef413f2ad2c516d519f2f9af3abfc91f56fa49d3414adfd","stage":"focused","witness":"python3 tests/test-validation-tools.py"}
   - {"acceptance_sha256":"sha256:93811762664b3c1122f0eba24fab23698a4c32cec86cc0d0e7567dac90e4e48f","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
 checked_summary_ja: 公開baseを明示して作業ツリーの取込み履歴を検査できるようにした。
-completion_deferred_reason: Original authoritative lint284 failed on three whitespace-only new test lines. Fresh independent diagnosis158 confirms the single native text-hygiene defect; parent classification290 requires a separate independently accepted repair on retained unaccepted private topic cb1c5a4. Keep source284 stopped and all protected source requirements and authority unchanged until the numbered repair is uniquely checked.
 predecessor_plans:
   - docs/plan/checked/2026/10/16-31/511-repair-plan510-test-blank-line-whitespace.md
 
@@ -111,3 +110,5 @@ predecessor_plans:
 - Original authoritative284 lint exit1, exact failed-operation35d3babe/741bdab and fresh independent diagnosis158 remain retained. Parent actual classification290 is repair_required for one native blank-at-eol invariant. The normal unaccepted private topic checkpoint cb1c5a4 preserves the exact eight-file failed product and is not feature acceptance or dev publication.
 - Existing Independent Repair Prerequisite defers this same source plan and index to separately allocated511. Source primary invariant, Tier2, eight product paths, acceptance, conditions, witness maps, safety and all four original validation commands remain unchanged; only permitted status/reason/predecessor lifecycle fields and these truthful notes change. No replan contract, stopped-run reopening, fabricated ledger or reviewer/budget reset.
 - Repair511 publishes only its three-line whitespace correction and own checked metadata back to the retained private plan510 topic using adopted immutable7501 control, never inheriting feature acceptance or operational adoption. Source resumption is gated on uniquely checked511 and a fresh actual source attempt with every original scope/validation/authority condition retained. Held public413/494 and reserved exact-version owner adoption are unchanged.
+- Independent repair511 is uniquely checked and normally published as db7cb94f451f750d6148781fbe913adf723ef000 to its exact recorded private source, with its task checkout/branch removed. Code161/final162 have no High/Medium/Low, original code314 and committed final324 full lint/smoke both pass, and parent verifies all raw output digests. Only the diagnosed three-line whitespace repair and its own lifecycle are accepted; inherited feature510 is not accepted by those results.
+- Parent revalidation335 proves every original invariant, Tier2, scope8, acceptance, condition, witness map, four validation commands, decisions/tasks and safety/permission/external boundary unchanged apart from the existing status/reason/predecessor lifecycle fields and append-only notes. This metadata-only transition restores the same510 and index to in_progress with the actual checked511 predecessor. Original284 remains stopped; a fresh actual source plan digest/HEAD/comparison base and exact whole-feature review, realCLI smoke and all four original commands are required before normal feature publication/closure and separately reserved owner adoption.
