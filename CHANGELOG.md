@@ -2,6 +2,12 @@
 
 ## 未リリース
 
+- Rootの早期検査で、Copier検査自身と既知のfixture 2件の変更から、既存のCopier利用側検査を選ぶようにした。
+  対象は`tests/copier-update.sh`、`tests/validation_tools/plan_authoring.py`、`tests/validation_tools/worktrees.py`。
+  配布変更との重複では同じcommandを1回だけ選び、対応理由と未確認の範囲を保持する。
+  欠落・symlinkの入力や検査を新しい実行許可にせず、生成先にRoot固有の利用側は追加しない。
+  追加の検査時間は発生する。元の必須検証とcommandの許可範囲は変えず、全callerの網羅や作業効率の改善は主張しない。
+
 - ファイルの別名参照を検査するfixtureで、cacheを実行先と同じ隔離Pythonで生成するようにした。
   親の`PYTHONPYCACHEPREFIX`が異なる場合も、childが実際に読むcacheを検証する。
   実cacheの読取り、拒否、helper未起動、元のbytesを保持する条件とproductionの拒否境界は変更しない。

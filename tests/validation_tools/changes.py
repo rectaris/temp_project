@@ -130,6 +130,76 @@ class ValidateChangesTest(unittest.TestCase):
                 if missing:
                     self.assertFalse(any(missing in argv for argv in selected))
 
+    def test_early_known_copier_inputs_preserve_uncovered_scope(self) -> None:
+        inputs = [
+            "tests/copier-update.sh",
+            "tests/validation_tools/plan_authoring.py",
+            "tests/validation_tools/worktrees.py",
+        ]
+        consumer = ["tests/copier-update.sh", "--require-copier"]
+        distributed = "template/.project-agent-workflow/scripts/validate-changes.py"
+        for index, source in enumerate(VALIDATE_CHANGE_MODULES):
+            dependency = load_module(PLAN_COMMAND_MODULES[index], "plan_validation_commands")
+            sys.modules["plan_validation_commands"] = dependency
+            module = load_module(source, f"early_copier_inputs_{index}")
+            module.ROOT = ROOT
+            for changed in ([path] for path in inputs):
+                with self.subTest(source=source, changed=changed):
+                    selected, reasons, uncovered = module.early_commands(changed, "all")
+                    self.assertEqual(0 if index else 1, selected.count(consumer))
+                    self.assertTrue(set(changed).issubset(uncovered))
+                    if not index:
+                        explained = {
+                            path for item in reasons if item["argv"] == consumer
+                            for path in item["paths"]
+                        }
+                        self.assertEqual(set(changed), explained)
+                    module.validate_selected_commands(selected)
+            with self.subTest(source=source, distribution=True):
+                selected, reasons, uncovered = module.early_commands([*inputs, distributed], "all")
+                self.assertEqual(0 if index else 1, selected.count(consumer))
+                self.assertTrue(set(inputs).issubset(uncovered))
+                if not index:
+                    explained = {
+                        path for item in reasons if item["argv"] == consumer
+                        for path in item["paths"]
+                    }
+                    self.assertEqual({*inputs, distributed}, explained)
+                module.validate_selected_commands(selected)
+
+    def test_early_copier_inputs_do_not_grant_unsafe_or_unknown_execution(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "early_copier_input_boundaries")
+        fixture = "tests/validation_tools/plan_authoring.py"
+        consumer = ["tests/copier-update.sh", "--require-copier"]
+        for unavailable in ("input-missing", "input-symlink", "parent-symlink", "check-missing", "check-symlink", "unregistered"):
+            with self.subTest(unavailable=unavailable), tempfile.TemporaryDirectory() as tmp:
+                module.ROOT = Path(tmp)
+                script = module.ROOT / consumer[0]
+                script.parent.mkdir(parents=True)
+                if unavailable == "check-symlink":
+                    script.symlink_to(ROOT / consumer[0])
+                elif unavailable != "check-missing":
+                    shutil.copy2(ROOT / consumer[0], script)
+                changed = (
+                    "tests/validation_tools/unregistered_copier_fixture.py"
+                    if unavailable == "unregistered" else fixture
+                )
+                target = module.ROOT / changed
+                if unavailable == "parent-symlink":
+                    target.parent.symlink_to(ROOT / "tests/validation_tools")
+                else:
+                    target.parent.mkdir(parents=True)
+                    if unavailable == "input-symlink":
+                        target.symlink_to(ROOT / fixture)
+                    elif unavailable != "input-missing":
+                        shutil.copy2(ROOT / fixture, target)
+                selected, _, uncovered = module.early_commands([changed], "all")
+                self.assertNotIn(consumer, selected)
+                self.assertIn(changed, uncovered)
+                module.validate_selected_commands(selected)
+
     def test_early_unregistered_prefixed_paths_stay_uncovered(self) -> None:
         dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
         sys.modules["plan_validation_commands"] = dependency

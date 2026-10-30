@@ -419,6 +419,7 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
     # Generic projects do not ship the development repository's prose,
     # distribution or caller test suites. Keep that substantive correspondence
     # uncovered instead of inventing a root-only check or equating syntax with it.
+    # Development fixture-to-consumer relations are root-only for the same reason.
     defaults = select_commands(paths, diff_mode)
     validate_selected_commands(defaults)
     for command in defaults:

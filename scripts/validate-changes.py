@@ -377,6 +377,16 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         "Existing update consumers and project-owned protection; unregistered content/caller coverage remains required.",
         "tests/copier-update.sh", covers=False,
     )
+    copier_inputs = [path for path in paths if path in {
+        "tests/copier-update.sh",
+        "tests/validation_tools/plan_authoring.py",
+        "tests/validation_tools/worktrees.py",
+    } and regular_check(path)]
+    choose(
+        ["tests/copier-update.sh", "--require-copier"], copier_inputs,
+        "Existing installed-source and accepted-base consumers; other fixture/caller coverage remains required.",
+        "tests/copier-update.sh:run_python_source_case", covers=False,
+    )
     callers = [path for path in paths if path in {
         ".github/workflows/codex-ci-autofix.yml",
         "template/.github/workflows/codex-ci-autofix.yml.jinja",
