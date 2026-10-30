@@ -373,3 +373,4 @@ id	path
 506	docs/plan/checked/2026/10/16-31/506-show-observed-static-import-dependents.md
 508	docs/plan/checked/2026/10/16-31/508-close-scope-runtime-alias-and-probe-lifetime-gaps.md
 509	docs/plan/checked/2026/10/16-31/509-guard-shared-scope-runtime-metadata.md
+511	docs/plan/checked/2026/10/16-31/511-repair-plan510-test-blank-line-whitespace.md
