@@ -583,6 +583,17 @@ def _exercise_scope_success_group_cli(script: Path, profile: str, *, closed_stdi
                     pass
 
 
+def _compile_isolated_cache(python: Path, module_path: Path, root: Path) -> Path:
+    result = subprocess.run(
+        [str(python), "-I", "-B", "-c",
+         "import json,py_compile,sys;"
+         "print(json.dumps(py_compile.compile(sys.argv[1],doraise=True)))",
+         str(module_path)],
+        cwd=root, capture_output=True, text=True, timeout=10, check=True,
+    )
+    return Path(json.loads(result.stdout))
+
+
 def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
     import sysconfig
 
@@ -598,6 +609,7 @@ def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
         "    spec=importlib.util.spec_from_file_location('shared_runtime_fixture',module_path)\n"
         '    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
         '    assert module.VALUE==1\n'
+        '    if role=="loaded_module_cache":assert module.__cached__==cache\n'
         'runtime=(sys.argv[0] if role=="entrypoint" else sys.executable if role=="interpreter_image" '
         'else helper if role=="helper_source" else module_path if role=="loaded_module_source" else cache)\n'
         'os.link(runtime,target)\n'
@@ -640,7 +652,8 @@ def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
                 python = Path(sys.executable)
                 runtime.mkdir()
                 module_path.write_text("VALUE=1\n")
-                cache = Path(py_compile.compile(str(module_path), doraise=True))
+                if role == "loaded_module_cache":
+                    cache = _compile_isolated_cache(python, module_path, root)
                 original = module_path if role == "loaded_module_source" else cache
             before = original.read_bytes()
             invocation = [str(entrypoint)] if role == "entrypoint" else ["-c", program]
@@ -1266,9 +1279,9 @@ class PlanAuthoringTest(unittest.TestCase):
                     else:
                         runtime.mkdir()
                         module_path.write_text("VALUE=1\n")
-                        cache = Path(py_compile.compile(str(module_path), doraise=True))
-                        os.link(cache, target)
                         python = Path(sys.executable)
+                        cache = _compile_isolated_cache(python, module_path, root)
+                        os.link(cache, target)
                     effect = base / "helper-started"
                     opened = base / "loaded-cache-read"
                     before = target.read_bytes()
