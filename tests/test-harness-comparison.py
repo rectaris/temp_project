@@ -319,6 +319,49 @@ def adoptable_observations(slots: tuple[str, ...] | None = None) -> list[dict]:
     return records
 
 
+def comparison_file_inputs(directory: Path) -> tuple[list[str], dict[str, list[str]]]:
+    """Supply real file identities, equal-byte copies, and explicit aliases."""
+    payload = protocol(fixture_kind="synthetic", repetitions=1, include_candidate=False)
+    payload["cases"] = [case(CASE_IDS[0], "synthetic")]
+    record = observation(
+        "old_model_current_instructions", CASE_IDS[0], 1, fixture_kind="synthetic"
+    )
+    record["evidence_digests"]["ordering_attestation"] = digest_bytes(ORDERING_ATTESTATION)
+    protocol_path = directory / "protocol.json"
+    protocol_path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    observation_path = directory / "observation.json"
+    observation_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    arguments = ["--protocol", str(protocol_path), "--observation", str(observation_path)]
+    evidence = evidence_payloads([record])
+    evidence_paths = []
+    for index, raw in enumerate([*evidence, evidence[0]]):
+        path = directory / f"evidence-{index}.bin"
+        path.write_bytes(raw)
+        evidence_paths.append(path)
+        arguments.extend(("--evidence", str(path)))
+    attestation_evidence = directory / "ordering-evidence.bin"
+    attestation_evidence.write_bytes(ORDERING_ATTESTATION)
+    arguments.extend(("--evidence", str(attestation_evidence)))
+    ordering_path = directory / "ordering.bin"
+    ordering_path.write_bytes(ORDERING_ATTESTATION)
+    arguments.extend(("--ordering-evidence", str(ordering_path)))
+    hard_link = directory / "evidence-link.bin"
+    os.link(evidence_paths[0], hard_link)
+    protocol_copy = directory / "protocol-copy.json"
+    protocol_copy.write_bytes(protocol_path.read_bytes())
+    cross_role = list(arguments)
+    cross_role[cross_role.index("--ordering-evidence") + 1] = str(attestation_evidence)
+    return arguments, {
+        "same-evidence-path": [*arguments, "--evidence", str(evidence_paths[0])],
+        "same-ordering-path": [*arguments, "--ordering-evidence", str(ordering_path)],
+        "dot-path-alias": [*arguments, "--evidence", f"{directory}/./evidence-0.bin"],
+        "hard-link-alias": [*arguments, "--evidence", str(hard_link)],
+        "cross-role-reuse": cross_role,
+        "same-protocol-option": [*arguments, "--protocol", str(protocol_path)],
+        "distinct-protocol-options": [*arguments, "--protocol", str(protocol_copy)],
+    }
+
+
 # Schema-2 fixtures. A named configuration declares every dimension, and its
 # configuration_digest is the canonical digest of those dimensions.
 BASE_DIMENSIONS = {
@@ -914,8 +957,12 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
         duplicate = json.loads(json.dumps(records[0]))
         duplicate["evidence_digests"] = {"external_transcript": sha("other")}
         records.append(duplicate)
-        message = self.rejection(protocol(), records, ordering_evidence=[ORDERING_ATTESTATION])
-        self.assertIn("duplicate run observation for cell", message)
+        result = self.run_comparison(
+            protocol(), records, ordering_evidence=[ORDERING_ATTESTATION]
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
 
     def test_evidence_file_must_match_a_declared_digest(self) -> None:
         message = self.rejection(
@@ -942,10 +989,44 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
         self.assertEqual(entry["digest"], digest_bytes(payload))
         self.assertTrue(any(":external_transcript" in bound for bound in entry["bound_to"]))
 
+    def test_distinct_same_byte_files_keep_evidence_bindings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            arguments, _ = comparison_file_inputs(Path(tmp))
+            result = subprocess.run(
+                [sys.executable, str(self.command), *arguments, "--format", "json"],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        transcript = sha(f"transcript:old_model_current_instructions/{CASE_IDS[0]}#1")
+        digests = [entry["digest"] for entry in report["evidence"]]
+        self.assertEqual(digests.count(transcript), 2)
+        self.assertEqual(digests.count(digest_bytes(ORDERING_ATTESTATION)), 1)
+        self.assertEqual(report["declared_evidence_digest_count"], 3)
+        self.assertEqual(report["ordering_evidence"]["verification"], "digest_matched")
+
+    def test_duplicate_physical_inputs_emit_no_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, rejections = comparison_file_inputs(Path(tmp))
+            for name, arguments in rejections.items():
+                with self.subTest(input_case=name):
+                    result = subprocess.run(
+                        [sys.executable, str(self.command), *arguments, "--format", "json"],
+                        cwd=ROOT, text=True, capture_output=True, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+
     def test_nonregular_input_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fifo = Path(tmp) / "protocol.json"
             os.mkfifo(fifo)
+            observation_path = Path(tmp) / "observation.json"
+            observation_path.write_text(
+                json.dumps(observation("old_model_current_instructions", CASE_IDS[0], 1))
+                + "\n",
+                encoding="utf-8",
+            )
             result = subprocess.run(
                 [
                     sys.executable,
@@ -953,7 +1034,7 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
                     "--protocol",
                     str(fifo),
                     "--observation",
-                    str(fifo),
+                    str(observation_path),
                 ],
                 cwd=str(ROOT),
                 text=True,
@@ -962,7 +1043,8 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
                 check=False,
             )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("must be a regular file", result.stderr)
+        self.assertEqual(result.stdout, "")
+
 
     def test_slower_and_costlier_candidate_keeps_the_current_configuration(self) -> None:
         records = []

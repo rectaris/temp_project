@@ -197,6 +197,20 @@ class ComparisonError(Exception):
     """An input or bound violation that must reject the whole report."""
 
 
+def _reject_duplicate_input_files(paths: list[str]) -> None:
+    """Check physical identities without conflating distinct equal-byte files."""
+    seen: set[tuple[int, int]] = set()
+    for path in paths:
+        try:
+            status = os.stat(path, follow_symlinks=False)
+        except OSError as exc:
+            raise ComparisonError(f"explicit input metadata is unavailable: {path}") from exc
+        identity = (status.st_dev, status.st_ino)
+        if identity in seen:
+            raise ComparisonError("the same explicit input file was supplied more than once")
+        seen.add(identity)
+
+
 def read_bounded_regular_file(path: str, label: str) -> bytes:
     """Read an explicitly supplied regular file without following a symlink."""
 
@@ -2248,7 +2262,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "The report is advisory; it is never acceptance or validation evidence."
         )
     )
-    parser.add_argument("--protocol", required=True, metavar="PATH")
+    parser.add_argument("--protocol", required=True, action="append", metavar="PATH")
     parser.add_argument(
         "--observation",
         action="append",
@@ -2276,7 +2290,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="add observed paired terminal elapsed differences and descriptive statistics",
     )
     parser.add_argument("--format", choices=("text", "json"), default="text")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if len(args.protocol) != 1:
+        parser.error("exactly one --protocol option is required")
+    args.protocol = args.protocol[0]
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2292,6 +2310,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         if not args.observation:
             raise ComparisonError("at least one run observation is required")
+        _reject_duplicate_input_files(supplied)
         protocol = parse_protocol(args.protocol)
         observations = load_observations(list(args.observation), protocol)
         evidence = verify_evidence(

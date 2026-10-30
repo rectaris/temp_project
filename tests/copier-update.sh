@@ -1081,6 +1081,47 @@ with tempfile.TemporaryDirectory(prefix="installed-custom-tool-") as temporary:
 PY_CUSTOM_TOOL_IMPORT
 }
 
+run_comparison_input_case() {
+  python3 - "$root" "$1" "${2:-.project-agent-workflow/scripts/compare-harness-runs.py}" <<'PY_COMPARISON_INPUT_CASE'
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+source = Path(sys.argv[1]) / "tests/test-harness-comparison.py"
+spec = importlib.util.spec_from_file_location("installed_comparison_input_fixture", source)
+fixtures = importlib.util.module_from_spec(spec)
+exec(compile(source.read_bytes(), str(source), "exec"), fixtures.__dict__)
+project = Path(sys.argv[2])
+command = project / sys.argv[3]
+with tempfile.TemporaryDirectory(prefix="installed-comparison-input-") as temporary:
+    arguments, rejections = fixtures.comparison_file_inputs(Path(temporary))
+    valid = subprocess.run(
+        [sys.executable, str(command), *arguments, "--format", "json"],
+        cwd=project, capture_output=True, text=True, check=False,
+    )
+    assert valid.returncode == 0, valid.stderr
+    report = json.loads(valid.stdout)
+    digests = [entry["digest"] for entry in report["evidence"]]
+    transcript = fixtures.sha(
+        f"transcript:old_model_current_instructions/{fixtures.CASE_IDS[0]}#1"
+    )
+    assert digests.count(transcript) == 2
+    assert digests.count(fixtures.digest_bytes(fixtures.ORDERING_ATTESTATION)) == 1
+    assert report["ordering_evidence"]["verification"] == "digest_matched"
+    for name, arguments in rejections.items():
+        rejected = subprocess.run(
+            [sys.executable, str(command), *arguments, "--format", "json"],
+            cwd=project, capture_output=True, text=True, check=False,
+        )
+        assert rejected.returncode != 0, name
+        assert rejected.stdout == "", name
+PY_COMPARISON_INPUT_CASE
+}
+
 run_paired_elapsed_case() {
   python3 - "$root" "$1" <<'PY_PAIRED_ELAPSED_CASE'
 import importlib.util
@@ -1602,6 +1643,8 @@ validate_common_lane() {
   echo "updated installed Python source observation passed: ${out##*/}" >&2
   run_paired_elapsed_case "$out"
   echo "updated installed paired terminal elapsed descriptions passed: ${out##*/}" >&2
+  run_comparison_input_case "$out"
+  echo "updated installed comparison input identities passed: ${out##*/}" >&2
   run_custom_tool_import_case "$out"
   echo "updated installed custom tool transcript import passed: ${out##*/}" >&2
   run_execution_projection_case "$out"
@@ -1610,6 +1653,8 @@ validate_common_lane() {
 
 # The declared update witness also exercises a genuinely fresh copy, not only
 # updated consumers or direct copies of the managed Python source.
+run_comparison_input_case "$root" scripts/compare-harness-runs.py
+echo "root comparison input identities passed" >&2
 run_custom_tool_import_case "$root" scripts/import-codex-transcript.py
 echo "root custom tool transcript import passed" >&2
 run_execution_projection_case "$root" scripts/summarize-agent-run.py
@@ -1624,6 +1669,8 @@ run_python_source_case "$fresh_refresh_out"
 echo "fresh installed Python source observation passed" >&2
 run_paired_elapsed_case "$fresh_refresh_out"
 echo "fresh installed paired terminal elapsed descriptions passed" >&2
+run_comparison_input_case "$fresh_refresh_out"
+echo "fresh installed comparison input identities passed" >&2
 run_custom_tool_import_case "$fresh_refresh_out"
 echo "fresh installed custom tool transcript import passed" >&2
 run_execution_projection_case "$fresh_refresh_out"
