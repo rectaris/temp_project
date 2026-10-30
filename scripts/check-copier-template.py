@@ -19,6 +19,7 @@ from itertools import combinations, product
 from pathlib import Path
 
 from project_workflow import copier_fixture_validator
+from project_workflow import copier_plan_alignment
 from project_workflow.copier_inventory import (
     CONDITIONAL_GENERATED,
     EXPECTED_CHOICE_VALUES,
@@ -1806,62 +1807,6 @@ def require_plan_admission_alignment() -> None:
                 fail(f"{relative} missing review-limit marker: {marker}")
 
 
-def require_plan_authoring_library_alignment() -> None:
-    root_authoring = ROOT / "scripts/project_workflow/plan_authoring.py"
-    template_authoring = ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"
-    if root_authoring.read_bytes() != template_authoring.read_bytes():
-        fail("plan authoring root/template libraries differ")
-    if (root_authoring.stat().st_mode & 0o777) != (template_authoring.stat().st_mode & 0o777):
-        fail("plan authoring root/template library modes differ")
-
-
-def require_plan_authoring_entrypoint_alignment() -> None:
-    authoring_text = read("scripts/project_workflow/plan_authoring.py")
-    for marker in (
-        "def check_authoring_input", "def write_authoring_input",
-        "def legacy_input_document", '"--expect-input-sha256"',
-        '"--print-digest"', "repository-writes-performed: 0",
-        "semantic-review-required:", "LEGACY_INTERFACE = \"legacy_arguments\"",
-    ):
-        if marker not in authoring_text:
-            fail(f"plan authoring library missing marker: {marker}")
-    root_plan_entry = read("scripts/create-root-plan.py")
-    for marker in ("plan_authoring", "PROFILE_ROOT"):
-        if marker not in root_plan_entry:
-            fail(f"root plan authoring command missing marker: {marker}")
-    create_plan = read("template/.project-agent-workflow/scripts/create-plan.sh")
-    for marker in (
-        "plan_authoring.py", "--expect-input-sha256", "--print-digest",
-        "legacy-input", "--check-admission",
-    ):
-        if marker not in create_plan:
-            fail(f"generated plan creation must route through the checked input: {marker}")
-
-
-def require_plan_execution_state_alignment() -> None:
-    root_execution_state = ROOT / "scripts/plan-execution-state.py"
-    template_execution_state = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py"
-    if root_execution_state.read_bytes() != template_execution_state.read_bytes():
-        fail("plan execution state root/template scripts differ")
-    if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
-        fail("plan execution state root/template script modes differ")
-    execution_state_text = root_execution_state.read_text(encoding="utf-8")
-    for marker in (
-        '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
-        '"authoritative_failure"', '"failure_diagnosis"',
-        "def load_authoritative_failure", "def load_diagnosis_evidence",
-        '"diagnosis_read"', '"repair_plan"',
-        "def initialize_reviewer_registry", "def admit_reviewer_session",
-        '"registry-init"', '"--reviewer-registry"',
-        '"reviewer_registry"', '"event_chain_digest"',
-        '"execution_genesis_digest"', '"predecessor_checkpoint_bound"',
-        '"migrate-checkpoint"', '"session_checkpoint_migrated"',
-        "MAX_MIGRATION_COMPATIBILITY_EVENTS", "reserved event capacity",
-    ):
-        if marker not in execution_state_text:
-            fail(f"plan execution state missing confirmed-diagnosis marker: {marker}")
-
-
 def require_sandboxed_plan_worker_alignment() -> None:
     root_runner = read("scripts/run-sandboxed-plan-worker.py")
     template_runner = read("template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
@@ -1879,7 +1824,7 @@ def require_sandboxed_plan_worker_alignment() -> None:
         fail("plan restructuring root/template scripts differ")
     if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
         fail("plan restructuring root/template script modes differ")
-    require_plan_authoring_library_alignment()
+    copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
     root_scope = ROOT / "scripts/project_workflow/plan_scope_candidates.py"
     template_scope = ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
     if root_scope.read_bytes() != template_scope.read_bytes():
@@ -1892,8 +1837,8 @@ def require_sandboxed_plan_worker_alignment() -> None:
         fail("repair validation root/template libraries differ")
     if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
         fail("repair validation root/template library modes differ")
-    require_plan_authoring_entrypoint_alignment()
-    require_plan_execution_state_alignment()
+    copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
+    copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
     for marker in (
         'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
         'DEFAULT_CODEX_REASONING = "medium"',

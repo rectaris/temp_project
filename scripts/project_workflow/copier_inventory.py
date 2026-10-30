@@ -78,6 +78,7 @@ SOURCE_REQUIRED = [
     "scripts/create-root-plan.py",
     "scripts/project_workflow/__init__.py",
     "scripts/project_workflow/copier_inventory.py",
+    "scripts/project_workflow/copier_plan_alignment.py",
     "scripts/parent-authority.py",
     "scripts/member-snapshots.py",
     "scripts/project_workflow/member_snapshots.py",
