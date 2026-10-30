@@ -1,6 +1,6 @@
 # Bind runtime-cache fixtures to the actual isolated child cache
 
-status: in_progress
+status: checked
 primary_invariant: Known-runtime cache fixture aliases are the actual file imported by the same isolated -I -B interpreter despite a parent cache prefix. Preserve every root/generated role, real read, refusal, pre-helper and byte-integrity check. Change only root fixture construction and changelog, not production guards, controller, policy, inventory, authority or environment settings.
 task_types:
   - template_workflow
@@ -79,10 +79,10 @@ checked_summary_ja: 検証fixtureのcacheを隔離Pythonの実入力へ合わせ
 
 ## Tasks
 
-- [ ] Publish the checked bounded plan and prepare its exact plan checkout from accepted517 without reopening a held source.
-- [ ] Repair only the two existing actual-loaded-cache fixture constructions and shared precondition; exercise ordinary/prefixed real consumers and update the existing changelog after smoke proof.
-- [ ] Obtain genuine final-target independent clearance, pass all3 declared prefixed focused commands and the unchanged original lint/smoke in the own locked environment, then accept the matching product commit.
-- [ ] Append exact proof without rewriting old Validation Notes, complete/archive normally and commit the closing transaction. Later managed source publication/retirement and Issue reconciliation remain separate actual actions.
+- [x] Publish the checked bounded plan and prepare its exact plan checkout from accepted517 without reopening a held source.
+- [x] Repair only the two existing actual-loaded-cache fixture constructions and shared precondition; exercise ordinary/prefixed real consumers and update the existing changelog after smoke proof.
+- [x] Obtain genuine final-target independent clearance, pass all3 declared prefixed focused commands and the unchanged original lint/smoke in the own locked environment, then accept the matching product commit.
+- [x] Append exact proof without rewriting old Validation Notes, complete/archive normally and commit the closing transaction. Later managed source publication/retirement and Issue reconciliation remain separate actual actions.
 
 ## Validation Notes
 
@@ -92,3 +92,28 @@ checked_summary_ja: 検証fixtureのcacheを隔離Pythonの実入力へ合わせ
 - The two consumers share the actual isolated-child cache identity invariant. The distinct typed metadata fixture explicitly sets module metadata to its chosen file and is intentionally outside this repair. No production guard, installed code, policy, suite registration or validation authority changes.
 - The first authoring check refused overlong feasibility text before plan write. Keep that exact input/output; the corrected input fits existing400-byte text bounds. A parent precheck also caught the combined202-byte witness exceeding200, so split the same2 existing tests into separate commands, not a weaker witness or requirement.
 - Before publication, correct the provisional task wording from both focused commands to all3, matching the already declared unchanged witnesses. Preserve earlier private authoring input/write evidence; no requirement, acceptance, scope, witness or authority changes.
+- 製品`ce8bc67e22a2d2247f212cdfad2eb3fe70571c80`を、最終対象`sha256:801b716b1803bb8cabf8e204a70fb5223ce8be3f1535c81d831eea678eb7945d`として受け入れた。
+  変更は宣言したroot所有のfixtureと既存changelogの2pathだけで、production guard、生成先の実装、policy、登録や作用権限は変更していない。
+- 同じ隔離Pythonでcacheをコンパイルするprivate helperを、既存の2つのcache consumerで使う。
+  共有fixtureはchildの実`module.__cached__`との一致をguard呼出し前に確認し、source役割で不要だったcache生成は除いた。
+  全5役割、root／生成側の実cache読取り、拒否、helper未起動と元bytes保持の既存条件を保持した。
+- 変更したhelperそのものを使った実probeでは、root／生成側と親prefixあり／なしの4条件で、正常control、実runtime cacheの物理alias、拒否とbytes保持を確認した。
+  通常contextの既存2試験もexit0で、原本は`checker-518-actual-changed-fixture-smoke.json`、digestは`sha256:b2ea1304266beaf9a652c77d5c611f1b5f8ec016694463e2edcd0bec8a3cd892`である。
+- 宣言したfocused3 commandを同じ新規の親所有`PYTHONPYCACHEPREFIX`で実行し、すべての数値exit0と実環境値を保存して正規台帳へ記録した。
+  実Copierもfreshと対応7更新先のsource-observation検証と最終passed表示まで到達し、その数値exit0を保持した。
+  receiptは`sha256:f4f27eabd80e050d031bf21fd62c1785c7c7d6f121836bd38122b722b58c2df9`、Copier出力は`sha256:e91f21c74e966d458bc84de1fb402f02ddff9d9cb167e339f3f41101347601e3`である。
+- 新しい実sessionの最終対象レビューは初回で指摘なしだった。
+  正式レビュー1回、要求1回、補正0回を保持し、receiptは`sha256:2bbc15a7b47ba9f5a470bce26d6c50e5c71fcf95738e8d871d5c60c06cb9cdd8`である。
+  指定profileや実起動からprovider側のモデル同一性や費用を推測していない。
+- 当該taskの通常のlocked環境で元のlint／smokeを変更せず実行し、両方のexit0を正規台帳へ記録した。
+  出力digestは順に`sha256:0189a179fc70dde62376fce11a7a17256e98a7c9467215126e0c58b8df927ccd`、`sha256:6182fafa76e85f7013372cf3270e2d594250d78f7f2d98ff50373452ab2c0826`である。
+  受入eventは`sha256:f1717cd07e777ab47f8dd805933859e91d5ff5e6a34dc9cf59fba561d45ee60a`に結び付く。
+- 過去のprefix付きfixture失敗と別bootstrap試験のcache読取り失敗は原本のまま保持し、この同一性の補修後の実結果と分けた。
+  無関係な失敗をguardの拒否として数えず、既存の試験を文言、source形状、mockや単なる非ゼロの試験へ置き換えていない。
+- 実early selectorは既存のdiff、compile、lintの4検査を通したが、このfixtureとchangelogをuncoveredのまま表示した。
+  自動選択がCopierの利用関係まで扱ったとはせず、別に宣言した実consumerのfocusedを省略していない。
+  この既存caller対応の限界は`checker-518-existing-selector-known-caller-limit.json`へ分離し、今回のscopeを広げていない。
+- 著者作業の元のfull pair、入力文字数の拒否と202byte commandの親precheck、公開前のtask文言訂正も別証拠として保持した。
+  原因に対応した検証fixtureの修正を、総負担の改善、cgroup／warm cache、実比較、Issue全体の完了や制御の自己採用へ読み替えない。
+- 旧Validation Notesの全bytesを保持した完了transactionである。
+  sourceへの管理反映、checkout／一時branchの退役とIssue15／17の照合更新は、後続の実操作として別に確認する。
