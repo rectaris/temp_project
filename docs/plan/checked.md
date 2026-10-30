@@ -376,3 +376,4 @@ id	path
 511	docs/plan/checked/2026/10/16-31/511-repair-plan510-test-blank-line-whitespace.md
 510	docs/plan/checked/2026/10/16-31/510-admit-explicit-accepted-public-base-history.md
 512	docs/plan/checked/2026/10/16-31/512-separate-plan-authoring-alignment-checks.md
+513	docs/plan/checked/2026/10/16-31/513-separate-execution-state-alignment-checks.md
