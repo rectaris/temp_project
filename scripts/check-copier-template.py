@@ -1806,42 +1806,17 @@ def require_plan_admission_alignment() -> None:
                 fail(f"{relative} missing review-limit marker: {marker}")
 
 
-def require_sandboxed_plan_worker_alignment() -> None:
-    root_runner = read("scripts/run-sandboxed-plan-worker.py")
-    template_runner = read("template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
-    if root_runner != template_runner:
-        fail("sandboxed plan worker root/template scripts differ")
-    root_mode = os.stat(ROOT / "scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
-    template_mode = os.stat(ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
-    if root_mode != template_mode:
-        fail("sandboxed plan worker root/template script modes differ")
-    if root_mode & 0o111 == 0:
-        fail("sandboxed plan worker scripts must be executable")
-    root_restructure = ROOT / "scripts/restructure-plan.py"
-    template_restructure = ROOT / "template/.project-agent-workflow/scripts/restructure-plan.py"
-    if root_restructure.read_bytes() != template_restructure.read_bytes():
-        fail("plan restructuring root/template scripts differ")
-    if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
-        fail("plan restructuring root/template script modes differ")
+def require_plan_authoring_library_alignment() -> None:
     root_authoring = ROOT / "scripts/project_workflow/plan_authoring.py"
     template_authoring = ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"
     if root_authoring.read_bytes() != template_authoring.read_bytes():
         fail("plan authoring root/template libraries differ")
     if (root_authoring.stat().st_mode & 0o777) != (template_authoring.stat().st_mode & 0o777):
         fail("plan authoring root/template library modes differ")
-    root_scope = ROOT / "scripts/project_workflow/plan_scope_candidates.py"
-    template_scope = ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
-    if root_scope.read_bytes() != template_scope.read_bytes():
-        fail("plan scope candidate root/template helpers differ")
-    if (root_scope.stat().st_mode & 0o777) != (template_scope.stat().st_mode & 0o777):
-        fail("plan scope candidate root/template helper modes differ")
-    root_repair = ROOT / "scripts/project_workflow/repair_validation.py"
-    template_repair = ROOT / "template/.project-agent-workflow/scripts/repair_validation.py"
-    if root_repair.read_bytes() != template_repair.read_bytes():
-        fail("repair validation root/template libraries differ")
-    if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
-        fail("repair validation root/template library modes differ")
-    authoring_text = root_authoring.read_text(encoding="utf-8")
+
+
+def require_plan_authoring_entrypoint_alignment() -> None:
+    authoring_text = read("scripts/project_workflow/plan_authoring.py")
     for marker in (
         "def check_authoring_input", "def write_authoring_input",
         "def legacy_input_document", '"--expect-input-sha256"',
@@ -1861,6 +1836,39 @@ def require_sandboxed_plan_worker_alignment() -> None:
     ):
         if marker not in create_plan:
             fail(f"generated plan creation must route through the checked input: {marker}")
+
+
+def require_sandboxed_plan_worker_alignment() -> None:
+    root_runner = read("scripts/run-sandboxed-plan-worker.py")
+    template_runner = read("template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
+    if root_runner != template_runner:
+        fail("sandboxed plan worker root/template scripts differ")
+    root_mode = os.stat(ROOT / "scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
+    template_mode = os.stat(ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
+    if root_mode != template_mode:
+        fail("sandboxed plan worker root/template script modes differ")
+    if root_mode & 0o111 == 0:
+        fail("sandboxed plan worker scripts must be executable")
+    root_restructure = ROOT / "scripts/restructure-plan.py"
+    template_restructure = ROOT / "template/.project-agent-workflow/scripts/restructure-plan.py"
+    if root_restructure.read_bytes() != template_restructure.read_bytes():
+        fail("plan restructuring root/template scripts differ")
+    if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
+        fail("plan restructuring root/template script modes differ")
+    require_plan_authoring_library_alignment()
+    root_scope = ROOT / "scripts/project_workflow/plan_scope_candidates.py"
+    template_scope = ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
+    if root_scope.read_bytes() != template_scope.read_bytes():
+        fail("plan scope candidate root/template helpers differ")
+    if (root_scope.stat().st_mode & 0o777) != (template_scope.stat().st_mode & 0o777):
+        fail("plan scope candidate root/template helper modes differ")
+    root_repair = ROOT / "scripts/project_workflow/repair_validation.py"
+    template_repair = ROOT / "template/.project-agent-workflow/scripts/repair_validation.py"
+    if root_repair.read_bytes() != template_repair.read_bytes():
+        fail("repair validation root/template libraries differ")
+    if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
+        fail("repair validation root/template library modes differ")
+    require_plan_authoring_entrypoint_alignment()
     root_execution_state = ROOT / "scripts/plan-execution-state.py"
     template_execution_state = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py"
     if root_execution_state.read_bytes() != template_execution_state.read_bytes():
