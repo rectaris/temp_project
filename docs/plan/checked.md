@@ -386,3 +386,4 @@ id	path
 520	docs/plan/checked/2026/10/16-31/520-display-digest-pinned-baseline100-indices.md
 523	docs/plan/checked/2026/10/16-31/523-complete-native-input-comparison-under-existing-contracts.md
 524	docs/plan/checked/2026/11/01-15/524-observe-explicit-reconstruction-source-links.md
+525	docs/plan/checked/2026/11/01-15/525-observe-explicit-review-receipt-bytes.md
