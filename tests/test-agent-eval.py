@@ -745,6 +745,35 @@ class ResolveTest(ResolverFixture):
         self.assertEqual(matrix["limits"]["comparison_input_files"], 61)
         self.assertLessEqual(61, comparison.MAX_INPUT_FILES)
 
+    def test_recheck_ignores_unselected_nonregular_inputs_without_writes(self) -> None:
+        record = self.assert_resolves()
+        before = snapshot(self.root)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        previous_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            from project_workflow import agent_eval_execution as execution
+        finally:
+            sys.dont_write_bytecode = previous_bytecode
+
+        pipes = (
+            self.root / "evals/cases/unselected.pipe",
+            self.root / "docs/agent/unselected.pipe",
+        )
+        for path in pipes:
+            os.mkfifo(path, 0o600)
+        try:
+            context = execution.recheck_resolved(self.root, EXPERIMENT, ROOT)
+        finally:
+            for path in pipes:
+                path.unlink()
+
+        self.assertEqual(context["record"], record)
+        self.assertEqual(context["runs"], read_json(self.output, "matrix.json")["runs"])
+        self.assertEqual(set(context["cases"]), {"small-fix", "cross-file-change"})
+        self.assertEqual(snapshot(self.root), before)
+
 
 # The child installs an audit hook before running the command, so every socket,
 # process launch and file-system mutation the resolver performs is observed.

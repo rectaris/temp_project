@@ -1190,11 +1190,14 @@ def resolve_experiment(
     *,
     tool_root: Path | None = None,
     frozen_at: str | None = None,
+    output_directory: Path | None = None,
 ) -> dict[str, Any]:
     """Freeze one experiment and return its resolved record.
 
     Every definition, reference, bound and budget is checked before the first
-    write. The only writes are the experiment directory and the files below it.
+    write. Only the chosen artifact directory and files below it are written.
+    The normal CLI uses its experiment directory; a trusted parent may select
+    a fresh private output_directory when rechecking the same current inputs.
     """
 
     root = root.resolve()
@@ -1264,7 +1267,10 @@ def resolve_experiment(
     )
     limits = require_matrix_bounds(experiment, cases, len(runs), comparison)
 
-    output = evaluation_directory(root, experiment["experiment_id"])
+    output = (
+        output_directory if output_directory is not None
+        else evaluation_directory(root, experiment["experiment_id"])
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.mkdir(output, 0o755)

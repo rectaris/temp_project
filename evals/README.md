@@ -85,7 +85,9 @@ python3 scripts/agent-eval.py run evals/experiments/<experiment-id>.json [--code
 ```
 
 Run reads the resolved records under `.agent-artifacts/evaluations/<experiment-id>/` and first rechecks them against the current files.
-It copies `evals/`, `docs/agent/` and any selected Harness Profile asset into a private temporary root, resolves the experiment there again at its recorded freeze time, and requires `experiment.json`, `protocol.json` and `matrix.json` to equal that fresh resolve byte for byte.
+It reuses the resolver on the current selected inputs at the recorded freeze time, writes the fresh artifacts only into a private temporary output directory, and requires `experiment.json`, `protocol.json` and `matrix.json` to equal that fresh resolve byte for byte.
+It does not copy unrelated `evals/` or `docs/agent/` subtrees, so an unselected nonregular entry cannot break this recheck. Selected sources still pass the resolver's existing bounded, component-wise no-follow checks.
+The normal resolve command keeps its original output directory; selecting private recheck output is an internal parent API, not a new CLI flag or record format.
 A changed case, run configuration, instruction asset, environment, capability registry or experiment, and a rewritten record, protocol or matrix, even one whose digest was updated in `experiment.json`, each refuse the whole experiment before a run starts; a changed definition needs a new experiment id.
 Run also refuses before any run when `runs/` already exists, when a configuration declares a policy it does not implement (backend `codex`, context policy `task_frame_then_case_task`, tool policy `codex_exec_workspace_write`, subagent topology `single_agent`, a declared reasoning effort and a cold Bubblewrap environment), or when Bubblewrap, Codex or the Codex `auth.json` is unavailable or the Codex installation cannot be mounted safely.
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
 import signal
@@ -603,51 +603,6 @@ def _require_equal(label: str, frozen: Any, current: Any) -> None:
         raise ExecutionError(f"{label} no longer matches the current files; resolve a new experiment id")
 
 
-# Inputs resolve reads, mirrored into a private root so the frozen records can
-# be derived again without writing into this repository.
-MIRRORED_DIRECTORIES = ("evals", "docs/agent")
-
-
-def _mirror_inputs(root: Path, mirror: Path, record: dict[str, Any]) -> None:
-    extra = set()
-    cases = record.get("cases")
-    if not isinstance(cases, list) or not cases:
-        raise ExecutionError("resolved cases must be a nonempty list to recheck")
-    for case in cases:
-        if not isinstance(case, dict):
-            raise ExecutionError("resolved case must be an object to recheck")
-        if "read_only" in case:
-            item = case["read_only"]
-            if (not isinstance(item, dict)
-                    or set(item) != {"task_id", "manifest_path", "manifest_digest"}
-                    or item["manifest_path"] != "tests/fixtures/agent-eval-read-only/source-manifest.json"):
-                raise ExecutionError("resolved read-only manifest reference is malformed")
-            extra.add(item["manifest_path"])
-    for configuration in record.get("configurations", []):
-        selection = configuration.get("harness_profile_selection") if isinstance(configuration, dict) else None
-        if isinstance(selection, dict):
-            for item in selection.get("selected_revisions", []):
-                if isinstance(item, dict) and isinstance(item.get("asset_path"), str):
-                    extra.add(item["asset_path"])
-    for relative in MIRRORED_DIRECTORIES:
-        source = root / relative
-        if os.path.islink(source) or not source.is_dir():
-            raise ExecutionError(f"{relative}/ must be a plain directory to recheck the resolved experiment")
-        shutil.copytree(source, mirror / relative, symlinks=True)
-    for relative in sorted(extra):
-        parts = PurePosixPath(relative).parts
-        if not parts or PurePosixPath(relative).is_absolute() or ".." in parts:
-            raise ExecutionError(f"selected Harness Profile asset path is not repository-relative: {relative}")
-        target = mirror / relative
-        if os.path.lexists(target):
-            continue
-        source = root / relative
-        if os.path.islink(source) or not source.is_file():
-            raise ExecutionError(f"selected Harness Profile asset is not a regular file: {relative}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target, follow_symlinks=False)
-
-
 def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[str, Any]:
     """Load the frozen experiment and refuse it unless the current files reproduce it.
 
@@ -675,14 +630,16 @@ def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[
     if not isinstance(frozen_at, str):
         raise ExecutionError("the resolved experiment record has no freeze time")
 
-    mirror = Path(tempfile.mkdtemp(prefix="agent-eval-recheck-"))
+    temporary = Path(tempfile.mkdtemp(prefix="agent-eval-recheck-"))
     try:
-        _mirror_inputs(root, mirror, record)
+        fresh = temporary / "resolved"
         try:
-            definitions.resolve_experiment(mirror, experiment_path, tool_root=tool_root, frozen_at=frozen_at)
+            definitions.resolve_experiment(
+                root, experiment_path, tool_root=tool_root, frozen_at=frozen_at,
+                output_directory=fresh,
+            )
         except definitions.DefinitionError as exc:
             raise ExecutionError(f"the current files no longer resolve this experiment: {exc}") from exc
-        fresh = definitions.evaluation_directory(mirror, experiment_id)
         for name, (_, data) in stored.items():
             if (fresh / name).read_bytes() != data:
                 raise ExecutionError(
@@ -690,7 +647,7 @@ def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[
                     "resolve a new experiment id"
                 )
     finally:
-        remove_tree(mirror)
+        remove_tree(temporary)
 
     try:
         cases: dict[str, dict[str, Any]] = {}
