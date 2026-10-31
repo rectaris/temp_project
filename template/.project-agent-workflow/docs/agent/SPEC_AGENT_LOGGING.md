@@ -272,6 +272,21 @@ python3 .project-agent-workflow/scripts/summarize-agent-run.py "$EXECUTION_STATE
 - Never emit event IDs, evidence bodies, commands, causes, credentials or private reference paths. Do not infer workflow state, allowed actions, resolution of findings or correspondence to OMP sessions. Use the adopted controller for actual current-work decisions.
 - Preserve the shared 32-input and256-KiB output limits. Each journal is bounded to8 MiB and each JSONL line to65536 bytes. Display at most20 event details with an explicit omitted count while category counts and latest observed metadata cover the observed prefix. These are parser/output safeguards, not operating or review ceilings. Identical source inputs count once; differing sources for one declared genesis refuse rather than merge.
 
+### Declared Reconstruction Source Correspondence
+
+Opt in to relate the reconstruction identities declared by selected journal genesis records, using only explicitly supplied sources:
+
+```sh
+python3 .project-agent-workflow/scripts/summarize-agent-run.py --execution-journal "$SOURCE_JOURNAL_JSONL" --execution-journal "$CHILD_JOURNAL_JSONL" --reconstruction-links --format json
+```
+
+- `--reconstruction-links` requires at least one explicit `--execution-journal` and adds only `execution_journals.reconstruction_links` in JSON or the corresponding advisory text. Without the flag, neither relation metadata decoding nor prefix indexing is enabled and existing output/refusals are unchanged.
+- A declared reconstruction must carry consistent outer prior-execution and inner transition source-genesis/source-chain identities, distinct from the child genesis. Malformed identities and self/contradictory declarations refuse before stdout. Missing declarations or identities stay `not_observed`; an explicitly null prior execution or transition is `no_reconstruction_declared`, not a complete-history claim.
+- Match the declared source genesis and source-chain digest only against an explicitly selected source's observed prefix. Include genesis sequence0/source line1 and older prefixes omitted from the20 displayed event details. Emit only child/source digests, selected input numbers and matched source sequence/line references, never declaration paths, contracts, evidence bodies or event IDs.
+- An unselected source is `source_not_supplied`, never automatically opened. Absence of an opaque chain digest stays `not_observed` even when every selected line parses: file parsing completeness does not prove that a selected prefix covers the required source version. Actual contradictory declared identities or differing selected bytes for one genesis still refuse. Preserve the existing nonzero partial-input result; an already observed prefix may still have `matching_metadata`.
+- Observe each declaration one hop only. Do not discover or require further ancestors, infer chronological/causal relationships or authenticate a reconstruction, policy, review, validation, ownership or current permission. Existing `complete` describes selected parsed inputs and metadata consistency, not coverage of all past executions; missing sources remain explicit unknowns.
+- Preserve existing acquisition, byte/line/input/detail/output bounds and no-write/no-network/no-controller behavior. Optional prefix lookups are transient observation data, never public full event history or another state ledger.
+
 ## Explicit OMP Session Views
 
 Use the existing `inspect-agent-session` skill for the read-only investigation order, not another state ledger. Supply only the selected local version3 JSONL files:

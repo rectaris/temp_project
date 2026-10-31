@@ -1706,8 +1706,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--execution-journal", action="append", default=[], metavar="PATH",
         help="explicit schema-8 journal JSONL; source metadata only, never controller replay",
     )
+    parser.add_argument(
+        "--reconstruction-links", action="store_true",
+        help="relate declared reconstruction metadata using only explicit execution journals",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
+    if args.reconstruction_links and not args.execution_journal:
+        parser.error("--reconstruction-links requires --execution-journal")
     if not args.inputs and not args.omp_session and not args.execution_journal:
         parser.error("at least one explicit input is required")
     return args
@@ -1731,6 +1737,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.execution_journal:
             report["execution_journals"] = execution_journal_observations.summarize(
                 args.execution_journal, report["execution_runs"],
+                reconstruction_links=args.reconstruction_links,
             )
         try:
             if args.format == "json":
