@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import ModuleType
@@ -21,6 +22,9 @@ MAX_REFERENCE_DETAILS = 20
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_MODULE_BYTES = 2 * 1024 * 1024
 MAX_GIT_TRACKED_METADATA_BYTES = 8 * 1024 * 1024
+REPORT_KIND = "verified_native_review_input_references"
+UNOBSERVED = ("original_origin", "semantic_sufficiency", "source_range_coverage",
+              "provider_runtime_provenance")
 
 
 class PreparationError(Exception):
@@ -294,14 +298,303 @@ def current_inputs(*, state_path: str, run_id: str, lifecycle_state: str | None,
         raise PreparationError("current verified review input unavailable; use existing local controller diagnostics") from exc
 
 
+def report_references(controller: ModuleType, state: dict[str, Any], target: str,
+                      specs: Sequence[str], scope: Sequence[str],
+                      authoring_input: str | None, authoring_metadata: Sequence[str],
+                      selected: Sequence[tuple[str, str]], before: Sequence[str],
+                      after: Sequence[str], bindings: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project identities already verified by this same locked preparation."""
+    rows: list[dict[str, Any]] = []
+
+    def add(key: str, identity: str | None, locator: dict[str, Any] | None) -> None:
+        rows.append({"key": key, "identity": identity, "locator": locator})
+
+    add("code:target", target, {"source_head": state["source_head"], "write_scope": list(scope)})
+    add("code:base", "git:" + state["source_head"], None)
+    add("plan", state["plan_digest"], {"path": state["plan_path"]})
+    add("policy", state["execution_policy"]["digest"], {"path": state["execution_policy"]["path"]})
+    add("execution:genesis", state["genesis_digest"], None)
+    for index, (path, identity) in enumerate(zip(
+            controller.plan_list_field(state, "required_specs"), specs, strict=True), 1):
+        add("specification:" + path, identity, {"path": path, "position": index})
+    for slot in ("failure", "diagnosis", "classification", "review", "focused", "authoritative"):
+        event = state["current_work"][slot]
+        key = ("capture:" if slot in {"focused", "authoritative"} else "retained:") + slot
+        if event is None:
+            add(key, None, None)
+            continue
+        locator = {"sequence": event["sequence"], "target_digest": event["target_digest"],
+                   "current_target": event["target_digest"] == target}
+        if slot == "review":
+            locator.update(receipt_digest=event["evidence"]["receipt_digest"],
+                           finding_severities=event["evidence"]["finding_severities"])
+        add(key, event["event_digest"], locator)
+        if slot in {"focused", "authoritative"}:
+            for index, command in enumerate(event["evidence"]["commands"], 1):
+                add(key + ":command:" + str(index), command["output_digest"],
+                    {"command_index": index, "command_digest": controller.digest(command["command"]),
+                     "exit_status": command["exit_status"], "capture_digest": event["event_digest"]})
+    # This identifies the verified metadata projection, not independently
+    # authenticated authoring bytes or the sufficiency of the original wording.
+    add("original:authoring",
+        controller.digest("\n".join(authoring_metadata)) if authoring_input is not None else None,
+        {"path": authoring_input, "identity_kind": "verified_correspondence_metadata"}
+        if authoring_input is not None else None)
+    for role, paths in (("before", before), ("after", after)):
+        identities = [identity for selected_role, identity in selected if selected_role == role]
+        if not identities:
+            add("original:" + role, None, None)
+        for index, (path, identity) in enumerate(zip(paths, identities, strict=True), 1):
+            count, details = bindings[identity]
+            add(f"original:{role}:{index}", identity,
+                {"path": path, "matching_references": count,
+                 "retained_event_digests": [entry["event_digest"] for entry in details],
+                 "omitted_reference_details": count - len(details)})
+    if len({row["key"] for row in rows}) != len(rows):
+        raise PreparationError("current verified input contains duplicate reference keys")
+    return rows
+
+
+def valid_reference_identity(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, str) and re.fullmatch(
+            r"(?:sha256:[0-9a-f]{64}|git:(?:[0-9a-f]{40}|[0-9a-f]{64}))", value) is not None)
+
+
+def valid_reference_key(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 4096 and re.fullmatch(
+        r"(?:code:(?:target|base)|plan|policy|execution:genesis|"
+        r"specification:[^\x00-\x1f]+|retained:(?:failure|diagnosis|classification|review)|"
+        r"capture:(?:focused|authoritative)(?::command:[1-9][0-9]*)?|"
+        r"original:(?:authoring|(?:before|after)(?::[1-9][0-9]*)?))", value) is not None
+
+
+def _validate_prior_locators(controller: ModuleType, references: Sequence[dict[str, Any]],
+                             keyed: dict[str, Any], packet: dict[str, Any]) -> None:
+    """Accept only locator shapes and relationships emitted by this report."""
+    def sha(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+
+    def text(value: Any) -> bool:
+        return isinstance(value, str) and bool(value)
+
+    def fields(value: Any, expected: set[str]) -> bool:
+        return isinstance(value, dict) and set(value) == expected
+
+    specification_position = 0
+    optional = {"original:authoring", "original:before", "original:after",
+                "retained:failure", "retained:diagnosis", "retained:classification",
+                "retained:review", "capture:focused", "capture:authoritative"}
+    for row in references:
+        key, identity, locator = row["key"], row["identity"], row["locator"]
+        if identity is None:
+            if key not in optional or locator is not None:
+                raise ValueError("invalid unobserved reference locator")
+            continue
+        if key == "code:base":
+            valid = locator is None
+        elif not sha(identity):
+            valid = False
+        elif key == "execution:genesis":
+            valid = locator is None
+        elif key == "code:target":
+            valid = (fields(locator, {"source_head", "write_scope"})
+                     and isinstance(locator["source_head"], str)
+                     and "git:" + locator["source_head"] == keyed["code:base"]["identity"]
+                     and isinstance(locator["write_scope"], list) and bool(locator["write_scope"])
+                     and all(text(path) for path in locator["write_scope"])
+                     and len(locator["write_scope"]) == len(set(locator["write_scope"])))
+        elif key in {"plan", "policy"}:
+            valid = fields(locator, {"path"}) and text(locator["path"])
+        elif key.startswith("specification:"):
+            specification_position += 1
+            valid = (fields(locator, {"path", "position"})
+                     and locator["path"] == key.removeprefix("specification:")
+                     and type(locator["position"]) is int
+                     and locator["position"] == specification_position)
+        elif key.startswith(("retained:", "capture:")) and ":command:" not in key:
+            expected = {"sequence", "target_digest", "current_target"}
+            if key == "retained:review":
+                expected |= {"receipt_digest", "finding_severities"}
+            valid = (fields(locator, expected)
+                     and type(locator["sequence"]) is int and locator["sequence"] > 0
+                     and sha(locator["target_digest"])
+                     and type(locator["current_target"]) is bool
+                     and locator["current_target"]
+                     == (locator["target_digest"] == packet["review_target_digest"]))
+            if valid and key == "retained:review":
+                severities = locator["finding_severities"]
+                valid = (sha(locator["receipt_digest"]) and isinstance(severities, list)
+                         and severities == [severity for severity in controller.REVIEW_VERDICT_SEVERITIES
+                                            if severity in severities])
+        elif key.startswith("capture:") and ":command:" in key:
+            parent, index = key.rsplit(":command:", 1)
+            valid = (fields(locator, {"command_index", "command_digest", "exit_status", "capture_digest"})
+                     and type(locator["command_index"]) is int
+                     and locator["command_index"] == int(index)
+                     and sha(locator["command_digest"]) and type(locator["exit_status"]) is int
+                     and sha(locator["capture_digest"])
+                     and locator["capture_digest"] == keyed[parent]["identity"])
+        elif key == "original:authoring":
+            valid = (fields(locator, {"path", "identity_kind"}) and text(locator["path"])
+                     and locator["identity_kind"] == "verified_correspondence_metadata")
+        elif key.startswith(("original:before:", "original:after:")):
+            valid = (fields(locator, {"path", "matching_references", "retained_event_digests",
+                                      "omitted_reference_details"})
+                     and text(locator["path"])
+                     and type(locator["matching_references"]) is int
+                     and locator["matching_references"] >= 0
+                     and isinstance(locator["retained_event_digests"], list)
+                     and all(sha(value) for value in locator["retained_event_digests"])
+                     and type(locator["omitted_reference_details"]) is int
+                     and locator["omitted_reference_details"] >= 0
+                     and locator["matching_references"]
+                     == len(locator["retained_event_digests"]) + locator["omitted_reference_details"])
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("invalid or inconsistent reference locator")
+    for role in ("before", "after"):
+        prefix = "original:" + role
+        indices = sorted(int(key.removeprefix(prefix + ":"))
+                         for key in keyed if key.startswith(prefix + ":"))
+        if (indices and prefix in keyed or not indices and prefix not in keyed
+                or indices != list(range(1, len(indices) + 1))):
+            raise ValueError("inconsistent selected original references")
+    for stage in ("focused", "authoritative"):
+        parent = "capture:" + stage
+        indices = sorted(int(key.removeprefix(parent + ":command:"))
+                         for key in keyed if key.startswith(parent + ":command:"))
+        if (bool(indices) != (keyed[parent]["identity"] is not None)
+                or indices != list(range(1, len(indices) + 1))):
+            raise ValueError("inconsistent capture command references")
+
+
+def prior_report(reader: ModuleType, controller: ModuleType, path: str) -> tuple[dict[str, Any], str]:
+    raw = evidence_bytes(reader, path, MAX_REQUEST_BYTES, "previous input report")
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate object key")
+            result[key] = value
+        return result
+
+    def reject_constant(_value):
+        raise ValueError("non-JSON constant")
+
+    try:
+        report = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+        if (not isinstance(report, dict) or set(report) != {
+                "schema_version", "record_type", "purpose", "grants_authority",
+                "direct_reads_required", "unobserved", "review_packet", "references", "comparison"}
+                or type(report["schema_version"]) is not int or report["schema_version"] != 1
+                or report["record_type"] != REPORT_KIND or report["purpose"] not in {"review", "diagnosis"}
+                or report["grants_authority"] is not False or report["direct_reads_required"] is not True
+                or report["unobserved"] != list(UNOBSERVED)):
+            raise ValueError("incompatible report")
+        packet = report["review_packet"]
+        packet_keys = {"plan_digest", "review_target_digest", "admitted_diff_digest",
+                       "worker_receipt_digests", "applicable_specification_digests",
+                       "execution_genesis_digest", "execution_policy_digest", "review_reservation_digest"}
+        if not isinstance(packet, dict) or set(packet) != packet_keys or packet["worker_receipt_digests"] != []:
+            raise ValueError("incompatible packet")
+        for key in packet_keys - {"worker_receipt_digests", "applicable_specification_digests"}:
+            if not isinstance(packet[key], str) or re.fullmatch(r"sha256:[0-9a-f]{64}", packet[key]) is None:
+                raise ValueError("invalid packet identity")
+        specifications = packet["applicable_specification_digests"]
+        if not isinstance(specifications, list) or any(
+                not isinstance(item, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", item) is None
+                for item in specifications):
+            raise ValueError("invalid specification identities")
+        references = report["references"]
+        if not isinstance(references, list):
+            raise ValueError("invalid references")
+        keyed = {}
+        for row in references:
+            if (not isinstance(row, dict) or set(row) != {"key", "identity", "locator"}
+                    or not valid_reference_key(row["key"]) or row["key"] in keyed
+                    or not valid_reference_identity(row["identity"])
+                    or row["locator"] is not None and not isinstance(row["locator"], dict)):
+                raise ValueError("invalid or duplicate reference")
+            keyed[row["key"]] = row
+        required = {"code:base", "code:target", "plan", "policy", "execution:genesis", "original:authoring"}
+        required.update("retained:" + slot for slot in ("failure", "diagnosis", "classification", "review"))
+        required.update("capture:" + slot for slot in ("focused", "authoritative"))
+        if (not required <= keyed.keys() or not isinstance(keyed["code:base"]["identity"], str)
+                or re.fullmatch(r"git:(?:[0-9a-f]{40}|[0-9a-f]{64})", keyed["code:base"]["identity"]) is None):
+            raise ValueError("missing core reference")
+        for key, field in (("plan", "plan_digest"), ("code:target", "review_target_digest"),
+                           ("policy", "execution_policy_digest"), ("execution:genesis", "execution_genesis_digest")):
+            if keyed[key]["identity"] != packet[field]:
+                raise ValueError("inconsistent reference identity")
+        if (packet["admitted_diff_digest"] != packet["review_target_digest"]
+                or [row["identity"] for row in references if row["key"].startswith("specification:")] != specifications):
+            raise ValueError("inconsistent ordered inputs")
+        _validate_prior_locators(controller, references, keyed, packet)
+        comparison = report["comparison"]
+        if comparison is not None:
+            if (not isinstance(comparison, dict) or set(comparison) != {
+                    "previous_report_digest", "previous_origin", "references"}
+                    or not isinstance(comparison["previous_report_digest"], str)
+                    or re.fullmatch(r"sha256:[0-9a-f]{64}", comparison["previous_report_digest"]) is None
+                    or comparison["previous_origin"] != "not_observed"
+                    or not isinstance(comparison["references"], list)):
+                raise ValueError("invalid previous comparison")
+            seen = set()
+            for row in comparison["references"]:
+                if (not isinstance(row, dict) or set(row) != {
+                        "key", "status", "previous_identity", "current_identity", "locator_changed"}
+                        or not valid_reference_key(row["key"]) or row["key"] in seen
+                        or row["status"] not in {"equal", "changed", "added", "removed", "unobserved"}
+                        or not valid_reference_identity(row["previous_identity"])
+                        or not valid_reference_identity(row["current_identity"])
+                        or row["locator_changed"] is not None and type(row["locator_changed"]) is not bool):
+                    raise ValueError("invalid comparison reference")
+                seen.add(row["key"])
+        return keyed, controller.digest(raw)
+    except (ValueError, KeyError, TypeError, UnicodeError, RecursionError) as exc:
+        raise PreparationError("previous input report is malformed or incompatible; its origin is not verified") from exc
+
+
+def compare_references(current: Sequence[dict[str, Any]], previous: dict[str, Any]) -> list[dict[str, Any]]:
+    keyed = {row["key"]: row for row in current}
+    if len(keyed) != len(current):
+        raise PreparationError("current verified input contains duplicate reference keys")
+    comparisons = []
+    for key in sorted(keyed.keys() | previous.keys()):
+        old, new = previous.get(key), keyed.get(key)
+        old_identity = old["identity"] if old is not None else None
+        new_identity = new["identity"] if new is not None else None
+        if old is None and new_identity is not None:
+            status = "added"
+        elif new is None and old_identity is not None:
+            status = "removed"
+        elif old_identity is None or new_identity is None:
+            status = "unobserved"
+        else:
+            status = "equal" if old_identity == new_identity else "changed"
+        comparisons.append({"key": key, "status": status, "previous_identity": old_identity,
+                            "current_identity": new_identity,
+                            "locator_changed": old["locator"] != new["locator"]
+                            if old is not None and new is not None else None})
+    return comparisons
+
+
 def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
             before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
-            authoring_input: str | None = None, purpose: str | None = None) -> str:
+            authoring_input: str | None = None, purpose: str | None = None,
+            output_format: str = "text", previous_inputs: str | None = None) -> str:
     """Return ordinary instructions followed by the unchanged canonical packet."""
+    if output_format not in {"text", "json"} or previous_inputs is not None and output_format != "json":
+        raise PreparationError("previous input comparison requires JSON preparation")
     with current_inputs(state_path=state_path, run_id=run_id,
                         lifecycle_state=lifecycle_state, purpose=purpose) as inputs:
         controller, state, target, specs, scope, kind = inputs
         if kind == "route":
+            if output_format != "text" or previous_inputs is not None:
+                raise PreparationError("route preparation does not expose product input reports")
             if before_evidence or after_evidence or authoring_input:
                 raise PreparationError("route preparation uses no product or private evidence inputs")
             packet = controller.review_route_probe_packet(state)
@@ -351,8 +644,9 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         lines.append("Required specification references, in admitted order:")
         lines.extend(f"- {relative}: {digest}" for relative, digest in
                      zip(controller.plan_list_field(state, "required_specs"), specs, strict=True))
-        lines.extend(authoring_correspondence(scripts, controller, reader, reconstruction,
-                                             state, source, manifest, authoring_input))
+        authoring_metadata = authoring_correspondence(
+            scripts, controller, reader, reconstruction, state, source, manifest, authoring_input)
+        lines.extend(authoring_metadata)
         lines.append("Rendered condition/witness declarations (semantic sufficiency not assessed):")
         conditions = reconstruction.items(manifest, "completion_witness_map")
         lines.extend("- " + entry for entry in conditions)
@@ -419,4 +713,19 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         result = "\n".join(lines) + "\n"
         if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
             raise PreparationError("prepared request exceeds its output resource bound; no required source is omitted")
+        if output_format == "json":
+            rows = report_references(controller, state, target, specs, scope, authoring_input,
+                                     authoring_metadata, selected, before_evidence, after_evidence, references)
+            comparison = None
+            if previous_inputs is not None:
+                previous, previous_digest = prior_report(reader, controller, previous_inputs)
+                comparison = {"previous_report_digest": previous_digest, "previous_origin": "not_observed",
+                              "references": compare_references(rows, previous)}
+            report = {"schema_version": 1, "record_type": REPORT_KIND, "purpose": kind,
+                      "grants_authority": False, "direct_reads_required": True,
+                      "unobserved": list(UNOBSERVED), "review_packet": packet,
+                      "references": rows, "comparison": comparison}
+            result = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+            if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
+                raise PreparationError("input report exceeds its output resource bound; no verified input is omitted")
         return result

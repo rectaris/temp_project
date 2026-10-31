@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import copy
 import hashlib
 import json
 import os
@@ -581,6 +582,13 @@ for line in sys.stdin:
                 self.assertEqual("review_route_probe", packet["record_type"])
                 self.assertEqual(fixture.snapshot()["genesis_digest"], packet["execution_genesis_digest"])
                 self.assertEqual(before, self.snapshot(fixture))
+                refused = self.command(
+                    [sys.executable, runner, "prepare-native-review", "--purpose", "route",
+                     "--format", "json", "--plan-execution-state", fixture.state,
+                     "--orchestration-run-id", fixture.run_id], fixture.repo, check=False)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                self.assertEqual(before, self.snapshot(fixture))
                 fixture.route()
                 before = self.snapshot(fixture)
                 refused = self.prepare(fixture, runner, "--purpose", "route", check=False)
@@ -641,6 +649,12 @@ for line in sys.stdin:
                 self.assertIn(failure["event_digest"], result.stdout)
                 packet = json.loads(result.stdout.splitlines()[-1])
                 self.assertEqual(failure["target_digest"], packet["review_target_digest"])
+                report = json.loads(self.prepare(
+                    fixture, runner, "--purpose", "diagnosis", "--format", "json").stdout)
+                retained = {row["key"]: row for row in report["references"]}
+                self.assertEqual("diagnosis", report["purpose"])
+                self.assertEqual(failure["event_digest"], retained["retained:failure"]["identity"])
+                self.assertEqual(failure["target_digest"], report["review_packet"]["review_target_digest"])
                 state = fixture.snapshot()
                 self.assertEqual("diagnosis_required", state["state"])
                 self.assertEqual(failure, state["current_work"]["failure"])
@@ -914,6 +928,9 @@ for line in sys.stdin:
         self.assertEqual(self.snapshot(fixture), before)
         self.assertNotIn("PRIVATE_AUTHORING_CLAIM_SENTINEL", result.stdout)
         self.assertIsNone(fixture.snapshot()["current_work"]["accepted"])
+        report = json.loads(self.prepare(
+            fixture, runner, "--format", "json", "--authoring-input", original).stdout)
+        prior = fixture.file("prior-authoring-metadata", report)
         # A caller's claim can change without changing any rendered contract.
         # It remains absent from the request, not promoted into observed proof.
         data = json.loads(original.read_text())
@@ -921,6 +938,15 @@ for line in sys.stdin:
         data["requirements"][0]["text"] = "UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL"
         original.write_text(json.dumps(data))
         result = self.prepare(fixture, runner, "--authoring-input", original)
+        self.assertNotIn("ANOTHER_UNPROVEN_CALLER_CLAIM", result.stdout)
+        self.assertNotIn("UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL", result.stdout)
+        result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs", prior,
+                              "--authoring-input", original)
+        compared = json.loads(result.stdout)
+        rows = {row["key"]: row for row in compared["comparison"]["references"]}
+        self.assertEqual("changed", rows["original:authoring"]["status"])
+        self.assertEqual("equal", rows["plan"]["status"])
+        self.assertEqual("equal", rows["code:target"]["status"])
         self.assertNotIn("ANOTHER_UNPROVEN_CALLER_CLAIM", result.stdout)
         self.assertNotIn("UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL", result.stdout)
         data["acceptance_items"][0]["text"] = "A different acceptance requirement."
@@ -934,6 +960,215 @@ for line in sys.stdin:
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("PRIVATE_UNKNOWN_KEY_SENTINEL", result.stderr)
         self.assertNotIn("ghp_" + "x" * 36, result.stderr)
+
+    def test_input_identity_equality_keeps_absence_unobserved_and_grants_no_completion(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                fixture.reserve_review()
+                report = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                prior = fixture.file("explicit-prior-report", report)
+                prior.chmod(0o644)
+                before = self.snapshot(fixture)
+                result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs", prior)
+                compared = json.loads(result.stdout)
+                rows = {row["key"]: row for row in compared["comparison"]["references"]}
+                for key in ("code:target", "code:base", "plan", "policy", "execution:genesis"):
+                    self.assertEqual("equal", rows[key]["status"])
+                    self.assertFalse(rows[key]["locator_changed"])
+                for key in ("retained:failure", "capture:focused", "original:authoring",
+                            "original:before", "original:after"):
+                    self.assertEqual("unobserved", rows[key]["status"])
+                self.assertFalse(compared["grants_authority"])
+                self.assertTrue(compared["direct_reads_required"])
+                self.assertEqual("not_observed", compared["comparison"]["previous_origin"])
+                self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", result.stdout)
+                self.assertEqual(before, self.snapshot(fixture))
+                self.assertNotEqual(0, fixture.gate().returncode)
+                self.assertIsNone(fixture.snapshot()["current_work"]["review"])
+
+    def test_input_comparison_distinguishes_actual_changed_added_removed_and_moved_references(self):
+        old, old_runner, _ = self.fixture()
+        old.record("focused_validation", old.capture("focused_validation"))
+        old.reserve_review()
+        output = old.base / "selected-output"
+        output.write_bytes(b"")
+        output.chmod(0o600)
+        report = json.loads(self.prepare(
+            old, old_runner, "--format", "json", "--before-evidence", output).stdout)
+        prior = old.file("prior-with-selected-output", report)
+        moved = old.base / "moved-output"
+        moved.write_bytes(output.read_bytes())
+        moved.chmod(0o600)
+        before = self.snapshot(old)
+        result = self.prepare(old, old_runner, "--format", "json", "--previous-inputs", prior,
+                              "--before-evidence", moved)
+        rows = {row["key"]: row for row in json.loads(result.stdout)["comparison"]["references"]}
+        self.assertEqual("equal", rows["original:before:1"]["status"])
+        self.assertTrue(rows["original:before:1"]["locator_changed"])
+        self.assertEqual(before, self.snapshot(old))
+        current, current_runner, _ = self.fixture()
+        (current.repo / "allowed.txt").write_text("A different actual scoped product target\n")
+        current.record("focused_validation", current.capture("focused_validation"))
+        current.reserve_review()
+        current_output = current.base / "current-output"
+        current_output.write_bytes(b"")
+        current_output.chmod(0o600)
+        explicit_prior = current.file("explicit-other-observation", report)
+        before = self.snapshot(current)
+        result = self.prepare(current, current_runner, "--format", "json",
+                              "--previous-inputs", explicit_prior, "--after-evidence", current_output)
+        compared = json.loads(result.stdout)
+        rows = {row["key"]: row for row in compared["comparison"]["references"]}
+        self.assertEqual("changed", rows["code:target"]["status"])
+        self.assertEqual("removed", rows["original:before:1"]["status"])
+        self.assertEqual("added", rows["original:after:1"]["status"])
+        self.assertEqual("unobserved", rows["retained:failure"]["status"])
+        self.assertEqual("not_observed", compared["comparison"]["previous_origin"])
+        self.assertEqual(before, self.snapshot(current))
+
+    def test_unsafe_or_malformed_prior_reports_refuse_without_partial_output_or_normalization(self):
+        fixture, runner, _ = self.fixture(validation=["true"])
+        fixture.review()
+        fixture.record("focused_validation", fixture.capture("focused_validation"))
+        fixture.record("authoritative_validation", fixture.capture("authoritative_validation"))
+        fixture.reserve_review()
+        selected = fixture.base / "selected-empty-capture"
+        selected.write_bytes(b"")
+        selected.chmod(0o600)
+        report = json.loads(self.prepare(
+            fixture, runner, "--format", "json", "--before-evidence", selected).stdout)
+        malformed = []
+        for field, value in (("schema_version", 2), ("grants_authority", True),
+                             ("comparison", "PRIVATE_PRIOR_BODY_SENTINEL")):
+            changed = copy.deepcopy(report)
+            changed[field] = value
+            malformed.append(json.dumps(changed))
+        changed = copy.deepcopy(report)
+        changed["references"].append(copy.deepcopy(changed["references"][0]))
+        malformed.append(json.dumps(changed))
+        changed = copy.deepcopy(report)
+        changed["review_packet"]["plan_digest"] = "sha256:" + "0" * 64
+        malformed.append(json.dumps(changed))
+        changed = copy.deepcopy(report)
+        changed["references"][0]["locator"] = "PRIVATE_PRIOR_BODY_SENTINEL"
+        malformed.append(json.dumps(changed))
+        for index, reference in enumerate(report["references"]):
+            changed = copy.deepcopy(report)
+            changed["references"][index]["locator"] = {}
+            malformed.append(json.dumps(changed))
+            if reference["locator"] is None:
+                continue
+            changed = copy.deepcopy(report)
+            changed["references"][index]["locator"]["unexpected"] = "PRIVATE_PRIOR_BODY_SENTINEL"
+            malformed.append(json.dumps(changed))
+            for field, value in reference["locator"].items():
+                changed = copy.deepcopy(report)
+                changed["references"][index]["locator"][field] = {} if isinstance(value, list) else []
+                malformed.append(json.dumps(changed))
+        for key, field, value in (
+                ("code:target", "source_head", "0" * 40),
+                ("retained:review", "current_target", False),
+                ("capture:focused:command:1", "capture_digest", "sha256:" + "0" * 64),
+                ("capture:focused:command:1", "command_index", 2),
+                ("original:before:1", "omitted_reference_details", 1)):
+            changed = copy.deepcopy(report)
+            next(row for row in changed["references"] if row["key"] == key)["locator"][field] = value
+            malformed.append(json.dumps(changed))
+        for reference in report["references"]:
+            if reference["key"].startswith("specification:"):
+                for field, value in (("path", "unrelated-specification.md"), ("position", 2)):
+                    changed = copy.deepcopy(report)
+                    next(row for row in changed["references"]
+                         if row["key"] == reference["key"])["locator"][field] = value
+                    malformed.append(json.dumps(changed))
+                break
+        for missing in ("original:after", "capture:focused:command:1"):
+            changed = copy.deepcopy(report)
+            changed["references"] = [row for row in changed["references"] if row["key"] != missing]
+            malformed.append(json.dumps(changed))
+        malformed.extend((json.dumps(report)[:-1] + ',"schema_version":1}',
+                          json.dumps(report)[:-1] + ',"unused":NaN}',
+                          "[" * 2000 + "0" + "]" * 2000,
+                          " " * (256 * 1024 + 1)))
+        paths = []
+        for index, raw in enumerate(malformed):
+            path = fixture.base / ("malformed-prior-" + str(index))
+            path.write_text(raw)
+            path.chmod(0o600)
+            paths.append(path)
+        writable = fixture.file("group-writable-prior", report)
+        writable.chmod(0o664)
+        paths.append(writable)
+        owned = fixture.file("owned-prior", report)
+        linked = fixture.base / "linked-prior"
+        linked.symlink_to(owned)
+        paths.extend((linked, fixture.base / "missing-prior"))
+        for path in paths:
+            with self.subTest(path=path.name):
+                before = self.snapshot(fixture)
+                result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs", path,
+                                      check=False)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("", result.stdout)
+                self.assertNotIn("PRIVATE_PRIOR_BODY_SENTINEL", result.stderr)
+                self.assertEqual(before, self.snapshot(fixture))
+        before = self.snapshot(fixture)
+        result = self.prepare(fixture, runner, "--previous-inputs", owned, check=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertEqual(before, self.snapshot(fixture))
+
+    def test_prior_equality_cannot_bypass_current_scope_spec_adoption_or_hold_gates(self):
+        for kind in ("target", "specification", "adoption", "hold", "lifecycle"):
+            with self.subTest(kind=kind):
+                fixture, runner, _ = self.fixture()
+                fixture.reserve_review()
+                report = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                prior = fixture.file("previous-before-current-refusal", report)
+                extra = ()
+                if kind in {"target", "specification"}:
+                    path = fixture.repo / ("allowed.txt" if kind == "target" else "AGENTS.md")
+                    path.write_text("Current input changed after the retained reservation\n")
+                elif kind == "adoption":
+                    policy = json.loads(fixture.policy_file.read_text())
+                    policy["controller_adoption_commit"] = None
+                    fixture.policy_file.write_text(json.dumps(policy))
+                    self.command(["git", "add", "docs/agent/delegation-policy.json"], fixture.repo)
+                    self.command(["git", "commit", "-qm", "Withdraw offline adoption"], fixture.repo)
+                elif kind == "hold":
+                    reservation = fixture.snapshot()["current_work"]["open_review"]
+                    fixture.record("review_failed", {
+                        "reservation_digest": reservation["event_digest"], "reason": "unknown",
+                        "evidence_digest": self.execution.digest("Unsettled offline request; no service call")})
+                else:
+                    extra = ("--lifecycle-state",
+                             fixture.file("foreign-lifecycle", {"foreign": True}))
+                before = self.snapshot(fixture)
+                result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs",
+                                      prior, *extra, check=False)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("", result.stdout)
+                self.assertEqual(before, self.snapshot(fixture))
+
+    def test_fresh_and_updated_installed_comparison_consumers_preserve_project_files(self):
+        for installation in ("fresh", "updated"):
+            with self.subTest(installation=installation), self.metadata_case(
+                    generated=True, installed=installation) as (fixture, runner):
+                fixture.route()
+                fixture.reserve_review()
+                report = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                prior = fixture.file("installed-explicit-prior", report)
+                before = self.snapshot(fixture)
+                compared = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--previous-inputs", prior).stdout)
+                rows = {row["key"]: row for row in compared["comparison"]["references"]}
+                self.assertEqual("equal", rows["code:target"]["status"])
+                self.assertEqual("unobserved", rows["retained:failure"]["status"])
+                self.assertFalse(compared["grants_authority"])
+                self.assertEqual(before, self.snapshot(fixture))
+                self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
+                                 fixture.metadata_protected)
 
     def overlay_current_template(self, source):
         inventory = ROOT / "tests/fixtures/orchestration/copier-update-source-inventory.txt"

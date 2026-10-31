@@ -6320,6 +6320,7 @@ def native_review(args: argparse.Namespace) -> int:
                 lifecycle_state=args.lifecycle_state, purpose=args.purpose,
                 before_evidence=args.before_evidence, after_evidence=args.after_evidence,
                 authoring_input=args.authoring_input,
+                output_format=args.format, previous_inputs=args.previous_inputs,
             )
             sys.stdout.buffer.write(request.encode("utf-8"))
             return 0
@@ -6367,6 +6368,9 @@ def build_parser() -> argparse.ArgumentParser:
         native.add_argument("--before-evidence", action="append", default=[])
         native.add_argument("--after-evidence", action="append", default=[])
         native.add_argument("--authoring-input")
+        if name == "prepare-native-review":
+            native.add_argument("--format", choices=("text", "json"), default="text")
+            native.add_argument("--previous-inputs")
         if name == "dispatch-native-review":
             native.add_argument("--native-run-id", required=True)
             native.add_argument("--evidence-directory", required=True)
