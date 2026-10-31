@@ -212,10 +212,53 @@ def digest_bytes(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def load_json_object(path: str) -> dict[str, Any]:
+def read_review_receipt_inputs(paths: list[str]) -> list[dict[str, Any]]:
+    """Hash only explicit opaque bytes; do not parse or verify a receipt."""
+    inputs = []
+    for number, path in enumerate(paths, 1):
+        source = Path(path).absolute()
+        if ".." in source.parts:
+            raise SummaryError(f"review receipt input {number} has ambiguous path components")
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with omp_session_observations.acquire_source(source, number) as descriptor:
+                status = os.fstat(descriptor)
+                if not stat.S_ISREG(status.st_mode):
+                    raise SummaryError(f"review receipt input {number} must be a regular file")
+                if status.st_size > MAX_INPUT_BYTES:
+                    raise SummaryError(f"review receipt input {number} exceeds the input byte bound")
+                while True:
+                    chunk = os.read(descriptor, min(65536, MAX_INPUT_BYTES + 1 - size))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_INPUT_BYTES:
+                        raise SummaryError(f"review receipt input {number} exceeds the input byte bound")
+                    digest.update(chunk)
+        except (OSError, omp_session_observations.ObservationError) as exc:
+            raise SummaryError(
+                f"review receipt input {number} could not be acquired consistently"
+            ) from exc
+        inputs.append({
+            "input_number": number, "source_digest": "sha256:" + digest.hexdigest(),
+            "source_bytes": size,
+        })
+    return inputs
+
+
+def load_json_object(path: str, *, unique_schema8_objects: bool = False) -> dict[str, Any]:
     data = read_bounded_regular_file(path, "input record")
     try:
-        value = json.loads(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        value = json.loads(text)
+        if (unique_schema8_objects and isinstance(value, dict)
+                and value.get("schema_version") == 8
+                and classify(value, path) == "execution_state"):
+            # Preserve other record decoders; recheck only opt-in snapshots
+            # from the same text, releasing the first tree before replacement.
+            del value
+            value = json.loads(text, object_pairs_hook=omp_session_observations.unique_object)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise SummaryError(f"input record is not valid UTF-8 JSON: {path}") from exc
     if not isinstance(value, dict):
@@ -699,7 +742,9 @@ def _projection_digest(
     return value
 
 
-def _parse_execution_projection(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_execution_projection(
+    payload: dict[str, Any], *, include_review_receipt: bool = False,
+) -> dict[str, Any]:
     """Select declared metadata, not journal/receipt verification or policy gates."""
     if type(payload["schema_version"]) is not int or payload.get("events") != []:
         raise SummaryError("execution projection requires schema8 and no embedded history")
@@ -741,6 +786,10 @@ def _parse_execution_projection(payload: dict[str, Any]) -> dict[str, Any]:
             row["manifest_digest"] = _projection_digest(
                 evidence.get("manifest_digest"), "manifest_digest", nullable=True,
             )
+            if include_review_receipt:
+                row["receipt_digest"] = _projection_digest(
+                    evidence.get("receipt_digest"), "receipt_digest", nullable=True,
+                )
         references.append(row)
 
     for slot in PROJECTION_REFERENCE_SLOTS:
@@ -769,7 +818,10 @@ def _parse_execution_projection(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str) -> dict[str, Any]:
+def parse_execution_state(
+    payload: dict[str, Any], path: str, source_digest: str, *,
+    include_review_receipt: bool = False,
+) -> dict[str, Any]:
     if payload.get("schema_version") not in (EXECUTION_STATE_SCHEMA_VERSION, 8):
         raise SummaryError(
             f"execution state has an unsupported schema version: {payload.get('schema_version')}"
@@ -797,7 +849,10 @@ def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str
         if event.get("event_type") != "elapsed_checkpoint":
             continue
         elapsed.append(require_duration(event.get("elapsed_seconds"), "elapsed checkpoint"))
-    projection = _parse_execution_projection(payload) if payload["schema_version"] == 8 else None
+    projection = (
+        _parse_execution_projection(payload, include_review_receipt=include_review_receipt)
+        if payload["schema_version"] == 8 else None
+    )
     return {
         "kind": "execution_state",
         "path": path,
@@ -820,18 +875,24 @@ PARSERS = {
 }
 
 
-def load_records(paths: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Parse each explicit input once, deduplicating by identity and source digest."""
+def load_records(
+    paths: list[str], *, include_review_receipt: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read each explicit input once, deduplicating by identity and source digest."""
 
     records: list[dict[str, Any]] = []
     inventory: list[dict[str, Any]] = []
     seen: dict[tuple[str, str], str] = {}
     for path in paths:
-        loaded = load_json_object(path)
+        loaded = load_json_object(path, unique_schema8_objects=include_review_receipt)
         payload = loaded["payload"]
         source_digest = loaded["source_digest"]
         kind = classify(payload, path)
-        record = PARSERS[kind](payload, path, source_digest)
+        record = (
+            parse_execution_state(payload, path, source_digest, include_review_receipt=True)
+            if include_review_receipt and kind == "execution_state"
+            else PARSERS[kind](payload, path, source_digest)
+        )
         key = (record["kind"], record["identity"])
         previous = seen.get(key)
         if previous is None:
@@ -1390,7 +1451,10 @@ def summarize_model_evidence(
     }
 
 
-def _execution_run_report(record: dict[str, Any], manifests: set[str]) -> dict[str, Any]:
+def _execution_run_report(
+    record: dict[str, Any], manifests: set[str], *,
+    review_receipts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     run = {
         "run_id": record["identity"], "source_digest": record["source_digest"],
         "plan_path": record["plan_path"], "state": record["state"],
@@ -1402,14 +1466,30 @@ def _execution_run_report(record: dict[str, Any], manifests: set[str]) -> dict[s
         references = []
         for reference in projection["retained_references"]:
             manifest = reference.get("manifest_digest")
-            references.append({
+            row = {
                 **reference,
                 "manifest_input_match": (
                     "not_observed" if manifest is None else
                     "matching_bytes" if manifest in manifests else "no_matching_bytes"
                 ),
-            })
+            }
+            if review_receipts is not None and "receipt_digest" in reference:
+                receipt = reference["receipt_digest"]
+                numbers = [
+                    source["input_number"] for source in review_receipts
+                    if source["source_digest"] == receipt
+                ] if receipt is not None else []
+                row.update(
+                    receipt_input_match=(
+                        "not_observed" if receipt is None else
+                        "matching_bytes" if numbers else "no_matching_bytes"
+                    ),
+                    receipt_input_numbers=numbers,
+                )
+            references.append(row)
         run["projection"] = {**projection, "retained_references": references}
+        if review_receipts is not None:
+            run["projection"]["receipt_verified"] = "not_observed"
     return run
 
 
@@ -1418,9 +1498,11 @@ def build_report(
     inventory: list[dict[str, Any]],
     evidence: list[dict[str, Any]],
     recomputed: set[str],
+    *,
+    review_receipts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     manifests = {record["source_digest"] for record in records if record["kind"] == "run_manifest"}
-    return {
+    report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "report_kind": "observed_run_resources",
         "inputs": inventory,
@@ -1455,12 +1537,15 @@ def build_report(
             if record["kind"] == "candidate_manifest"
         ],
         "execution_runs": [
-            _execution_run_report(record, manifests)
+            _execution_run_report(record, manifests, review_receipts=review_receipts)
             for record in records
             if record["kind"] == "execution_state"
         ],
         "never_inferred": list(NEVER_INFERRED),
     }
+    if review_receipts is not None:
+        report["review_receipt_inputs"] = review_receipts
+    return report
 
 
 def render_text(report: dict[str, Any]) -> str:
@@ -1647,6 +1732,8 @@ def render_text(report: dict[str, Any]) -> str:
             )
             lines.append(f"  current_work_only counts: {projection['run_counts']}")
             lines.append(f"  null_slots: {projection['null_slots']}")
+            if "receipt_verified" in projection:
+                lines.append(f"  receipt_verified={projection['receipt_verified']}")
             for reference in projection["retained_references"]:
                 lines.append(
                     f"  {reference['pointer']}: sequence={reference['sequence']} "
@@ -1656,7 +1743,21 @@ def render_text(report: dict[str, Any]) -> str:
                     f"manifest_digest={reference.get('manifest_digest') or 'not_observed'} "
                     f"manifest_input_match={reference['manifest_input_match']}"
                 )
+                if "receipt_input_match" in reference:
+                    lines.append(
+                        f"    receipt_digest={reference['receipt_digest'] or 'not_observed'} "
+                        f"receipt_input_match={reference['receipt_input_match']} "
+                        f"receipt_input_numbers={reference['receipt_input_numbers']}"
+                    )
     lines.append("")
+    if "review_receipt_inputs" in report:
+        lines.append("## Explicit review receipt byte inputs")
+        for source in report["review_receipt_inputs"]:
+            lines.append(
+                f"- input {source['input_number']}: source_digest={source['source_digest']} "
+                f"source_bytes={source['source_bytes']}"
+            )
+        lines.append("")
 
     billed = report["billed_cost"]
     lines.append("## Billed cost")
@@ -1699,6 +1800,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="explicit raw evidence file to hash and bind to a declared evidence digest",
     )
     parser.add_argument(
+        "--review-receipt", action="append", default=[], metavar="PATH",
+        help="explicit raw bytes to compare with a schema-8 review digest, never receipt verification",
+    )
+    parser.add_argument(
         "--omp-session", action="append", default=[], metavar="PATH",
         help="explicit local OMP version-3 JSONL; metadata-only observations, never authority",
     )
@@ -1721,17 +1826,29 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    supplied = list(args.inputs) + list(args.evidence) + list(args.omp_session) + list(args.execution_journal)
+    supplied = (
+        list(args.inputs) + list(args.evidence) + list(args.omp_session)
+        + list(args.execution_journal) + list(args.review_receipt)
+    )
     try:
         if len(supplied) > MAX_INPUT_FILES:
             raise SummaryError(
                 f"at most {MAX_INPUT_FILES} explicit input files are supported; "
                 f"{len(supplied)} were supplied"
             )
-        records, inventory = load_records(list(args.inputs))
+        records, inventory = load_records(
+            list(args.inputs), include_review_receipt=bool(args.review_receipt),
+        )
+        if args.review_receipt and not any("projection" in record for record in records):
+            raise SummaryError("--review-receipt requires an explicitly supplied schema-8 snapshot")
         evidence, supplied = verify_evidence(records, list(args.evidence))
         recomputed = verify_model_observations(records, supplied)
-        report = build_report(records, inventory, evidence, recomputed)
+        review_receipts = (
+            read_review_receipt_inputs(args.review_receipt) if args.review_receipt else None
+        )
+        report = build_report(
+            records, inventory, evidence, recomputed, review_receipts=review_receipts,
+        )
         if args.omp_session:
             report["omp_sessions"] = omp_session_observations.summarize(args.omp_session)
         if args.execution_journal:

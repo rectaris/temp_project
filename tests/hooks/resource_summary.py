@@ -586,6 +586,216 @@ class ResourceSummaryTest(unittest.TestCase):
             self.assertEqual(review["manifest_input_match"], "no_matching_bytes")
             self.assertEqual(state.read_bytes(), original)
 
+    def test_review_receipt_matches_only_explicit_raw_bytes_without_authority(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = b"\xffPRIVATE_RECEIPT_BODY\x00not a receipt schema"
+            receipt, changed, alias = (root / name for name in
+                                       ("PRIVATE_RECEIPT_FILE", "PRIVATE_CHANGED_FILE", "PRIVATE_COPY_FILE"))
+            receipt.write_bytes(raw)
+            changed.write_bytes(raw + b"\n")
+            alias.write_bytes(raw)
+            payload = execution_projection()
+            payload["current_work"]["review"]["evidence"].update(
+                receipt_digest=digest_bytes(raw),
+                receipt_reference={"path": "PRIVATE_UNREAD_RECEIPT_PATH"},
+            )
+            state = write_json(root / "state.json", payload)
+            original = state.read_bytes()
+            arguments = [str(state)]
+            for source in (receipt, changed, alias):
+                arguments.extend(("--review-receipt", str(source)))
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    result = run_summary(*arguments, "--format", fmt, command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    if fmt == "text":
+                        self.assertIn("receipt_input_match=matching_bytes", result.stdout)
+                        self.assertIn("receipt_input_numbers=[1, 3]", result.stdout)
+                        self.assertIn("receipt_verified=not_observed", result.stdout)
+                        continue
+                    report = json.loads(result.stdout)
+                    view = report["execution_runs"][0]["projection"]
+                    review = next(row for row in view["retained_references"]
+                                  if row["pointer"] == "/current_work/review")
+                    self.assertEqual((review["receipt_digest"], review["receipt_input_match"],
+                                      review["receipt_input_numbers"]),
+                                     (digest_bytes(raw), "matching_bytes", [1, 3]))
+                    self.assertEqual(view["receipt_verified"], "not_observed")
+                    self.assertEqual(view["execution_authority"], "not_observed")
+                    self.assertEqual(view["run_counts"]["corrections_completed"], 0)
+                    self.assertEqual([row["source_digest"] for row in report["review_receipt_inputs"]],
+                                     [digest_bytes(raw), digest_bytes(raw + b"\n"), digest_bytes(raw)])
+            receipt.write_bytes(raw + b"\n")
+            result = run_summary(str(state), "--review-receipt", str(receipt), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            review = next(row for row in view["retained_references"]
+                          if row["pointer"] == "/current_work/review")
+            self.assertEqual((review["receipt_input_match"], review["receipt_input_numbers"]),
+                             ("no_matching_bytes", []))
+            self.assertEqual((state.read_bytes(), alias.read_bytes()), (original, raw))
+            refused = run_summary(str(state), "--evidence", str(alias), "--format", "json")
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+
+    def test_review_receipt_missing_and_malformed_declarations_remain_distinct(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = root / "PRIVATE_SOURCE"
+            receipt.write_bytes(b"opaque bytes")
+            for case, value, expected in (
+                ("missing", None, "not_observed"),
+                ("null", None, "not_observed"),
+                ("different", digest_bytes(b"different"), "no_matching_bytes"),
+                ("object", {"private": "PRIVATE_DECLARATION"}, None),
+                ("boolean", True, None),
+                ("empty", "", None),
+            ):
+                with self.subTest(case=case):
+                    payload = execution_projection()
+                    evidence = payload["current_work"]["review"]["evidence"]
+                    if case != "missing":
+                        evidence["receipt_digest"] = value
+                    state = write_json(root / "state.json", payload)
+                    default = run_summary(str(state), "--format", "json")
+                    self.assertEqual(default.returncode, 0, default.stderr)
+                    report = json.loads(default.stdout)
+                    self.assertNotIn("review_receipt_inputs", report)
+                    references = report["execution_runs"][0]["projection"]["retained_references"]
+                    review = next(row for row in references if row["pointer"] == "/current_work/review")
+                    self.assertEqual(review["finding_severities"], ["Medium"])
+                    self.assertNotIn("receipt_digest", review)
+                    result = run_summary(str(state), "--review-receipt", str(receipt), "--format", "json")
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    if expected is None:
+                        self.assertEqual((result.returncode, result.stdout), (1, ""))
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                    review = next(row for row in view["retained_references"]
+                                  if row["pointer"] == "/current_work/review")
+                    self.assertEqual((review["receipt_input_match"], review["receipt_input_numbers"]),
+                                     (expected, []))
+                    self.assertEqual(view["receipt_verified"], "not_observed")
+            payload = execution_projection()
+            payload["current_work"]["review"] = None
+            state = write_json(root / "state.json", payload)
+            result = run_summary(str(state), "--review-receipt", str(receipt), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            self.assertIn("/current_work/review", view["null_slots"])
+            self.assertEqual(view["receipt_verified"], "not_observed")
+            legacy = write_json(root / "legacy.json", execution_state())
+            refused = run_summary(str(legacy), "--review-receipt", str(receipt))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+
+    def test_review_receipt_acquisition_and_shared_input_byte_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = execution_projection()
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(b"")
+            state = write_json(root / "state.json", payload)
+            sources = [root / f"source-{index}" for index in range(32)]
+            for source in sources:
+                source.write_bytes(b"")
+            arguments = [str(state), "--format", "json"]
+            for source in sources[:31]:
+                arguments.extend(("--review-receipt", str(source)))
+            result = run_summary(*arguments)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            view = report["execution_runs"][0]["projection"]
+            review = next(row for row in view["retained_references"]
+                          if row["pointer"] == "/current_work/review")
+            self.assertEqual((review["receipt_input_match"], review["receipt_input_numbers"]),
+                             ("matching_bytes", list(range(1, 32))))
+            self.assertEqual([row["source_bytes"] for row in report["review_receipt_inputs"]], [0] * 31)
+            refused = run_summary(*arguments, "--review-receipt", str(sources[-1]))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            link, ancestor, fifo = root / "leaf-link", root / "parent-link", root / "fifo"
+            link.symlink_to(sources[0])
+            ancestor.symlink_to(root, target_is_directory=True)
+            os.mkfifo(fifo)
+            for unsafe in (link, ancestor / sources[0].name, fifo, root):
+                with self.subTest(unsafe=unsafe.name):
+                    refused = subprocess.run(
+                        [sys.executable, str(SUMMARY), str(state), "--review-receipt", str(unsafe)],
+                        capture_output=True, text=True, check=False, timeout=20,
+                    )
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            large = root / "large"
+            with large.open("wb") as stream:
+                stream.truncate(8 * 1024 * 1024)
+            result = run_summary(str(state), "--review-receipt", str(large), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["review_receipt_inputs"][0]["source_bytes"], 8 * 1024 * 1024)
+            view = report["execution_runs"][0]["projection"]
+            review = next(row for row in view["retained_references"]
+                          if row["pointer"] == "/current_work/review")
+            self.assertEqual((review["receipt_input_match"], review["receipt_input_numbers"]),
+                             ("no_matching_bytes", []))
+            with large.open("wb") as stream:
+                stream.truncate(8 * 1024 * 1024 + 1)
+            refused = run_summary(str(state), "--review-receipt", str(large))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+
+    def test_review_receipt_refuses_ambiguous_snapshot_keys_only_when_opted_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = root / "receipt"
+            receipt.write_bytes(b"opaque selected bytes")
+            payload = execution_projection()
+            review = payload["current_work"]["review"]
+            review["evidence"]["receipt_digest"] = digest_bytes(receipt.read_bytes())
+            serialized = json.dumps(payload, sort_keys=True)
+            state = root / "state.json"
+            for key, value, conflicting in (
+                ("receipt_digest", review["evidence"]["receipt_digest"], digest_bytes(b"different")),
+                ("evidence", review["evidence"], None),
+                ("review", review, None),
+                ("current_work", payload["current_work"], None),
+            ):
+                with self.subTest(key=key):
+                    entry = json.dumps(key) + ": " + json.dumps(value, sort_keys=True)
+                    duplicate = json.dumps(key) + ": " + json.dumps(conflicting) + ", " + entry
+                    state.write_text(serialized.replace(entry, duplicate, 1), encoding="utf-8")
+                    default = run_summary(str(state), "--format", "json")
+                    self.assertEqual(default.returncode, 0, default.stderr)
+                    view = json.loads(default.stdout)["execution_runs"][0]["projection"]
+                    retained = next(row for row in view["retained_references"]
+                                    if row["pointer"] == "/current_work/review")
+                    self.assertEqual(retained["finding_severities"], ["Medium"])
+                    refused = run_summary(str(state), "--review-receipt", str(receipt), "--format", "json")
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            state.write_text(serialized, encoding="utf-8")
+            legacy = execution_state()
+            legacy["run_id"] = "legacy-duplicate"
+            legacy_entry = '"state": ' + json.dumps(legacy["state"])
+            legacy_path = root / "legacy.json"
+            legacy_path.write_text(json.dumps(legacy, sort_keys=True).replace(
+                legacy_entry, '"state": "ignored", ' + legacy_entry, 1), encoding="utf-8")
+            manifest_path = root / "manifest.json"
+            manifest = run_manifest("manifest-duplicate")
+            manifest["schema_version"] = 8  # An unrelated root tag does not change the manifest kind.
+            manifest_entry = '"run_id": "manifest-duplicate"'
+            manifest_path.write_text(json.dumps(manifest, sort_keys=True).replace(
+                manifest_entry, '"run_id": "ignored", ' + manifest_entry, 1), encoding="utf-8")
+            result = run_summary(str(state), str(legacy_path), str(manifest_path),
+                                 "--review-receipt", str(receipt), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["record_counts"]["execution_state"], report["record_counts"]["run_manifest"]),
+                             (2, 1))
+            self.assertEqual(report["sessions"][0]["run_id"], "manifest-duplicate")
+            legacy_run = next(run for run in report["execution_runs"] if run["run_id"] == "legacy-duplicate")
+            self.assertEqual(legacy_run["state"], legacy["state"])
+            view = next(run["projection"] for run in report["execution_runs"] if "projection" in run)
+            retained = next(row for row in view["retained_references"] if row["pointer"] == "/current_work/review")
+            self.assertEqual((retained["receipt_input_match"], retained["receipt_input_numbers"]),
+                             ("matching_bytes", [1]))
+
     def test_projection_retains_unknown_hold_and_rejects_malformed_references(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2666,6 +2876,11 @@ finally:
             source_journal, child_journal = root / "source.jsonl", root / "child.jsonl"
             source_journal.write_bytes(b"".join(rows))
             child_journal.write_text(json.dumps(child) + "\n")
+            receipt = root / "PRIVATE_INSTALLED_RECEIPT"
+            receipt.write_bytes(b"\xffPRIVATE_INSTALLED_BYTES\x00")
+            payload = execution_projection()
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(receipt.read_bytes())
+            state = write_json(root / "receipt-state.json", payload)
 
             def check_installed_correspondence(command: Path) -> None:
                 result = run_summary("--execution-journal", str(child_journal),
@@ -2677,6 +2892,18 @@ finally:
                 self.assertEqual((link["correspondence"], link["source_sequence"], link["source_line"]),
                                  ("matching_metadata", 2, 3))
                 self.assertEqual(view["journals"][1]["event_details_omitted"], 10)
+                self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                result = run_summary(str(state), "--review-receipt", str(receipt),
+                                     "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                review = next(row for row in view["retained_references"]
+                              if row["pointer"] == "/current_work/review")
+                self.assertEqual((review["receipt_digest"], review["receipt_input_match"],
+                                  review["receipt_input_numbers"]),
+                                 (digest_bytes(receipt.read_bytes()), "matching_bytes", [1]))
+                self.assertEqual(view["receipt_verified"], "not_observed")
+                self.assertEqual(view["execution_authority"], "not_observed")
                 self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
 
             check_installed_correspondence(fresh / ".project-agent-workflow/scripts/summarize-agent-run.py")
