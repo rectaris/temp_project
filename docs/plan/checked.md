@@ -383,3 +383,4 @@ id	path
 517	docs/plan/checked/2026/10/16-31/517-reject-duplicate-comparison-input-files.md
 518	docs/plan/checked/2026/10/16-31/518-bind-runtime-cache-fixtures-to-isolated-child.md
 519	docs/plan/checked/2026/10/16-31/519-select-known-copier-fixture-consumers.md
+520	docs/plan/checked/2026/10/16-31/520-display-digest-pinned-baseline100-indices.md
