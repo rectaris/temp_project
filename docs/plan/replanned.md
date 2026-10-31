@@ -95,3 +95,4 @@ id	path	contract
 477	docs/plan/replanned/2026/10/16-31/477-preserve-approved-scope-with-native-review-inputs.md	docs/plan/replanned/contracts/477-preserve-approved-scope-with-retained-inputs.json
 484	docs/plan/replanned/2026/10/16-31/484-describe-paired-terminal-elapsed-records.md	docs/plan/replanned/contracts/484-paired-elapsed-catalog-integration.json
 507	docs/plan/replanned/2026/10/16-31/507-restore-current-scope-diagnostic-nonexecution.md	docs/plan/replanned/contracts/507-scope-runtime-alias-and-probe-lifetime.json
+522	docs/plan/replanned/2026/10/16-31/522-compare-verified-native-input-references.md	docs/plan/replanned/contracts/522-complete-native-input-comparison-under-existing-contracts.json
