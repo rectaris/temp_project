@@ -384,3 +384,4 @@ id	path
 518	docs/plan/checked/2026/10/16-31/518-bind-runtime-cache-fixtures-to-isolated-child.md
 519	docs/plan/checked/2026/10/16-31/519-select-known-copier-fixture-consumers.md
 520	docs/plan/checked/2026/10/16-31/520-display-digest-pinned-baseline100-indices.md
+523	docs/plan/checked/2026/10/16-31/523-complete-native-input-comparison-under-existing-contracts.md
