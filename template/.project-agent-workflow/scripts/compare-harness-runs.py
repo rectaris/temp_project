@@ -1940,6 +1940,351 @@ def build_report(
     }
 
 
+_BASELINE_METRICS = (
+    ("outcome_quality", "acceptance_pass_fraction", False),
+    ("execution_efficiency", "elapsed_seconds_mean", True),
+    ("execution_efficiency", "billed_cost_total", True),
+    ("execution_efficiency", "human_interventions_total", True),
+    ("operational_reliability", "completed_fraction", False),
+)
+
+
+def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
+    """Read a saved report's cohort data, never its recommendation as authority."""
+    named = is_schema_version(report.get("schema_version"), NAMED_SCHEMA_VERSION)
+    if not named and not is_schema_version(report.get("schema_version"), REPORT_SCHEMA_VERSION):
+        raise ComparisonError("baseline view requires an existing schema-1 or schema-2 report")
+    kind = "named_configuration_comparison" if named else "paired_harness_comparison"
+    if report.get("report_kind") != kind:
+        raise ComparisonError("baseline view report_kind disagrees with its schema")
+    protocol = report.get("protocol")
+    coverage = report.get("coverage")
+    if not isinstance(protocol, dict) or not isinstance(coverage, dict):
+        raise ComparisonError("baseline view requires protocol and coverage objects")
+    repetitions = require_counter(coverage.get("repetitions"), "report repetitions", minimum=1)
+    if repetitions > MAX_REPETITIONS:
+        raise ComparisonError("report repetitions exceed the existing bound")
+    cases, order = parse_cases(protocol.get("cases"), named=named)
+    if require_counter(coverage.get("cases"), "report case count", minimum=1) != len(cases):
+        raise ComparisonError("report case count disagrees with its roster")
+    if not named:
+        repository = require_digest(protocol.get("repository_baseline"), "report repository baseline")
+        cases = {key: {**case, "repository_baseline": repository} for key, case in cases.items()}
+    boundaries = require_exact_keys(protocol.get("metric_boundaries"), METRIC_BOUNDARY_KEYS, "report metric boundaries")
+    if boundaries["elapsed_seconds"] != ELAPSED_BOUNDARY or boundaries["billed_cost"] != COST_BOUNDARY:
+        raise ComparisonError("report changes the existing metric boundaries")
+    rule = require_text(boundaries["human_interventions"], "report intervention rule")
+    configurations: dict[str, dict[str, Any]] = {}
+    values = protocol.get("configurations")
+    if named:
+        if not isinstance(values, list) or not MIN_NAMED_CONFIGURATIONS <= len(values) <= MAX_NAMED_CONFIGURATIONS:
+            raise ComparisonError("report named configurations exceed the existing bounds")
+        for index, value in enumerate(values):
+            configuration = parse_named_configuration(value, index)
+            key = configuration["configuration_id"]
+            if key in configurations:
+                raise ComparisonError("report repeats a configuration")
+            configurations[key] = configuration
+    else:
+        if not isinstance(values, dict) or not set(values).issubset(SLOTS) or len(values) not in (2, 3):
+            raise ComparisonError("report has an invalid legacy configuration roster")
+        for key, value in values.items():
+            if not isinstance(value, dict):
+                raise ComparisonError("report configuration must be an object")
+            configurations[key] = parse_configuration({"slot": key, **value}, key)
+    rows = report.get("observations")
+    if not isinstance(rows, list) or len(rows) > MAX_OBSERVATIONS:
+        raise ComparisonError("report observations exceed the existing bound")
+    if require_counter(coverage.get("observed_cells"), "report observed cells") != len(rows):
+        raise ComparisonError("report observed count disagrees with its samples")
+    row_keys = {
+        "cell", "source_digest", "outcome", "fixture_kind", "critical_violation",
+        "quality_status", "quality_result", "quality_admissible", "quality_judgment",
+        "declared_model", "observed_model", "observed_runtime", "instruction_loading",
+        "elapsed_seconds", "billed_cost", "human_interventions",
+    }
+    cohorts: dict[str, list[dict[str, Any]]] = {key: [] for key in configurations}
+    seen: set[str] = set()
+    seen_digests: set[str] = set()
+    for value in rows:
+        row = require_exact_keys(value, row_keys, "report observation")
+        cell = require_text(row["cell"], "report observation cell")
+        key, separator, remainder = cell.partition("/")
+        case_id, repetition_separator, repetition_text = remainder.rpartition("#")
+        if not separator or not repetition_separator or not repetition_text.isascii() or not repetition_text.isdigit():
+            raise ComparisonError("report observation has an invalid cell")
+        try:
+            repetition = int(repetition_text)
+        except ValueError as exc:
+            raise ComparisonError("report observation repetition is invalid") from exc
+        if (key not in configurations or case_id not in cases or not 1 <= repetition <= repetitions
+                or cell != f"{key}/{case_id}#{repetition}" or cell in seen):
+            raise ComparisonError("report observation is duplicate or outside its roster")
+        seen.add(cell)
+        source_digest = require_digest(row["source_digest"], "report sample source")
+        if source_digest in seen_digests:
+            raise ComparisonError("report repeats a run observation source digest")
+        seen_digests.add(source_digest)
+        if row["fixture_kind"] != cases[case_id]["fixture_kind"]:
+            raise ComparisonError("report observation changes its fixture kind")
+        declared = declared_view(configurations[key])
+        if row["declared_model"] != declared["declared_model"]:
+            raise ComparisonError("report observation changes its declared model")
+        quality_status = require_choice(row["quality_status"], ("observed", "not_observed"), "report quality status")
+        admissible = require_bool(row["quality_admissible"], "report quality admissibility")
+        if quality_status == "not_observed":
+            if row["quality_result"] is not None or row["quality_judgment"] is not None or admissible:
+                raise ComparisonError("unobserved report quality must remain unknown")
+        else:
+            require_choice(row["quality_result"], ("pass", "fail"), "report quality result")
+            judgment = require_exact_keys(
+                row["quality_judgment"],
+                {"kind", "identity", "reviewer_provenance", "source_evidence_digest"},
+                "report quality judgment",
+            )
+            judgment_kind = require_choice(judgment["kind"], JUDGMENT_KINDS, "report judgment kind")
+            require_text(judgment["identity"], "report judgment identity")
+            require_text(judgment["reviewer_provenance"], "report judgment provenance")
+            require_digest(judgment["source_evidence_digest"], "report judgment source")
+            if admissible != (judgment_kind in ADMISSIBLE_JUDGMENT_KINDS):
+                raise ComparisonError("report quality admissibility contradicts its judgment kind")
+        observed_model = parse_observed_model(row["observed_model"])
+        runtime = parse_status_value(
+            row["observed_runtime"], "report runtime",
+            {"cli_version": require_text, "tool_versions": require_version_map},
+        )
+        loading = require_exact_keys(row["instruction_loading"], {"status", "host_instructions"}, "report instruction loading")
+        require_choice(loading["status"], ("observed", "not_observed"), "report loading status")
+        require_choice(loading["host_instructions"], ("known", "unknown"), "report host instructions")
+        cohorts[key].append({
+            "cell": cell,
+            "source_digest": source_digest,
+            "outcome": require_choice(row["outcome"], OUTCOMES, "report outcome"),
+            "critical": require_bool(row["critical_violation"], "report critical violation"),
+            "quality_status": quality_status,
+            "quality_result": row["quality_result"],
+            "quality_admissible": admissible,
+            "model_confirmed": observed_model["status"] == "observed" and (
+                not named or observed_model["identity"] == declared["declared_model"]
+            ),
+            "runtime_confirmed": runtime["status"] == "observed" and {
+                name: runtime[name] for name in ("cli_version", "tool_versions")
+            } == declared["runtime"],
+            "loading_observed": loading["status"] == "observed",
+            "host_unknown": loading["host_instructions"] == "unknown",
+            "elapsed": parse_status_value(row["elapsed_seconds"], "report elapsed", {"value": require_bounded_elapsed}),
+            "cost": parse_billed_cost(row["billed_cost"]),
+            "interventions": parse_human_interventions(row["human_interventions"], digest_text(rule)),
+        })
+    summaries = report.get("configuration_summaries")
+    if not isinstance(summaries, list) or len(summaries) != len(configurations):
+        raise ComparisonError("report summaries disagree with its configuration roster")
+    summary_by_key: dict[str, dict[str, Any]] = {}
+    for summary in summaries:
+        if not isinstance(summary, dict):
+            raise ComparisonError("report summary must be an object")
+        key = summary.get("configuration_id" if named else "slot")
+        if not isinstance(key, str) or key not in cohorts or key in summary_by_key:
+            raise ComparisonError("report repeats or invents a configuration summary")
+        samples = cohorts[key]
+        checks = {
+            "runs_total": len(samples), "quality_denominator": len(samples),
+            "quality_pass_count": sum(r["outcome"] == "completed" and r["quality_result"] == "pass" for r in samples),
+            "critical_violations": sum(r["critical"] for r in samples),
+            "declared_model_confirmed": sum(r["model_confirmed"] for r in samples),
+            "declared_runtime_confirmed": sum(r["runtime_confirmed"] for r in samples),
+            "instruction_loading_observed": sum(r["loading_observed"] for r in samples),
+            "unknown_host_instructions": sum(r["host_unknown"] for r in samples),
+        }
+        for field, expected in checks.items():
+            if require_counter(summary.get(field), f"report {field}") != expected:
+                raise ComparisonError(f"report summary contradicts its samples: {field}")
+        # Saved reports retain these confirmation counts, not raw reasoning or
+        # effective-instruction payloads. They remain reported claims.
+        for field in ("declared_reasoning_confirmed", "declared_instructions_confirmed"):
+            if require_counter(summary.get(field), f"report {field}") > len(samples):
+                raise ComparisonError("report confirmation count exceeds its samples")
+        summary_by_key[key] = summary
+    return {
+        "conditions": {
+            "cases": [cases[key] for key in order], "repetitions": repetitions,
+            "invariant_digest": require_digest(protocol.get("invariant_digest"), "report invariant"),
+            "authority_digest": require_digest(protocol.get("authority_digest"), "report authority"),
+            "metric_boundaries": boundaries,
+        },
+        "configurations": configurations, "cohorts": cohorts, "summaries": summary_by_key,
+        "expected": len(cases) * repetitions,
+    }
+
+
+def _baseline_measures(samples: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    total = len(samples)
+    quality_count = sum(row["quality_status"] == "observed" for row in samples)
+    passed = sum(row["outcome"] == "completed" and row["quality_result"] == "pass" for row in samples)
+    completed = sum(row["outcome"] == "completed" for row in samples)
+    elapsed = [row["elapsed"]["value"] for row in samples if row["elapsed"]["status"] == "observed"]
+    elapsed_mean = math.fsum(elapsed) / len(elapsed) if elapsed else None
+    if elapsed_mean == 0 and any(value > 0 for value in elapsed):
+        elapsed_mean = None
+    costs = [row["cost"]["amount"] for row in samples if row["cost"]["status"] == "observed"]
+    currencies = sorted({row["cost"]["currency"] for row in samples if row["cost"]["status"] == "observed"})
+    interventions = [row["interventions"]["count"] for row in samples if row["interventions"]["status"] == "observed"]
+    cost_total = None
+    if costs and len(currencies) == 1:
+        try:
+            candidate = math.fsum(costs)
+            cost_total = candidate if math.isfinite(candidate) else None
+        except OverflowError:
+            pass
+    return {
+        "acceptance_pass_fraction": {
+            "value": passed / total if total else None, "observation_count": quality_count,
+            "admissible": all(row["quality_admissible"] for row in samples), "denominator": total,
+        },
+        "elapsed_seconds_mean": {
+            "value": elapsed_mean,
+            "observation_count": len(elapsed), "denominator": total,
+        },
+        "billed_cost_total": {
+            "value": cost_total, "currencies": currencies,
+            "observation_count": len(costs), "denominator": total,
+        },
+        "human_interventions_total": {
+            "value": sum(interventions) if interventions else None,
+            "observation_count": len(interventions), "denominator": total,
+        },
+        "completed_fraction": {
+            "value": completed / total if total else None, "observation_count": total, "denominator": total,
+        },
+    }
+
+
+def _baseline_indices(report: dict[str, Any], options: dict[str, list[str]]) -> dict[str, Any]:
+    current = _baseline_snapshot(report)
+    result: dict[str, Any] = {
+        "interpretation": (
+            "Reference=100 is not a maximum or an absolute quality score. These are "
+            "separate descriptive indices of supplied records, not regrading, authenticated "
+            "execution, production verification, uncertainty estimates or adoption evidence."
+        ),
+    }
+    for role, (path, configuration_id, expected_digest) in options.items():
+        require_digest(expected_digest, f"{role} report digest")
+        saved, actual_digest = load_json_object(path, f"{role} comparison report")
+        if actual_digest != expected_digest:
+            raise ComparisonError(f"{role} comparison report digest mismatch")
+        if not is_schema_version(saved.get("schema_version"), NAMED_SCHEMA_VERSION):
+            raise ComparisonError("a fixed reference requires a named report with an environment digest")
+        reference = _baseline_snapshot(saved)
+        if configuration_id not in reference["configurations"]:
+            raise ComparisonError(f"{role} reference names an undeclared configuration")
+        reference_configuration = reference["configurations"][configuration_id]
+        reference_samples = reference["cohorts"][configuration_id]
+        reference_metrics = _baseline_measures(reference_samples)
+        reference_environment = reference_configuration["dimensions"]["environment_configuration_digest"]
+        groups = []
+        for key, configuration in current["configurations"].items():
+            samples = current["cohorts"][key]
+            metrics = _baseline_measures(samples)
+            common = []
+            for field in current["conditions"]:
+                if current["conditions"][field] != reference["conditions"][field]:
+                    common.append(field + "_mismatch")
+            environment = configuration.get("dimensions", {}).get("environment_configuration_digest")
+            if environment is None:
+                common.append("current_environment_not_identified")
+            elif environment != reference_environment:
+                common.append("environment_mismatch")
+            for side, snapshot, slot in (("reference", reference, configuration_id), ("current", current, key)):
+                cohort = snapshot["cohorts"][slot]
+                if len(cohort) != snapshot["expected"]:
+                    common.append(side + "_incomplete_coverage")
+                summary = snapshot["summaries"][slot]
+                if (any(summary[field] != len(cohort) for field in (
+                        "declared_model_confirmed", "declared_runtime_confirmed",
+                        "declared_reasoning_confirmed", "declared_instructions_confirmed",
+                        "instruction_loading_observed")) or summary["unknown_host_instructions"]):
+                    common.append(side + "_configuration_not_confirmed")
+            dimensions: dict[str, dict[str, Any]] = {}
+            for dimension, metric, inverse in _BASELINE_METRICS:
+                old, new = reference_metrics[metric], metrics[metric]
+                reasons = list(common)
+                for side, measure in (("reference", old), ("current", new)):
+                    if measure["observation_count"] != measure["denominator"] or measure["value"] is None:
+                        reasons.append(side + "_metric_not_observed_or_representable")
+                    if metric == "acceptance_pass_fraction" and not measure["admissible"]:
+                        reasons.append(side + "_quality_not_admissible")
+                if inverse and any(row["outcome"] != "completed" for row in (*reference_samples, *samples)):
+                    reasons.append("efficiency_has_unsuccessful_or_censored_outcomes")
+                if metric == "billed_cost_total" and (
+                        len(old["currencies"]) != 1 or old["currencies"] != new["currencies"]):
+                    reasons.append("currency_not_comparable")
+                if old["value"] == 0:
+                    reasons.append("zero_reference")
+                if inverse and new["value"] == 0:
+                    reasons.append("zero_current_inverse_metric")
+                index = None
+                if not reasons:
+                    numerator, denominator = (old["value"], new["value"]) if inverse else (new["value"], old["value"])
+                    try:
+                        value = (numerator / denominator) * 100
+                        if math.isfinite(value) and (value != 0 or numerator == 0):
+                            index = round(value, 6)
+                        else:
+                            reasons.append("index_not_representable")
+                    except OverflowError:
+                        reasons.append("index_not_representable")
+                dimensions.setdefault(dimension, {})[metric] = {
+                    "index": index, "status": "undefined" if reasons else "defined",
+                    "reasons": reasons, "current": new, "reference": old,
+                }
+            groups.append({"configuration_id": key, "dimensions": dimensions})
+        result[role] = {
+            "source_report_digest": actual_digest, "configuration_id": configuration_id,
+            "configuration_digest": reference_configuration["configuration_digest"],
+            "environment_configuration_digest": reference_environment,
+            "conditions_digest": canonical_digest(reference["conditions"]),
+            "sample_source_digests": [row["source_digest"] for row in reference_samples],
+            "configurations": groups,
+        }
+    return result
+
+
+def _render_baseline_indices(result: dict[str, Any]) -> str:
+    def measurement(measure: dict[str, Any]) -> str:
+        value = "undefined" if measure["value"] is None else str(measure["value"])
+        return f"{value} ({measure['observation_count']}/{measure['denominator']})"
+
+    lines = ["", "## Fixed baseline100 indices", result["interpretation"]]
+    for role in ("canonical", "production"):
+        if role not in result:
+            continue
+        reference = result[role]
+        lines.extend([
+            "", f"### {role}: {reference['configuration_id']}",
+            f"reference report: {reference['source_report_digest']}",
+            "| Configuration | Dimension | Metric | Index | Current value (observed/total) | Reference value (observed/total) | Currencies (current / reference) |",
+            "| --- | --- | --- | ---: | ---: | ---: | --- |",
+        ])
+        reason_lines = []
+        for group in reference["configurations"]:
+            for dimension, metric, _inverse in _BASELINE_METRICS:
+                value = group["dimensions"][dimension][metric]
+                current, baseline = value["current"], value["reference"]
+                currencies = "n/a"
+                if metric == "billed_cost_total":
+                    currencies = " / ".join(", ".join(measure["currencies"]) or "not_observed" for measure in (current, baseline))
+                lines.append("| " + " | ".join((
+                    group["configuration_id"], dimension, metric,
+                    "undefined" if value["index"] is None else str(value["index"]),
+                    measurement(current), measurement(baseline), currencies,
+                )) + " |")
+                if value["reasons"]:
+                    reason_lines.append(f"- {group['configuration_id']} {metric}: {', '.join(value['reasons'])}")
+        lines.extend(reason_lines)
+    return "\n".join(lines) + "\n"
+
+
 def _paired_elapsed_quantile(values: list[float], probability: float) -> float:
     """Interpolate one quantile from nonempty sorted, unrounded deltas."""
     position = (len(values) - 1) * probability
@@ -2289,11 +2634,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="add observed paired terminal elapsed differences and descriptive statistics",
     )
+    for option in ("canonical-baseline", "production-baseline"):
+        parser.add_argument(
+            "--" + option, action="append", nargs=3,
+            metavar=("REPORT", "CONFIGURATION_ID", "SHA256"),
+            help="explicit digest-pinned named comparison report and fixed configuration",
+        )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     if len(args.protocol) != 1:
         parser.error("exactly one --protocol option is required")
     args.protocol = args.protocol[0]
+    for name in ("canonical_baseline", "production_baseline"):
+        values = getattr(args, name)
+        if values is not None:
+            if len(values) != 1:
+                parser.error("exactly one --" + name.replace("_", "-") + " option is supported")
+            setattr(args, name, values[0])
     return args
 
 
@@ -2302,6 +2659,12 @@ def main(argv: list[str] | None = None) -> int:
     supplied = [args.protocol] + list(args.observation) + list(args.evidence) + list(
         args.ordering_evidence
     )
+    references = {
+        role: value for role, value in (
+            ("canonical", args.canonical_baseline), ("production", args.production_baseline)
+        ) if value is not None
+    }
+    supplied.extend(value[0] for value in references.values())
     try:
         if len(supplied) > MAX_INPUT_FILES:
             raise ComparisonError(
@@ -2321,12 +2684,16 @@ def main(argv: list[str] | None = None) -> int:
             report["paired_elapsed_seconds"] = _paired_elapsed_report(
                 protocol, observations, report["comparisons"]
             )
+        if references:
+            report["baseline_relative_indices"] = _baseline_indices(report, references)
         if args.format == "json":
             rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         else:
             rendered = render_text(report)
             if args.paired_elapsed:
                 rendered += _render_paired_elapsed(report["paired_elapsed_seconds"])
+            if references:
+                rendered += _render_baseline_indices(report["baseline_relative_indices"])
         encoded = rendered.encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:
             raise ComparisonError(

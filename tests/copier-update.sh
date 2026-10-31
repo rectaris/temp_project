@@ -1119,6 +1119,97 @@ with tempfile.TemporaryDirectory(prefix="installed-comparison-input-") as tempor
         )
         assert rejected.returncode != 0, name
         assert rejected.stdout == "", name
+
+with tempfile.TemporaryDirectory(prefix="installed-baseline100-") as temporary:
+    root = Path(temporary)
+    payload, records = fixtures.baseline100_fixture()
+    harness = fixtures.HarnessComparisonBase()
+    ordinary = harness.run_comparison(payload, records, command=command, cwd=project, paired_elapsed=True)
+    assert ordinary.returncode == 0, ordinary.stderr
+    ordinary_report = json.loads(ordinary.stdout)
+    canonical_path = root / "canonical.json"
+    canonical_raw = ordinary.stdout.encode("utf-8")
+    canonical_path.write_bytes(canonical_raw)
+    canonical = (canonical_path, "canonical", fixtures.digest_bytes(canonical_raw))
+    production_path = root / "production.json"
+    production_path.write_bytes(canonical_raw)
+    production = (production_path, "candidate", canonical[2])
+    references = {"canonical": canonical, "production": production}
+    indexed = harness.run_comparison(
+        payload, records, command=command, cwd=project, paired_elapsed=True, references=references,
+    )
+    assert indexed.returncode == 0, indexed.stderr
+    report = json.loads(indexed.stdout)
+    assert report["comparisons"] == ordinary_report["comparisons"]
+    assert report["paired_elapsed_seconds"] == ordinary_report["paired_elapsed_seconds"]
+
+    def metrics(report, role):
+        group = next(
+            item for item in report["baseline_relative_indices"][role]["configurations"]
+            if item["configuration_id"] == "candidate"
+        )
+        return {key: value for dimension in group["dimensions"].values() for key, value in dimension.items()}
+
+    assert {key: value["index"] for key, value in metrics(report, "canonical").items()} == {
+        "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+        "billed_cost_total": 200.0, "human_interventions_total": 200.0, "completed_fraction": 100.0,
+    }
+    assert all(value["index"] == 100 for value in metrics(report, "production").values())
+    assert metrics(report, "canonical")["elapsed_seconds_mean"]["reference"]["value"] == 100.0000004
+    assert report["baseline_relative_indices"]["canonical"]["source_report_digest"] == canonical[2]
+    next(row for row in records if row["configuration_id"] == "candidate")["outcome"] = "timed_out"
+    censored = harness.run_comparison(payload, records, command=command, cwd=project, references=references)
+    assert censored.returncode == 0, censored.stderr
+    censored_metrics = metrics(json.loads(censored.stdout), "canonical")
+    assert censored_metrics["completed_fraction"]["index"] == 75
+    assert censored_metrics["acceptance_pass_fraction"]["index"] == 150
+    for key in ("elapsed_seconds_mean", "billed_cost_total", "human_interventions_total"):
+        assert censored_metrics[key]["index"] is None
+        assert censored_metrics[key]["current"]["denominator"] == 4
+        assert censored_metrics[key]["current"]["observation_count"] == 4
+    for record in records:
+        if record["configuration_id"] == "candidate":
+            record["billed_cost"]["currency"] = "EUR"
+    text = harness.run_comparison(
+        payload, records, command=command, cwd=project, references=references, fmt="text",
+    )
+    assert text.returncode == 0, text.stderr
+    rows = [
+        [cell.strip() for cell in line.split("|")] for line in text.stdout.splitlines()
+        if line.startswith("| candidate |")
+    ]
+    elapsed_rows = [row for row in rows if len(row) == 9 and row[3] == "elapsed_seconds_mean"]
+    cost_rows = [row for row in rows if len(row) == 9 and row[3] == "billed_cost_total"]
+
+    def measurement(cell):
+        value, counts = cell.rsplit(" (", 1)
+        observed, total = counts.rstrip(")").split("/")
+        return float(value), int(observed), int(total)
+
+    assert len(elapsed_rows) == len(cost_rows) == 2
+    assert all(row[4] == "undefined" for row in elapsed_rows + cost_rows)
+    assert measurement(elapsed_rows[0][5]) == (50, 4, 4)
+    assert measurement(elapsed_rows[0][6]) == (100.0000004, 4, 4)
+    assert measurement(elapsed_rows[1][6]) == (50, 4, 4)
+    assert measurement(cost_rows[0][5]) == (4, 4, 4)
+    assert measurement(cost_rows[0][6]) == (8, 4, 4)
+    assert all(row[7].split(" / ") == ["EUR", "USD"] for row in cost_rows)
+    repeated_sample_report = json.loads(canonical_raw)
+    repeated_sample_report["observations"][1]["source_digest"] = repeated_sample_report["observations"][0]["source_digest"]
+    repeated_sample_raw = (json.dumps(repeated_sample_report) + "\n").encode("utf-8")
+    repeated_sample_path = root / "repeated-sample-reference.json"
+    repeated_sample_path.write_bytes(repeated_sample_raw)
+    for rejected_references in (
+        {"canonical": (canonical_path, "canonical", fixtures.sha("stale-pin"))},
+        {"canonical": canonical, "production": (canonical_path, "candidate", canonical[2])},
+        {"canonical": (repeated_sample_path, "canonical", fixtures.digest_bytes(repeated_sample_raw))},
+    ):
+        rejected = harness.run_comparison(
+            payload, records, command=command, cwd=project, references=rejected_references,
+        )
+        assert rejected.returncode != 0
+        assert rejected.stdout == ""
+    print(f"baseline100 actual consumer: {command}; synthetic arithmetic, separate references, JSON/text measurement basis, censoring and pin/alias/sample-identity refusal observed")
 PY_COMPARISON_INPUT_CASE
 }
 

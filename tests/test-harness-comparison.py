@@ -502,6 +502,7 @@ class HarnessComparisonBase(unittest.TestCase):
         command: Path | None = None,
         cwd: Path | None = None,
         paired_elapsed: bool = False,
+        references: dict[str, tuple[Path, str, str]] | None = None,
     ) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -527,6 +528,8 @@ class HarnessComparisonBase(unittest.TestCase):
             args += ["--format", fmt]
             if paired_elapsed:
                 args.append("--paired-elapsed")
+            for role, reference in (references or {}).items():
+                args += [f"--{role}-baseline", *(str(value) for value in reference)]
             return subprocess.run(
                 [sys.executable, str(command or self.command), *args],
                 cwd=str(cwd or ROOT),
@@ -1778,6 +1781,315 @@ class MixedSchemaTest(HarnessComparisonBase):
 
 
 
+def baseline100_fixture() -> tuple[dict, list[dict]]:
+    """Synthetic raw cohorts with a non-rounded time and nonzero denominators."""
+    configurations = [
+        named_configuration("canonical"),
+        named_configuration("candidate", declared_model="model-b"),
+    ]
+    payload = named_protocol(
+        configurations, [("model-change", "canonical", "candidate")],
+        fixture_kind="synthetic", ordering_status=None,
+    )
+    records = [
+        named_observation(
+            configuration, case_id, repetition,
+            fixture_kind="synthetic",
+            acceptance_result="fail" if index == 0 and case_id == CASE_IDS[0] else "pass",
+            elapsed=100.0000004 if index == 0 else 50,
+            cost=2 if index == 0 else 1,
+            interventions=2 if index == 0 else 1,
+        )
+        for index, configuration in enumerate(configurations)
+        for case_id in CASE_IDS
+        for repetition in (1, 2)
+    ]
+    return payload, records
+
+
+class FixedBaselineTest(HarnessComparisonBase):
+    def _reference(self, root: Path, payload: dict, records: list[dict], name: str = "reference") -> tuple[Path, str, str]:
+        produced = self.run_comparison(payload, records)
+        self.assertEqual(produced.returncode, 0, produced.stderr)
+        path = root / (name + ".json")
+        raw = produced.stdout.encode("utf-8")
+        path.write_bytes(raw)
+        return path, "canonical", digest_bytes(raw)
+
+    def _metrics(self, report: dict, role: str = "canonical", configuration_id: str = "candidate") -> dict:
+        selected = next(
+            group for group in report["baseline_relative_indices"][role]["configurations"]
+            if group["configuration_id"] == configuration_id
+        )
+        self.assertEqual(set(selected["dimensions"]), {
+            "outcome_quality", "execution_efficiency", "operational_reliability",
+        })
+        return {key: value for dimension in selected["dimensions"].values() for key, value in dimension.items()}
+
+    def test_fixed_reference_uses_raw_dimensions_not_the_current_pair_baseline(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            original = self.report(payload, records, paired_elapsed=True)
+            result = self.report(payload, records, references={"canonical": reference}, paired_elapsed=True)
+            metrics = self._metrics(result)
+            self.assertEqual({key: value["index"] for key, value in metrics.items()}, {
+                "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+                "billed_cost_total": 200.0, "human_interventions_total": 200.0, "completed_fraction": 100.0,
+            })
+            self.assertEqual(metrics["elapsed_seconds_mean"]["reference"]["value"], 100.0000004)
+            self.assertEqual(result["comparisons"], original["comparisons"])
+            self.assertEqual(result["paired_elapsed_seconds"], original["paired_elapsed_seconds"])
+            self.assertTrue(all(
+                value["index"] == 100
+                for value in self._metrics(result, configuration_id="canonical").values()
+            ))
+            changed = copy.deepcopy(payload)
+            changed["comparisons"] = [{"comparison_id": "reverse-pair", "baseline": "candidate", "candidate": "canonical"}]
+            reversed_pair = self.report(changed, records, references={"canonical": reference})
+            self.assertEqual(
+                reversed_pair["baseline_relative_indices"]["canonical"],
+                result["baseline_relative_indices"]["canonical"],
+            )
+
+    def test_text_indices_retain_unrounded_values_metric_coverage_and_both_currencies(self) -> None:
+        payload, records = baseline100_fixture()
+        expected = {
+            "acceptance_pass_fraction": (200, 1, 0.5),
+            "elapsed_seconds_mean": (200.000001, 50, 100.0000004),
+            "billed_cost_total": (200, 4, 8),
+            "human_interventions_total": (200, 4, 8),
+            "completed_fraction": (100, 1, 1),
+        }
+
+        def numeric_rows(text: str) -> dict:
+            rows = {}
+            for line in text.splitlines():
+                cells = [cell.strip() for cell in line.split("|")]
+                if len(cells) == 9 and cells[1] == "candidate" and cells[3] in expected:
+                    rows[cells[3]] = cells
+            return rows
+
+        def measurement(cell: str) -> tuple[float, int, int]:
+            value, counts = cell.rsplit(" (", 1)
+            observed, total = counts.rstrip(")").split("/")
+            return float(value), int(observed), int(total)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            rendered = self.run_comparison(payload, records, references={"canonical": reference}, fmt="text")
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            rows = numeric_rows(rendered.stdout)
+            self.assertEqual(set(rows), set(expected))
+            for metric, (index, current, baseline) in expected.items():
+                self.assertEqual(float(rows[metric][4]), index)
+                self.assertEqual(measurement(rows[metric][5]), (current, 4, 4))
+                self.assertEqual(measurement(rows[metric][6]), (baseline, 4, 4))
+            self.assertEqual(rows["billed_cost_total"][7].split(" / "), ["USD", "USD"])
+            candidate = next(row for row in records if row["configuration_id"] == "candidate")
+            candidate["elapsed_seconds"] = {"status": "not_observed", "value": None}
+            for record in records:
+                if record["configuration_id"] == "candidate":
+                    record["billed_cost"]["currency"] = "EUR"
+            partial = self.run_comparison(payload, records, references={"canonical": reference}, fmt="text")
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            rows = numeric_rows(partial.stdout)
+            self.assertEqual(rows["elapsed_seconds_mean"][4], "undefined")
+            self.assertEqual(measurement(rows["elapsed_seconds_mean"][5]), (50, 3, 4))
+            self.assertEqual(measurement(rows["elapsed_seconds_mean"][6]), (100.0000004, 4, 4))
+            self.assertEqual(rows["billed_cost_total"][4], "undefined")
+            self.assertEqual(measurement(rows["billed_cost_total"][5]), (4, 4, 4))
+            self.assertEqual(rows["billed_cost_total"][7].split(" / "), ["EUR", "USD"])
+
+    def test_production_reference_is_separate_and_never_rewrites_the_canonical_reference(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            canonical = self._reference(root, payload, records)
+            before = self.report(payload, records, references={"canonical": canonical})
+            production_records = copy.deepcopy(records)
+            for record in production_records:
+                if record["configuration_id"] == "candidate":
+                    record["elapsed_seconds"]["value"] = 25
+            production = self._reference(root, payload, production_records, "production")
+            production = (production[0], "candidate", production[2])
+            result = self.report(payload, records, references={"canonical": canonical, "production": production})
+            self.assertEqual(before["baseline_relative_indices"]["canonical"], result["baseline_relative_indices"]["canonical"])
+            self.assertEqual(self._metrics(result, "production")["elapsed_seconds_mean"]["index"], 50)
+            self.assertEqual(result["baseline_relative_indices"]["canonical"]["source_report_digest"], canonical[2])
+            self.assertEqual(result["baseline_relative_indices"]["production"]["source_report_digest"], production[2])
+
+    def test_zero_reference_and_zero_inverse_current_remain_undefined_not_missing(self) -> None:
+        for side, metric in (("reference", "acceptance_pass_fraction"), ("current", "elapsed_seconds_mean")):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference_records = copy.deepcopy(records)
+                if side == "reference":
+                    for record in reference_records:
+                        if record["configuration_id"] == "canonical":
+                            record["quality"]["acceptance_result"] = "fail"
+                else:
+                    for record in records:
+                        if record["configuration_id"] == "candidate":
+                            record["elapsed_seconds"]["value"] = 0
+                reference = self._reference(Path(tmp), payload, reference_records)
+                result = self.report(payload, records, references={"canonical": reference})
+                value = self._metrics(result)[metric]
+                self.assertEqual(value[side]["value"], 0)
+                self.assertEqual(value[side]["observation_count"], 4)
+                self.assertIsNone(value["index"])
+                self.assertIn("zero_reference" if side == "reference" else "zero_current_inverse_metric", value["reasons"])
+
+    def test_unobserved_metrics_keep_their_actual_counts_and_cannot_be_imputed(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            candidate = next(row for row in records if row["configuration_id"] == "candidate")
+            candidate["elapsed_seconds"] = {"status": "not_observed", "value": None}
+            candidate["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+            result = self.report(payload, records, references={"canonical": reference})
+            metrics = self._metrics(result)
+            self.assertIsNone(metrics["elapsed_seconds_mean"]["index"])
+            self.assertEqual(metrics["elapsed_seconds_mean"]["current"], {
+                "value": 50, "observation_count": 3, "denominator": 4,
+            })
+            self.assertIsNone(metrics["acceptance_pass_fraction"]["index"])
+            self.assertEqual(metrics["acceptance_pass_fraction"]["current"]["observation_count"], 3)
+            self.assertEqual(metrics["completed_fraction"]["index"], 100)
+
+    def test_censored_outcomes_keep_failed_runs_in_denominators_and_disable_all_efficiency_indices(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            next(row for row in records if row["configuration_id"] == "candidate")["outcome"] = "timed_out"
+            result = self.report(payload, records, references={"canonical": reference})
+            metrics = self._metrics(result)
+            self.assertEqual(metrics["completed_fraction"]["index"], 75)
+            self.assertEqual(metrics["acceptance_pass_fraction"]["index"], 150)
+            self.assertEqual(metrics["acceptance_pass_fraction"]["current"]["denominator"], 4)
+            for key in ("elapsed_seconds_mean", "billed_cost_total", "human_interventions_total"):
+                self.assertIsNone(metrics[key]["index"])
+                self.assertEqual(metrics[key]["current"]["observation_count"], 4)
+                self.assertIn("efficiency_has_unsuccessful_or_censored_outcomes", metrics[key]["reasons"])
+
+    def test_partial_coverage_environment_and_currency_are_not_silently_comparable(self) -> None:
+        for mismatch in ("coverage", "environment", "currency"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference = self._reference(Path(tmp), payload, records)
+                if mismatch == "coverage":
+                    records = records[:-1]
+                elif mismatch == "environment":
+                    for configuration in payload["configurations"]:
+                        configuration["dimensions"]["environment_configuration_digest"] = sha("other-environment")
+                        configuration["configuration_digest"] = dimension_digest(configuration["dimensions"])
+                    digests = {c["configuration_id"]: c["configuration_digest"] for c in payload["configurations"]}
+                    for record in records:
+                        record["configuration_digest"] = digests[record["configuration_id"]]
+                else:
+                    for record in records:
+                        if record["configuration_id"] == "candidate":
+                            record["billed_cost"]["currency"] = "EUR"
+                metrics = self._metrics(self.report(payload, records, references={"canonical": reference}))
+                if mismatch == "currency":
+                    self.assertIsNone(metrics["billed_cost_total"]["index"])
+                    self.assertEqual(metrics["billed_cost_total"]["current"]["currencies"], ["EUR"])
+                    self.assertEqual(metrics["elapsed_seconds_mean"]["index"], 200.000001)
+                else:
+                    self.assertTrue(all(value["index"] is None for value in metrics.values()))
+                    reason = "current_incomplete_coverage" if mismatch == "coverage" else "environment_mismatch"
+                    self.assertTrue(all(reason in value["reasons"] for value in metrics.values()))
+
+    def test_unconfirmed_model_and_self_report_are_not_promoted_to_verified_quality(self) -> None:
+        for missing in ("model", "independent_quality"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference = self._reference(Path(tmp), payload, records)
+                candidate = next(row for row in records if row["configuration_id"] == "candidate")
+                if missing == "model":
+                    candidate["observed_model"] = {"status": "not_observed", "identity": None, "resolved_snapshot": None}
+                else:
+                    candidate["quality"]["judgment"]["kind"] = "agent_self_report"
+                metrics = self._metrics(self.report(payload, records, references={"canonical": reference}))
+                if missing == "model":
+                    self.assertTrue(all(value["index"] is None for value in metrics.values()))
+                else:
+                    self.assertIsNone(metrics["acceptance_pass_fraction"]["index"])
+                    self.assertFalse(metrics["acceptance_pass_fraction"]["current"]["admissible"])
+                    self.assertEqual(metrics["completed_fraction"]["index"], 100)
+
+    def test_pinned_report_identity_physical_aliases_and_internal_consistency_fail_before_stdout(self) -> None:
+        payload, records = baseline100_fixture()
+        for invalid in ("digest", "configuration", "summary", "admissibility", "alias", "sample_identity"):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                reference = self._reference(Path(tmp), payload, records)
+                references = {"canonical": reference}
+                if invalid == "digest":
+                    references["canonical"] = (reference[0], reference[1], sha("wrong-report-bytes"))
+                elif invalid == "configuration":
+                    references["canonical"] = (reference[0], "undeclared", reference[2])
+                elif invalid == "alias":
+                    references["production"] = (reference[0], "candidate", reference[2])
+                else:
+                    value = json.loads(reference[0].read_text(encoding="utf-8"))
+                    if invalid == "summary":
+                        value["configuration_summaries"][0]["runs_total"] += 1
+                    elif invalid == "sample_identity":
+                        value["observations"][-1]["source_digest"] = value["observations"][0]["source_digest"]
+                    else:
+                        value["observations"][0]["quality_admissible"] = False
+                    raw = (json.dumps(value) + "\n").encode("utf-8")
+                    reference[0].write_bytes(raw)
+                    references["canonical"] = (reference[0], reference[1], digest_bytes(raw))
+                result = self.run_comparison(payload, records, references=references)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_unrepresentable_positive_arithmetic_is_not_reported_as_measured_zero(self) -> None:
+        for boundary in ("overflow", "ratio_underflow", "mean_underflow"):
+            with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference_records = copy.deepcopy(records)
+                if boundary == "overflow":
+                    for record in records:
+                        if record["configuration_id"] == "candidate":
+                            record["elapsed_seconds"]["value"] = 5e-324
+                else:
+                    for record in reference_records:
+                        if record["configuration_id"] == "canonical":
+                            record["elapsed_seconds"]["value"] = 5e-324
+                    if boundary == "mean_underflow":
+                        selected = [r for r in reference_records if r["configuration_id"] == "canonical"]
+                        for record in selected[1:]:
+                            record["elapsed_seconds"]["value"] = 0
+                reference = self._reference(Path(tmp), payload, reference_records)
+                result = self.report(payload, records, references={"canonical": reference})
+                metric = self._metrics(result)["elapsed_seconds_mean"]
+                self.assertIsNone(metric["index"])
+                self.assertNotIn("zero_reference", metric["reasons"])
+                self.assertNotIn("zero_current_inverse_metric", metric["reasons"])
+                if boundary == "mean_underflow":
+                    self.assertIsNone(metric["reference"]["value"])
+                    self.assertEqual(metric["reference"]["observation_count"], 4)
+                else:
+                    self.assertIn("index_not_representable", metric["reasons"])
+
+    def test_legacy_environment_is_unknown_without_changing_existing_adoption(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            legacy, legacy_records = protocol(), adoptable_observations()
+            ordinary = self.report(legacy, legacy_records, ordering_evidence=[ORDERING_ATTESTATION])
+            result = self.report(legacy, legacy_records, ordering_evidence=[ORDERING_ATTESTATION], references={"canonical": reference})
+            self.assertEqual(result["comparisons"], ordinary["comparisons"])
+            self.assertEqual(result["schema_version"], 1)
+            for group in result["baseline_relative_indices"]["canonical"]["configurations"]:
+                for dimension in group["dimensions"].values():
+                    for value in dimension.values():
+                        self.assertIsNone(value["index"])
+                        self.assertIn("current_environment_not_identified", value["reasons"])
+
+
 def paired_elapsed_fixture(
     baselines: list[float | None], candidates: list[float | None]
 ) -> tuple[dict, list[dict]]:
@@ -2192,6 +2504,7 @@ def build_suite(generated_only: bool) -> unittest.TestSuite:
         NamedDimensionClassificationTest,
         NamedReplicationTest,
         MixedSchemaTest,
+        FixedBaselineTest,
         PairedElapsedTest,
         GeneratedProjectParityTest,
     ):
