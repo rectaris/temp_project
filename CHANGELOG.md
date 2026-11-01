@@ -2,6 +2,17 @@
 
 ## 未リリース
 
+- 親が期限で検証を打ち切った場合に、同じ計画の新しい実行を始める任意入力`--parent-timeout-evidence`を`init`と`prepare-parent-direct`へ追加した。
+  元の失敗、独立診断、候補と追記済み計画を照合し、停止中のstateやjournal、正規registryを変更せずに履歴を引き継ぐ。
+  初期化するtaskの現在のdiffも明示原本へ結び付け、lock内での対象の差替えを拒否する。
+  元journal全体へprojectionの128KiB上限を転用せず、安定したhashと個別recordの検証を使う。
+  元のHigh/Mediumが残る場合は入口で拒否し、保持した失敗と診断を起動時の非実行証拠として表示する。
+  正規registryとlockには既存のprivateな通常ファイルを要求し、入力が欠ける場合や条件を満たさない場合は、新しいディレクトリやlockを作らずに拒否する。
+  新しい実行には元のroute、レビューや検証の合格を転用せず、要件、安全条件と元の全検証を保持する。
+  隔離した実processで、親timeoutによる終了143を受け入れ、timeoutを伴わない終了143を拒否する実CLIの動作を確認した。
+  この確認のレビューreceiptと所有者指示は合成fixtureであり、実運用の承認ではない。
+  通常の初回初期化とregistry作成を保持し、制御の運用採用と元の停止実行への適用は別の所有者判断に残す。
+
 - `prepare`と`create`で、解決したdirect-taskの`purpose`を所有記録の保存前に既存readerで検証する。
   UTF-8の400byte上限と、空白だけの値を拒否する既存条件を保持する。
   不正なpurposeによる記録、branchやworktreeの作成を防ぐ。

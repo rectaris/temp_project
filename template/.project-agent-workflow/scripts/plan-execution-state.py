@@ -8,6 +8,7 @@ import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -2782,7 +2783,7 @@ def require_digest(value: Any, label: str, *, allow_empty: bool = False) -> str:
 
 
 def open_read(path: Path, maximum_bytes: int = MAX_BYTES) -> tuple[int, bytes]:
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):
@@ -5082,7 +5083,7 @@ def atomic_write_private_bytes(path: Path, data: bytes, *, create_new: bool) -> 
         os.close(directory_descriptor)
 
 
-def with_lock(path: Path):
+def with_lock(path: Path, *, private: bool = False):
     lock_path = path.with_name(path.name + ".lock")
     reject_symlink_ancestors(lock_path, include_target=True)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -5090,15 +5091,27 @@ def with_lock(path: Path):
         lock_path.parent,
         os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
     )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW
+    if private:
+        flags |= os.O_NONBLOCK
     try:
         descriptor = os.open(
             lock_path.name,
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW,
+            flags,
             0o600,
             dir_fd=directory_descriptor,
         )
     finally:
         os.close(directory_descriptor)
+    if private:
+        try:
+            metadata = os.fstat(descriptor)
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                    or metadata.st_nlink != 1 or stat.S_IMODE(metadata.st_mode) != 0o600):
+                raise StateError("execution lock must be an owned private single-link regular file")
+        except BaseException:
+            os.close(descriptor)
+            raise
     return os.fdopen(descriptor, "a", encoding="utf-8")
 
 
@@ -5393,12 +5406,20 @@ def consume_continuation_authorization(
         return event["event_digest"]
 
 
-def read_reviewer_registry(path: Path) -> dict[str, Any]:
+def read_reviewer_registry(path: Path, *, require_private: bool = False) -> dict[str, Any]:
     require_outside_repository(path, "reviewer session registry")
     reject_symlink_ancestors(path, include_target=True)
-    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+    if require_private:
+        flags |= os.O_NONBLOCK
+    descriptor = os.open(path, flags)
     records: list[dict[str, Any]] = []
     with os.fdopen(descriptor, "rb") as handle:
+        if require_private:
+            metadata = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                    or metadata.st_nlink != 1 or stat.S_IMODE(metadata.st_mode) != 0o600):
+                raise StateError("canonical reviewer registry must already be private and owned")
         for line_number, line in enumerate(handle, start=1):
             if len(line) > MAX_REGISTRY_RECORD_BYTES:
                 raise StateError("reviewer session registry record exceeds size limit")
@@ -5528,10 +5549,10 @@ def validate_reviewer_registry_reference(
         raise StateError("reviewer registry does not contain the checkpoint chain")
 
 
-def snapshot_reviewer_registry(path: Path) -> dict[str, Any]:
-    with with_lock(path) as lock:
+def snapshot_reviewer_registry(path: Path, *, existing_private: bool = False) -> dict[str, Any]:
+    with (necessity_read_lock(path) if existing_private else with_lock(path)) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
-        return read_reviewer_registry(path)
+        return read_reviewer_registry(path, require_private=existing_private)
 
 
 def admit_reviewer_session(
@@ -9565,7 +9586,7 @@ NECESSITY_ALLOWED_EVENTS = NECESSITY_RECORD_TYPES | NECESSITY_REPLAN_EVENTS | {
 
 def necessity_private_read(path: Path, maximum: int = EXECUTION_STATE_MAX_BYTES) -> bytes:
     reject_symlink_ancestors(path, include_target=True)
-    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(descriptor)
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
@@ -9953,7 +9974,7 @@ def necessity_context(state: dict[str, Any], *, target: bool = False, historical
     baseline = git_output(root, "show", f"{state['source_head']}:{state['plan_path']}")
     if digest(baseline) != state["plan_digest"]:
         raise StateError("prospective committed plan baseline changed")
-    registry = snapshot_reviewer_registry(Path(state["reviewer_registry_path"]))
+    registry = snapshot_reviewer_registry(Path(state["reviewer_registry_path"]), existing_private=True)
     validate_reviewer_registry_reference(state["reviewer_registry"], registry, exact=False)
     latest_review = state["current_work"]["review"]
     if latest_review:
@@ -10343,7 +10364,7 @@ def necessity_read_state(path: Path, stored: dict[str, Any]) -> tuple[dict[str, 
             or stored["journal"]["path_digest"] != digest(str(journal_path))):
         raise StateError("prospective journal is relocated or unbound")
     reject_symlink_ancestors(journal_path, include_target=True)
-    descriptor = os.open(journal_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    descriptor = os.open(journal_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         before = os.fstat(descriptor)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1
@@ -10664,7 +10685,228 @@ def necessity_independent_reference(
     return value
 
 
-def necessity_retained_independent_work(state: dict[str, Any]) -> list[dict[str, Any]]:
+def necessity_parent_timeout_read(reference: Any, label: str,
+                                  maximum: int | None = EXECUTION_STATE_MAX_BYTES) -> tuple[Path, bytes | None]:
+    cloud_exact(reference, {"path", "digest"}, label)
+    require_digest(reference["digest"], label + " digest")
+    path = necessity_private_destination(reference["path"], label)
+    necessity_independent_external_paths(path)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) != 0o600):
+            raise StateError(label + " must be an owned private single-link regular file")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            if maximum is None:
+                observed = "sha256:" + hashlib.file_digest(handle, "sha256").hexdigest()
+                raw = None
+            else:
+                raw = handle.read(maximum + 1)
+                if len(raw) > maximum:
+                    raise StateError(label + " exceeds its individual size bound")
+                observed = digest(raw)
+        after = os.fstat(descriptor)
+        reject_symlink_ancestors(path, include_target=True)
+        current = path.stat(follow_symlinks=False)
+        fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+        if (observed != reference["digest"]
+                or any(getattr(before, field) != getattr(after, field)
+                       or getattr(before, field) != getattr(current, field) for field in fields)):
+            raise StateError(label + " changed or differs from its retained digest")
+    finally:
+        os.close(descriptor)
+    return path, raw
+
+
+def necessity_parent_timeout_reference(
+    transition: dict[str, Any], source: dict[str, Any], child: dict[str, Any], *, admission: bool = False,
+) -> dict[str, Any]:
+    """Verify retained parent observations, never product correctness or old-run authority."""
+    cloud_exact(transition, {"kind", "authorization"}, "parent-timeout transition")
+    if transition["kind"] != "parent_validation_timeout":
+        raise StateError("parent timeout has another transition kind")
+    helper = necessity_repair_validation()
+    authorization_path, raw = necessity_parent_timeout_read(transition["authorization"], "parent-timeout authorization")
+    value = cloud_exact(cloud_json(raw), {
+        "schema_version", "owner_authorization", "owner_source", "parent_judgment", "parent_disposition", "source_state",
+        "source_journal", "source_pointer", "source_candidate", "saved_plan", "capture", "process",
+        "forensic", "failed_prefix", "source_checkout", "new_run_id", "new_state_path", "new_plan_path",
+        "new_plan_digest", "new_source_head", "new_policy_digest", "new_lifecycle_path",
+        "current_candidate", "candidate_provenance",
+    }, "parent-timeout authorization")
+    source_journal = Path(source["journal"]["path"])
+    source_path = source_journal.with_name(source_journal.name.removesuffix(".events.jsonl"))
+    child_journal = Path(child["journal"]["path"])
+    child_path = child_journal.with_name(child_journal.name.removesuffix(".events.jsonl"))
+    expected = {"new_run_id": child["run_id"], "new_state_path": str(child_path),
+                "new_plan_path": child["plan_path"], "new_plan_digest": child["plan_digest"],
+                "new_source_head": child["source_head"], "new_policy_digest": child["execution_policy"]["digest"]}
+    work = source["current_work"]
+    if (type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or value["parent_disposition"] != "no_product_defect_or_boundary_change_established"
+            or any(value[key] != item for key, item in expected.items())
+            or source["schema_version"] != NECESSITY_SCHEMA_VERSION or source["state"] != "diagnosis_required"
+            or source["plan_path"] != child["plan_path"] or source["run_id"] == child["run_id"]
+            or source["primary_invariant_digest"] != child["primary_invariant_digest"]
+            or any(work[key] for key in ("hold", "open_review", "open_correction", "classification", "accepted"))
+            or not all(work[key] for key in ("failure", "diagnosis", "review"))):
+        raise StateError("parent timeout requires the exact confirmed stopped same-plan source")
+    for key in ("owner_authorization", "owner_source", "parent_judgment", "candidate_provenance"):
+        cloud_text(value[key], "parent-timeout " + key, 800 if key in {"parent_judgment", "candidate_provenance"} else 400)
+        if value[key].strip().lower() in PLACEHOLDER_AUTHORIZATIONS:
+            raise StateError("parent timeout needs actual owner approval and a concrete parent judgment")
+    failure, diagnosis, review = work["failure"], work["diagnosis"], work["review"]
+    if (failure["evidence"]["stage"] != "authoritative_validation"
+            or diagnosis["evidence"]["result"] != "confirmed"
+            or diagnosis["evidence"]["failure_digest"] != failure["event_digest"]
+            or diagnosis["evidence"]["invariant_digest"] != source["primary_invariant_digest"]
+            or diagnosis["evidence"]["review_receipt_digest"] != review["evidence"]["receipt_digest"]
+            or set(review["evidence"]["finding_severities"]) & {"High", "Medium"}
+            or review["sequence"] <= failure["sequence"] or diagnosis["sequence"] <= review["sequence"]
+            or any(item["target_digest"] != failure["target_digest"] for item in (diagnosis, review))):
+        raise StateError("parent timeout lacks fresh independent exact-failure confirmation")
+    files = {}
+    for key in ("source_state", "source_journal", "source_pointer", "source_candidate", "current_candidate",
+                "saved_plan", "capture", "process", "forensic", "failed_prefix"):
+        maximum = (None if key == "source_journal" else CANDIDATE_MANIFEST_MAX_BYTES
+                   if key in {"source_candidate", "current_candidate"} else EXECUTION_STATE_MAX_BYTES)
+        files[key] = necessity_parent_timeout_read(value[key], "parent-timeout " + key, maximum)
+    if (files["source_state"][0] != source_path or files["source_state"][1] != necessity_bytes(source)
+            or files["source_journal"][0] != source_journal
+            or digest(files["source_candidate"][1]) != failure["target_digest"]):
+        raise StateError("parent timeout replaced its original stopped state, journal or candidate")
+    pointer = cloud_json(files["source_pointer"][1])
+    expected_pointer = {"schema_version": 1, "repository_digest": source["execution_policy"]["repository_digest"],
+                        "state_path": str(source_path), "genesis_digest": source["genesis_digest"]}
+    if pointer != expected_pointer:
+        raise StateError("parent timeout lost its original canonical pointer snapshot")
+    paths = [authorization_path, *(item[0] for item in files.values())]
+    records = source_journal.with_name(source_journal.name + ".records")
+    registry = Path(source["reviewer_registry_path"])
+    current_index = necessity_index(repository_root())
+    identities = [source_path, source_journal, records, registry, current_index]
+    locks = [path.with_name(path.name + ".lock") for path in (source_path, source_journal, registry, current_index)]
+    protected = [*identities, *locks]
+    observations = [authorization_path, *(item[0] for key, item in files.items()
+                     if key not in {"source_state", "source_journal"})]
+    if (any(a == b or a.is_relative_to(b) or b.is_relative_to(a) for a, b in itertools.combinations(paths, 2))
+            or any(a == b or a.is_relative_to(b) or b.is_relative_to(a) for a in observations for b in protected)):
+        raise StateError("parent-timeout evidence overlaps a retained role, identity or operational lock")
+    lifecycle = necessity_private_destination(value["new_lifecycle_path"], "fresh timeout lifecycle")
+    if (lifecycle_identity_digest(child["run_id"], lifecycle) != child["candidate_lifecycle_identity_digest"]
+            or lifecycle_identity_digest(source["run_id"], lifecycle) == source["candidate_lifecycle_identity_digest"]):
+        raise StateError("parent timeout changed its new lifecycle identity")
+    if admission:
+        destinations = [child_path, lifecycle, child_journal, child_journal.with_name(child_journal.name + ".records")]
+        necessity_independent_external_paths(*destinations)
+        protected_outputs = [*paths, *protected]
+        outputs = [*destinations, child_path.with_name(child_path.name + ".lock")]
+        if (any(a == b or a.is_relative_to(b) or b.is_relative_to(a) for a, b in itertools.combinations(outputs, 2))
+                or any(path.exists() or path.is_symlink() for path in destinations)
+                or any(a == b or a.is_relative_to(b) or b.is_relative_to(a) for a in outputs for b in protected_outputs)
+                or necessity_private_read(current_index) != files["source_pointer"][1]):
+            raise StateError("parent timeout needs fresh disjoint destinations and the exact current source")
+    prefix = cloud_json(files["failed_prefix"][1])
+    if prefix != failure["evidence"]:
+        raise StateError("parent timeout changed its failed authoritative command prefix")
+    commands = prefix["commands"]
+    declared = plan_list_field(source, "validation")
+    if (not commands or [item["command"] for item in commands] != declared[:len(commands)]
+            or any(item["exit_status"] != 0 for item in commands[:-1]) or commands[-1]["exit_status"] == 0):
+        raise StateError("parent timeout does not retain the unchanged failed command prefix")
+    capture = cloud_exact(cloud_json(files["capture"][1]), {"command", "cwd", "environment", "exit_status",
+        "started_unix_ns", "finished_unix_ns", "stdout", "stderr"}, "parent timeout capture")
+    process = cloud_exact(cloud_json(files["process"][1]), {"capture", "command", "cwd", "exit_status",
+        "started_unix_ns", "finished_unix_ns", "pid", "process_group", "process_started", "timed_out"},
+        "parent timeout process observation")
+    forensic = cloud_json(files["forensic"][1])
+    if not isinstance(forensic, dict) or type(forensic.get("schema_version")) is not int or forensic["schema_version"] != 1:
+        raise StateError("parent timeout lacks a bounded forensic observation")
+    operation = forensic.get("original_operation")
+    if not isinstance(operation, dict):
+        raise StateError("parent timeout lacks the actually observed parent deadline")
+    deadline = operation.get("configured_parent_timeout_seconds")
+    start, finish = capture["started_unix_ns"], capture["finished_unix_ns"]
+    try:
+        expected_argv = ["uv", "run", "--locked", *shlex.split(commands[-1]["command"])]
+    except ValueError as exc:
+        raise StateError("parent timeout has an invalid original command") from exc
+    if (type(start) is not int or type(finish) is not int or not 0 < start < finish
+            or type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline <= 0
+            or (finish - start) / 1e9 < deadline
+            or type(capture["exit_status"]) is not int or capture["exit_status"] not in {-15, -9, 143, 137}
+            or capture["exit_status"] != commands[-1]["exit_status"]
+            or value["capture"]["digest"] != commands[-1]["output_digest"]
+            or process["process_started"] is not True or process["timed_out"] is not True
+            or type(process["pid"]) is not int or process["pid"] <= 0 or type(process["process_group"]) is not int or process["process_group"] != process["pid"]
+            or any(process[key] != capture[key] for key in ("cwd", "exit_status", "started_unix_ns", "finished_unix_ns"))
+            or process["capture"] != str(files["capture"][0])
+            or not isinstance(process["command"], list) or not process["command"]
+            or any(not isinstance(arg, str) for arg in process["command"])
+            or shlex.join(process["command"]) != capture["command"]
+            or process["command"] != expected_argv
+            or not isinstance(capture["stdout"], str) or not isinstance(capture["stderr"], str)):
+        raise StateError("parent timeout capture, process and deadline do not bind the actual failed command")
+    checkout = Path(value["source_checkout"]) if isinstance(value["source_checkout"], str) else Path()
+    if (not checkout.is_absolute() or str(checkout) != os.path.normpath(str(checkout))
+            or capture["cwd"] != str(checkout) or capture["environment"] != {
+                "VIRTUAL_ENV": str(checkout / ".venv"), "PYTHONDONTWRITEBYTECODE": "1"}
+            or prefix["started_unix_ns"] > start or finish > prefix["finished_unix_ns"]):
+        raise StateError("parent timeout changed the original working environment or validation interval")
+    if admission:
+        root = repository_root()
+        registered = git_output(root, "worktree", "list", "--porcelain", "-z").split(b"\0")
+        if checkout != root or b"worktree " + os.fsencode(checkout) not in registered:
+            raise StateError("parent timeout must retain its exact registered task checkout")
+        necessity_task_binding(child["plan_path"], "binding the actual fresh parent-timeout candidate")
+        if necessity_context(child, target=True, runnable=True) != value["current_candidate"]["digest"]:
+            raise StateError("parent timeout current write-scope candidate differs from its explicit retained snapshot")
+    expected_forensic = {"execution_genesis_digest": source["genesis_digest"],
+        "failure_event_digest": failure["event_digest"], "affected_invariant_digest": source["primary_invariant_digest"],
+        "review_target_digest": failure["target_digest"], "plan_digest": source["plan_digest"]}
+    expected_operation = {"capture_digest": value["capture"]["digest"], "process_digest": value["process"]["digest"],
+        "failed_prefix_report_digest": value["failed_prefix"]["digest"], "command": capture["command"],
+        "exit_status": capture["exit_status"], "timed_out": True,
+        "observed_duration_seconds": (finish - start) / 1e9}
+    if (any(forensic.get(key) != item for key, item in expected_forensic.items())
+            or any(operation.get(key) != item for key, item in expected_operation.items())
+            or diagnosis["evidence"]["reproduction_digest"] != value["forensic"]["digest"]):
+        raise StateError("parent timeout forensic observation is not bound to the confirmed diagnosis")
+    helper.historical_policy(sys.modules[__name__], source, child["execution_policy"])
+    root = repository_root()
+    original = git_output(root, "show", f"{source['source_head']}:{source['plan_path']}")
+    current = git_output(root, "show", f"{child['source_head']}:{child['plan_path']}")
+    saved = files["saved_plan"][1]
+    module = necessity_reconstruction_module()
+    try:
+        before = module.parse_manifest(original.decode())
+        for label, raw_plan in (("saved stopped plan", saved), ("fresh source plan", current)):
+            after = module.parse_manifest(raw_plan.decode())
+            for field in set(before) | set(after):
+                if field not in {"status", "completion_deferred_reason"} and before.get(field) != after.get(field):
+                    raise StateError("parent timeout changed a protected plan field: " + field)
+            module.validate_lifecycle_body_transition(original.decode(), raw_plan.decode(), label)
+        module.validate_lifecycle_body_transition(saved.decode(), current.decode(), "retained timeout notes")
+    except module.RestructureError as exc:
+        raise StateError(str(exc)) from exc
+    adopted = child["execution_policy"]["value"]["controller_adoption_commit"]
+    specifications = plan_list_field(source, "required_specs")
+    workflow = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+                else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    if workflow not in specifications:
+        specifications.append(workflow)
+    for relative in specifications:
+        old = git_output(root, "show", f"{source['source_head']}:{relative}")
+        new = git_output(root, "show", f"{child['source_head']}:{relative}")
+        if old != new and (relative not in {"docs/agent/SPEC_PLAN_WORKFLOW.md",
+                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"}
+                or git_output(root, "show", f"{adopted}:{relative}") != new):
+            raise StateError("parent timeout changed a protected required specification: " + relative)
+    return value
+
+
+def necessity_retained_unfinished(state: dict[str, Any]) -> list[dict[str, Any]]:
     retained = []
     child = state
     for source in necessity_prior_states(state):
@@ -10677,6 +10919,14 @@ def necessity_retained_independent_work(state: dict[str, Any]) -> list[dict[str,
                 "acceptance": plan_list_field(source, "acceptance"), "write_scope": plan_write_scope(source),
                 "candidate": value["source_candidate"],
                 "unknown_historical_consumption": source["execution_policy"]["value"]["unknown_historical_consumption"]})
+        elif isinstance(transition, dict) and transition.get("kind") == "parent_validation_timeout":
+            value = necessity_parent_timeout_reference(transition, source, child)
+            retained.append({"authority": "retained_non_runnable", "state_path": value["source_state"]["path"],
+                "plan": source["plan_path"], "retained_plan": source["plan_path"], "state": source["state"],
+                "transition": transition["kind"], "current_work": source["current_work"],
+                "acceptance": plan_list_field(source, "acceptance"), "write_scope": plan_write_scope(source),
+                "candidate": value["source_candidate"], "admitted_candidate": value["current_candidate"],
+                "unknown_historical_consumption": source["execution_policy"]["value"]["unknown_historical_consumption"]})
         child = source
     return retained
 
@@ -10686,7 +10936,7 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
     seen = {state["genesis_digest"]}
     child = state
     if state["prior_execution"] and registry is None:
-        registry = snapshot_reviewer_registry(Path(state["reviewer_registry_path"]))
+        registry = snapshot_reviewer_registry(Path(state["reviewer_registry_path"]), existing_private=True)
     while child["prior_execution"]:
         reference = child["prior_execution"]
         cloud_exact(reference, {"state_path", "genesis_digest", "event_chain_digest", "plan", "state",
@@ -10715,8 +10965,11 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         independent = isinstance(transition, dict) and transition.get("kind") == "independent_work"
         if independent:
             necessity_independent_reference(transition, previous, child)
+        parent_timeout = isinstance(transition, dict) and transition.get("kind") == "parent_validation_timeout"
+        if parent_timeout:
+            necessity_parent_timeout_reference(transition, previous, child)
         correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
-        if (changed_policy or correction) and not independent:
+        if (changed_policy or correction) and not independent and not parent_timeout:
             if not isinstance(transition, dict) or transition.get("kind") != "independent_repair":
                 if not correction or transition.get("kind") != "checked_repair_resume" or changed_policy:
                     raise StateError("retained continuation changed its adopted policy without a corrected repair")
@@ -10725,7 +10978,8 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
                 necessity_repair_validation().verify_transition(sys.modules[__name__], transition, previous, child)
         if transition is not None:
             if not isinstance(transition, dict) or transition.get("kind") not in {
-                "reconstruction", "independent_repair", "checked_repair_resume", "independent_work"
+                "reconstruction", "independent_repair", "checked_repair_resume", "independent_work",
+                "parent_validation_timeout",
             }:
                 raise StateError("retained transition has no concrete admitted operation")
             if transition["kind"] == "reconstruction":
@@ -10803,6 +11057,9 @@ def necessity_repair_resume(source: dict[str, Any], repair: dict[str, Any]) -> d
 
 
 def necessity_init(args: argparse.Namespace) -> None:
+    timeout_input = getattr(args, "parent_timeout_evidence", None)
+    if timeout_input and getattr(args, "independent_work_evidence", None):
+        raise StateError("parent timeout and independent work are distinct admissions")
     if (args.implementation_mode != "parent_direct" or getattr(args, "review_mode", "native") != "native"
             or args.group_state or args.group_permit or args.predecessor_state or args.predecessor_checkpoint):
         raise StateError("prospective admission is serial parent-direct; no inherited candidate/group authority")
@@ -10812,7 +11069,12 @@ def necessity_init(args: argparse.Namespace) -> None:
     necessity_verify_control(policy)
     if not args.reviewer_registry:
         raise StateError("prospective execution requires its canonical reviewer registry")
-    registry_snapshot = snapshot_reviewer_registry(Path(args.reviewer_registry))
+    if timeout_input:
+        registry_path = necessity_private_destination(
+            str(Path(args.reviewer_registry).absolute()), "parent timeout reviewer registry")
+        registry_snapshot = snapshot_reviewer_registry(registry_path, existing_private=True)
+    else:
+        registry_snapshot = snapshot_reviewer_registry(Path(args.reviewer_registry))
     registry = reviewer_registry_reference(registry_snapshot)
     path = necessity_private_destination(str(Path(args.state).absolute()), "prospective execution state")
     require_outside_repository(Path(args.lifecycle_state), "prospective lifecycle")
@@ -10852,8 +11114,8 @@ def necessity_init(args: argparse.Namespace) -> None:
     index_path = necessity_index(root)
     previous_pointer_bytes = necessity_private_read(index_path) if index_path.exists() else None
     independent_input = getattr(args, "independent_work_evidence", None)
-    if independent_input and previous_pointer_bytes is None:
-        raise StateError("independent work requires its existing canonical retained source")
+    if (independent_input or timeout_input) and previous_pointer_bytes is None:
+        raise StateError("retained-source admission requires its existing canonical source")
     if index_path.exists():
         previous = necessity_pointer(root)
         previous_state = read_state(Path(previous["state_path"]))
@@ -10868,13 +11130,21 @@ def necessity_init(args: argparse.Namespace) -> None:
         transition = None
         if previous_state["current_work"]["open_review"] or previous_state["current_work"]["open_correction"] or previous_state["current_work"]["hold"]:
             raise StateError("another prospective operation or actual authority hold remains unsettled")
-        if previous_state["state"] == "diagnosis_required":
+        if timeout_input and previous_state["state"] != "diagnosis_required":
+            raise StateError("parent timeout applies only to its stopped diagnosis-required source")
+        if previous_state["state"] == "diagnosis_required" and not timeout_input:
             raise StateError("confirm and classify the retained failure before admitting another execution")
         if previous_state["state"] == "accepted":
             necessity_accepted_history(previous_state)
         ancestors = [previous_state, *necessity_prior_states(previous_state, registry=registry_snapshot)]
         resumed = [item for item in ancestors if item["plan_path"] == args.plan]
-        if resumed:
+        if timeout_input:
+            authorization = necessity_private_destination(str(Path(timeout_input).absolute()), "parent-timeout authorization")
+            transition = {"kind": "parent_validation_timeout", "authorization": {
+                "path": str(authorization), "digest": digest(necessity_private_read(authorization))}}
+            necessity_parent_timeout_reference(transition, previous_state, state, admission=True)
+            necessity_published("docs/plan/plan.md")
+        elif resumed:
             if previous_state["state"] != "accepted":
                 raise StateError("ancestor resumption cannot abandon the current unfinished execution")
             source = resumed[0]
@@ -10929,12 +11199,18 @@ def necessity_init(args: argparse.Namespace) -> None:
         raise StateError("prospective genesis exceeds its individual bound")
     necessity_context(state)
     necessity_task_binding(args.plan, "initializing prospective execution")
-    index_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    source_lock = (necessity_read_lock(Path(state["prior_execution"]["state_path"]))
-                   if independent_input else contextlib.nullcontext())
-    with with_lock(index_path) as index_lock, with_lock(path) as lock, source_lock as retained_lock:
+    if not timeout_input:
+        index_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.ExitStack() as admission_locks:
+        retained_lock = (admission_locks.enter_context(necessity_read_lock(Path(state["prior_execution"]["state_path"])))
+                         if independent_input else None)
+        index_lock = admission_locks.enter_context(necessity_read_lock(index_path) if timeout_input else with_lock(index_path))
         fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if not timeout_input:
+            lock = admission_locks.enter_context(with_lock(path))
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if timeout_input:
+            retained_lock = admission_locks.enter_context(necessity_read_lock(Path(state["prior_execution"]["state_path"])))
         if retained_lock is not None:
             fcntl.flock(retained_lock.fileno(), fcntl.LOCK_SH)
         necessity_task_binding(args.plan, "admitting prospective execution under lock")
@@ -10944,9 +11220,19 @@ def necessity_init(args: argparse.Namespace) -> None:
         if independent_input:
             retained_source = read_state(Path(state["prior_execution"]["state_path"]))
             necessity_independent_reference(state["prior_execution"]["transition"], retained_source, state, admission=True)
+        if timeout_input:
+            retained_source = read_state(Path(state["prior_execution"]["state_path"]))
+            necessity_parent_timeout_reference(state["prior_execution"]["transition"], retained_source, state, admission=True)
+            if (current_head(root) != args.source_head or necessity_published(args.plan) != text.encode()
+                    or necessity_published("docs/plan/plan.md").decode().splitlines() != active_index):
+                raise StateError("parent-timeout published admission context changed under lock")
+            necessity_context(state, runnable=True)
         if path.exists() or path.is_symlink() or journal.exists() or journal.is_symlink():
             raise StateError("prospective execution destination already exists")
         reject_symlink_ancestors(journal, include_target=True)
+        if timeout_input:
+            lock = admission_locks.enter_context(with_lock(path, private=True))
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         journal.parent.mkdir(parents=True, exist_ok=True)
         records = journal.with_name(journal.name + ".records")
         records.mkdir(mode=0o700)
@@ -11138,7 +11424,7 @@ def necessity_operation(args: argparse.Namespace, state: dict[str, Any]) -> None
 def necessity_read_lock(path: Path):
     lock_path = path.with_name(path.name + ".lock")
     reject_symlink_ancestors(lock_path, include_target=True)
-    descriptor = os.open(lock_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    descriptor = os.open(lock_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     metadata = os.fstat(descriptor)
     if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
             or metadata.st_nlink != 1 or stat.S_IMODE(metadata.st_mode) != 0o600):
@@ -11344,9 +11630,9 @@ def necessity_current_work(args: argparse.Namespace) -> None:
                   "remaining_tasks": [line[6:] for line in task_text.splitlines() if line.startswith("- [ ] ")],
                   "unknown_historical_consumption": policy["value"]["unknown_historical_consumption"],
                   "historical_references": policy["value"]["historical_references"], "next_action": next_action}
-        retained_independent = necessity_retained_independent_work(state)
-        if retained_independent:
-            result["retained_unfinished_executions"] = retained_independent
+        retained_unfinished = necessity_retained_unfinished(state)
+        if retained_unfinished:
+            result["retained_unfinished_executions"] = retained_unfinished
         if correction is not None:
             declared = correction["event"]["evidence"]
             result["repair_validation_correction"] = {
@@ -11415,8 +11701,9 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
                 if any(destination.exists() for destination in destinations[:2]):
                     raise StateError("prospective preparation retains an existing execution")
                 necessity_task_binding(args.plan, "preparing prospective execution")
-                if getattr(args, "independent_work_evidence", None) and not destinations[2].exists():
-                    raise StateError("independent preparation must retain the existing canonical reviewer registry")
+                if (getattr(args, "independent_work_evidence", None)
+                        or getattr(args, "parent_timeout_evidence", None)) and not destinations[2].exists():
+                    raise StateError("retained-source preparation must preserve its existing canonical reviewer registry")
                 if not destinations[2].exists():
                     initialize_reviewer_registry(argparse.Namespace(output=str(destinations[2])))
                 converted = argparse.Namespace(**vars(args))
@@ -11435,8 +11722,8 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
                 return True
             necessity_init(args)
             return True
-        if getattr(args, "independent_work_evidence", None):
-            raise StateError("independent work requires the adopted prospective execution policy")
+        if getattr(args, "independent_work_evidence", None) or getattr(args, "parent_timeout_evidence", None):
+            raise StateError("retained-source admission requires the adopted prospective execution policy")
         return False
     if args.command in {"continue", "continue-final", "continue-fourth-review", "resolve-owner"}:
         return False
@@ -11571,6 +11858,7 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--execution-policy")
     init.add_argument("--execution-policy-commit")
     init.add_argument("--independent-work-evidence")
+    init.add_argument("--parent-timeout-evidence")
     init.set_defaults(handler=init_state)
     standing = sub.add_parser("standing-authorization")
     standing.add_argument("state")
@@ -11777,6 +12065,7 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--execution-policy")
     prepare.add_argument("--execution-policy-commit")
     prepare.add_argument("--independent-work-evidence")
+    prepare.add_argument("--parent-timeout-evidence")
     prepare.set_defaults(handler=prepare_parent_direct_execution)
     current_work = sub.add_parser("current-work")
     current_work.add_argument("--state")

@@ -13926,9 +13926,9 @@ class NecessityExecutionTest(unittest.TestCase):
     def tearDown(self):
         self.f.tearDown()
 
-    def cli(self, *arguments, check=True):
+    def cli(self, *arguments, check=True, timeout=None):
         result = subprocess.run([sys.executable, str(self.driver), *map(str, arguments)],
-                                cwd=self.repo, text=True, capture_output=True)
+                                cwd=self.repo, text=True, capture_output=True, timeout=timeout)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -17043,6 +17043,809 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
         self.assert_independent_originals(fixture)
+
+    def parent_timeout_fixture(self, *, generated=False, workflow_required=False, large_history=False, source_findings=None):
+        """Synthetic parent observations test protocol, not runtime or service authenticity."""
+        self.setup_policy(generated=generated, validation=["git diff --check"])
+        if workflow_required and not generated:
+            self.f.plan.write_text(self.f.plan.read_text().replace("required_specs:\n  - AGENTS.md\n",
+                "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"))
+            self.source = self.commit("Declare the canonical workflow as a protected source specification")
+        self.initialize()
+        if large_history:
+            with chdir(self.repo):
+                controller = load_state_module(self.driver)
+                state = controller.read_state(self.state)
+                for index in range(384):
+                    event = controller.necessity_new_event(state, controller.argparse.Namespace(event_id=f"retained-history-{index}"),
+                        "elapsed_checkpoint", "", {})
+                    controller.necessity_append(self.state, state, event)
+                    controller.necessity_fold(state, event)
+        (self.repo / "allowed.txt").write_text("unaccepted original candidate\n")
+        self.route(); self.review()
+        before = self.snapshot()
+        start = time.time_ns()
+        finish = start + 2_000_000_000
+        capture = self.file("timeout-capture", {"command": "uv run --locked git diff --check",
+            "cwd": str(self.repo), "environment": {"VIRTUAL_ENV": str(self.repo / ".venv"),
+            "PYTHONDONTWRITEBYTECODE": "1"}, "exit_status": 143, "started_unix_ns": start,
+            "finished_unix_ns": finish, "stdout": "synthetic incomplete validation", "stderr": ""})
+        process = self.file("timeout-process", {"capture": str(capture), "command": ["uv", "run", "--locked", "git", "diff", "--check"],
+            "cwd": str(self.repo), "exit_status": 143, "started_unix_ns": start,
+            "finished_unix_ns": finish, "pid": 12345, "process_group": 12345,
+            "process_started": True, "timed_out": True})
+        prefix = {"stage": "authoritative_validation", "commands": [{"command": "git diff --check",
+            "exit_status": 143, "output_digest": digest(capture.read_bytes())}], "started_unix_ns": start,
+            "finished_unix_ns": finish, "execution_genesis_digest": before["genesis_digest"],
+            "review_target_digest": self.target()}
+        prefix_path = self.file("timeout-prefix", prefix)
+        self.record("authoritative_validation", prefix)
+        failed = self.snapshot()
+        forensic = self.file("timeout-forensic", {"schema_version": 1,
+            "execution_genesis_digest": failed["genesis_digest"], "failure_event_digest": failed["current_work"]["failure"]["event_digest"],
+            "affected_invariant_digest": failed["primary_invariant_digest"], "review_target_digest": self.target(),
+            "plan_digest": failed["plan_digest"], "original_operation": {
+                "capture_digest": digest(capture.read_bytes()), "process_digest": digest(process.read_bytes()),
+                "failed_prefix_report_digest": digest(prefix_path.read_bytes()), "command": "uv run --locked git diff --check",
+                "configured_parent_timeout_seconds": 1, "exit_status": 143, "timed_out": True,
+                "observed_duration_seconds": 2.0}})
+        self.review(source_findings, session="offline-post-timeout-diagnosis")
+        state = self.snapshot()
+        self.record("failure_diagnosis", {"failure_digest": state["current_work"]["failure"]["event_digest"],
+            "review_receipt_digest": state["current_work"]["review"]["evidence"]["receipt_digest"],
+            "result": "confirmed", "invariant_digest": state["primary_invariant_digest"],
+            "reproduction_digest": digest(forensic.read_bytes())})
+        source = self.snapshot()
+        source_path = self.state
+        journal = Path(source["journal"]["path"])
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        saved_pointer = self.base / "timeout-original-pointer.json"
+        saved_pointer.write_bytes(pointer.read_bytes()); saved_pointer.chmod(0o600)
+        candidate = self.base / "timeout-original-candidate.patch"
+        candidate.write_bytes(subprocess.check_output(["git", "diff", "--binary", "--full-index", self.source, "--", "allowed.txt"], cwd=self.repo))
+        candidate.chmod(0o600)
+        self.f.plan.write_text(self.f.plan.read_text() + "- Retained offline parent-timeout observation.\n")
+        saved_plan = self.base / "timeout-saved-plan.md"
+        saved_plan.write_bytes(self.f.plan.read_bytes()); saved_plan.chmod(0o600)
+        subprocess.run(["git", "add", "--", str(self.f.plan.relative_to(self.repo))], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish preserved timeout notes without accepting the candidate"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        current_candidate = self.base / "timeout-current-candidate.patch"
+        current_candidate.write_bytes(subprocess.check_output(
+            ["git", "diff", "--binary", "--full-index", self.source, "--", "allowed.txt"], cwd=self.repo))
+        current_candidate.chmod(0o600)
+        original_paths = [source_path, journal, self.f.registry, *journal.with_name(journal.name + ".records").iterdir()]
+        originals = {path: path.read_bytes() for path in original_paths}
+        self.state, self.lifecycle, self.run_id = self.base / "fresh-timeout.json", self.base / "fresh-timeout-lifecycle.json", "fresh-after-timeout"
+        def reference(path):
+            return {"path": str(path), "digest": digest(path.read_bytes())}
+        authorization = {"schema_version": 1,
+            "owner_authorization": "Start one fresh execution with unchanged requirements in this offline fixture only.",
+            "owner_source": "explicit synthetic owner instruction; not operational adoption",
+            "parent_disposition": "no_product_defect_or_boundary_change_established",
+            "parent_judgment": "Synthetic fixture asserts only parent-deadline observations; no product defect or boundary drift established.",
+            "source_state": reference(source_path), "source_journal": reference(journal), "source_pointer": reference(saved_pointer),
+            "source_candidate": reference(candidate), "saved_plan": reference(saved_plan), "capture": reference(capture),
+            "current_candidate": reference(current_candidate),
+            "candidate_provenance": "Explicit offline current task snapshot after separately published notes; no old review or validation credit.",
+            "process": reference(process), "forensic": reference(forensic), "failed_prefix": reference(prefix_path),
+            "source_checkout": str(self.repo), "new_run_id": self.run_id, "new_state_path": str(self.state),
+            "new_lifecycle_path": str(self.lifecycle), "new_plan_path": source["plan_path"],
+            "new_plan_digest": digest(self.f.plan.read_bytes()), "new_source_head": self.source,
+            "new_policy_digest": digest(self.policy_file.read_bytes())}
+        return {"authorization": authorization, "source": source, "source_state": source_path,
+                "originals": originals, "pointer": pointer, "pointer_bytes": pointer.read_bytes(),
+                "path": self.file("timeout-authorization", authorization)}
+
+    def parent_timeout_start(self, fixture, *, prepare=False, explicit=True, check=True, extra=(), policy=True, timeout=None):
+        arguments = ["prepare-parent-direct" if prepare else "init"]
+        if not prepare:
+            arguments += [self.state, "--plan-digest", digest(self.f.plan.read_bytes()),
+                          "--primary-invariant-digest", digest("one invariant"), "--implementation-mode", "parent_direct"]
+        else:
+            arguments += [self.state, "--continuation-registry", self.base / "unused-timeout-continuations.jsonl"]
+        arguments += ["--run-id", self.run_id, "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry]
+        if policy:
+            arguments += ["--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source]
+        if explicit:
+            arguments += ["--parent-timeout-evidence", fixture["path"]]
+        return self.cli(*arguments, *extra, check=check, timeout=timeout)
+
+    def assert_parent_timeout_refusal(self, fixture, *, prepare=False, explicit=True, extra=()):
+        result = self.parent_timeout_start(fixture, prepare=prepare, explicit=explicit, check=False, extra=extra)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+        self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+        self.assertFalse(Path(str(self.state) + ".events.jsonl.records").exists())
+        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+        return result
+
+    def exercise_parent_timeout_contract(self, *, generated=False, prepare=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        self.assert_parent_timeout_refusal(fixture, prepare=prepare, explicit=False)
+        original = fixture["path"].read_bytes()
+        for field, invalid in (("owner_authorization", "TODO"), ("parent_disposition", "product_defect_established"),
+                               ("new_run_id", "another-run"), ("new_plan_path", "docs/plan/active/002-child.md"),
+                               ("new_policy_digest", digest("changed owner policy"))):
+            with self.subTest(field=field):
+                changed = dict(fixture["authorization"], **{field: invalid})
+                fixture["path"].write_text(json.dumps(changed))
+                self.assert_parent_timeout_refusal(fixture, prepare=prepare)
+        fixture["path"].write_bytes(original)
+        for key in ("source_state", "source_journal", "source_candidate", "current_candidate", "saved_plan", "capture", "forensic", "failed_prefix"):
+            with self.subTest(digest=key):
+                changed = json.loads(original)
+                changed[key]["digest"] = digest("replaced retained evidence")
+                fixture["path"].write_text(json.dumps(changed))
+                self.assert_parent_timeout_refusal(fixture, prepare=prepare)
+        fixture["path"].write_bytes(original)
+        process = Path(fixture["authorization"]["process"]["path"])
+        process_original = process.read_bytes()
+        non_timeout = json.loads(process_original); non_timeout["timed_out"] = False
+        process.write_text(json.dumps(non_timeout))
+        changed = json.loads(original); changed["process"]["digest"] = digest(process.read_bytes())
+        fixture["path"].write_text(json.dumps(changed))
+        self.assert_parent_timeout_refusal(fixture, prepare=prepare)
+        process.write_bytes(process_original); fixture["path"].write_bytes(original)
+        self.assert_parent_timeout_refusal(fixture, prepare=prepare,
+            extra=("--independent-work-evidence", fixture["path"]))
+        self.parent_timeout_start(fixture, prepare=prepare)
+        child = self.snapshot()
+        self.assertEqual(child["current_work"], STATE_MODULE.necessity_initial_work())
+        self.assertNotEqual(child["genesis_digest"], fixture["source"]["genesis_digest"])
+        self.assertEqual(child["state"], "active")
+        prior = child["prior_execution"]
+        self.assertEqual(prior["transition"]["kind"], "parent_validation_timeout")
+        self.assertEqual(prior["genesis_digest"], fixture["source"]["genesis_digest"])
+        self.assertEqual(prior["event_chain_digest"], fixture["source"]["event_chain_digest"])
+        self.assertEqual(prior["state"], "diagnosis_required")
+        self.assertEqual(prior["cumulative_known"], {key: fixture["source"]["current_work"][key] for key in STATE_MODULE.NECESSITY_COUNTERS})
+        self.assertEqual(child["execution_policy"]["value"]["unknown_historical_consumption"],
+                         fixture["source"]["execution_policy"]["value"]["unknown_historical_consumption"])
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+        self.assertEqual(json.loads(fixture["pointer"].read_text())["genesis_digest"], child["genesis_digest"])
+        self.assertNotEqual(self.gate("completion").returncode, 0)
+        old_mutation = self.cli("record", fixture["source_state"], "--run-id", fixture["source"]["run_id"],
+            "--event-id", "cannot-reopen-timeout", "--event-type", "elapsed_checkpoint", check=False)
+        self.assertNotEqual(old_mutation.returncode, 0)
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def test_parent_timeout_fresh_execution_contract(self):
+        self.exercise_parent_timeout_contract()
+
+    def test_parent_timeout_preparation_contract(self):
+        self.exercise_parent_timeout_contract(prepare=True)
+
+    def test_generated_parent_timeout_fresh_execution_contract(self):
+        self.exercise_parent_timeout_contract(generated=True)
+
+    def test_generated_parent_timeout_preparation_contract(self):
+        self.exercise_parent_timeout_contract(generated=True, prepare=True)
+
+    def test_parent_timeout_private_paths_and_destinations_refuse_without_effects(self):
+        fixture = self.parent_timeout_fixture()
+        authorization = fixture["path"].read_bytes()
+        capture = Path(fixture["authorization"]["capture"]["path"])
+        for kind in ("symlink", "hardlink", "public"):
+            with self.subTest(ownership=kind):
+                alias = self.base / ("unsafe-timeout-" + kind)
+                changed = json.loads(authorization)
+                if kind == "symlink":
+                    alias.symlink_to(capture)
+                    changed["capture"]["path"] = str(alias)
+                elif kind == "hardlink":
+                    os.link(capture, alias)
+                    changed["capture"]["path"] = str(alias)
+                else:
+                    capture.chmod(0o644)
+                fixture["path"].write_text(json.dumps(changed))
+                try:
+                    self.assert_parent_timeout_refusal(fixture)
+                finally:
+                    alias.unlink(missing_ok=True)
+                    capture.chmod(0o600)
+                    fixture["path"].write_bytes(authorization)
+        original_state, original_lifecycle = self.state, self.lifecycle
+        for alias in (fixture["source_state"], Path(fixture["authorization"]["source_candidate"]["path"]),
+                      self.f.registry, fixture["path"], Path(fixture["source"]["journal"]["path"] + ".records") / "reserved.json"):
+            with self.subTest(destination=str(alias)):
+                changed = json.loads(authorization)
+                changed["new_state_path"] = str(alias)
+                self.state = alias
+                fixture["path"].write_text(json.dumps(changed))
+                self.assertNotEqual(self.parent_timeout_start(fixture, check=False).returncode, 0)
+                self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+                self.assertFalse(original_state.exists())
+                self.assertFalse(original_lifecycle.exists())
+        self.state = original_state
+        fixture["path"].write_bytes(authorization)
+        self.lifecycle = self.base / "necessity-lifecycle.json"  # Original absent lifecycle must stay reserved.
+        changed = json.loads(authorization); changed["new_lifecycle_path"] = str(self.lifecycle)
+        fixture["path"].write_text(json.dumps(changed))
+        self.assert_parent_timeout_refusal(fixture)
+        self.lifecycle = original_lifecycle
+        fixture["path"].write_bytes(authorization)
+        self.parent_timeout_start(fixture)
+        self.assertEqual(self.snapshot()["prior_execution"]["state"], "diagnosis_required")
+
+    def exercise_timeout_registry_first_effects(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        for parent in (self.base / "missing-timeout-registry", self.repo / "missing-timeout-registry"):
+            with self.subTest(registry_parent=str(parent)):
+                registry = parent / "reviewers.jsonl"
+                self.assertFalse(parent.exists())
+                self.assert_parent_timeout_refusal(fixture, extra=("--reviewer-registry", registry))
+                self.assertFalse(parent.exists())
+                self.assertFalse(registry.exists())
+                self.assertFalse(Path(str(registry) + ".lock").exists())
+                self.assertFalse(Path(str(self.state) + ".lock").exists())
+        self.parent_timeout_start(fixture)
+        self.assertEqual(self.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+
+    def test_parent_timeout_direct_init_rejects_registry_before_filesystem_effects(self):
+        self.exercise_timeout_registry_first_effects()
+
+    def test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects(self):
+        self.exercise_timeout_registry_first_effects(generated=True)
+
+    def exercise_timeout_registry_private_inputs(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        for path in (self.f.registry, Path(str(self.f.registry) + ".lock")):
+            original = path.read_bytes()
+            for kind in ("missing", "public", "hardlink", "fifo"):
+                with self.subTest(registry_input=str(path), unsafe=kind):
+                    alias = self.base / "unsafe-existing-registry-alias"
+                    if kind == "missing":
+                        path.unlink()
+                    elif kind == "public":
+                        path.chmod(0o644)
+                    elif kind == "fifo":
+                        path.unlink()
+                        os.mkfifo(path, 0o600)
+                    else:
+                        os.link(path, alias)
+                    try:
+                        result = self.parent_timeout_start(fixture, check=False, timeout=20)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertFalse(self.state.exists())
+                        self.assertFalse(self.lifecycle.exists())
+                        self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+                        self.assertFalse(Path(str(self.state) + ".events.jsonl.records").exists())
+                        self.assertFalse(Path(str(self.state) + ".lock").exists())
+                        if kind == "missing":
+                            self.assertFalse(path.exists())
+                        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                    finally:
+                        alias.unlink(missing_ok=True)
+                        if kind == "fifo":
+                            path.unlink()
+                        if kind in ("missing", "fifo"):
+                            path.write_bytes(original)
+                        path.chmod(0o600)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual({item: item.read_bytes() for item in fixture["originals"]}, fixture["originals"])
+        self.parent_timeout_start(fixture)
+        self.assertEqual(self.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+
+    def test_parent_timeout_direct_init_requires_existing_private_registry_and_lock(self):
+        self.exercise_timeout_registry_private_inputs()
+
+    def test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock(self):
+        self.exercise_timeout_registry_private_inputs(generated=True)
+
+    def exercise_timeout_first_preparation(self, *, generated=False):
+        self.setup_policy(generated=generated)
+        self.f.registry = self.base / "fresh-default-reviewer-registry.jsonl"
+        missing_input = self.file("irrelevant-first-timeout-input", {})
+        arguments = ["prepare-parent-direct", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry,
+            "--continuation-registry", self.base / "unused-default-continuations.jsonl"]
+        refused = self.cli(*arguments, "--parent-timeout-evidence", missing_input, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.f.registry.exists())
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+        self.cli(*arguments)
+        state = self.snapshot()
+        self.assertEqual(state["schema_version"], 8)
+        self.assertIsNone(state["prior_execution"])
+        self.assertEqual(state["current_work"], STATE_MODULE.necessity_initial_work())
+        self.assertEqual(state["reviewer_registry_path"], str(self.f.registry))
+        self.assertEqual(state["reviewer_registry"]["event_count"], 0)
+
+    def test_timeout_option_preserves_first_preparation_registry_creation(self):
+        self.exercise_timeout_first_preparation()
+
+    def test_generated_timeout_option_preserves_first_preparation_registry_creation(self):
+        self.exercise_timeout_first_preparation(generated=True)
+
+    def test_timeout_option_never_falls_back_to_legacy_policy(self):
+        self.setup_policy()
+        self.policy_file.unlink()
+        fixture = {"path": self.file("irrelevant-legacy-timeout-input", {})}
+        registry_before = self.f.registry.read_bytes()
+        for prepare in (False, True):
+            with self.subTest(prepare=prepare):
+                self.assertNotEqual(self.parent_timeout_start(fixture, prepare=prepare, policy=False, check=False).returncode, 0)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(self.lifecycle.exists())
+                self.assertEqual(self.f.registry.read_bytes(), registry_before)
+
+    def test_parent_timeout_preserves_manifest_notes_specs_and_owner_policy(self):
+        fixture = self.parent_timeout_fixture()
+        authorization = fixture["path"].read_bytes()
+        plan_before = self.f.plan.read_bytes()
+        spec = self.repo / "AGENTS.md"
+        spec_before = spec.read_bytes()
+        policy_before = self.policy_file.read_bytes()
+
+        def publish_context(*paths):
+            subprocess.run(["git", "add", "--", *(str(path.relative_to(self.repo)) for path in paths)], cwd=self.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "Publish an offline protected-boundary counterexample"], cwd=self.repo, check=True)
+            self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+            changed = json.loads(authorization)
+            changed.update(new_source_head=self.source, new_plan_digest=digest(self.f.plan.read_bytes()),
+                           new_policy_digest=digest(self.policy_file.read_bytes()))
+            fixture["path"].write_text(json.dumps(changed))
+
+        self.f.plan.write_bytes(plan_before.replace(b"Test acceptance.", b"Different source acceptance."))
+        self.assertNotEqual(self.f.plan.read_bytes(), plan_before)
+        publish_context(self.f.plan)
+        self.assert_parent_timeout_refusal(fixture)
+        self.f.plan.write_bytes(plan_before.replace(b"- Retained offline parent-timeout observation.\n", b""))
+        publish_context(self.f.plan)
+        self.assert_parent_timeout_refusal(fixture)
+        self.f.plan.write_bytes(plan_before)
+        spec.write_bytes(spec_before + b"\nChanged required safety specification.\n")
+        publish_context(self.f.plan, spec)
+        self.assert_parent_timeout_refusal(fixture)
+        spec.write_bytes(spec_before)
+        policy = json.loads(policy_before)
+        policy["owner_instruction"] = "Changed owner approval is not inherited authorization."
+        self.policy_file.write_text(json.dumps(policy))
+        publish_context(spec, self.policy_file)
+        self.assert_parent_timeout_refusal(fixture)
+        self.policy_file.write_bytes(policy_before)
+        publish_context(self.policy_file)
+        self.parent_timeout_start(fixture)
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.route()
+        self.gate("execution", check=True)
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def test_parent_timeout_revalidates_retained_authorization_after_admission(self):
+        fixture = self.parent_timeout_fixture()
+        self.parent_timeout_start(fixture)
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.route()
+        self.gate("execution", check=True)
+        current_before = self.state.read_bytes()
+        authorization = fixture["path"].read_bytes()
+        changed = json.loads(authorization)
+        changed["owner_authorization"] = "A different instruction cannot replace the admitted original."
+        fixture["path"].write_text(json.dumps(changed))
+        self.assertNotEqual(self.gate("execution").returncode, 0)
+        self.assertEqual(self.state.read_bytes(), current_before)
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+        fixture["path"].write_bytes(authorization)
+        self.gate("execution", check=True)
+
+    def exercise_timeout_adopted_workflow(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated, workflow_required=True)
+        relative = (".project-agent-workflow/" if generated else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        spec = self.repo / relative
+        spec.write_text(spec.read_text() + "\nOffline separately adopted timeout-control procedure.\n")
+        subprocess.run(["git", "add", "--", relative], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish offline control maintenance before separate adoption"], cwd=self.repo, check=True)
+        control = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.source = control
+        changed = dict(fixture["authorization"], new_source_head=self.source)
+        fixture["path"].write_text(json.dumps(changed))
+        self.assert_parent_timeout_refusal(fixture)
+        policy = json.loads(self.policy_file.read_text())
+        policy["controller_adoption_commit"] = control
+        self.policy_file.write_text(json.dumps(policy))
+        subprocess.run(["git", "add", "--", "docs/agent/delegation-policy.json"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Explicit synthetic offline adoption; preserve all other owner obligations"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        changed.update(new_source_head=self.source, new_policy_digest=digest(self.policy_file.read_bytes()))
+        fixture["path"].write_text(json.dumps(changed))
+        self.parent_timeout_start(fixture)
+        child = self.snapshot()
+        self.assertEqual(child["execution_policy"]["value"]["controller_adoption_commit"], control)
+        self.assertEqual(child["prior_execution"]["state"], "diagnosis_required")
+        self.assertEqual(child["current_work"], STATE_MODULE.necessity_initial_work())
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def test_parent_timeout_accepts_only_separately_adopted_workflow_delta(self):
+        self.exercise_timeout_adopted_workflow()
+
+    def test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta(self):
+        self.exercise_timeout_adopted_workflow(generated=True)
+
+    def test_parent_timeout_refuses_unrecorded_current_target(self):
+        fixture = self.parent_timeout_fixture()
+        product = self.repo / "allowed.txt"
+        original = product.read_bytes()
+        product.write_text("unrecorded new target must not receive a fresh genesis\n")
+        self.assert_parent_timeout_refusal(fixture)
+        product.write_bytes(original)
+        self.parent_timeout_start(fixture)
+        self.assertEqual(self.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+
+    def exercise_parent_timeout_admission_race(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        state_parent = self.base / "absent-raced-state-parent"
+        self.state = state_parent / "fresh-timeout.json"
+        authorization = dict(fixture["authorization"], new_state_path=str(self.state))
+        fixture["path"].write_text(json.dumps(authorization))
+        product = self.repo / "allowed.txt"
+        original = product.read_bytes()
+        controller = load_state_module(self.driver)
+        original_lock = controller.necessity_read_lock
+
+        @controller.contextlib.contextmanager
+        def changed_at_source_lock(path):
+            with original_lock(path) as lock:
+                if path == fixture["source_state"]:
+                    product.write_text("unrecorded target changed after the initial admission check\n")
+                yield lock
+
+        args = controller.parser().parse_args(["init", str(self.state), "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--plan-digest", digest(self.f.plan.read_bytes()),
+            "--source-head", self.source, "--primary-invariant-digest", digest("one invariant"),
+            "--lifecycle-state", str(self.lifecycle), "--implementation-mode", "parent_direct",
+            "--reviewer-registry", str(self.f.registry), "--execution-policy", "docs/agent/delegation-policy.json",
+            "--execution-policy-commit", self.source, "--parent-timeout-evidence", str(fixture["path"])])
+        try:
+            with chdir(self.repo), mock.patch.object(controller, "necessity_read_lock", changed_at_source_lock):
+                with self.assertRaises(controller.StateError):
+                    controller.necessity_init(args)
+            self.assertFalse(self.state.exists())
+            self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+            self.assertFalse(Path(str(self.state) + ".events.jsonl.records").exists())
+            self.assertFalse(Path(str(self.state) + ".lock").exists())
+            self.assertFalse(state_parent.exists())
+            self.assertFalse(self.lifecycle.exists())
+            self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+            self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+        finally:
+            product.write_bytes(original)
+        self.parent_timeout_start(fixture)
+        self.assertEqual(self.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+
+    def test_parent_timeout_rechecks_current_target_under_admission_locks(self):
+        self.exercise_parent_timeout_admission_race()
+
+    def test_generated_parent_timeout_rechecks_current_target_under_admission_locks(self):
+        self.exercise_parent_timeout_admission_race(generated=True)
+
+    def exercise_parent_timeout_fifo_evidence(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        authorization = fixture["path"].read_bytes()
+        for key in ("authorization", "capture", "source_state", "source_journal", "referenced_journal"):
+            with self.subTest(fifo_input=key):
+                saved = self.base / "saved-regular-timeout-input"
+                if key == "referenced_journal":
+                    path = self.base / "unbound-fifo-journal"
+                    changed = json.loads(authorization)
+                    changed["source_journal"]["path"] = str(path)
+                    fixture["path"].write_text(json.dumps(changed))
+                else:
+                    path = fixture["path"] if key == "authorization" else Path(fixture["authorization"][key]["path"])
+                    path.rename(saved)
+                os.mkfifo(path, 0o600)
+                try:
+                    refused = self.parent_timeout_start(fixture, prepare=generated, check=False, timeout=5)
+                    self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                    self.assertFalse(self.state.exists())
+                    self.assertFalse(self.lifecycle.exists())
+                    self.assertFalse(Path(str(self.state) + ".events.jsonl").exists())
+                    self.assertFalse(Path(str(self.state) + ".events.jsonl.records").exists())
+                    self.assertFalse(Path(str(self.state) + ".lock").exists())
+                    self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                finally:
+                    path.unlink()
+                    if key != "referenced_journal":
+                        saved.rename(path)
+                    fixture["path"].write_bytes(authorization)
+                self.assertEqual({item: item.read_bytes() for item in fixture["originals"]}, fixture["originals"])
+        self.parent_timeout_start(fixture, prepare=generated)
+        self.assertEqual(self.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+
+    def test_parent_timeout_rejects_fifo_evidence_without_effects(self):
+        self.exercise_parent_timeout_fifo_evidence()
+
+    def test_generated_parent_timeout_rejects_fifo_evidence_without_effects(self):
+        self.exercise_parent_timeout_fifo_evidence(generated=True)
+
+    def exercise_parent_timeout_registry_recheck_races(self, *, generated=False):
+        for kind in ("missing_lock", "fifo_registry", "public_registry", "hardlink_registry"):
+            with self.subTest(registry_race=kind):
+                case = NecessityExecutionTest()
+                case.setUp()
+                original_driver = None
+                try:
+                    fixture = case.parent_timeout_fixture(generated=generated)
+                    registry = case.f.registry
+                    lock = Path(str(registry) + ".lock")
+                    saved = case.base / "saved-registry-race-input"
+                    alias = case.base / "raced-registry-hardlink"
+                    original_driver = case.driver
+                    actor = case.base / "registry-race-controller.py"
+                    actor.write_text(f"""
+import importlib.util
+import os
+from pathlib import Path
+import sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("raced_timeout_controller", {str(original_driver)!r})
+controller = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = controller
+spec.loader.exec_module(controller)
+registry = Path({str(registry)!r})
+lock = Path({str(lock)!r})
+saved = Path({str(saved)!r})
+alias = Path({str(alias)!r})
+kind = {kind!r}
+original = controller.read_reviewer_registry
+changed = False
+def mutate_after_initial_private_read(path, **kwargs):
+    global changed
+    value = original(path, **kwargs)
+    if path == registry and kwargs.get("require_private") and not changed:
+        changed = True
+        if kind == "missing_lock":
+            lock.rename(saved)
+        elif kind == "fifo_registry":
+            registry.rename(saved)
+            os.mkfifo(registry, 0o600)
+        elif kind == "public_registry":
+            registry.chmod(0o644)
+        else:
+            os.link(registry, alias)
+    return value
+controller.read_reviewer_registry = mutate_after_initial_private_read
+try:
+    controller.necessity_init(controller.parser().parse_args())
+except (controller.StateError, OSError):
+    raise SystemExit(77)
+""")
+                    case.driver = actor
+                    refused = case.parent_timeout_start(fixture, check=False, timeout=5)
+                    self.assertEqual(refused.returncode, 77, refused.stderr)
+                    self.assertFalse(case.state.exists())
+                    self.assertFalse(case.lifecycle.exists())
+                    self.assertFalse(Path(str(case.state) + ".events.jsonl").exists())
+                    self.assertFalse(Path(str(case.state) + ".events.jsonl.records").exists())
+                    self.assertFalse(Path(str(case.state) + ".lock").exists())
+                    self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                    if kind == "missing_lock":
+                        self.assertTrue(saved.is_file())
+                        self.assertFalse(lock.exists())
+                    elif kind == "fifo_registry":
+                        self.assertTrue(stat.S_ISFIFO(registry.stat().st_mode))
+                    elif kind == "public_registry":
+                        self.assertEqual(stat.S_IMODE(registry.stat().st_mode), 0o644)
+                    else:
+                        self.assertEqual(registry.stat().st_nlink, 2)
+                finally:
+                    try:
+                        if original_driver is not None:
+                            case.driver = original_driver
+                            if saved.exists():
+                                target = lock if kind == "missing_lock" else registry
+                                target.unlink(missing_ok=True)
+                                saved.rename(target)
+                            registry.chmod(0o600)
+                            alias.unlink(missing_ok=True)
+                            self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+                    finally:
+                        case.tearDown()
+
+    def test_parent_timeout_registry_races_refuse_without_recreating_locks(self):
+        self.exercise_parent_timeout_registry_recheck_races()
+
+    def test_generated_parent_timeout_registry_races_refuse_without_recreating_locks(self):
+        self.exercise_parent_timeout_registry_recheck_races(generated=True)
+
+    def exercise_parent_timeout_unsafe_state_lock(self, *, generated=False):
+        for kind in ("fifo", "public", "hardlink"):
+            with self.subTest(state_lock=kind):
+                case = NecessityExecutionTest()
+                case.setUp()
+                try:
+                    fixture = case.parent_timeout_fixture(generated=generated)
+                    lock = Path(str(case.state) + ".lock")
+                    unrelated = case.base / "unrelated-private-lock-storage"
+                    unrelated.write_bytes(b"preserve independent storage\n")
+                    unrelated.chmod(0o600)
+                    if kind == "fifo":
+                        os.mkfifo(lock, 0o600)
+                    elif kind == "public":
+                        lock.write_bytes(b"preserve public lock\n")
+                        lock.chmod(0o644)
+                    else:
+                        os.link(unrelated, lock)
+                    before = lock.stat()
+                    refused = case.parent_timeout_start(fixture, prepare=generated, check=False, timeout=5)
+                    self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                    self.assertFalse(case.state.exists())
+                    self.assertFalse(case.lifecycle.exists())
+                    self.assertFalse(Path(str(case.state) + ".events.jsonl").exists())
+                    self.assertFalse(Path(str(case.state) + ".events.jsonl.records").exists())
+                    self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                    self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+                    after = lock.stat()
+                    self.assertEqual((after.st_dev, after.st_ino, after.st_mode, after.st_uid, after.st_nlink),
+                                     (before.st_dev, before.st_ino, before.st_mode, before.st_uid, before.st_nlink))
+                    self.assertEqual(unrelated.read_bytes(), b"preserve independent storage\n")
+                    if kind == "public":
+                        self.assertEqual(lock.read_bytes(), b"preserve public lock\n")
+                    lock.unlink()
+                    lock.write_bytes(b"existing private regular execution lock\n")
+                    lock.chmod(0o600)
+                    case.parent_timeout_start(fixture, prepare=generated)
+                    self.assertEqual(case.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+                finally:
+                    case.tearDown()
+
+    def test_parent_timeout_rejects_unsafe_existing_state_locks(self):
+        self.exercise_parent_timeout_unsafe_state_lock()
+
+    def test_generated_parent_timeout_rejects_unsafe_existing_state_locks(self):
+        self.exercise_parent_timeout_unsafe_state_lock(generated=True)
+
+    def test_parent_timeout_refuses_another_registered_checkout(self):
+        fixture = self.parent_timeout_fixture()
+        original_repo, original_driver = self.repo, self.driver
+        original_plan, original_child = self.f.plan, self.f.child_plan
+        other = self.base / "different-registered-timeout-checkout"
+        subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(other), self.source], cwd=self.repo, check=True)
+        (other / "allowed.txt").write_bytes((self.repo / "allowed.txt").read_bytes())
+        self.repo = self.f.repo = other
+        self.f.plan = other / original_plan.relative_to(original_repo)
+        self.f.child_plan = other / original_child.relative_to(original_repo)
+        try:
+            self.assert_parent_timeout_refusal(fixture)
+        finally:
+            self.repo = self.f.repo = original_repo
+            self.driver = original_driver
+            self.f.plan, self.f.child_plan = original_plan, original_child
+        self.parent_timeout_start(fixture)
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def exercise_parent_timeout_operational_paths(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        authorization = fixture["path"].read_bytes()
+        current_candidate = Path(fixture["authorization"]["current_candidate"]["path"])
+        identities = [fixture["source_state"], Path(fixture["source"]["journal"]["path"]), self.f.registry, fixture["pointer"]]
+        for identity in identities:
+            lock = identity.with_name(identity.name + ".lock")
+            before = lock.read_bytes() if lock.exists() else None
+            mode = lock.stat().st_mode & 0o777 if lock.exists() else None
+            with self.subTest(lock=str(lock)):
+                lock.write_bytes(current_candidate.read_bytes())
+                lock.chmod(0o600)
+                changed = json.loads(authorization)
+                changed["current_candidate"] = {"path": str(lock), "digest": digest(lock.read_bytes())}
+                fixture["path"].write_text(json.dumps(changed))
+                try:
+                    self.assert_parent_timeout_refusal(fixture)
+                finally:
+                    if before is None:
+                        lock.unlink()
+                    else:
+                        lock.write_bytes(before)
+                        lock.chmod(mode)
+                    fixture["path"].write_bytes(authorization)
+        original_lifecycle = self.lifecycle
+        journal = Path(str(self.state) + ".events.jsonl")
+        for parent in (self.state, journal, Path(str(journal) + ".records"), Path(str(self.state) + ".lock")):
+            with self.subTest(output_parent=str(parent)):
+                self.lifecycle = parent / "nested-lifecycle.json"
+                changed = json.loads(authorization)
+                changed["new_lifecycle_path"] = str(self.lifecycle)
+                fixture["path"].write_text(json.dumps(changed))
+                self.assert_parent_timeout_refusal(fixture)
+        self.lifecycle = original_lifecycle
+        fixture["path"].write_bytes(authorization)
+        self.parent_timeout_start(fixture)
+
+    def test_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry(self):
+        self.exercise_parent_timeout_operational_paths()
+
+    def test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry(self):
+        self.exercise_parent_timeout_operational_paths(generated=True)
+
+    def exercise_parent_timeout_large_history_restoration(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated, large_history=True)
+        journal = Path(fixture["source"]["journal"]["path"])
+        self.assertGreater(journal.stat().st_size, 128 * 1024)
+        self.parent_timeout_start(fixture)
+        child = self.snapshot()
+        self.assertEqual(child["current_work"], STATE_MODULE.necessity_initial_work())
+        self.assertEqual(child["prior_execution"]["cumulative_known"],
+            {key: fixture["source"]["current_work"][key] for key in STATE_MODULE.NECESSITY_COUNTERS})
+        restored = json.loads(self.cli("current-work", "--state", self.state).stdout)
+        rows = restored["retained_unfinished_executions"]
+        self.assertEqual([row["state_path"] for row in rows], [str(fixture["source_state"])])
+        self.assertEqual(rows[0]["authority"], "retained_non_runnable")
+        self.assertEqual(rows[0]["state"], "diagnosis_required")
+        self.assertEqual(rows[0]["current_work"], fixture["source"]["current_work"])
+        self.assertEqual(rows[0]["candidate"], fixture["authorization"]["source_candidate"])
+        self.assertEqual(rows[0]["admitted_candidate"], fixture["authorization"]["current_candidate"])
+        self.assertIsNone(restored["current_work"]["review"])
+        self.assertIsNone(restored["current_work"]["authoritative"])
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def test_parent_timeout_large_history_and_retained_restoration(self):
+        self.exercise_parent_timeout_large_history_restoration()
+
+    def test_generated_parent_timeout_large_history_and_retained_restoration(self):
+        self.exercise_parent_timeout_large_history_restoration(generated=True)
+
+    def exercise_parent_timeout_retained_findings(self, *, generated=False, severity="High"):
+        fixture = self.parent_timeout_fixture(generated=generated, source_findings=[severity])
+        self.assert_parent_timeout_refusal(fixture)
+        restored = json.loads(self.cli("current-work", "--state", fixture["source_state"]).stdout)
+        self.assertEqual(restored["current_work"]["review"]["evidence"]["finding_severities"], [severity])
+        self.assertEqual(restored["current_work"]["failure"], fixture["source"]["current_work"]["failure"])
+        self.assertEqual(restored["current_work"]["diagnosis"], fixture["source"]["current_work"]["diagnosis"])
+        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def test_parent_timeout_refuses_retained_high_findings(self):
+        self.exercise_parent_timeout_retained_findings()
+
+    def test_generated_parent_timeout_refuses_retained_medium_findings(self):
+        self.exercise_parent_timeout_retained_findings(generated=True, severity="Medium")
+
+    def exercise_parent_timeout_explicit_published_context(self, *, generated=False):
+        fixture = self.parent_timeout_fixture(generated=generated)
+        old_candidate = Path(fixture["authorization"]["source_candidate"]["path"])
+        old_candidate_before = old_candidate.read_bytes()
+        product = self.repo / "allowed.txt"
+        unaccepted = product.read_bytes()
+        baseline = subprocess.check_output(["git", "show", self.source + ":allowed.txt"], cwd=self.repo)
+        prefix = b"Separately authorized offline published context\n"
+        product.write_bytes(prefix + baseline)
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish only separately authorized synthetic context, never the stopped candidate"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        product.write_bytes(prefix + unaccepted)
+        changed = dict(fixture["authorization"], new_source_head=self.source)
+        fixture["path"].write_text(json.dumps(changed))
+        self.assert_parent_timeout_refusal(fixture)
+        current = self.base / "explicit-published-context-candidate.patch"
+        current.write_bytes(subprocess.check_output(["git", "diff", "--binary", "--full-index", self.source,
+                                                     "--", "allowed.txt"], cwd=self.repo))
+        current.chmod(0o600)
+        self.assertNotEqual(current.read_bytes(), old_candidate_before)
+        changed.update(current_candidate={"path": str(current), "digest": digest(current.read_bytes())},
+            candidate_provenance="Separately authorized synthetic context adds a published prefix; the explicitly retained current patch targets that new baseline. No stopped candidate was accepted or changed.")
+        fixture["path"].write_text(json.dumps(changed))
+        self.parent_timeout_start(fixture)
+        self.assertEqual(old_candidate.read_bytes(), old_candidate_before)
+        self.assertEqual(self.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
+        self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
+
+    def test_parent_timeout_binds_explicit_published_context_without_reusing_old_credit(self):
+        self.exercise_parent_timeout_explicit_published_context()
+
+    def test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit(self):
+        self.exercise_parent_timeout_explicit_published_context(generated=True)
+
+
+
+
+
 
 
 

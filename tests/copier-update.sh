@@ -1750,6 +1750,23 @@ run_custom_tool_import_case "$root" scripts/import-codex-transcript.py
 echo "root custom tool transcript import passed" >&2
 run_execution_projection_case "$root" scripts/summarize-agent-run.py
 echo "root execution projection observations passed" >&2
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  NecessityExecutionTest.test_parent_timeout_fresh_execution_contract \
+  NecessityExecutionTest.test_parent_timeout_preparation_contract \
+  NecessityExecutionTest.test_timeout_option_preserves_first_preparation_registry_creation \
+  NecessityExecutionTest.test_parent_timeout_accepts_only_separately_adopted_workflow_delta \
+  NecessityExecutionTest.test_parent_timeout_refuses_unrecorded_current_target \
+  NecessityExecutionTest.test_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
+  NecessityExecutionTest.test_parent_timeout_large_history_and_retained_restoration \
+  NecessityExecutionTest.test_parent_timeout_refuses_retained_high_findings \
+  NecessityExecutionTest.test_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
+  NecessityExecutionTest.test_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
+  NecessityExecutionTest.test_parent_timeout_rechecks_current_target_under_admission_locks \
+  NecessityExecutionTest.test_parent_timeout_rejects_fifo_evidence_without_effects \
+  NecessityExecutionTest.test_parent_timeout_registry_races_refuse_without_recreating_locks \
+  NecessityExecutionTest.test_parent_timeout_rejects_unsafe_existing_state_locks \
+  NecessityExecutionTest.test_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
+echo "root parent-timeout fresh execution and default registry contracts passed" >&2
 fresh_refresh_out="$tmp/pr-refresh-fresh"
 run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/fixtures/python.answers.yml" \
   "$update_source" "$fresh_refresh_out" >/dev/null
@@ -1766,6 +1783,23 @@ run_custom_tool_import_case "$fresh_refresh_out"
 echo "fresh installed custom tool transcript import passed" >&2
 run_execution_projection_case "$fresh_refresh_out"
 echo "fresh installed execution projection observations passed" >&2
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  --installed-scripts "$fresh_refresh_out/.project-agent-workflow/scripts" \
+  NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
+  NecessityExecutionTest.test_generated_parent_timeout_preparation_contract \
+  NecessityExecutionTest.test_generated_timeout_option_preserves_first_preparation_registry_creation \
+  NecessityExecutionTest.test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
+  NecessityExecutionTest.test_generated_parent_timeout_large_history_and_retained_restoration \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_retained_medium_findings \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
+  NecessityExecutionTest.test_generated_parent_timeout_rechecks_current_target_under_admission_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_fifo_evidence_without_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_registry_races_refuse_without_recreating_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
+echo "fresh installed parent-timeout and default registry contracts passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
@@ -1779,7 +1813,22 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   --installed-scripts "$earliest_out/.project-agent-workflow/scripts" \
   NecessityExecutionTest.test_generated_corrected_repair_composes_with_installed_authoring \
   NecessityExecutionTest.test_generated_independent_work_preparation_retains_source_and_registry \
-  NecessityExecutionTest.test_independent_activation_history_reader_preserves_source_without_callbacks
+  NecessityExecutionTest.test_independent_activation_history_reader_preserves_source_without_callbacks \
+  NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
+  NecessityExecutionTest.test_generated_parent_timeout_preparation_contract \
+  NecessityExecutionTest.test_generated_timeout_option_preserves_first_preparation_registry_creation \
+  NecessityExecutionTest.test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
+  NecessityExecutionTest.test_generated_parent_timeout_large_history_and_retained_restoration \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_retained_medium_findings \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
+  NecessityExecutionTest.test_generated_parent_timeout_rechecks_current_target_under_admission_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_fifo_evidence_without_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_registry_races_refuse_without_recreating_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
+echo "updated installed parent-timeout and default registry contracts passed" >&2
 grep -q 'Codex hooks mode: `install_templates`' "$earliest_out/.project-agent-workflow/AGENTS.md"
 grep -q 'SkillSpector mode: `disabled`' "$earliest_out/.project-agent-workflow/AGENTS.md"
 grep -q 'MCP=`documented`' "$earliest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
