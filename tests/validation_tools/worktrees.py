@@ -1727,7 +1727,7 @@ class TaskWorktreeGuardTest(unittest.TestCase):
         self, *arguments: str, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *arguments],
+            [sys.executable, str(getattr(self, "manager_script", SCRIPT)), *arguments],
             cwd=self.repository,
             env={**os.environ, "HOME": str(self.home), **(env or {})},
             text=True,
@@ -1849,6 +1849,102 @@ class TaskWorktreeGuardTest(unittest.TestCase):
         for candidate in ("301", "301-guarded"):
             with self.assertRaises(GUARD_MODULE.WorktreeError):
                 GUARD_MODULE.normalize_direct_task(candidate)
+
+    def test_direct_task_purpose_byte_boundary_is_readable(self) -> None:
+        for layout, manager in (
+            ("root", SCRIPT),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+        ):
+            self.manager_script = manager
+            for operation in ("prepare", "create"):
+                for encoding, purpose in (("ascii", "a" * 400), ("utf8", "あ" * 133 + "a")):
+                    with self.subTest(layout=layout, operation=operation, encoding=encoding):
+                        task_id = f"purpose-boundary-{layout}-{operation}-{encoding}"
+                        self.track({"kind": GUARD_MODULE.DIRECT_TASK, "identity": {"id": task_id}})
+                        arguments = [
+                            operation, "--direct-task", task_id, "--purpose", purpose,
+                            "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+                        ]
+                        if operation == "create":
+                            arguments.extend([
+                                "--worktree", str(self.allowed_root / task_id),
+                                "--branch", f"task/{task_id}",
+                            ])
+                        created = self.run_command(*arguments)
+                        self.assertEqual(created.returncode, 0, created.stderr)
+                        worktree = Path(json.loads(created.stdout)["worktree"])
+                        inspected = self.run_command(
+                            "inspect", "--direct-task", task_id,
+                            "--allowed-root", str(self.allowed_root),
+                        )
+                        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+                        record = json.loads(inspected.stdout)["record"]
+                        self.assertEqual(record["task"]["identity"]["purpose"], purpose)
+                        binding = GUARD_MODULE.assert_task_worktree(worktree)
+                        self.assertEqual(binding.label, f"direct:{task_id}")
+                        if operation == "prepare":
+                            resumed = self.run_command(*arguments)
+                            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                            self.assertEqual(json.loads(resumed.stdout)["outcome"], "resumed")
+
+    def test_invalid_direct_task_purpose_has_no_task_effects(self) -> None:
+        for layout, manager in (
+            ("root", SCRIPT),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+        ):
+            self.manager_script = manager
+            for operation in ("prepare", "create"):
+                for label, purpose in (
+                    ("ascii", "a" * 401),
+                    ("utf8", "あ" * 133 + "aa"),
+                    ("blank", " \t\n"),
+                ):
+                    with self.subTest(layout=layout, operation=operation, purpose=label):
+                        task_id = f"purpose-invalid-{layout}-{operation}-{label}"
+                        paths = self.track(
+                            {"kind": GUARD_MODULE.DIRECT_TASK, "identity": {"id": task_id}}
+                        )
+                        before = _accepted_base_state(self.repository, self.allowed_root, paths)
+                        arguments = [
+                            operation, "--direct-task", task_id, "--purpose", purpose,
+                            "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+                        ]
+                        if operation == "create":
+                            arguments.extend([
+                                "--worktree", str(self.allowed_root / task_id),
+                                "--branch", f"task/{task_id}",
+                            ])
+                        refused = self.run_command(*arguments)
+                        self.assertEqual(refused.returncode, 1, refused.stderr)
+                        self.assertEqual(
+                            _accepted_base_state(self.repository, self.allowed_root, paths), before
+                        )
+                        self.assertFalse(paths["lock"].exists())
+
+    def test_invalid_direct_task_purpose_preserves_existing_record(self) -> None:
+        for layout, manager in (
+            ("root", SCRIPT),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+        ):
+            self.manager_script = manager
+            task_id = f"purpose-existing-{layout}"
+            created = self.prepare_direct(task_id)
+            paths = WORKTREE_MODULE.metadata_paths(
+                self.identity, {"kind": GUARD_MODULE.DIRECT_TASK, "identity": {"id": task_id}}
+            )
+            for encoding, purpose in (("ascii", "a" * 401), ("utf8", "あ" * 133 + "aa")):
+                with self.subTest(layout=layout, encoding=encoding):
+                    before = _accepted_base_state(self.repository, self.allowed_root, paths)
+                    refused = self.run_command(
+                        "prepare", "--direct-task", task_id, "--purpose", purpose,
+                        "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+                    )
+                    self.assertEqual(refused.returncode, 1, refused.stderr)
+                    self.assertEqual(
+                        _accepted_base_state(self.repository, self.allowed_root, paths), before
+                    )
+                    binding = GUARD_MODULE.assert_task_worktree(Path(created["worktree"]))
+                    self.assertEqual(binding.label, f"direct:{task_id}")
 
     def test_prepare_requires_exactly_one_task_selector(self) -> None:
         neither = self.run_command(

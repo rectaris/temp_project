@@ -246,7 +246,9 @@ def resolve_task(repository: Path, args: argparse.Namespace, start_commit: str) 
     if plan_selected:
         return plan_task(committed_plan(repository, plan_selected, start_commit))
     purpose = getattr(args, "purpose", None) or "bounded direct task"
-    return direct_task(direct_selected, purpose)
+    task = direct_task(direct_selected, purpose)
+    guard.validate_task(task)
+    return task
 
 
 def task_at_commit(repository: Path, task: dict[str, Any], start_commit: str) -> dict[str, Any]:

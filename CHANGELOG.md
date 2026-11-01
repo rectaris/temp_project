@@ -2,6 +2,11 @@
 
 ## 未リリース
 
+- `prepare`と`create`で、解決したdirect-taskの`purpose`を所有記録の保存前に既存readerで検証する。
+  UTF-8の400byte上限と、空白だけの値を拒否する既存条件を保持する。
+  不正なpurposeによる記録、branchやworktreeの作成を防ぐ。
+  Rootと生成先の400／401byte境界と、不正な再開時の既存記録の不変を実CLIで確認した。
+
 - RootのCopier検査で、計画関連コードの照合を既存の`copier_plan_alignment.py`へ集約した。
   対象は`restructure-plan.py`、`plan_scope_candidates.py`、`repair_validation.py`のバイト列とモード。
   参照先、`0o777`マスク、診断、呼出順と、既存の`ROOT`、`fail`を変えない。
