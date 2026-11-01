@@ -389,3 +389,4 @@ id	path
 525	docs/plan/checked/2026/11/01-15/525-observe-explicit-review-receipt-bytes.md
 526	docs/plan/checked/2026/11/01-15/526-recheck-selected-evaluation-inputs.md
 527	docs/plan/checked/2026/11/01-15/527-complete-plan-source-owner.md
+528	docs/plan/checked/2026/11/01-15/528-validate-direct-task-purpose.md
