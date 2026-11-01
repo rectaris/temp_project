@@ -390,3 +390,4 @@ id	path
 526	docs/plan/checked/2026/11/01-15/526-recheck-selected-evaluation-inputs.md
 527	docs/plan/checked/2026/11/01-15/527-complete-plan-source-owner.md
 528	docs/plan/checked/2026/11/01-15/528-validate-direct-task-purpose.md
+529	docs/plan/checked/2026/11/01-15/529-admit-fresh-execution-after-parent-validation-timeout.md
