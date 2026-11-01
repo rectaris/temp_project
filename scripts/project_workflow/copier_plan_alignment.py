@@ -1,7 +1,18 @@
-"""Root-only Copier checks for plan authoring and execution-state sources."""
+"""Root-only Copier checks for plan source alignment."""
 
 from pathlib import Path
 from typing import Callable
+
+
+def require_plan_restructuring_alignment(
+    root: Path, fail: Callable[[str], None]
+) -> None:
+    root_restructure = root / "scripts/restructure-plan.py"
+    template_restructure = root / "template/.project-agent-workflow/scripts/restructure-plan.py"
+    if root_restructure.read_bytes() != template_restructure.read_bytes():
+        fail("plan restructuring root/template scripts differ")
+    if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
+        fail("plan restructuring root/template script modes differ")
 
 
 def require_plan_authoring_library_alignment(
@@ -13,6 +24,28 @@ def require_plan_authoring_library_alignment(
         fail("plan authoring root/template libraries differ")
     if (root_authoring.stat().st_mode & 0o777) != (template_authoring.stat().st_mode & 0o777):
         fail("plan authoring root/template library modes differ")
+
+
+def require_plan_scope_candidates_alignment(
+    root: Path, fail: Callable[[str], None]
+) -> None:
+    root_scope = root / "scripts/project_workflow/plan_scope_candidates.py"
+    template_scope = root / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
+    if root_scope.read_bytes() != template_scope.read_bytes():
+        fail("plan scope candidate root/template helpers differ")
+    if (root_scope.stat().st_mode & 0o777) != (template_scope.stat().st_mode & 0o777):
+        fail("plan scope candidate root/template helper modes differ")
+
+
+def require_plan_repair_validation_alignment(
+    root: Path, fail: Callable[[str], None]
+) -> None:
+    root_repair = root / "scripts/project_workflow/repair_validation.py"
+    template_repair = root / "template/.project-agent-workflow/scripts/repair_validation.py"
+    if root_repair.read_bytes() != template_repair.read_bytes():
+        fail("repair validation root/template libraries differ")
+    if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
+        fail("repair validation root/template library modes differ")
 
 
 def require_plan_authoring_entrypoint_alignment(

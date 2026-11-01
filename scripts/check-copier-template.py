@@ -1818,25 +1818,10 @@ def require_sandboxed_plan_worker_alignment() -> None:
         fail("sandboxed plan worker root/template script modes differ")
     if root_mode & 0o111 == 0:
         fail("sandboxed plan worker scripts must be executable")
-    root_restructure = ROOT / "scripts/restructure-plan.py"
-    template_restructure = ROOT / "template/.project-agent-workflow/scripts/restructure-plan.py"
-    if root_restructure.read_bytes() != template_restructure.read_bytes():
-        fail("plan restructuring root/template scripts differ")
-    if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
-        fail("plan restructuring root/template script modes differ")
+    copier_plan_alignment.require_plan_restructuring_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
-    root_scope = ROOT / "scripts/project_workflow/plan_scope_candidates.py"
-    template_scope = ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"
-    if root_scope.read_bytes() != template_scope.read_bytes():
-        fail("plan scope candidate root/template helpers differ")
-    if (root_scope.stat().st_mode & 0o777) != (template_scope.stat().st_mode & 0o777):
-        fail("plan scope candidate root/template helper modes differ")
-    root_repair = ROOT / "scripts/project_workflow/repair_validation.py"
-    template_repair = ROOT / "template/.project-agent-workflow/scripts/repair_validation.py"
-    if root_repair.read_bytes() != template_repair.read_bytes():
-        fail("repair validation root/template libraries differ")
-    if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
-        fail("repair validation root/template library modes differ")
+    copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
+    copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
     copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
     for marker in (

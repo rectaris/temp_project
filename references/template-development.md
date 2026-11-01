@@ -9,15 +9,18 @@
 
 ## Root-Only Plan Source Checks
 
-`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups the three authoring and execution-state source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
+`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, repair-validation and execution-state source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
 
 | Responsibility | Helper | Existing specification |
 | --- | --- | --- |
+| Plan restructuring script byte and mode parity | `require_plan_restructuring_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md` |
 | Authoring library byte and mode parity | `require_plan_authoring_library_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
+| Scope-candidate library byte and mode parity | `require_plan_scope_candidates_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
+| Repair-validation library byte and mode parity | `require_plan_repair_validation_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Independent Repair Prerequisite |
 | Authoring library and command markers | `require_plan_authoring_entrypoint_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
 | Later execution-state byte, mode and required-marker checks | `require_plan_execution_state_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Independent Repair Prerequisite; `references/orchestration.md`, reviewer registry and checkpoint migration |
 
-The entrypoint calls each helper once at its former position. Library/state checks receive the existing root path and failure callback; command-marker checks receive the existing text reader and failure callback. The module has no implicit root, entrypoint import, target-script import or separate I/O implementation. It uses normal package imports and the standard library, not a discovery registry or custom loader.
+The entrypoint calls each helper once at its former position. Byte/mode checks receive the existing root path and failure callback; command-marker checks receive the existing text reader and failure callback. The module has no implicit root, entrypoint import, target-script import or separate I/O implementation. It uses normal package imports and the standard library, not a discovery registry or custom loader.
 
 Keep these source checks together when maintaining the same responsibility. The earlier normalized-text comparison in `require_plan_admission_alignment` stays separate: CRLF/LF can compare equally as text but differently as bytes. Worker routing, scope and repair checks keep their own positions and contracts. This bounded placement is not a project-wide forbidden-import policy or proof of a complete dependency graph.
 
@@ -29,7 +32,7 @@ This is a lexical declaration check for one root-only unit, not a general Python
 
 For a representative marker or parity change, read the selected helper, its explicit call, the small shared `ROOT`/`read`/`fail` definitions and the specification above. Inspect the earlier text comparison when changing the byte gate. Those references identify this maintenance scope without requiring the unrelated worker-check body in full.
 
-The helper and checker are root-only; neither is installed in generated projects. Register the helper in `SOURCE_REQUIRED` in `scripts/project_workflow/copier_inventory.py`; `SOURCE_PYTHON_COMPILE` is derived from that list. Do not invent a generated counterpart for this root-only unit.
+The helper and checker are root-only; neither is installed in generated projects. The helper is already registered in `SOURCE_REQUIRED` in `scripts/project_workflow/copier_inventory.py`; `SOURCE_PYTHON_COMPILE` is derived from that list. These additions need no new inventory rule. Do not invent a generated counterpart for this root-only unit.
 
 Run the actual checker with `uv run --locked python3 scripts/check-copier-template.py`, then retain both required commands, `uv run --locked scripts/lint-project-workflow.sh` and `uv run --locked tests/smoke.sh`, in the task worktree's own environment. A helper-only result is not full validation. When claiming runtime source identity, observe selected code and module origin with cold and existing caches and a different cwd; a static filename or source digest alone does not prove execution. Keep instrumented observations separate from ordinary CLI results and do not infer whole-runtime isolation or maintenance-time savings.
 
