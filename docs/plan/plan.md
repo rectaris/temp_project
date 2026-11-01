@@ -9,4 +9,5 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-521	docs/plan/active/521-observe-declared-prior-execution-links.md	in_progress
+521	docs/plan/active/521-observe-declared-prior-execution-links.md	deferred
+529	docs/plan/active/529-admit-fresh-execution-after-parent-validation-timeout.md	in_progress
