@@ -1,6 +1,6 @@
 # Observe explicitly selected retained command output bytes
 
-status: in_progress
+status: checked
 primary_invariant: Opt-in retained command-output correspondence hashes only explicitly supplied bounded opaque bytes and supported schema8 capture declarations; preserve defaults and existing roles, unknown/empty/conflicting facts, source privacy, original statuses and every validation, stop and execution authority.
 task_types:
   - planning_docs
@@ -77,9 +77,9 @@ checked_summary_ja: 保持されたコマンド出力のdigestと指定原本を
 
 ## Tasks
 
-- [ ] After publishing and retiring checked authoring, prepare the distinct plan-bound own-CI3.12 checkout. Obtain a genuine fresh route and existing execution gate before implementing only the five declared paths with mirrored semantics and meaningful CLI/delivered-consumer behavior.
-- [ ] Observe actual changed-code successful, failed143 and assumption-breaking byte correspondence with immutable inputs, then update CHANGELOG. Pass both full focused commands, exact-target preflight/independent clearance and both unchanged original authoritative commands; retain every actual failure under its normal diagnosis gate.
-- [ ] Accept only the independently cleared exact five-path product, commit normally and record the actual committed implementation_accepted event.
+- [x] After publishing and retiring checked authoring, prepare the distinct plan-bound own-CI3.12 checkout. Obtain a genuine fresh route and existing execution gate before implementing only the five declared paths with mirrored semantics and meaningful CLI/delivered-consumer behavior.
+- [x] Observe actual changed-code successful, failed143 and assumption-breaking byte correspondence with immutable inputs, then update CHANGELOG. Pass both full focused commands, exact-target preflight/independent clearance and both unchanged original authoritative commands; retain every actual failure under its normal diagnosis gate.
+- [x] Accept only the independently cleared exact five-path product, commit normally and record the actual committed implementation_accepted event.
 
 ## Validation Notes
 
@@ -88,3 +88,10 @@ checked_summary_ja: 保持されたコマンド出力のdigestと指定原本を
 - An earlier candidate-binding assertion stopped before prototype/process execution: a similarly named capture503e0c2a belonged to a different successful operation. Exact retained after528 timeout capture951a0dbb was then located and hash-matched before the one actual prototype run. No historical validation or failed operation was repeated.
 - Orca Issue29 research supplied verified existing reference-comparison contracts, not per-finding identities or causal proof. Selected520 finals had no tested explicit finding-ID token; a local ordinal is not a global identity. Other originals and broader requirements remain unassessed, not deleted, shelved or universally blocked.
 - Known semantic-reference LSP requests remain unsupported(-32601); use scoped literal caller mapping and actual thin Root delegation, not a complete graph claim or broad protected-source search. Preserve the separately logged532 read-scope incident, sanitized local feedback draft and all prior stops without reproducing forbidden body content.
+- Checked authoring8055cada was published and its exact checkout/temporary branch retired before distinct own-CI3.12 implementation admission. Genuine minimal native route, normal route admission, canonical current-work and existing execution gate all passed before product writes; no writable worker was delegated.
+- Actual changed Root/shared CLI proof passed35 calls: original16 default/old-role JSON/text outputs remained byte-identical; accepted531 output9bf8de8a and retained failed521 output951a0dbb matched declarations0/143 without parsing either capture. Unknown, negative, explicit-empty and conflicting facts, equal-byte aliases, binary/unmatched sources and schema8-only selection remained distinct. All6 original state/capture/receipt/journal hashes were unchanged; no raw body or private capture path was emitted. The throwaway harness was removed.
+- Both original complete focused witnesses passed in the task's own Python3.12.10 environment: python3 tests/test-hooks.py ran274 tests including actual fresh/updated JSON/text consumers; python3 scripts/check-copier-template.py passed its existing inventory/bridge predicate, not complete prose or dependency-graph equality.
+- Current targetfccc6de8 passed existing adversarial preflight and necessary-review assessment. Genuine fresh first native review session06ba24d7 supplied a receipt binding the same genesis, plan, patch, policy and all9 current ordered specifications, inherited0 observed turns and no findings. The unchanged returned parent command admitted it through the canonical registry; worker claims alone were not accepted.
+- Both unchanged original full product authorities passed in the same own-CI3.12 environment: scripts/lint-project-workflow.sh actual0 in1725.806s and tests/smoke.sh actual0 in152.571s, each through uv run --locked. Exact captured-output digests were recorded by the normal authoritative-validation operation; no product validation failed or diagnosis hold was bypassed.
+- Parent accepted only the5 declared product paths after those witnesses. The staged binary full-index patch matched the independently cleared target exactly, normal product commita7e7a0dd76678a5b794133d6f7407f9b91e3d670 was recorded through implementation_accepted and the existing completion gate passed. Lifecycle archive/publication/retirement and subsequent Issue reflection remain separate operations, not inferred from this commit.
+- Matching opaque bytes and declared statuses prove no genuine command, validation acceptance, source authentication, stop resolution, stable finding identity, complete history or comparative effect. No model/provider/account/payment/permission change, remote push, current public URL change or whole-Issue completion was made; original stopped sources and unknown consumption remain preserved.
