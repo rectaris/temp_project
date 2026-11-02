@@ -236,6 +236,17 @@ def declared_prior_execution_journals() -> tuple[list[bytes], dict]:
     return rows, child
 
 
+def declared_parent_timeout_journals() -> tuple[list[bytes], dict]:
+    """Declared stopped-source metadata, never authorization to resume it."""
+    rows, child = declared_prior_execution_journals()
+    child["genesis"]["prior_execution"].update(
+        state="diagnosis_required",
+        transition={"kind": "parent_validation_timeout",
+                    "authorization": "PRIVATE_AUTHORIZATION_PATH"},
+    )
+    return rows, child
+
+
 def model_evidence_manifest(
     root: Path,
     run_id: str = "run-a",
@@ -1218,6 +1229,143 @@ class ResourceSummaryTest(unittest.TestCase):
                     refused = run_summary("--execution-journal", str(successor), "--prior-execution-links")
                     self.assertEqual((refused.returncode, refused.stdout), (1, ""))
                     self.assertNotIn("PRIVATE_", default.stdout + refused.stdout + refused.stderr)
+
+    def test_declared_parent_timeout_keeps_roles_prefix_positions_privacy_and_nonmutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows, child = declared_parent_timeout_journals()
+            source, alias, successor = root / "source.jsonl", root / "alias.jsonl", root / "child.jsonl"
+            original_source = b"".join(rows)
+            original_child = (json.dumps(child) + "\n").encode()
+            source.write_bytes(original_source)
+            alias.write_bytes(original_source)
+            successor.write_bytes(original_child)
+            inputs = ["--execution-journal", str(successor), "--execution-journal", str(source),
+                      "--execution-journal", str(alias), "--prior-execution-links", "--reconstruction-links"]
+            for command in (ROOT_SUMMARY, SUMMARY):
+                baseline = run_summary(*inputs, "--format", "json", command=command)
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                for fmt in ("json", "text"):
+                    result = run_summary(*inputs, "--parent-timeout-links", "--format", fmt, command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    self.assertNotIn("operation:", result.stdout)
+                    if fmt == "text":
+                        self.assertIn('"source_sequence": 2', result.stdout)
+                        self.assertIn('"source_line": 3', result.stdout)
+                        self.assertIn('"correspondence": "matching_metadata"', result.stdout)
+                        continue
+                    data = json.loads(result.stdout)
+                    view = data["execution_journals"]
+                    link = view.pop("parent_timeout_links")[0]
+                    self.assertEqual(data, json.loads(baseline.stdout))
+                    self.assertEqual((link["declaration"], link["correspondence"],
+                                      link["source_input_number"], link["source_sequence"], link["source_line"]),
+                                     ("parent_validation_timeout", "matching_metadata", 2, 2, 3))
+                    self.assertEqual(view["prior_execution_links"][0]["declaration"], "not_observed")
+                    self.assertEqual(view["reconstruction_links"][0]["declaration"], "not_observed")
+                    self.assertEqual(view["duplicate_inputs_ignored"], 1)
+                    self.assertEqual(view["journals"][1]["event_details_omitted"], 10)
+                    self.assertEqual(view["execution_authority"], "not_observed")
+            self.assertEqual(source.read_bytes(), original_source)
+            self.assertEqual(successor.read_bytes(), original_child)
+
+    def test_declared_parent_timeout_preserves_explicit_absence_unknown_and_partial_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows, child = declared_parent_timeout_journals()
+            source, successor = root / "source.jsonl", root / "child.jsonl"
+            for variant, declaration in (
+                ("missing_prior", "not_observed"), ("null_prior", "no_parent_timeout_declared"),
+                ("null_transition", "no_parent_timeout_declared"), ("missing_state", "not_observed"),
+                ("other_state", "not_observed"), ("missing_transition", "not_observed"),
+                ("missing_kind", "not_observed"), ("other_family", "not_observed"),
+                ("missing_source", "not_observed"), ("missing_chain", "not_observed"),
+            ):
+                with self.subTest(variant=variant):
+                    current = copy.deepcopy(child)
+                    prior = current["genesis"]["prior_execution"]
+                    if variant == "missing_prior":
+                        del current["genesis"]["prior_execution"]
+                    elif variant == "null_prior":
+                        current["genesis"]["prior_execution"] = None
+                    elif variant == "null_transition":
+                        prior["transition"] = None
+                    elif variant == "other_state":
+                        prior["state"] = "accepted"
+                    elif variant == "missing_kind":
+                        del prior["transition"]["kind"]
+                    elif variant == "other_family":
+                        prior["transition"]["kind"] = "reconstruction"
+                    else:
+                        key = {"missing_state": "state", "missing_transition": "transition",
+                               "missing_source": "genesis_digest", "missing_chain": "event_chain_digest"}[variant]
+                        del prior[key]
+                    successor.write_text(json.dumps(current) + "\n")
+                    result = run_summary("--execution-journal", str(successor),
+                                         "--parent-timeout-links", "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    link = json.loads(result.stdout)["execution_journals"]["parent_timeout_links"][0]
+                    self.assertEqual(link["declaration"], declaration)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+            successor.write_text(json.dumps(child) + "\n")
+            missing = run_summary("--execution-journal", str(successor),
+                                  "--parent-timeout-links", "--format", "json")
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            self.assertEqual(json.loads(missing.stdout)["execution_journals"]["parent_timeout_links"][0][
+                "correspondence"], "source_not_supplied")
+            for selected_rows, correspondence, status in (
+                (rows[:2], "not_observed", 0),
+                (rows[:2] + [b'{"broken":\n'], "not_observed", 1),
+                (rows[:3] + [b'{"broken":\n'], "matching_metadata", 1),
+                (rows[:1], "not_observed", 0),
+            ):
+                with self.subTest(correspondence=correspondence, status=status):
+                    source.write_bytes(b"".join(selected_rows))
+                    result = run_summary("--execution-journal", str(successor), "--execution-journal", str(source),
+                                         "--parent-timeout-links", "--format", "json")
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    view = json.loads(result.stdout)["execution_journals"]
+                    self.assertEqual(view["complete"], status == 0)
+                    self.assertEqual(view["parent_timeout_links"][0]["correspondence"], correspondence)
+
+    def test_declared_parent_timeout_refuses_known_invalid_ids_before_missing_qualifiers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, child = declared_parent_timeout_journals()
+            successor = root / "child.jsonl"
+            for variant in ("prior_type", "transition_type", "bad_source", "bad_chain",
+                            "self", "self_missing_chain", "self_missing_state", "self_missing_transition"):
+                with self.subTest(variant=variant):
+                    current = copy.deepcopy(child)
+                    prior = current["genesis"]["prior_execution"]
+                    if variant == "prior_type":
+                        current["genesis"]["prior_execution"] = ["PRIVATE_INVALID_PRIOR"]
+                    elif variant == "transition_type":
+                        prior["transition"] = ["PRIVATE_INVALID_TRANSITION"]
+                    elif variant == "bad_source":
+                        prior["genesis_digest"] = True
+                        del prior["event_chain_digest"]
+                    elif variant == "bad_chain":
+                        prior["event_chain_digest"] = "PRIVATE_INVALID_DIGEST"
+                        del prior["genesis_digest"]
+                    else:
+                        prior["genesis_digest"] = current["genesis"]["genesis_digest"]
+                        if variant != "self":
+                            del prior[{"self_missing_chain": "event_chain_digest", "self_missing_state": "state",
+                                       "self_missing_transition": "transition"}[variant]]
+                    successor.write_text(json.dumps(current) + "\n")
+                    default = run_summary("--execution-journal", str(successor), "--format", "json")
+                    self.assertEqual(default.returncode, 0, default.stderr)
+                    self.assertNotIn("parent_timeout_links", json.loads(default.stdout)["execution_journals"])
+                    refused = run_summary("--execution-journal", str(successor), "--parent-timeout-links")
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_", default.stdout + refused.stdout + refused.stderr)
+            snapshot = write_json(root / "snapshot.json", execution_projection())
+            baseline = run_summary(str(snapshot))
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            missing_journal = run_summary(str(snapshot), "--parent-timeout-links")
+            self.assertEqual((missing_journal.returncode, missing_journal.stdout), (2, ""))
 
     def test_journal_preserves_producer_time_values_and_text_source_completeness(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3038,6 +3186,9 @@ finally:
             _, prior_child = declared_prior_execution_journals()
             prior_journal = root / "prior-child.jsonl"
             prior_journal.write_text(json.dumps(prior_child) + "\n")
+            _, timeout_child = declared_parent_timeout_journals()
+            timeout_journal = root / "timeout-child.jsonl"
+            timeout_journal.write_text(json.dumps(timeout_child) + "\n")
             receipt = root / "PRIVATE_INSTALLED_RECEIPT"
             receipt.write_bytes(b"\xffPRIVATE_INSTALLED_BYTES\x00")
             payload = execution_projection()
@@ -3078,6 +3229,20 @@ finally:
                                  ("matching_metadata", 2, 3))
                 self.assertEqual(view["reconstruction_links"][0]["declaration"],
                                  "no_reconstruction_declared")
+                self.assertEqual(view["execution_authority"], "not_observed")
+                self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                result = run_summary("--execution-journal", str(timeout_journal),
+                                     "--execution-journal", str(source_journal),
+                                     "--parent-timeout-links", "--prior-execution-links", "--reconstruction-links",
+                                     "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                view = json.loads(result.stdout)["execution_journals"]
+                link = view["parent_timeout_links"][0]
+                self.assertEqual((link["declaration"], link["correspondence"],
+                                  link["source_sequence"], link["source_line"]),
+                                 ("parent_validation_timeout", "matching_metadata", 2, 3))
+                self.assertEqual(view["prior_execution_links"][0]["declaration"], "not_observed")
+                self.assertEqual(view["reconstruction_links"][0]["declaration"], "not_observed")
                 self.assertEqual(view["execution_authority"], "not_observed")
                 self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
 

@@ -1819,12 +1819,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--prior-execution-links", action="store_true",
         help="relate declared accepted/null-transition source metadata using only explicit journals",
     )
+    parser.add_argument(
+        "--parent-timeout-links", action="store_true",
+        help="relate declared parent-validation-timeout source metadata using only explicit journals",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     if args.reconstruction_links and not args.execution_journal:
         parser.error("--reconstruction-links requires --execution-journal")
     if args.prior_execution_links and not args.execution_journal:
         parser.error("--prior-execution-links requires --execution-journal")
+    if args.parent_timeout_links and not args.execution_journal:
+        parser.error("--parent-timeout-links requires --execution-journal")
     if not args.inputs and not args.omp_session and not args.execution_journal:
         parser.error("at least one explicit input is required")
     return args
@@ -1862,6 +1868,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.execution_journal, report["execution_runs"],
                 reconstruction_links=args.reconstruction_links,
                 prior_execution_links=args.prior_execution_links,
+                parent_timeout_links=args.parent_timeout_links,
             )
         try:
             if args.format == "json":

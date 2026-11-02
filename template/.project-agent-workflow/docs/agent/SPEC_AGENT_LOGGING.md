@@ -321,6 +321,22 @@ python3 .project-agent-workflow/scripts/summarize-agent-run.py --execution-journ
 - Keep existing no-follow acquisition, duplicate-source handling, byte/line/input/detail/output bounds and no-write/no-network/no-controller behavior. Open no declared state path, receipt, contract or unselected ancestor, and emit no evidence body, event ID, command or private reference.
 - Correspondence is metadata only. It does not authenticate execution, ownership, review, validation, cumulative history or current authority, order OMP sessions, settle findings, or establish efficiency. Keep `journal_verified`, `causal_attribution` and `execution_authority` as `not_observed`.
 
+### Declared Parent-Validation-Timeout Source Correspondence
+
+`--parent-timeout-links` is an optional caller-supplied CLI switch requesting declared parent-validation-timeout source correspondence from explicitly selected journal prefixes only. It requires at least one `--execution-journal`.
+
+```sh
+python3 .project-agent-workflow/scripts/summarize-agent-run.py --execution-journal "$SOURCE_JOURNAL_JSONL" --execution-journal "$CHILD_JOURNAL_JSONL" --parent-timeout-links --format json
+```
+
+- `parent_timeout_links` is the optional report attribute containing declared parent-validation-timeout source correspondence rows, not authenticated history or permission. JSON places it under `execution_journals`; text carries the same metadata. Without this option, existing default, reconstruction and accepted-prior output and refusals are unchanged.
+- Recognize only a nonnull `prior_execution` declaring `state: diagnosis_required` and an object `transition` declaring `kind: parent_validation_timeout`. Compare the outer `genesis_digest` and `event_chain_digest` only with explicitly selected source prefixes. A supported declaration is `parent_validation_timeout`; correspondence is `matching_metadata`, `source_not_supplied` or `not_observed`. A match includes selected input number, sequence and line, including genesis and older omitted event details.
+- `no_parent_timeout_declared` is an absence value for explicit null `prior_execution` or explicit null `transition` only. Missing declarations, qualifiers or source identities and other nonnull transition families remain `not_observed`. Neither absence nor a supported declaration proves what actually happened.
+- Refuse non-object prior/transition metadata, malformed present outer digests and source-genesis self-reference before stdout. Check known malformed/self outer identities before missing qualifiers or another missing identity can hide them; never echo private bodies or paths.
+- A clean short source or an unobserved opaque chain digest is not a contradiction or full-history claim. Preserve ordinary nonzero partial-input results while retaining any already observed matching prefix. Differing selected bytes for one genesis still refuse.
+- All three relation options may be selected together with distinct declaration rules and arrays and one shared transient prefix index. Preserve existing no-follow acquisition, deduplication and byte/line/input/detail/output bounds.
+- Observe one hop only. Never open the declared authorization reference, state path, contract or unselected ancestor, replay a controller, clear a stop or infer approval, actual timeout cause, source authenticity, findings resolution, complete history, global recency or efficiency. `journal_verified`, `causal_attribution` and `execution_authority` remain `not_observed`.
+
 ## Explicit OMP Session Views
 
 Use the existing `inspect-agent-session` skill for the read-only investigation order, not another state ledger. Supply only the selected local version3 JSONL files:

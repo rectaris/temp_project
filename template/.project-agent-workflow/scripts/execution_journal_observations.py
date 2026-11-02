@@ -101,9 +101,39 @@ def _declared_prior_execution(initial: dict[str, Any]) -> dict[str, Any]:
             "source_event_chain_digest": chain}
 
 
+def _declared_parent_timeout(initial: dict[str, Any]) -> dict[str, Any]:
+    unknown = {"declaration": "not_observed"}
+    absent = {"declaration": "no_parent_timeout_declared"}
+    if "prior_execution" not in initial:
+        return unknown
+    prior = initial["prior_execution"]
+    if prior is None:
+        return absent
+    if not isinstance(prior, dict):
+        raise ValueError("malformed_parent_timeout")
+    source, chain = prior.get("genesis_digest"), prior.get("event_chain_digest")
+    if any(value is not None and not is_digest(value) for value in (source, chain)):
+        raise ValueError("malformed_parent_timeout")
+    if source == initial["genesis_digest"]:
+        raise ValueError("conflicting_parent_timeout")
+    if "transition" not in prior:
+        return unknown
+    transition = prior["transition"]
+    if transition is None:
+        return absent
+    if not isinstance(transition, dict):
+        raise ValueError("malformed_parent_timeout")
+    if (prior.get("state") != "diagnosis_required"
+            or transition.get("kind") != "parent_validation_timeout"
+            or source is None or chain is None):
+        return unknown
+    return {"declaration": "parent_validation_timeout", "source_genesis_digest": source,
+            "source_event_chain_digest": chain}
+
+
 def observe(
     path: str, number: int, snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
-    prior_execution_links: bool = False,
+    prior_execution_links: bool = False, parent_timeout_links: bool = False,
 ) -> dict[str, Any]:
     source = Path(path).absolute()
     if ".." in source.parts:
@@ -118,7 +148,9 @@ def observe(
     previous = genesis = None
     related: list[dict[str, Any]] = []
     wanted: set[int] = set()
-    prefixes: dict[str, int] | None = {} if reconstruction_links or prior_execution_links else None
+    prefixes: dict[str, int] | None = (
+        {} if reconstruction_links or prior_execution_links or parent_timeout_links else None
+    )
     declarations: dict[str, dict[str, Any]] = {}
     with sources.acquire_source(source, number) as descriptor:
         metadata = os.fstat(descriptor)
@@ -160,6 +192,8 @@ def observe(
                                 declarations["reconstruction"] = _declared_reconstruction(initial)
                             if prior_execution_links:
                                 declarations["prior_execution"] = _declared_prior_execution(initial)
+                            if parent_timeout_links:
+                                declarations["parent_timeout"] = _declared_parent_timeout(initial)
                         continue
                     if (not isinstance(row, dict) or set(row) != EVENT_KEYS
                             or type(row["schema_version"]) is not int or row["schema_version"] != 8
@@ -277,7 +311,7 @@ def _source_links(
 
 def summarize(
     paths: list[str], snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
-    prior_execution_links: bool = False,
+    prior_execution_links: bool = False, parent_timeout_links: bool = False,
 ) -> dict[str, Any]:
     projections = [s for s in snapshots if "projection" in s]
     journals: list[dict[str, Any]] = []
@@ -285,7 +319,8 @@ def summarize(
     duplicates = 0
     for number, path in enumerate(paths, 1):
         journal = observe(path, number, projections, reconstruction_links=reconstruction_links,
-                          prior_execution_links=prior_execution_links)
+                          prior_execution_links=prior_execution_links,
+                          parent_timeout_links=parent_timeout_links)
         genesis, source = journal["genesis_digest"], journal["source_digest"]
         if genesis in seen:
             if seen[genesis] != source:
@@ -301,13 +336,15 @@ def summarize(
             "observation_scope": "selected_source_prefix_only",
             "hash_relations": "local_metadata_only", "journal_verified": "not_observed",
             "causal_attribution": "not_observed", "execution_authority": "not_observed"}
-    if reconstruction_links or prior_execution_links:
+    if reconstruction_links or prior_execution_links or parent_timeout_links:
         # One optional prefix index per source, removed from every public journal.
         selected = {j["genesis_digest"]: (j, j.pop("_link_observations")) for j in journals}
         if reconstruction_links:
             report["reconstruction_links"] = _source_links(selected, "reconstruction")
         if prior_execution_links:
             report["prior_execution_links"] = _source_links(selected, "prior_execution")
+        if parent_timeout_links:
+            report["parent_timeout_links"] = _source_links(selected, "parent_timeout")
     return report
 
 
@@ -336,6 +373,10 @@ def render(report: dict[str, Any]) -> str:
         lines.append("### Declared accepted prior-execution source correspondence (metadata only)")
         for link in report["prior_execution_links"]:
             lines.append("  prior execution: " + json.dumps(link, sort_keys=True))
+    if "parent_timeout_links" in report:
+        lines.append("### Declared parent-validation-timeout source correspondence (metadata only)")
+        for link in report["parent_timeout_links"]:
+            lines.append("  parent timeout: " + json.dumps(link, sort_keys=True))
     lines.append(f"- duplicate_inputs_ignored={report['duplicate_inputs_ignored']} "
                  f"unmatched_snapshot_digests={report['unmatched_snapshot_digests']}")
     return "\n".join(lines)
