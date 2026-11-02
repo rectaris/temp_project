@@ -2077,6 +2077,7 @@ class ResourceSummaryTest(unittest.TestCase):
             self.assertIn("run-\u00e9".encode("utf-8"), result.stdout)
 
     def test_deeply_nested_manifest_fails_without_a_traceback(self) -> None:
+        """Reject the non-object even if JSON decoding supports this depth."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             manifest = root / "manifest.json"
@@ -2084,7 +2085,6 @@ class ResourceSummaryTest(unittest.TestCase):
             result = run_summary(str(manifest))
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("Traceback", result.stderr)
-            self.assertIn("not valid UTF-8 JSON", result.stderr)
 
     def test_oversized_integer_in_a_manifest_fails_without_a_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
