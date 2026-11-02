@@ -2659,14 +2659,18 @@ class PlanAuthoringTest(unittest.TestCase):
                 python, stdlib = self._scope_runtime(base / "runtime")
                 marker = base / "shutdown-dependency-executed"
                 attempt = base / "shutdown-import-attempted"
-                packages = stdlib / "site-packages"
-                (packages / "sitecustomize.py").write_text(
+                customizer = stdlib / "sitecustomize.py"
+                if customizer.is_symlink():
+                    customizer.unlink()  # Replace only this fixture-owned link.
+                customizer.write_text(
                     "import atexit\nfrom pathlib import Path\n"
                     + "def late_scope_import():\n"
                     + f"    Path({str(attempt)!r}).write_text('attempted')\n"
                     + "    __import__('scope_exit_dependency')\n"
                     + "atexit.register(late_scope_import)\n")
-                dependency = packages / "scope_exit_dependency.py"
+                dependency = stdlib / "scope_exit_dependency.py"
+                if dependency.is_symlink():
+                    dependency.unlink()
                 dependency.write_text("from pathlib import Path\n"
                                       + f"Path({str(marker)!r}).write_text('executed')\n"
                                       )
@@ -2675,6 +2679,16 @@ class PlanAuthoringTest(unittest.TestCase):
                 os.link(dependency, target)
                 effect = base / "actual-helper-started"
                 before = target.read_bytes()
+                control = subprocess.run(
+                    [str(python), "-I", "-B", "-c", "pass"], cwd=root,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, timeout=5, check=False,
+                )
+                self.assertEqual(0, control.returncode, control.stderr)
+                self.assertTrue(attempt.exists())
+                self.assertTrue(marker.exists())
+                attempt.unlink()
+                marker.unlink()
                 result = _instrumented_scope_cli(
                     program, [str(selected), str(root), profile, str(source), str(python),
                               str(helper), str(effect), str(marker)], root)
