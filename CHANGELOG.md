@@ -2,6 +2,9 @@
 
 ## 未リリース
 
+- Root専用の問題セットCLIで、`--holdout-from`の日時形式をargparseのhelpへ渡すときだけ`%`をエスケープするようにした。
+  Python 3.14のparser構築時の失敗を修正し、表示する日時形式と日時の解析・整形は変えない。
+
 - 親が期限で検証を打ち切った場合に、同じ計画の新しい実行を始める任意入力`--parent-timeout-evidence`を`init`と`prepare-parent-direct`へ追加した。
   元の失敗、独立診断、候補と追記済み計画を照合し、停止中のstateやjournal、正規registryを変更せずに履歴を引き継ぐ。
   初期化するtaskの現在のdiffも明示原本へ結び付け、lock内での対象の差替えを拒否する。

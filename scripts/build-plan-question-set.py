@@ -639,7 +639,10 @@ def main(argv: list[str] | None = None) -> int:
     build = commands.add_parser("build", help="print the question set report to stdout")
     build.add_argument("--repo", help="repository to read; defaults to the current directory")
     build.add_argument("--revision", default="HEAD", help="revision whose plan files are enumerated")
-    build.add_argument("--holdout-from", default=DEFAULT_HOLDOUT_FROM, help="UTC cutoff, " + TIMESTAMP_FORMAT)
+    build.add_argument(
+        "--holdout-from", default=DEFAULT_HOLDOUT_FROM,
+        help="UTC cutoff, " + TIMESTAMP_FORMAT.replace("%", "%%"),
+    )
     build.add_argument("--min-class-count", type=int, default=DEFAULT_MIN_CLASS_COUNT)
     verify = commands.add_parser("verify", help="regenerate a saved report from committed history")
     verify.add_argument("report", type=Path)
