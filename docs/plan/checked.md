@@ -392,3 +392,4 @@ id	path
 528	docs/plan/checked/2026/11/01-15/528-validate-direct-task-purpose.md
 529	docs/plan/checked/2026/11/01-15/529-admit-fresh-execution-after-parent-validation-timeout.md
 521	docs/plan/checked/2026/11/01-15/521-observe-declared-prior-execution-links.md
+530	docs/plan/checked/2026/11/01-15/530-preserve-literal-question-set-timestamp-help.md

@@ -1,6 +1,6 @@
 # Preserve literal timestamp help in the offline question-set CLI
 
-status: in_progress
+status: checked
 primary_invariant: Interpret percent signs only at the argparse timestamp-help boundary while preserving UTC parsing, bounded offline history, report verification and repository/credential isolation.
 task_types:
   - planning_docs
@@ -58,13 +58,21 @@ checked_summary_ja: 問題セットCLIのtimestamp helpを日時文法を保っ�
 
 ## Tasks
 
-- [ ] Publish and retire checked authoring before implementation, then prepare the distinct bound plan checkout and own3.12 environment; carry prior accepted/history/unknown observations without new-run evidence credit.
-- [ ] Escape only the existing help argument and update CHANGELOG. Exercise the actual3.14 help surface and existing consumer regression commands before broad validation.
-- [ ] Complete parent preflight, necessary-review assessment and fresh exact-target independent review. Run both unchanged authoritative commands in the own3.12 locked environment; retain every failure and use existing diagnosis gates if needed.
-- [ ] Accept only the reviewed in-scope product, commit normally, complete/finalize, locally publish and retire the exact task checkout/branch. Reflect only evidence-scoped Issue facts, then proceed to the separate shutdown fixture goal.
+- [x] Publish and retire checked authoring before implementation, then prepare the distinct bound plan checkout and own3.12 environment; carry prior accepted/history/unknown observations without new-run evidence credit.
+- [x] Escape only the existing help argument and update CHANGELOG. Exercise the actual3.14 help surface and existing consumer regression commands before broad validation.
+- [x] Complete parent preflight, necessary-review assessment and fresh exact-target independent review. Run both unchanged authoritative commands in the own3.12 locked environment; retain every failure and use existing diagnosis gates if needed.
+- [x] Accept only the reviewed in-scope product, commit normally, complete/finalize, locally publish and retire the exact task checkout/branch. Reflect only evidence-scoped Issue facts, then proceed to the separate shutdown fixture goal.
 
 ## Validation Notes
 
 - Pre-activation evidence: actual full3.14 failure177bd59b and confirmed diagnosis5be248bd are retained, not rerun for confirmation or reclassified as passes. Ownerc7ca0ec3 ordered this separate follow-up after Source521.
 - Source521 accepted product99993c2d, normal closure/local publication4462b03, retirement6791a159 and actual Issue31 reflectionc87249f9 remain historical; no old route/review/validation receipt becomes current proof.
 - Current known cumulative observations88corrections/11diagnoses/148formal/6reconstructions/160requests plus unknown history and eight retained obligations persist; Source478 refusal is never resent or rerouted.
+
+- Checked authoring was normally published at266ba5a and its exact task checkout/branch retired. Its initial full-lint failure35a85e66, fresh independent diagnosis8d853072, unchanged-byte Git-index preparation80bf1b4f and later complete lint/smoke0 remain retained; authoring evidence supplies no product validation credit.
+- The distinct managed implementation used normal adopted schema8 genesisb202948f, the canonical reviewer registry and a fresh real native route. The documented before-first-write execution gate passed0 before the initial two-path candidate; an earlier empty-target continuation-assessment request was refused and no correction event or counter was fabricated.
+- Actual build --help on system3.14.4 and own3.12.10 displayed the original literal UTC format. Both exact declared actual3.14 focused commands passed; the selected existing consumer classes ran25 tests, preserving cutoff/history, readonly regeneration/tamper refusal and hostile ambient-Git/credential isolation.
+- Exact target0a8f2eb6 received current-spec preflight and fresh native round1 clearance, REVIEW-VERDICT:none. Receipt session98d6e29c was admitted through the unchanged parent command and canonical registry; this does not attest provider/model identity or OS confinement.
+- Both unchanged authoritative commands passed in the implementation task's own locked3.12 environment. The target-bound original-complete-authoritative-validation report and actual captures remain private. Normal two-file product commit06176167a497b41cf0896ef95b32b33433bac151 received the committed implementation_accepted event before lifecycle preparation.
+- These closing checkboxes are provisional within the same unpublished normal completion/archive/publication transaction. The parent reports end-to-end completion only after actual local publication, exact task retirement and Issue readback; the parent goal remains open until then. No remote push or broad Issue completion is inferred.
+- The original3.14 failures remain historical facts. The separately retained shutdown fixture goal still requires its own admitted scope and acceptance; this plan establishes no whole-runtime3.14 compatibility or measured productivity improvement.
