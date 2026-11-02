@@ -394,3 +394,4 @@ id	path
 521	docs/plan/checked/2026/11/01-15/521-observe-declared-prior-execution-links.md
 530	docs/plan/checked/2026/11/01-15/530-preserve-literal-question-set-timestamp-help.md
 531	docs/plan/checked/2026/11/01-15/531-reach-shutdown-guard-callback-in-owned-stdlib.md
+532	docs/plan/checked/2026/11/01-15/532-observe-declared-parent-timeout-source-links.md
