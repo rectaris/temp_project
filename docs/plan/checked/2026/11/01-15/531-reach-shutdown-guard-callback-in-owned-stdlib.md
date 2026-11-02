@@ -1,6 +1,6 @@
 # Reach the real shutdown guard callback in the owned copied runtime
 
-status: in_progress
+status: checked
 primary_invariant: Preserve the existing shutdown guard assertion by reaching a real cold dependency in the owned copied runtime; unguarded execution succeeds, guarded late import is denied and declared input bytes remain unchanged.
 task_types:
   - planning_docs
@@ -60,12 +60,20 @@ checked_summary_ja: 終了時の保護試験で使うPython環境の配置を修
 
 ## Tasks
 
-- [ ] After publishing and retiring authoring, prepare the distinct plan-bound checkout and own environments. Repair only the declared existing fixture and CHANGELOG, preserving all original assertions and adding the real same-dependency unguarded control.
-- [ ] Run both exact focused commands and observe actual guarded/non-guarded behavior. Complete the parent preflight, necessary-review assessment, fresh exact-target independent review and both unchanged authoritative commands; retain every actual failure under its normal gate.
-- [ ] Accept only the exact independently cleared two-file product. Commit normally and record the actual committed implementation_accepted event.
+- [x] After publishing and retiring authoring, prepare the distinct plan-bound checkout and own environments. Repair only the declared existing fixture and CHANGELOG, preserving all original assertions and adding the real same-dependency unguarded control.
+- [x] Run both exact focused commands and observe actual guarded/non-guarded behavior. Complete the parent preflight, necessary-review assessment, fresh exact-target independent review and both unchanged authoritative commands; retain every actual failure under its normal gate.
+- [x] Accept only the exact independently cleared two-file product. Commit normally and record the actual committed implementation_accepted event.
 
 ## Validation Notes
 
 - The selected method is already determined by ownerc7ca0ec3 and bounded prototype0bedd6e8; no design decision is reopened. Original full3.14 failure177bd59b, diagnosis5be248bd and actual origin probeb7a4ed68 remain historical, not current passing credit.
 - Accepted Plan530 product06176167, checked/local publication7d97a818, exact retirement and fresh Issue17 reflection are retained predecessors, not current route/review/validation evidence.
 - Maintained prior observations88corrections/11diagnoses/149formal/6reconstructions/161requests plus unknown consumption and eight retained obligations persist. Source478 refusal is never resent, rephrased, split or rerouted.
+
+- Checked authoring passed both original commands in its own locked3.12 environment, published116c97abd14f6bf18ada59702b2d1870fb183d22 and retired its exact checkout/branch. Those authoring results supply no product-validation credit.
+- The distinct managed implementation admitted fresh schema8 genesis84f812fd under the adopted necessity-1 policy. A genuine new native route and the supported initial execution gate passed before product writes; no initial correction event or historical reset was fabricated.
+- The changed fixture itself drove real isolated non-bytecode control and scope CLI subprocesses for root/generated on own3.12.10 and separately owned actual3.14.4. All original guarded assertions and the added same-dependency control passed, installed customizer/dependency metadata stayed unchanged, and the throwaway observer was removed after proof.
+- Both exact focused commands passed their complete existing60-test class. Targetbab9e2a3 passed current-spec preflight and fresh independent native review with REVIEW-VERDICT:none; original receipt session49f7e201 was admitted through the unchanged parent command and canonical reviewer registry.
+- Both unchanged authoritative commands passed in the implementation task's own locked3.12 environment. The original complete target/genesis-bound report and captures remain private, including retained environment and fixture warnings; no warning-free or whole-runtime3.14 claim is made.
+- Normal two-file product commite5890ef9be9997a967133ea59e2d20e37c268107 received the actual committed implementation_accepted event before this lifecycle preparation. Parent-owned normal completion/archive, local publication/retirement and evidence-scoped Issue readback remain the required followthrough before end-to-end reporting.
+- Original failures, unknown historical consumption, eight retained obligations and the source478 refusal remain unchanged and non-rerouted. The local initial-assessment-order improvement is draft-only with unknown revision/attribution, not a tracked record or new rule. No remote push, broad Issue completion, provider/model execution or OS-confinement guarantee is inferred.
