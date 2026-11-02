@@ -171,6 +171,29 @@ def execution_projection(manifest_digest: str | None = None) -> dict:
     return payload
 
 
+def command_output_projection() -> tuple[dict, bytes]:
+    """Inert capture declarations and opaque bytes, never genuine execution proof."""
+    payload, raw = execution_projection(), b"\xffPRIVATE_COMMAND_CAPTURE\x00"
+    payload["journal"]["event_count"] = 8
+    for sequence, slot, commands in (
+        (7, "focused", [
+            {"command": "PRIVATE_COMMAND", "output_digest": digest_bytes(raw), "exit_status": 0},
+            {"command": "PRIVATE_COMMAND", "output_digest": None, "exit_status": -15},
+            {"command": "PRIVATE_COMMAND", "output_digest": digest_bytes(b""), "exit_status": None},
+        ]),
+        (8, "authoritative", [
+            {"command": "PRIVATE_COMMAND", "output_digest": digest_bytes(raw), "exit_status": 143},
+        ]),
+    ):
+        payload["current_work"][slot] = {
+            "sequence": sequence, "event_digest": digest_bytes(str(sequence).encode()),
+            "target_digest": "sha256:" + "a" * 64,
+            "evidence": {"commands": commands, "path": "PRIVATE_CAPTURE_REFERENCE"},
+        }
+    payload["current_work"]["failure"] = copy.deepcopy(payload["current_work"]["authoritative"])
+    return payload, raw
+
+
 def execution_journal(
     count: int = 6, *, tick_base: int = 0, elapsed_base: float = 0.0,
 ) -> tuple[dict, list[bytes]]:
@@ -813,6 +836,232 @@ class ResourceSummaryTest(unittest.TestCase):
             retained = next(row for row in view["retained_references"] if row["pointer"] == "/current_work/review")
             self.assertEqual((retained["receipt_input_match"], retained["receipt_input_numbers"]),
                              ("matching_bytes", [1]))
+
+    def test_command_output_matches_opaque_aliases_and_preserves_declared_statuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload, raw = command_output_projection()
+            state = write_json(root / "state.json", payload)
+            original = state.read_bytes()
+            sources = [root / name for name in ("PRIVATE_RAW", "PRIVATE_CHANGED", "PRIVATE_ALIAS", "PRIVATE_EMPTY")]
+            for source, data in zip(sources, (raw, raw + b"\n", raw, b""), strict=True):
+                source.write_bytes(data)
+            arguments = [str(state)]
+            for source in sources:
+                arguments.extend(("--command-output", str(source)))
+            for command in (ROOT_SUMMARY, SUMMARY):
+                baseline = run_summary(str(state), "--format", "json", command=command)
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                for fmt in ("json", "text"):
+                    result = run_summary(*arguments, "--format", fmt, command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    if fmt == "text":
+                        self.assertIn('"exit_status": 143', result.stdout)
+                        self.assertIn('"exit_status": -15', result.stdout)
+                        self.assertIn('"output_input_numbers": [1, 3]', result.stdout)
+                        continue
+                    report = json.loads(result.stdout)
+                    inputs = report.pop("command_output_inputs")
+                    self.assertEqual([(r["source_digest"], r["source_bytes"]) for r in inputs],
+                                     [(digest_bytes(data), len(data)) for data in (raw, raw + b"\n", raw, b"")])
+                    refs = report["execution_runs"][0]["projection"]["retained_references"]
+                    for reference in refs:
+                        outputs = reference.pop("command_outputs", None)
+                        if reference["pointer"] == "/current_work/focused":
+                            self.assertEqual([(r["exit_status"], r["output_input_match"], r["output_input_numbers"])
+                                              for r in outputs],
+                                             [(0, "matching_bytes", [1, 3]), (-15, "not_observed", []),
+                                              (None, "matching_bytes", [4])])
+                        elif reference["pointer"] in ("/current_work/authoritative", "/current_work/failure"):
+                            self.assertEqual((outputs[0]["exit_status"], outputs[0]["output_input_match"],
+                                              outputs[0]["output_input_numbers"]), (143, "matching_bytes", [1, 3]))
+                    self.assertEqual(report, json.loads(baseline.stdout))
+            result = run_summary(str(state), "--command-output", str(sources[1]), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            refs = json.loads(result.stdout)["execution_runs"][0]["projection"]["retained_references"]
+            focused = next(r for r in refs if r["pointer"] == "/current_work/focused")
+            self.assertEqual((focused["command_outputs"][0]["output_input_match"],
+                              focused["command_outputs"][0]["output_input_numbers"]), ("no_matching_bytes", []))
+            self.assertEqual((state.read_bytes(), sources[0].read_bytes(), sources[2].read_bytes()),
+                             (original, raw, raw))
+            unbound = run_summary(str(state), "--command-output", str(sources[0]), "--evidence", str(sources[0]))
+            self.assertEqual((unbound.returncode, unbound.stdout), (1, ""))
+
+    def test_command_output_keeps_unknown_empty_and_malformed_metadata_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, raw = command_output_projection()
+            source = root / "raw"
+            source.write_bytes(raw)
+            for variant, expected in (("missing", None), ("null", None), ("empty", [])):
+                with self.subTest(variant=variant):
+                    payload = copy.deepcopy(base)
+                    evidence = payload["current_work"]["focused"]["evidence"]
+                    if variant == "missing":
+                        evidence.pop("commands")
+                    else:
+                        evidence["commands"] = None if variant == "null" else []
+                    state = write_json(root / "state.json", payload)
+                    result = run_summary(str(state), "--command-output", str(source), "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    refs = json.loads(result.stdout)["execution_runs"][0]["projection"]["retained_references"]
+                    self.assertEqual(next(r for r in refs if r["pointer"] == "/current_work/focused")[
+                        "command_outputs"], expected)
+            for variant in ("array_type", "item_type", "bad_digest_missing_status", "bad_status_missing_digest"):
+                with self.subTest(variant=variant):
+                    payload = copy.deepcopy(base)
+                    evidence = payload["current_work"]["focused"]["evidence"]
+                    if variant == "array_type":
+                        evidence["commands"] = "PRIVATE_BAD_ARRAY"
+                    elif variant == "item_type":
+                        evidence["commands"][0] = False
+                    elif variant == "bad_digest_missing_status":
+                        evidence["commands"][0].update(output_digest="PRIVATE_BAD_DIGEST")
+                        evidence["commands"][0].pop("exit_status")
+                    else:
+                        evidence["commands"][0].update(exit_status=True)
+                        evidence["commands"][0].pop("output_digest")
+                    state = write_json(root / "state.json", payload)
+                    default = run_summary(str(state), "--format", "json")
+                    receipt_only = run_summary(str(state), "--review-receipt", str(source))
+                    self.assertEqual((default.returncode, receipt_only.returncode), (0, 0))
+                    self.assertNotIn("command_output_inputs", json.loads(default.stdout))
+                    refused = run_summary(str(state), "--command-output", str(source))
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_", refused.stdout + refused.stderr)
+            payload = copy.deepcopy(base)
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = True
+            state = write_json(root / "state.json", payload)
+            result = run_summary(str(state), "--command-output", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            refs = json.loads(result.stdout)["execution_runs"][0]["projection"]["retained_references"]
+            self.assertNotIn("receipt_digest", next(r for r in refs if r["pointer"] == "/current_work/review"))
+            self.assertEqual(next(r for r in refs if r["pointer"] == "/current_work/focused")[
+                "command_outputs"][0]["output_input_match"], "matching_bytes")
+
+    def test_command_output_preserves_partial_aliases_and_rejects_known_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, raw = command_output_projection()
+            source = root / "raw"
+            source.write_bytes(raw)
+            slots = ("failure", "focused", "authoritative")
+            for unknown in slots:
+                with self.subTest(unknown=unknown):
+                    payload = copy.deepcopy(base)
+                    original = payload["current_work"]["authoritative"]
+                    for slot in slots:
+                        payload["current_work"][slot] = copy.deepcopy(original)
+                    payload["current_work"][unknown]["evidence"]["commands"][0].update(
+                        output_digest=None, exit_status=None)
+                    known = [slot for slot in slots if slot != unknown]
+                    payload["current_work"][known[0]]["evidence"]["commands"][0]["exit_status"] = 0
+                    state = write_json(root / "state.json", payload)
+                    result = run_summary(str(state), "--command-output", str(source))
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+            for variant in ("digest", "count"):
+                payload = copy.deepcopy(base)
+                evidence = payload["current_work"]["authoritative"]["evidence"]
+                if variant == "digest":
+                    evidence["commands"][0]["output_digest"] = digest_bytes(b"different")
+                else:
+                    evidence["commands"] = []
+                state = write_json(root / "state.json", payload)
+                result = run_summary(str(state), "--command-output", str(source))
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+            payload = copy.deepcopy(base)
+            payload["current_work"]["failure"]["evidence"]["commands"][0].update(
+                output_digest=None, exit_status=None)
+            state = write_json(root / "state.json", payload)
+            result = run_summary(str(state), "--command-output", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            refs = json.loads(result.stdout)["execution_runs"][0]["projection"]["retained_references"]
+            partial = next(r for r in refs if r["pointer"] == "/current_work/failure")["command_outputs"][0]
+            known = next(r for r in refs if r["pointer"] == "/current_work/authoritative")["command_outputs"][0]
+            self.assertEqual((partial["output_digest"], partial["exit_status"],
+                              partial["output_input_match"], partial["output_input_numbers"]),
+                             (None, None, "not_observed", []))
+            self.assertEqual((known["exit_status"], known["output_input_match"]), (143, "matching_bytes"))
+
+    def test_command_output_refuses_duplicate_snapshot_keys_without_changing_other_kinds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload, raw = command_output_projection()
+            source = root / "raw"
+            source.write_bytes(raw)
+            serialized = json.dumps(payload, sort_keys=True)
+            state = root / "state.json"
+            reference = payload["current_work"]["authoritative"]
+            for key, value in (("output_digest", digest_bytes(raw)), ("commands", reference["evidence"]["commands"]),
+                               ("authoritative", reference), ("current_work", payload["current_work"])):
+                with self.subTest(key=key):
+                    entry = json.dumps(key) + ": " + json.dumps(value, sort_keys=True)
+                    state.write_text(serialized.replace(entry, json.dumps(key) + ": null, " + entry, 1))
+                    baseline = run_summary(str(state))
+                    self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                    refused = run_summary(str(state), "--command-output", str(source))
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            state.write_text(serialized)
+            legacy = execution_state(run_id="legacy-output-source")
+            legacy_entry = '"state": ' + json.dumps(legacy["state"])
+            legacy_path = root / "legacy.json"
+            legacy_path.write_text(json.dumps(legacy).replace(legacy_entry, '"state": "ignored", ' + legacy_entry))
+            refused = run_summary(str(legacy_path), "--command-output", str(source))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            manifest = run_manifest("manifest-output-source")
+            manifest["schema_version"] = 8
+            manifest_path = root / "manifest.json"
+            entry = '"run_id": "manifest-output-source"'
+            manifest_path.write_text(json.dumps(manifest).replace(entry, '"run_id": "ignored", ' + entry))
+            result = run_summary(str(state), str(legacy_path), str(manifest_path),
+                                 "--command-output", str(source), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["record_counts"]["execution_state"], report["record_counts"]["run_manifest"]),
+                             (2, 1))
+            self.assertEqual(report["sessions"][0]["run_id"], "manifest-output-source")
+
+    def test_command_output_keeps_shared_input_acquisition_and_output_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload, raw = command_output_projection()
+            source = root / "raw"
+            source.write_bytes(raw)
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(raw)
+            state = write_json(root / "state.json", payload)
+            arguments = [str(state), "--review-receipt", str(source), "--format", "json"]
+            for _ in range(30):
+                arguments.extend(("--command-output", str(source)))
+            result = run_summary(*arguments)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            focused = next(r for r in report["execution_runs"][0]["projection"]["retained_references"]
+                           if r["pointer"] == "/current_work/focused")
+            self.assertEqual(focused["command_outputs"][0]["output_input_numbers"], list(range(1, 31)))
+            self.assertEqual(len(report["command_output_inputs"]), 30)
+            refused = run_summary(*arguments, "--command-output", str(source))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            leaf, ancestor, fifo = root / "leaf", root / "ancestor", root / "fifo"
+            leaf.symlink_to(source)
+            ancestor.symlink_to(root, target_is_directory=True)
+            os.mkfifo(fifo)
+            for unsafe in (leaf, ancestor / source.name, fifo, root):
+                with self.subTest(unsafe=unsafe.name):
+                    refused = subprocess.run(
+                        [sys.executable, str(SUMMARY), str(state), "--command-output", str(unsafe)],
+                        capture_output=True, text=True, check=False, timeout=20)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            large = root / "large"
+            with large.open("wb") as stream:
+                stream.truncate(8 * 1024 * 1024 + 1)
+            refused = run_summary(str(state), "--command-output", str(large))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            payload["current_work"]["focused"]["evidence"]["commands"] = [
+                {"output_digest": digest_bytes(raw), "exit_status": 0} for _ in range(5000)]
+            state = write_json(root / "state.json", payload)
+            refused = run_summary(str(state), "--command-output", str(source))
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
 
     def test_projection_retains_unknown_hold_and_rejects_malformed_references(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3194,6 +3443,10 @@ finally:
             payload = execution_projection()
             payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(receipt.read_bytes())
             state = write_json(root / "receipt-state.json", payload)
+            output_payload, output_bytes = command_output_projection()
+            output_source = root / "PRIVATE_INSTALLED_OUTPUT"
+            output_source.write_bytes(output_bytes)
+            output_state = write_json(root / "output-state.json", output_payload)
 
             def check_installed_correspondence(command: Path) -> None:
                 result = run_summary("--execution-journal", str(child_journal),
@@ -3245,6 +3498,23 @@ finally:
                 self.assertEqual(view["reconstruction_links"][0]["declaration"], "not_observed")
                 self.assertEqual(view["execution_authority"], "not_observed")
                 self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                for fmt in ("json", "text"):
+                    result = run_summary(str(output_state), "--command-output", str(output_source),
+                                         "--format", fmt, command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    if fmt == "text":
+                        self.assertIn('"exit_status": 143', result.stdout)
+                        self.assertIn('"output_input_match": "matching_bytes"', result.stdout)
+                        continue
+                    report = json.loads(result.stdout)
+                    view = report["execution_runs"][0]["projection"]
+                    outputs = next(r for r in view["retained_references"]
+                                   if r["pointer"] == "/current_work/authoritative")["command_outputs"]
+                    self.assertEqual((outputs[0]["exit_status"], outputs[0]["output_input_match"],
+                                      outputs[0]["output_input_numbers"]), (143, "matching_bytes", [1]))
+                    self.assertEqual(report["command_output_inputs"][0]["source_digest"], digest_bytes(output_bytes))
+                    self.assertEqual(view["execution_authority"], "not_observed")
 
             check_installed_correspondence(fresh / ".project-agent-workflow/scripts/summarize-agent-run.py")
             updated = subprocess.run(

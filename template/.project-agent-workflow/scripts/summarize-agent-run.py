@@ -212,33 +212,33 @@ def digest_bytes(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def read_review_receipt_inputs(paths: list[str]) -> list[dict[str, Any]]:
-    """Hash only explicit opaque bytes; do not parse or verify a receipt."""
+def read_raw_digest_inputs(paths: list[str], label: str) -> list[dict[str, Any]]:
+    """Hash explicit opaque bytes without parsing or authenticating their contents."""
     inputs = []
     for number, path in enumerate(paths, 1):
         source = Path(path).absolute()
         if ".." in source.parts:
-            raise SummaryError(f"review receipt input {number} has ambiguous path components")
+            raise SummaryError(f"{label} input {number} has ambiguous path components")
         digest = hashlib.sha256()
         size = 0
         try:
             with omp_session_observations.acquire_source(source, number) as descriptor:
                 status = os.fstat(descriptor)
                 if not stat.S_ISREG(status.st_mode):
-                    raise SummaryError(f"review receipt input {number} must be a regular file")
+                    raise SummaryError(f"{label} input {number} must be a regular file")
                 if status.st_size > MAX_INPUT_BYTES:
-                    raise SummaryError(f"review receipt input {number} exceeds the input byte bound")
+                    raise SummaryError(f"{label} input {number} exceeds the input byte bound")
                 while True:
                     chunk = os.read(descriptor, min(65536, MAX_INPUT_BYTES + 1 - size))
                     if not chunk:
                         break
                     size += len(chunk)
                     if size > MAX_INPUT_BYTES:
-                        raise SummaryError(f"review receipt input {number} exceeds the input byte bound")
+                        raise SummaryError(f"{label} input {number} exceeds the input byte bound")
                     digest.update(chunk)
         except (OSError, omp_session_observations.ObservationError) as exc:
             raise SummaryError(
-                f"review receipt input {number} could not be acquired consistently"
+                f"{label} input {number} could not be acquired consistently"
             ) from exc
         inputs.append({
             "input_number": number, "source_digest": "sha256:" + digest.hexdigest(),
@@ -744,6 +744,7 @@ def _projection_digest(
 
 def _parse_execution_projection(
     payload: dict[str, Any], *, include_review_receipt: bool = False,
+    include_command_outputs: bool = False,
 ) -> dict[str, Any]:
     """Select declared metadata, not journal/receipt verification or policy gates."""
     if type(payload["schema_version"]) is not int or payload.get("events") != []:
@@ -758,6 +759,8 @@ def _parse_execution_projection(
     null_slots: list[str] = []
     sequences: dict[int, tuple[Any, Any]] = {}
     digests: dict[str, int] = {}
+    command_counts: dict[str, int] = {}
+    command_values: dict[tuple[str, int, str], Any] = {}
 
     def reference(raw: Any, pointer: str, *, review: bool = False) -> None:
         if (not isinstance(raw, dict)
@@ -790,6 +793,36 @@ def _parse_execution_projection(
                 row["receipt_digest"] = _projection_digest(
                     evidence.get("receipt_digest"), "receipt_digest", nullable=True,
                 )
+        if include_command_outputs and pointer in (
+            "/current_work/focused", "/current_work/authoritative", "/current_work/failure",
+        ):
+            row["command_outputs"] = None
+            commands = raw["evidence"].get("commands")
+            if commands is not None:
+                if not isinstance(commands, list):
+                    raise SummaryError("execution projection command array is malformed")
+                if event in command_counts and command_counts[event] != len(commands):
+                    raise SummaryError("execution projection has conflicting command counts")
+                command_counts[event] = len(commands)
+                outputs = []
+                for index, command in enumerate(commands, 1):
+                    if not isinstance(command, dict):
+                        raise SummaryError("execution projection command metadata is malformed")
+                    output = _projection_digest(
+                        command.get("output_digest"), "command output_digest", nullable=True,
+                    )
+                    status = command.get("exit_status")
+                    if status is not None and type(status) is not int:
+                        raise SummaryError("execution projection command exit_status is malformed")
+                    for field, value in (("output_digest", output), ("exit_status", status)):
+                        if value is not None:
+                            key = (event, index, field)
+                            if key in command_values and command_values[key] != value:
+                                raise SummaryError("execution projection has conflicting command metadata")
+                            command_values[key] = value
+                    outputs.append({"command_index": index, "output_digest": output,
+                                    "exit_status": status})
+                row["command_outputs"] = outputs
         references.append(row)
 
     for slot in PROJECTION_REFERENCE_SLOTS:
@@ -821,6 +854,7 @@ def _parse_execution_projection(
 def parse_execution_state(
     payload: dict[str, Any], path: str, source_digest: str, *,
     include_review_receipt: bool = False,
+    include_command_outputs: bool = False,
 ) -> dict[str, Any]:
     if payload.get("schema_version") not in (EXECUTION_STATE_SCHEMA_VERSION, 8):
         raise SummaryError(
@@ -850,7 +884,10 @@ def parse_execution_state(
             continue
         elapsed.append(require_duration(event.get("elapsed_seconds"), "elapsed checkpoint"))
     projection = (
-        _parse_execution_projection(payload, include_review_receipt=include_review_receipt)
+        _parse_execution_projection(
+            payload, include_review_receipt=include_review_receipt,
+            include_command_outputs=include_command_outputs,
+        )
         if payload["schema_version"] == 8 else None
     )
     return {
@@ -877,6 +914,7 @@ PARSERS = {
 
 def load_records(
     paths: list[str], *, include_review_receipt: bool = False,
+    include_command_outputs: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read each explicit input once, deduplicating by identity and source digest."""
 
@@ -884,13 +922,18 @@ def load_records(
     inventory: list[dict[str, Any]] = []
     seen: dict[tuple[str, str], str] = {}
     for path in paths:
-        loaded = load_json_object(path, unique_schema8_objects=include_review_receipt)
+        loaded = load_json_object(
+            path, unique_schema8_objects=include_review_receipt or include_command_outputs,
+        )
         payload = loaded["payload"]
         source_digest = loaded["source_digest"]
         kind = classify(payload, path)
         record = (
-            parse_execution_state(payload, path, source_digest, include_review_receipt=True)
-            if include_review_receipt and kind == "execution_state"
+            parse_execution_state(
+                payload, path, source_digest, include_review_receipt=include_review_receipt,
+                include_command_outputs=include_command_outputs,
+            )
+            if (include_review_receipt or include_command_outputs) and kind == "execution_state"
             else PARSERS[kind](payload, path, source_digest)
         )
         key = (record["kind"], record["identity"])
@@ -1454,6 +1497,7 @@ def summarize_model_evidence(
 def _execution_run_report(
     record: dict[str, Any], manifests: set[str], *,
     review_receipts: list[dict[str, Any]] | None = None,
+    command_output_numbers: dict[str, list[int]] | None = None,
 ) -> dict[str, Any]:
     run = {
         "run_id": record["identity"], "source_digest": record["source_digest"],
@@ -1486,6 +1530,20 @@ def _execution_run_report(
                     ),
                     receipt_input_numbers=numbers,
                 )
+            if command_output_numbers is not None and reference.get("command_outputs") is not None:
+                outputs = []
+                for command in reference["command_outputs"]:
+                    output = command["output_digest"]
+                    numbers = command_output_numbers.get(output, []) if output is not None else []
+                    outputs.append({
+                        **command,
+                        "output_input_match": (
+                            "not_observed" if output is None else
+                            "matching_bytes" if numbers else "no_matching_bytes"
+                        ),
+                        "output_input_numbers": numbers,
+                    })
+                row["command_outputs"] = outputs
             references.append(row)
         run["projection"] = {**projection, "retained_references": references}
         if review_receipts is not None:
@@ -1500,8 +1558,14 @@ def build_report(
     recomputed: set[str],
     *,
     review_receipts: list[dict[str, Any]] | None = None,
+    command_output_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     manifests = {record["source_digest"] for record in records if record["kind"] == "run_manifest"}
+    output_numbers: dict[str, list[int]] | None = None
+    if command_output_inputs is not None:
+        output_numbers = {}
+        for source in command_output_inputs:
+            output_numbers.setdefault(source["source_digest"], []).append(source["input_number"])
     report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "report_kind": "observed_run_resources",
@@ -1537,7 +1601,8 @@ def build_report(
             if record["kind"] == "candidate_manifest"
         ],
         "execution_runs": [
-            _execution_run_report(record, manifests, review_receipts=review_receipts)
+            _execution_run_report(record, manifests, review_receipts=review_receipts,
+                                  command_output_numbers=output_numbers)
             for record in records
             if record["kind"] == "execution_state"
         ],
@@ -1545,6 +1610,8 @@ def build_report(
     }
     if review_receipts is not None:
         report["review_receipt_inputs"] = review_receipts
+    if command_output_inputs is not None:
+        report["command_output_inputs"] = command_output_inputs
     return report
 
 
@@ -1749,10 +1816,20 @@ def render_text(report: dict[str, Any]) -> str:
                         f"receipt_input_match={reference['receipt_input_match']} "
                         f"receipt_input_numbers={reference['receipt_input_numbers']}"
                     )
+                if "command_outputs" in reference:
+                    lines.append("    command_outputs=" + json.dumps(reference["command_outputs"], sort_keys=True))
     lines.append("")
     if "review_receipt_inputs" in report:
         lines.append("## Explicit review receipt byte inputs")
         for source in report["review_receipt_inputs"]:
+            lines.append(
+                f"- input {source['input_number']}: source_digest={source['source_digest']} "
+                f"source_bytes={source['source_bytes']}"
+            )
+        lines.append("")
+    if "command_output_inputs" in report:
+        lines.append("## Explicit command output byte inputs")
+        for source in report["command_output_inputs"]:
             lines.append(
                 f"- input {source['input_number']}: source_digest={source['source_digest']} "
                 f"source_bytes={source['source_bytes']}"
@@ -1804,6 +1881,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="explicit raw bytes to compare with a schema-8 review digest, never receipt verification",
     )
     parser.add_argument(
+        "--command-output", action="append", default=[], metavar="PATH",
+        help="explicit opaque bytes to compare with retained schema-8 command output digests",
+    )
+    parser.add_argument(
         "--omp-session", action="append", default=[], metavar="PATH",
         help="explicit local OMP version-3 JSONL; metadata-only observations, never authority",
     )
@@ -1841,6 +1922,7 @@ def main(argv: list[str] | None = None) -> int:
     supplied = (
         list(args.inputs) + list(args.evidence) + list(args.omp_session)
         + list(args.execution_journal) + list(args.review_receipt)
+        + list(args.command_output)
     )
     try:
         if len(supplied) > MAX_INPUT_FILES:
@@ -1850,16 +1932,23 @@ def main(argv: list[str] | None = None) -> int:
             )
         records, inventory = load_records(
             list(args.inputs), include_review_receipt=bool(args.review_receipt),
+            include_command_outputs=bool(args.command_output),
         )
         if args.review_receipt and not any("projection" in record for record in records):
             raise SummaryError("--review-receipt requires an explicitly supplied schema-8 snapshot")
+        if args.command_output and not any("projection" in record for record in records):
+            raise SummaryError("--command-output requires an explicitly supplied schema-8 snapshot")
         evidence, supplied = verify_evidence(records, list(args.evidence))
         recomputed = verify_model_observations(records, supplied)
         review_receipts = (
-            read_review_receipt_inputs(args.review_receipt) if args.review_receipt else None
+            read_raw_digest_inputs(args.review_receipt, "review receipt") if args.review_receipt else None
+        )
+        command_outputs = (
+            read_raw_digest_inputs(args.command_output, "command output") if args.command_output else None
         )
         report = build_report(
             records, inventory, evidence, recomputed, review_receipts=review_receipts,
+            command_output_inputs=command_outputs,
         )
         if args.omp_session:
             report["omp_sessions"] = omp_session_observations.summarize(args.omp_session)

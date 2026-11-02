@@ -267,6 +267,23 @@ python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" --review-receipt "$RAW
 - Without the role, do not validate or project this additional digest or change default JSON/text/refusals. `--evidence` remains the separate run-manifest evidence role, including its existing refusal of an unbound supplied file; byte correspondence never replaces its verification.
 
 
+### Explicit Retained Command Output Byte Correspondence
+
+`--command-output` is a repeatable optional CLI input selecting explicit opaque command-capture file bytes for retained schema8 output-digest correspondence. It requires an explicitly selected schema8 snapshot.
+
+```sh
+python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" --command-output "$RAW_COMMAND_CAPTURE" --format json
+```
+
+- `command_output_inputs` is the optional report attribute listing selected raw command-capture input numbers, byte digests and byte lengths. Hash empty, binary and non-JSON regular files without decoding their contents. Reuse the anchored no-follow opaque reader; never open a declared capture/reference path or invoke a controller.
+- `command_outputs` is the optional retained-reference attribute containing declared command positions, output digests, statuses and selected-byte correspondence, not verified execution. Project only the `focused`, `authoritative` and `failure` slots' `evidence.commands` arrays. Each entry carries its one-based `command_index`, optional `output_digest` and declared `exit_status`; never emit the command string or capture body.
+- Missing/null command arrays are unknown (`null`); an explicit empty array is `[]`. Missing/null digests and statuses remain unknown. Zero, negative and nonzero integer statuses remain values, not a judgment of success. Refuse known malformed arrays/items/digests/statuses before stdout, even when another field is missing.
+- `output_input_match` is a per-command attribute reporting exact selected-byte correspondence as `matching_bytes`, `no_matching_bytes` or `not_observed`. A missing/null digest is never a match between unknown values. A valid digest with no equal selected bytes remains `no_matching_bytes`, not an input acquisition failure or proof about the original command.
+- `output_input_numbers` is a per-command attribute listing every role-local selected raw input number with equal bytes to the declared output digest. Keep all identical-byte copies/repeated paths and each retained reference pointer. Repeated slots for one event do not establish separate command executions. Independently known same-event command counts and per-position digests/statuses must agree; missing declarations do not erase known values or manufacture contradictions.
+- Require unique JSON keys throughout selected supported schema8 snapshots, including command fields and ancestors, through the same already-read bytes. This does not change unrelated legacy/manifest/candidate decoding or decode the opaque inputs.
+- Preserve32 total explicit inputs across all roles,8MiB per raw file,256KiB UTF-8 output, acquisition-change checks and no-write/no-network behavior. Unsafe/nonregular/oversized or observed-changing acquisition refuses before stdout without exposing private original paths or bodies; separate reads promise no atomic multi-file snapshot.
+- Without this role, do not validate/project command metadata or change any default JSON/text/refusal or existing evidence, receipt or journal meaning. `--evidence` remains the run-manifest source-verification role. A byte match never verifies command execution, validation, source authenticity, current permission, complete history, resolved findings or comparative effect; `verification` stays `declared_only` and `execution_authority`/`causal_attribution` stay `not_observed`. Use the adopted controller for actual workflow decisions.
+
 ## Explicit Execution Journal Observations
 
 Supply a schema8 JSONL journal explicitly to observe its operation metadata. A snapshot is optional and is related only when it too is supplied:
