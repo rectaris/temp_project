@@ -229,6 +229,13 @@ def declared_reconstruction_journals() -> tuple[list[bytes], dict]:
     return rows, child
 
 
+def declared_prior_execution_journals() -> tuple[list[bytes], dict]:
+    """Declared accepted/null metadata, not authenticated predecessor authority."""
+    rows, child = declared_reconstruction_journals()
+    child["genesis"]["prior_execution"].update(state="accepted", transition=None)
+    return rows, child
+
+
 def model_evidence_manifest(
     root: Path,
     run_id: str = "run-a",
@@ -1059,6 +1066,158 @@ class ResourceSummaryTest(unittest.TestCase):
                          for value in ("--execution-journal", str(root / f"absent-{i}.jsonl"))]
             bounded = run_summary(*arguments, "--reconstruction-links")
             self.assertEqual((bounded.returncode, bounded.stdout), (1, ""))
+
+    def test_declared_prior_execution_matches_explicit_prefix_and_keeps_roles_distinct(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows, child = declared_prior_execution_journals()
+            source, alias, successor = root / "source.jsonl", root / "alias.jsonl", root / "child.jsonl"
+            original_source = b"".join(rows)
+            original_child = (json.dumps(child) + "\n").encode()
+            source.write_bytes(original_source)
+            alias.write_bytes(original_source)
+            successor.write_bytes(original_child)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    result = run_summary(
+                        "--execution-journal", str(successor), "--execution-journal", str(source),
+                        "--execution-journal", str(alias), "--prior-execution-links",
+                        "--reconstruction-links", "--format", fmt, command=command,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    self.assertNotIn("operation:", result.stdout)
+                    if fmt == "text":
+                        self.assertIn('"source_sequence": 2', result.stdout)
+                        self.assertIn('"source_line": 3', result.stdout)
+                        self.assertIn('"correspondence": "matching_metadata"', result.stdout)
+                        continue
+                    view = json.loads(result.stdout)["execution_journals"]
+                    link = view["prior_execution_links"][0]
+                    self.assertEqual((link["correspondence"], link["source_input_number"],
+                                      link["source_sequence"], link["source_line"]),
+                                     ("matching_metadata", 2, 2, 3))
+                    self.assertEqual(link["source_genesis_digest"],
+                                     child["genesis"]["prior_execution"]["genesis_digest"])
+                    self.assertEqual(view["reconstruction_links"][0]["declaration"],
+                                     "no_reconstruction_declared")
+                    self.assertEqual(view["duplicate_inputs_ignored"], 1)
+                    self.assertEqual(view["journals"][1]["event_details_omitted"], 10)
+                    self.assertEqual(view["execution_authority"], "not_observed")
+            self.assertEqual(source.read_bytes(), original_source)
+            self.assertEqual(successor.read_bytes(), original_child)
+            reconstructed = copy.deepcopy(child)
+            reconstructed["genesis"]["prior_execution"]["state"] = "replan_required"
+            reconstructed["genesis"]["prior_execution"]["transition"] = (
+                declared_reconstruction_journals()[1]["genesis"]["prior_execution"]["transition"]
+            )
+            successor.write_text(json.dumps(reconstructed) + "\n")
+            result = run_summary("--execution-journal", str(successor), "--execution-journal", str(source),
+                                 "--prior-execution-links", "--reconstruction-links", "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            view = json.loads(result.stdout)["execution_journals"]
+            self.assertEqual(view["prior_execution_links"][0]["declaration"], "not_observed")
+            self.assertEqual(view["reconstruction_links"][0]["correspondence"], "matching_metadata")
+
+    def test_declared_prior_execution_preserves_absence_unknown_and_partial_prefixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows, child = declared_prior_execution_journals()
+            source, successor = root / "source.jsonl", root / "child.jsonl"
+            source.write_bytes(b"".join(rows))
+            for variant, declaration in (
+                ("missing_prior", "not_observed"), ("null_prior", "no_prior_execution_declared"),
+                ("missing_state", "not_observed"), ("missing_transition", "not_observed"),
+                ("other_state", "not_observed"), ("missing_source", "not_observed"),
+                ("missing_chain", "not_observed"),
+            ):
+                with self.subTest(variant=variant):
+                    current = copy.deepcopy(child)
+                    prior = current["genesis"]["prior_execution"]
+                    if variant == "missing_prior":
+                        del current["genesis"]["prior_execution"]
+                    elif variant == "null_prior":
+                        current["genesis"]["prior_execution"] = None
+                    elif variant == "other_state":
+                        prior["state"] = "repair_required"
+                    else:
+                        key = {"missing_state": "state", "missing_transition": "transition",
+                               "missing_source": "genesis_digest", "missing_chain": "event_chain_digest"}[variant]
+                        del prior[key]
+                    successor.write_text(json.dumps(current) + "\n")
+                    result = run_summary("--execution-journal", str(successor),
+                                         "--prior-execution-links", "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    link = json.loads(result.stdout)["execution_journals"]["prior_execution_links"][0]
+                    self.assertEqual(link["declaration"], declaration)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+            successor.write_text(json.dumps(child) + "\n")
+            missing = run_summary("--execution-journal", str(successor),
+                                  "--prior-execution-links", "--format", "json")
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            link = json.loads(missing.stdout)["execution_journals"]["prior_execution_links"][0]
+            self.assertEqual(link["correspondence"], "source_not_supplied")
+            for selected_rows, correspondence, status in (
+                (rows[:2], "not_observed", 0),
+                (rows[:2] + [b'{"broken":\n'], "not_observed", 1),
+                (rows[:3] + [b'{"broken":\n'], "matching_metadata", 1),
+            ):
+                with self.subTest(correspondence=correspondence, status=status):
+                    source.write_bytes(b"".join(selected_rows))
+                    result = run_summary("--execution-journal", str(successor),
+                                         "--execution-journal", str(source),
+                                         "--prior-execution-links", "--format", "json")
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    view = json.loads(result.stdout)["execution_journals"]
+                    self.assertEqual(view["complete"], status == 0)
+                    self.assertEqual(view["prior_execution_links"][0]["correspondence"], correspondence)
+            source.write_bytes(b"".join(rows))
+            for chain, correspondence in (
+                ("sha256:" + "f" * 64, "not_observed"),
+                (child["genesis"]["prior_execution"]["genesis_digest"], "matching_metadata"),
+            ):
+                current = copy.deepcopy(child)
+                current["genesis"]["prior_execution"]["event_chain_digest"] = chain
+                successor.write_text(json.dumps(current) + "\n")
+                result = run_summary("--execution-journal", str(successor), "--execution-journal", str(source),
+                                     "--prior-execution-links", "--format", "json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                link = json.loads(result.stdout)["execution_journals"]["prior_execution_links"][0]
+                self.assertEqual(link["correspondence"], correspondence)
+                if correspondence == "matching_metadata":
+                    self.assertEqual((link["source_sequence"], link["source_line"]), (0, 1))
+
+    def test_declared_prior_execution_rejects_known_bad_ids_without_masking_or_default_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, child = declared_prior_execution_journals()
+            successor = root / "child.jsonl"
+            for variant in ("prior_type", "bad_source", "bad_chain", "self",
+                            "self_missing_chain", "self_missing_state"):
+                with self.subTest(variant=variant):
+                    current = copy.deepcopy(child)
+                    prior = current["genesis"]["prior_execution"]
+                    if variant == "prior_type":
+                        current["genesis"]["prior_execution"] = ["PRIVATE_INVALID_PRIOR"]
+                    elif variant == "bad_source":
+                        prior["genesis_digest"] = True
+                        del prior["event_chain_digest"]
+                    elif variant == "bad_chain":
+                        prior["event_chain_digest"] = "PRIVATE_INVALID_DIGEST"
+                        del prior["genesis_digest"]
+                    else:
+                        prior["genesis_digest"] = current["genesis"]["genesis_digest"]
+                        if variant == "self_missing_chain":
+                            del prior["event_chain_digest"]
+                        elif variant == "self_missing_state":
+                            del prior["state"]
+                    successor.write_text(json.dumps(current) + "\n")
+                    default = run_summary("--execution-journal", str(successor), "--format", "json")
+                    self.assertEqual(default.returncode, 0, default.stderr)
+                    self.assertNotIn("prior_execution_links", json.loads(default.stdout)["execution_journals"])
+                    refused = run_summary("--execution-journal", str(successor), "--prior-execution-links")
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_", default.stdout + refused.stdout + refused.stderr)
 
     def test_journal_preserves_producer_time_values_and_text_source_completeness(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2876,6 +3035,9 @@ finally:
             source_journal, child_journal = root / "source.jsonl", root / "child.jsonl"
             source_journal.write_bytes(b"".join(rows))
             child_journal.write_text(json.dumps(child) + "\n")
+            _, prior_child = declared_prior_execution_journals()
+            prior_journal = root / "prior-child.jsonl"
+            prior_journal.write_text(json.dumps(prior_child) + "\n")
             receipt = root / "PRIVATE_INSTALLED_RECEIPT"
             receipt.write_bytes(b"\xffPRIVATE_INSTALLED_BYTES\x00")
             payload = execution_projection()
@@ -2903,6 +3065,19 @@ finally:
                                   review["receipt_input_numbers"]),
                                  (digest_bytes(receipt.read_bytes()), "matching_bytes", [1]))
                 self.assertEqual(view["receipt_verified"], "not_observed")
+                self.assertEqual(view["execution_authority"], "not_observed")
+                self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                result = run_summary("--execution-journal", str(prior_journal),
+                                     "--execution-journal", str(source_journal),
+                                     "--prior-execution-links", "--reconstruction-links",
+                                     "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                view = json.loads(result.stdout)["execution_journals"]
+                link = view["prior_execution_links"][0]
+                self.assertEqual((link["correspondence"], link["source_sequence"], link["source_line"]),
+                                 ("matching_metadata", 2, 3))
+                self.assertEqual(view["reconstruction_links"][0]["declaration"],
+                                 "no_reconstruction_declared")
                 self.assertEqual(view["execution_authority"], "not_observed")
                 self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
 

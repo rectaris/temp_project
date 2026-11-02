@@ -80,8 +80,30 @@ def _declared_reconstruction(initial: dict[str, Any]) -> dict[str, Any]:
             "source_event_chain_digest": chain}
 
 
+def _declared_prior_execution(initial: dict[str, Any]) -> dict[str, Any]:
+    unknown = {"declaration": "not_observed"}
+    if "prior_execution" not in initial:
+        return unknown
+    prior = initial["prior_execution"]
+    if prior is None:
+        return {"declaration": "no_prior_execution_declared"}
+    if not isinstance(prior, dict):
+        raise ValueError("malformed_prior_execution")
+    source, chain = prior.get("genesis_digest"), prior.get("event_chain_digest")
+    if any(value is not None and not is_digest(value) for value in (source, chain)):
+        raise ValueError("malformed_prior_execution")
+    if source == initial["genesis_digest"]:
+        raise ValueError("conflicting_prior_execution")
+    if (prior.get("state") != "accepted" or "transition" not in prior
+            or prior["transition"] is not None or source is None or chain is None):
+        return unknown
+    return {"declaration": "prior_execution", "source_genesis_digest": source,
+            "source_event_chain_digest": chain}
+
+
 def observe(
     path: str, number: int, snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
+    prior_execution_links: bool = False,
 ) -> dict[str, Any]:
     source = Path(path).absolute()
     if ".." in source.parts:
@@ -96,8 +118,8 @@ def observe(
     previous = genesis = None
     related: list[dict[str, Any]] = []
     wanted: set[int] = set()
-    prefixes: dict[str, int] | None = {} if reconstruction_links else None
-    declaration = None
+    prefixes: dict[str, int] | None = {} if reconstruction_links or prior_execution_links else None
+    declarations: dict[str, dict[str, Any]] = {}
     with sources.acquire_source(source, number) as descriptor:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_BYTES:
@@ -134,7 +156,10 @@ def observe(
                                   for r in s["projection"]["retained_references"]}
                         if prefixes is not None:
                             prefixes[genesis] = 0
-                            declaration = _declared_reconstruction(initial)
+                            if reconstruction_links:
+                                declarations["reconstruction"] = _declared_reconstruction(initial)
+                            if prior_execution_links:
+                                declarations["prior_execution"] = _declared_prior_execution(initial)
                         continue
                     if (not isinstance(row, dict) or set(row) != EVENT_KEYS
                             or type(row["schema_version"]) is not int or row["schema_version"] != 8
@@ -176,6 +201,10 @@ def observe(
                             raise sources.ObservationError(
                                 f"journal input {number} has conflicting reconstruction metadata"
                             ) from exc
+                        if str(exc) == "conflicting_prior_execution":
+                            raise sources.ObservationError(
+                                f"journal input {number} has conflicting prior-execution metadata"
+                            ) from exc
                         raise sources.ObservationError(f"journal input {number} has an unsupported genesis") from exc
                     known_codes = {
                         "unterminated_line", "unsupported_event_shape", "unsupported_event_type",
@@ -216,19 +245,20 @@ def observe(
         "snapshot_correspondence": correspondences,
         "complete": not diagnostics and all(c["complete_metadata_correspondence"] for c in correspondences),
     }
-    if reconstruction_links:
-        report["_reconstruction"] = {"declaration": declaration, "prefixes": prefixes}
+    if prefixes is not None:
+        report["_link_observations"] = {"declarations": declarations, "prefixes": prefixes}
     return report
 
 
-def _reconstruction_links(journals: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Keep the optional prefix lookup out of every public journal projection.
-    selected = {j["genesis_digest"]: (j, j.pop("_reconstruction")) for j in journals}
+def _source_links(
+    selected: dict[str, tuple[dict[str, Any], dict[str, Any]]], kind: str,
+) -> list[dict[str, Any]]:
     links = []
     for journal, observation in selected.values():
         link = {"child_input_number": journal["input_number"],
-                "child_genesis_digest": journal["genesis_digest"], **observation["declaration"]}
-        if link["declaration"] == "reconstruction":
+                "child_genesis_digest": journal["genesis_digest"],
+                **observation["declarations"][kind]}
+        if "source_genesis_digest" in link:
             source = selected.get(link["source_genesis_digest"])
             if source is None:
                 link["correspondence"] = "source_not_supplied"
@@ -247,13 +277,15 @@ def _reconstruction_links(journals: list[dict[str, Any]]) -> list[dict[str, Any]
 
 def summarize(
     paths: list[str], snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
+    prior_execution_links: bool = False,
 ) -> dict[str, Any]:
     projections = [s for s in snapshots if "projection" in s]
     journals: list[dict[str, Any]] = []
     seen: dict[str, str] = {}
     duplicates = 0
     for number, path in enumerate(paths, 1):
-        journal = observe(path, number, projections, reconstruction_links=reconstruction_links)
+        journal = observe(path, number, projections, reconstruction_links=reconstruction_links,
+                          prior_execution_links=prior_execution_links)
         genesis, source = journal["genesis_digest"], journal["source_digest"]
         if genesis in seen:
             if seen[genesis] != source:
@@ -269,8 +301,13 @@ def summarize(
             "observation_scope": "selected_source_prefix_only",
             "hash_relations": "local_metadata_only", "journal_verified": "not_observed",
             "causal_attribution": "not_observed", "execution_authority": "not_observed"}
-    if reconstruction_links:
-        report["reconstruction_links"] = _reconstruction_links(journals)
+    if reconstruction_links or prior_execution_links:
+        # One optional prefix index per source, removed from every public journal.
+        selected = {j["genesis_digest"]: (j, j.pop("_link_observations")) for j in journals}
+        if reconstruction_links:
+            report["reconstruction_links"] = _source_links(selected, "reconstruction")
+        if prior_execution_links:
+            report["prior_execution_links"] = _source_links(selected, "prior_execution")
     return report
 
 
@@ -295,6 +332,10 @@ def render(report: dict[str, Any]) -> str:
         lines.append("### Declared reconstruction source correspondence (metadata only)")
         for link in report["reconstruction_links"]:
             lines.append("  reconstruction: " + json.dumps(link, sort_keys=True))
+    if "prior_execution_links" in report:
+        lines.append("### Declared accepted prior-execution source correspondence (metadata only)")
+        for link in report["prior_execution_links"]:
+            lines.append("  prior execution: " + json.dumps(link, sort_keys=True))
     lines.append(f"- duplicate_inputs_ignored={report['duplicate_inputs_ignored']} "
                  f"unmatched_snapshot_digests={report['unmatched_snapshot_digests']}")
     return "\n".join(lines)

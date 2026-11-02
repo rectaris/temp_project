@@ -13,6 +13,11 @@
   この確認のレビューreceiptと所有者指示は合成fixtureであり、実運用の承認ではない。
   通常の初回初期化とregistry作成を保持し、制御の運用採用と元の停止実行への適用は別の所有者判断に残す。
 
+- 実行journalの集計に、明示した元journalと`state: accepted`・`transition: null`の`prior_execution`宣言を照合する任意の`--prior-execution-links`を追加した。
+  JSONとテキストで対応の一致、元の未指定、未観測を分け、詳細表示から省いたprefixも照合する。
+  Rootと配布側で、既定出力、再構成専用の照合、入力の上限と部分入力の失敗を保持する。
+  宣言先を自動で開かず、元の受入れや現在の権限、履歴全体の正当性は判定しない。
+
 - `prepare`と`create`で、解決したdirect-taskの`purpose`を所有記録の保存前に既存readerで検証する。
   UTF-8の400byte上限と、空白だけの値を拒否する既存条件を保持する。
   不正なpurposeによる記録、branchやworktreeの作成を防ぐ。

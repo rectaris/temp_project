@@ -297,12 +297,29 @@ Opt in to relate the reconstruction identities declared by selected journal gene
 python3 .project-agent-workflow/scripts/summarize-agent-run.py --execution-journal "$SOURCE_JOURNAL_JSONL" --execution-journal "$CHILD_JOURNAL_JSONL" --reconstruction-links --format json
 ```
 
-- `--reconstruction-links` requires at least one explicit `--execution-journal` and adds only `execution_journals.reconstruction_links` in JSON or the corresponding advisory text. Without the flag, neither relation metadata decoding nor prefix indexing is enabled and existing output/refusals are unchanged.
+- `--reconstruction-links` requires at least one explicit `--execution-journal` and adds only `execution_journals.reconstruction_links` in JSON or the corresponding advisory text. Without this flag, reconstruction metadata decoding and its projection remain disabled. Prefix indexing runs only when at least one relation option is selected.
 - A declared reconstruction must carry consistent outer prior-execution and inner transition source-genesis/source-chain identities, distinct from the child genesis. Malformed identities and self/contradictory declarations refuse before stdout. Missing declarations or identities stay `not_observed`; an explicitly null prior execution or transition is `no_reconstruction_declared`, not a complete-history claim.
 - Match the declared source genesis and source-chain digest only against an explicitly selected source's observed prefix. Include genesis sequence0/source line1 and older prefixes omitted from the20 displayed event details. Emit only child/source digests, selected input numbers and matched source sequence/line references, never declaration paths, contracts, evidence bodies or event IDs.
 - An unselected source is `source_not_supplied`, never automatically opened. Absence of an opaque chain digest stays `not_observed` even when every selected line parses: file parsing completeness does not prove that a selected prefix covers the required source version. Actual contradictory declared identities or differing selected bytes for one genesis still refuse. Preserve the existing nonzero partial-input result; an already observed prefix may still have `matching_metadata`.
 - Observe each declaration one hop only. Do not discover or require further ancestors, infer chronological/causal relationships or authenticate a reconstruction, policy, review, validation, ownership or current permission. Existing `complete` describes selected parsed inputs and metadata consistency, not coverage of all past executions; missing sources remain explicit unknowns.
 - Preserve existing acquisition, byte/line/input/detail/output bounds and no-write/no-network/no-controller behavior. Optional prefix lookups are transient observation data, never public full event history or another state ledger.
+
+### Declared Accepted Prior-Execution Source Correspondence
+
+`--prior-execution-links` requests one-hop source correspondence for a journal genesis whose `prior_execution` declares `state: accepted` and an explicitly null `transition`. These are supplied declarations, not authenticated acceptance or permission.
+
+```sh
+python3 .project-agent-workflow/scripts/summarize-agent-run.py --execution-journal "$SOURCE_JOURNAL_JSONL" --execution-journal "$CHILD_JOURNAL_JSONL" --prior-execution-links --format json
+```
+
+- The option requires at least one explicit journal. JSON adds `execution_journals.prior_execution_links`, an array of source-correspondence rows; text carries the same metadata. Omit it to retain existing output/refusals, including reconstruction-only behavior.
+- Compare only the declared outer `genesis_digest` and `event_chain_digest` with explicitly selected source prefixes. A supported declaration is `prior_execution`; its source is `matching_metadata`, `source_not_supplied` or `not_observed`. A match includes selected source input number, sequence and line, including sequence0/line1 and older prefixes omitted from event details.
+- An explicitly null `prior_execution` is `no_prior_execution_declared`. Missing metadata/identities, another declared state, a missing transition or any nonnull transition remain `not_observed` for this role. Do not reinterpret repair, reconstruction or independent-work declarations.
+- Reject a non-object prior declaration, malformed present outer digest or source-genesis self-reference before stdout. Check known malformed/self identities before an absent state, transition or second digest can hide them. Never echo the supplied bodies or paths in errors.
+- A clean short prefix or absent opaque chain digest is not proof of contradiction, all history or a globally latest operation. Retain the ordinary nonzero partial-input result; an already observed matching prefix may still have `matching_metadata`.
+- Both relation options may be selected together. They share one transient observed-prefix index per source while keeping their distinct declaration rules and output arrays. The existing reconstruction option alone is unchanged.
+- Keep existing no-follow acquisition, duplicate-source handling, byte/line/input/detail/output bounds and no-write/no-network/no-controller behavior. Open no declared state path, receipt, contract or unselected ancestor, and emit no evidence body, event ID, command or private reference.
+- Correspondence is metadata only. It does not authenticate execution, ownership, review, validation, cumulative history or current authority, order OMP sessions, settle findings, or establish efficiency. Keep `journal_verified`, `causal_attribution` and `execution_authority` as `not_observed`.
 
 ## Explicit OMP Session Views
 
