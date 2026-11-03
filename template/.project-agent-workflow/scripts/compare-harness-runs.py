@@ -2295,10 +2295,28 @@ def _paired_elapsed_quantile(values: list[float], probability: float) -> float:
     return values[lower] + (values[lower + 1] - values[lower]) * fraction
 
 
+def _paired_median_rank(count: int) -> tuple[int, int, int] | None:
+    """Choose the innermost symmetric rank with at least 19/20 coverage."""
+    denominator = 1 << count
+    tail = 0
+    coefficient = 1
+    selected = None
+    for rank in range(1, count // 2 + 1):
+        tail += coefficient
+        # Two binomial tails must sum to at most 1/20; keep this exact.
+        if 40 * tail > denominator:
+            break
+        selected = rank, denominator - 2 * tail, denominator
+        coefficient = coefficient * (count - rank + 1) // rank
+    return selected
+
+
 def _paired_elapsed_report(
     protocol: dict[str, Any],
     observations: list[dict[str, Any]],
     comparisons: list[dict[str, Any]],
+    *,
+    median_interval: bool = False,
 ) -> dict[str, Any]:
     """Describe observed terminal durations without changing comparison decisions."""
 
@@ -2306,12 +2324,16 @@ def _paired_elapsed_report(
     by_cell = {record["cell"]: record for record in observations}
     groups = []
     cell_bytes = 0
+    interval_rank = _paired_median_rank(protocol["repetitions"]) if median_interval else None
     for comparison in comparisons:
         baseline_key = comparison["baseline_configuration" if named else "baseline_slot"]
         candidate_key = comparison["candidate_configuration" if named else "candidate_slot"]
         pairs = []
         deltas = []
+        case_intervals = [] if median_interval else None
         for case_id in protocol["case_order"]:
+            case_deltas = [] if median_interval else None
+            case_censored = 0
             for repetition in range(1, protocol["repetitions"] + 1):
                 baseline_cell = f"{baseline_key}/{case_id}#{repetition}"
                 candidate_cell = f"{candidate_key}/{case_id}#{repetition}"
@@ -2339,6 +2361,14 @@ def _paired_elapsed_report(
                 if not missing:
                     delta = candidate["elapsed_seconds"]["value"] - baseline["elapsed_seconds"]["value"]
                     deltas.append(delta)
+                    if case_deltas is not None:
+                        case_deltas.append(delta)
+                timeout_censored = (
+                    (baseline is not None and baseline["outcome"] == "timed_out")
+                    or (candidate is not None and candidate["outcome"] == "timed_out")
+                )
+                if case_deltas is not None and timeout_censored:
+                    case_censored += 1
                 pairs.append(
                     {
                         "case_id": case_id,
@@ -2353,15 +2383,39 @@ def _paired_elapsed_report(
                         "candidate_elapsed_status": (
                             "missing_observation" if candidate is None else candidate["elapsed_seconds"]["status"]
                         ),
-                        "timeout_censored": (
-                            (baseline is not None and baseline["outcome"] == "timed_out")
-                            or (candidate is not None and candidate["outcome"] == "timed_out")
-                        ),
+                        "timeout_censored": timeout_censored,
                         "status": "not_observed" if missing else "observed",
                         "delta_seconds": None if delta is None else round(delta, 6),
                         "missing_reasons": missing,
                     }
                 )
+            if case_intervals is not None:
+                measured = len(case_deltas)
+                reasons = []
+                if measured < protocol["repetitions"]:
+                    reasons.append("incomplete_pairs")
+                if case_censored:
+                    reasons.append("timeout_censored")
+                if not reasons and interval_rank is None:
+                    reasons.append("finite_interval_unavailable")
+                lower = upper = selected_rank = coverage = None
+                if not reasons:
+                    case_deltas.sort()
+                    selected_rank, numerator, denominator = interval_rank
+                    lower, upper = case_deltas[selected_rank - 1], case_deltas[-selected_rank]
+                    coverage = {"numerator": numerator, "denominator": denominator}
+                case_intervals.append({
+                    "case_id": case_id,
+                    "expected_pairs": protocol["repetitions"],
+                    "measured_pairs": measured,
+                    "timeout_censored_pairs": case_censored,
+                    "status": "undefined" if reasons else "conditional",
+                    "reasons": reasons,
+                    "lower_seconds": lower,
+                    "upper_seconds": upper,
+                    "order_statistic_rank": selected_rank,
+                    "conditional_coverage": coverage,
+                })
         deltas.sort()
         count = len(deltas)
         middle = count // 2
@@ -2395,13 +2449,22 @@ def _paired_elapsed_report(
                 },
             }
         )
+        if case_intervals is not None:
+            groups[-1]["case_median_intervals"] = case_intervals
     return {
         "metric_boundary": ELAPSED_BOUNDARY,
         "delta_definition": "candidate_minus_baseline",
         "weighting": "one_per_observed_case_repetition_pair",
         "interpretation": (
-            "Descriptive terminal durations only; timeouts are censored, not completed-run "
-            "latencies. No uncertainty, causal effect or adoption is inferred."
+            "Terminal duration descriptions and conditional case-median intervals only. "
+            "At least 95% interval coverage requires unverified independent, identically "
+            "distributed paired differences within each fixed case. Cases are not pooled; "
+            "timeouts are censored, not completed-run latencies. No source authenticity, "
+            "causal effect or adoption is inferred."
+            if median_interval else (
+                "Descriptive terminal durations only; timeouts are censored, not completed-run "
+                "latencies. No uncertainty, causal effect or adoption is inferred."
+            )
         ),
         "comparisons": groups,
     }
@@ -2435,6 +2498,27 @@ def _render_paired_elapsed(report: dict[str, Any]) -> str:
                 f"status={pair['status']} timeout_censored={pair['timeout_censored']} "
                 f"missing_reasons={pair['missing_reasons'] or 'none'}"
             )
+        if "case_median_intervals" in group:
+            lines.extend([
+                "  Conditional per-case median intervals (nominal 95%; IID unverified):",
+                "| Case | Measured/expected | Censored | Status | Lower seconds | Upper seconds | Rank | Exact conditional coverage | Reasons |",
+                "| --- | ---: | ---: | --- | ---: | ---: | ---: | --- | --- |",
+            ])
+            for interval in group["case_median_intervals"]:
+                case_label = re.sub(
+                    r"([\\`*_{}\[\]()#+.!<>|])", r"\\\1", json.dumps(interval["case_id"])
+                )
+                coverage = interval["conditional_coverage"]
+                lines.append("| " + " | ".join((
+                    case_label,
+                    f"{interval['measured_pairs']}/{interval['expected_pairs']}",
+                    str(interval["timeout_censored_pairs"]),
+                    interval["status"],
+                    *(str(interval[key]) if interval[key] is not None else "undefined"
+                      for key in ("lower_seconds", "upper_seconds", "order_statistic_rank")),
+                    f"{coverage['numerator']}/{coverage['denominator']}" if coverage is not None else "undefined",
+                    ", ".join(interval["reasons"]) or "-",
+                )) + " |")
     lines.append("")
     return "\n".join(lines)
 
@@ -2634,6 +2718,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="add observed paired terminal elapsed differences and descriptive statistics",
     )
+    parser.add_argument(
+        "--paired-median-interval",
+        action="store_true",
+        help="add per-case exact conditional 95 percent median intervals; requires --paired-elapsed",
+    )
     for option in ("canonical-baseline", "production-baseline"):
         parser.add_argument(
             "--" + option, action="append", nargs=3,
@@ -2645,6 +2734,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if len(args.protocol) != 1:
         parser.error("exactly one --protocol option is required")
     args.protocol = args.protocol[0]
+    if args.paired_median_interval and not args.paired_elapsed:
+        parser.error("--paired-median-interval requires --paired-elapsed")
     for name in ("canonical_baseline", "production_baseline"):
         values = getattr(args, name)
         if values is not None:
@@ -2682,7 +2773,8 @@ def main(argv: list[str] | None = None) -> int:
         report = build_report(protocol, observations, evidence)
         if args.paired_elapsed:
             report["paired_elapsed_seconds"] = _paired_elapsed_report(
-                protocol, observations, report["comparisons"]
+                protocol, observations, report["comparisons"],
+                median_interval=args.paired_median_interval,
             )
         if references:
             report["baseline_relative_indices"] = _baseline_indices(report, references)

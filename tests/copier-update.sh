@@ -1330,6 +1330,59 @@ for scenario in ("complete", "missing-censored", "empty", "interpolation", "unro
                 summaries = {row["slot"]: row for row in report["configuration_summaries"]}
                 assert summaries["old_model_current_instructions"]["quality_denominator"] == 2
                 assert summaries["new_model_current_instructions"]["quality_denominator"] == 3
+
+harness = fixtures.HarnessComparisonBase()
+for scenario in ("finite", "unobserved", "censored", "unsuccessful"):
+    values = [0.00000049, 4, 3, 2, 1, 5.00000049]
+    if scenario == "unobserved":
+        values[0] = None
+    payload, records = fixtures.paired_elapsed_fixture([0] * 6, values)
+    for record in records:
+        outcome = None
+        if scenario == "censored" and record["repetition"] == 2:
+            outcome = "timed_out"
+        if scenario == "unsuccessful" and record["slot"] == "new_model_current_instructions":
+            outcome = {1: "failed", 2: "model_unavailable"}.get(record["repetition"])
+        if outcome is not None:
+            record["outcome"] = outcome
+            record["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+    expected_reason = {"unobserved": "incomplete_pairs", "censored": "timeout_censored"}.get(scenario)
+    for output_format in ("json", "text"):
+        result = harness.run_comparison(
+            payload, records, command=command, cwd=project, fmt=output_format,
+            paired_elapsed=True, median_interval=True,
+        )
+        assert result.returncode == 0, result.stderr
+        if output_format == "json":
+            report = json.loads(result.stdout)
+            row = report["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"][0]
+            assert row["expected_pairs"] == 6
+            assert row["measured_pairs"] == (5 if scenario == "unobserved" else 6)
+            assert row["timeout_censored_pairs"] == (1 if scenario == "censored" else 0)
+            if expected_reason is None:
+                assert row["status"] == "conditional"
+                assert row["lower_seconds"] == values[0] and row["upper_seconds"] == values[-1]
+                assert row["order_statistic_rank"] == 1
+                assert row["conditional_coverage"] == {"numerator": 62, "denominator": 64}
+            else:
+                assert row["status"] == "undefined" and row["reasons"] == [expected_reason]
+                assert row["lower_seconds"] is row["upper_seconds"] is row["conditional_coverage"] is None
+            assert report["comparisons"][0]["recommendation"] == "insufficient_evidence"
+        else:
+            row = next(
+                [cell.strip() for cell in line.split("|")[1:-1]]
+                for line in result.stdout.splitlines()
+                if line.startswith('| "' + fixtures.CASE_IDS[0] + '" |')
+            )
+            assert row[1] == ("5/6" if scenario == "unobserved" else "6/6")
+            assert row[2] == ("1" if scenario == "censored" else "0")
+            if expected_reason is None:
+                assert row[3] == "conditional"
+                assert (float(row[4]), float(row[5])) == (values[0], values[-1])
+                assert (int(row[6]), row[7]) == (1, "62/64")
+            else:
+                assert row[3] == "undefined" and row[8] == expected_reason
+                assert row[4:8] == ["undefined"] * 4
 PY_PAIRED_ELAPSED_CASE
 }
 

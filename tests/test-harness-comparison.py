@@ -502,6 +502,7 @@ class HarnessComparisonBase(unittest.TestCase):
         command: Path | None = None,
         cwd: Path | None = None,
         paired_elapsed: bool = False,
+        median_interval: bool = False,
         references: dict[str, tuple[Path, str, str]] | None = None,
     ) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
@@ -528,6 +529,8 @@ class HarnessComparisonBase(unittest.TestCase):
             args += ["--format", fmt]
             if paired_elapsed:
                 args.append("--paired-elapsed")
+            if median_interval:
+                args.append("--paired-median-interval")
             for role, reference in (references or {}).items():
                 args += [f"--{role}-baseline", *(str(value) for value in reference)]
             return subprocess.run(
@@ -2286,6 +2289,109 @@ class PairedElapsedTest(HarnessComparisonBase):
         self.assertEqual(optional.returncode, 1)
         self.assertEqual(optional.stdout, "")
 
+    def test_conditional_median_ranks_ties_and_raw_endpoints(self) -> None:
+        for values, bounds, rank, coverage in (
+            ([2, 1, 5, 0, 3, 4], (0, 5), 1, (62, 64)),
+            ([4, 2, 8, 0, 6, 3, 1, 7, 5], (1, 7), 2, (492, 512)),
+            ([0.00000049] * 6, (0.00000049, 0.00000049), 1, (62, 64)),
+            ([0] * 6, (0, 0), 1, (62, 64)),
+        ):
+            with self.subTest(values=values):
+                payload, records = paired_elapsed_fixture([0] * len(values), values)
+                report = self.report(
+                    payload, list(reversed(records)), paired_elapsed=True, median_interval=True
+                )
+                row = report["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"][0]
+                self.assertEqual(row, {
+                    "case_id": CASE_IDS[0], "expected_pairs": len(values),
+                    "measured_pairs": len(values), "timeout_censored_pairs": 0,
+                    "status": "conditional", "reasons": [],
+                    "lower_seconds": bounds[0], "upper_seconds": bounds[1],
+                    "order_statistic_rank": rank,
+                    "conditional_coverage": {"numerator": coverage[0], "denominator": coverage[1]},
+                })
+
+    def test_small_complete_and_unobserved_samples_have_distinct_interval_reasons(self) -> None:
+        for values, measured, reason in (
+            ([0], 1, "finite_interval_unavailable"),
+            ([0] * 5, 5, "finite_interval_unavailable"),
+            ([None] * 6, 0, "incomplete_pairs"),
+        ):
+            with self.subTest(values=values):
+                payload, records = paired_elapsed_fixture(values, values)
+                row = self.report(
+                    payload, records, paired_elapsed=True, median_interval=True
+                )["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"][0]
+                self.assertEqual(row["status"], "undefined")
+                self.assertEqual(row["reasons"], [reason])
+                self.assertEqual((row["measured_pairs"], row["expected_pairs"]), (measured, len(values)))
+                for key in ("lower_seconds", "upper_seconds", "order_statistic_rank", "conditional_coverage"):
+                    self.assertIsNone(row[key])
+
+    def test_missing_and_double_sided_timeout_withhold_the_full_case_interval(self) -> None:
+        payload, records = paired_elapsed_fixture([100] * 6, [None, 102, 103, 104, 105, 106])
+        records = [
+            row for row in records
+            if not (row["slot"] == "old_model_current_instructions" and row["repetition"] == 6)
+        ]
+        for record in records:
+            if record["repetition"] == 2:
+                record["outcome"] = "timed_out"
+                record["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+        report = self.report(payload, records, paired_elapsed=True, median_interval=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        row = group["case_median_intervals"][0]
+        self.assertEqual((row["measured_pairs"], row["expected_pairs"], row["timeout_censored_pairs"]), (4, 6, 1))
+        self.assertEqual(row["status"], "undefined")
+        self.assertEqual(row["reasons"], ["incomplete_pairs", "timeout_censored"])
+        self.assertIsNone(row["lower_seconds"])
+        self.assertIsNone(row["conditional_coverage"])
+        self.assertEqual(sum(pair["timeout_censored"] for pair in group["pairs"]), 1)
+        summaries = {row["slot"]: row for row in report["configuration_summaries"]}
+        self.assertEqual(summaries["old_model_current_instructions"]["quality_denominator"], 5)
+        self.assertEqual(summaries["new_model_current_instructions"]["quality_denominator"], 6)
+
+    def test_failed_and_unavailable_terminal_values_remain_without_quality_promotion(self) -> None:
+        payload, records = paired_elapsed_fixture([100] * 6, [90, 91, 92, 93, 94, 95])
+        for record in records:
+            if record["slot"] == "new_model_current_instructions" and record["repetition"] <= 2:
+                record["outcome"] = "failed" if record["repetition"] == 1 else "model_unavailable"
+                record["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+                record["critical_violation"] = record["repetition"] == 1
+        report = self.report(payload, records, paired_elapsed=True, median_interval=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        row = group["case_median_intervals"][0]
+        self.assertEqual((row["measured_pairs"], row["timeout_censored_pairs"]), (6, 0))
+        self.assertEqual((row["lower_seconds"], row["upper_seconds"]), (-10, -5))
+        self.assertEqual(row["status"], "conditional")
+        self.assertEqual([pair["candidate_outcome"] for pair in group["pairs"][:2]], ["failed", "model_unavailable"])
+        self.assertEqual(report["comparisons"][0]["recommendation"], "blocked_critical_failure")
+
+    def test_case_samples_never_pool_into_a_finite_interval(self) -> None:
+        payload, records = paired_elapsed_fixture([100] * 3, [0] * 3)
+        payload["cases"].append(case("other-case", "synthetic"))
+        records.extend(
+            observation(slot, "other-case", repetition, elapsed=value, fixture_kind="synthetic")
+            for slot, value in (("old_model_current_instructions", 0), ("new_model_current_instructions", 100))
+            for repetition in range(1, 4)
+        )
+        group = self.report(
+            payload, list(reversed(records)), paired_elapsed=True, median_interval=True
+        )["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual(group["delta_summary"]["count"], 6)
+        self.assertEqual([row["case_id"] for row in group["case_median_intervals"]], [CASE_IDS[0], "other-case"])
+        for row in group["case_median_intervals"]:
+            self.assertEqual((row["measured_pairs"], row["expected_pairs"]), (3, 3))
+            self.assertEqual(row["reasons"], ["finite_interval_unavailable"])
+            self.assertIsNone(row["lower_seconds"])
+            self.assertIsNone(row["upper_seconds"])
+
+    def test_median_interval_requires_explicit_paired_mode(self) -> None:
+        payload, records = paired_elapsed_fixture([0] * 6, [1] * 6)
+        rejected = self.run_comparison(payload, records, median_interval=True)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertEqual(rejected.stdout, "")
+
 
 class GeneratedProjectParityTest(HarnessComparisonBase):
     """Generated public consumer arithmetic, unknowns and input rejection."""
@@ -2354,6 +2460,50 @@ class GeneratedProjectParityTest(HarnessComparisonBase):
         self.assertEqual(group["pairs"][2]["status"], "observed")
         self.assertTrue(group["pairs"][1]["timeout_censored"])
         self.assertEqual(report["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def test_generated_conditional_intervals_preserve_raw_case_results_in_both_formats(self) -> None:
+        values = [0.00000049, 4, 3, 2, 1, 5.00000049]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "generated-project"
+            project.mkdir()
+            self.render_generated_command(project)
+            for schema in (1, 2):
+                if schema == 1:
+                    payload, records = paired_elapsed_fixture([0] * 6, values)
+                else:
+                    baseline, candidate = named_configuration("left"), named_configuration("right")
+                    payload = named_protocol(
+                        [baseline, candidate], [("repeat", "left", "right")],
+                        fixture_kind="synthetic", repetitions=6, ordering_status=None,
+                    )
+                    records = [
+                        named_observation(configuration, CASE_IDS[0], repetition, elapsed=value, fixture_kind="synthetic")
+                        for configuration, times in ((baseline, [0] * 6), (candidate, values))
+                        for repetition, value in enumerate(times, 1)
+                    ]
+                for fmt in ("json", "text"):
+                    result = self.run_comparison(
+                        payload, records, command=Path(GENERATED_RELATIVE), cwd=project,
+                        fmt=fmt, paired_elapsed=True, median_interval=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if fmt == "json":
+                        rows = json.loads(result.stdout)["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"]
+                        self.assertEqual((rows[0]["lower_seconds"], rows[0]["upper_seconds"]), (values[0], values[-1]))
+                        self.assertEqual(rows[0]["conditional_coverage"], {"numerator": 62, "denominator": 64})
+                        if schema == 2:
+                            self.assertEqual(rows[1]["case_id"], CASE_IDS[1])
+                            self.assertEqual(rows[1]["measured_pairs"], 0)
+                            self.assertEqual(rows[1]["reasons"], ["incomplete_pairs"])
+                    else:
+                        row = next(
+                            [cell.strip() for cell in line.split("|")[1:-1]]
+                            for line in result.stdout.splitlines()
+                            if line.startswith('| "' + CASE_IDS[0] + '" |')
+                        )
+                        self.assertEqual(row[1:4], ["6/6", "0", "conditional"])
+                        self.assertEqual((float(row[4]), float(row[5])), (values[0], values[-1]))
+                        self.assertEqual((int(row[6]), row[7]), (1, "62/64"))
 
     def test_delivered_ordinary_result_bytes_preserve_both_schema_contracts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
