@@ -96,3 +96,4 @@ id	path	contract
 484	docs/plan/replanned/2026/10/16-31/484-describe-paired-terminal-elapsed-records.md	docs/plan/replanned/contracts/484-paired-elapsed-catalog-integration.json
 507	docs/plan/replanned/2026/10/16-31/507-restore-current-scope-diagnostic-nonexecution.md	docs/plan/replanned/contracts/507-scope-runtime-alias-and-probe-lifetime.json
 522	docs/plan/replanned/2026/10/16-31/522-compare-verified-native-input-references.md	docs/plan/replanned/contracts/522-complete-native-input-comparison-under-existing-contracts.json
+534	docs/plan/replanned/2026/11/01-15/534-add-conditional-case-median-intervals.md	docs/plan/replanned/contracts/534-complete-conditional-case-median-intervals-with-governing-pins.json

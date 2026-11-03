@@ -1,7 +1,6 @@
 # Add conditional per-case paired-median intervals
 
-status: in_progress
-primary_invariant: A separate opt-in per-case median interval uses only complete uncensored raw paired terminal durations with exact conditional binomial coverage; preserve unverified IID assumptions, all outcomes and missing facts, original output bytes, recommendations, input/output bounds, privacy and every validation, stop and execution authority.
+status: replanned
 task_types:
   - planning_docs
   - security
@@ -60,6 +59,16 @@ acceptance:
 validation_witness_schema: 1
 validation_witness_map:
   - {"acceptance_sha256":"sha256:5d7577d772cd07158e46e805031bf425b7cbb73c545de52db5f247676cb7c710","stage":"focused","witness":"python3 tests/test-harness-comparison.py"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/534-add-conditional-case-median-intervals.md
+replan_contract: docs/plan/replanned/contracts/534-complete-conditional-case-median-intervals-with-governing-pins.json
+integration_gates:
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/535-complete-conditional-case-median-intervals-with-governing-pins.md
+inherited_acceptance_digests:
+  - sha256:5d7577d772cd07158e46e805031bf425b7cbb73c545de52db5f247676cb7c710
 checked_summary_ja: ケース別の所要時間差に条件付き中央値区間を追加する
 
 ## Decisions
@@ -88,3 +97,9 @@ checked_summary_ja: ケース別の所要時間差に条件付き中央値区間
 - Known LSP semantic operations remain unsupported(-32601). Map only scoped known callers and one thin Root bridge, not a complete runtime dependency graph. Do not broad-search scripts or inspect protected controller bodies, copies, imports, AST/reflection or raw-log workarounds.
 - Ordinary Profile adoption recomputes unflagged report bytes; baseline100 and existing paired reports stay separate. Full root validation remains original and must run in the task worktree own locked environment; synthetic success and optional early checks never replace exact-target independent acceptance or required authority.
 - The normal renderer derives focused_validation only from condition/acceptance references, so the two header commands are the complete formal focused report. Also run the full existing python3 tests/test-harness-profiles.py as an additional required parent-owned consumer smoke and retain its capture in acceptance evidence. The three full physical checks promised above mean those two declared focused commands plus this Profile check, not three machine-declared focused commands. Do not omit the extra check, alter authority, hand-assemble protected plan fields, or allocate another plan merely to change that distinction.
+- Authoring98450bcc was normally published and its exact checkout/branch retired after original full own-CI3.12 lint/smoke0. The distinct534 implementation obtained a genuine fresh minimal native route, unchanged parent admission and existing execution gate before product writes.
+- Actual changed Root/shared CLI smoke passed62 calls, including exact byte identity for16 old outputs, both schemas/JSON/text, raw interval bounds, rank/coverage, missing/timeout/unsuccessful/critical/heterogeneous cases, real help, required-flag refusal and output-bound refusal. Proofe947a938 and throwaway source5ed21dab were retained before deleting that script. The complete original comparison command passed103 tests.
+- The separately required complete Profile smoke then ran18 tests and failed1: test_repository_defaults_check_and_render_empty_selection reported governing source digest mismatch: harness-evaluation-policy. This was not an authoritative validation failure and was not relabeled as one. No actual installed-Copier validation, formal product review, original product lint/smoke or implementation acceptance followed.
+- Bounded direct source reads confirmed the changed Root/template HFE specification bytes require their respective managed harness-instructions.json pins, but neither catalog is in this plan's six-path write_scope. Both catalogs remain unchanged. The exact unaccepted six-path patch and file hashes are retained in after533-plan534-required-profile-source-binding-scope-diagnosis.json and its referenced private patch; no out-of-scope write occurred.
+- The first scope-stop call lacked the exact observed-cause payload and was refused before a recorded stop; preserve that failure. A subsequent normal scope_drift record bound the real cause/evidence and genuinely stopped the same canonical genesis at replan_required. No counter-only exhaustion, repair classification, new genesis, successor, descope, requirement deletion, source478 retry or authority change was used.
+- Keep the one Tier1 acceptance, original validation and all candidate/failure evidence intact. No bare acknowledgement or file-count argument grants a checked scope revision or execution transition. Product correction, validation, review, apply, commit/acceptance, completion and archive remain stopped; this dirty retained implementation checkout and branch are not a completed or retired delivery. Issue15 remains unimplemented/unaccepted for this candidate.
