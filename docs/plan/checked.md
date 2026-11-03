@@ -396,3 +396,4 @@ id	path
 531	docs/plan/checked/2026/11/01-15/531-reach-shutdown-guard-callback-in-owned-stdlib.md
 532	docs/plan/checked/2026/11/01-15/532-observe-declared-parent-timeout-source-links.md
 533	docs/plan/checked/2026/11/01-15/533-observe-declared-command-output-bytes.md
+535	docs/plan/checked/2026/11/01-15/535-complete-conditional-case-median-intervals-with-governing-pins.md

@@ -1,6 +1,6 @@
 # Complete conditional case median intervals with their governing pins
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 replan_sources:
   - docs/plan/active/534-add-conditional-case-median-intervals.md
@@ -88,12 +88,20 @@ checked_summary_ja: ケース別の所要時間差に条件付き中央値区間
 
 ## Tasks
 
-- [ ] Use the published scoped policy, managed source custody and shared successor reservation for verified atomic schema4 complete promotion without product-byte changes.
-- [ ] After supported successor admission, correct only the two catalog pins, exercise actual changed CLI and all original comparison/Profile/installed consumers, obtain independent exact-target clearance and run unchanged own locked lint/smoke.
-- [ ] Commit and accept only the exact eight-path reviewed product, preserving source failures and any required diagnosis, then prepare normal completion/archive/publication and exact task retirement.
+- [x] Use the published scoped policy, managed source custody and shared successor reservation for verified atomic schema4 complete promotion without product-byte changes.
+- [x] After supported successor admission, correct only the two catalog pins, exercise actual changed CLI and all original comparison/Profile/installed consumers, obtain independent exact-target clearance and run unchanged own locked lint/smoke.
+- [x] Commit and accept only the exact eight-path reviewed product, preserving source failures and any required diagnosis, then prepare normal completion/archive/publication and exact task retirement.
 
 ## Validation Notes
 
 - The owner explicitly selected Plan534限定の例外を承認. Exact mirrored policy50ccf80 was independently reviewed with no findings; its unchanged own-locked lint/smoke passed and managed publication removed its task checkout/branch. Source534 remains genuinely stopped with failed Profile and unaccepted candidate.
 - Source534 owned Python is3.12.10. Normal prepare resumed its exact existing task without resync; a fast-forward applied only accepted policy50ccf80. The shared allocator reserved535 for this named successor. No reconstruction, linked product admission, catalog change or successor validation has occurred yet.
 - Provisional authoring initially passed YAML no as a JSON boolean; the ordinary checker refused without writes. Corrected only human_design_required to the explicit no enum; eight-path correspondence and scope candidates then passed with both catalogs covered. Static coverage grants no product authority or semantic completeness.
+
+- The installed schema4 transaction and verification completed. Lifecycle commit58f2f21851c26bddb6111439f6a4d5871c4b5d0b was published through the verified retained transition; all six dirty product paths were promoted without byte changes. Source534 remains replanned, not checked, and its failed Profile, stopped run, candidate and cumulative known/unknown history remain retained. Only the two admitted evaluation-policy pins were then corrected.
+- The raw-text reader omitted a final newline from its returned text. The first source-digest preflight refused before writes; the request was corrected to the observed sha256sum of the unchanged original bytes. A retained-transition publication invoked from source-root cwd refused its Git-local journal identity; the same installed operation succeeded from its bound task cwd. Neither preparation refusal was a product-validation pass or an external-service retry.
+- Fresh execution conditional-median-535-20261104 used the unchanged adopted controller, canonical reviewer registry, verified reconstruction link and genuine native route. Parent-read exact target sha256:822c37815edc766d72a14bb1564d3ce41925cdea958bd6374954ba11073d86b6 received a passing actual adversarial preflight and one runtime-backed independent review with REVIEW-VERDICT none. The parent admitted the original receipt against the same eight specifications and target. Reviewer write scope was empty; implementation, runtime checks, validation, acceptance and Git remained parent owned. Requested profile metadata does not establish provider-resolved model identity.
+- Actual Root/shared CLI smoke made30 calls with explicit synthetic inputs. JSON/text established ranks1 and2 with exact62/64 and492/512 coverage, distinct short/missing undefined cases, required-mode refusal and byte-identical ordinary/paired output against the committed baseline. This establishes the arithmetic and interface only, not IID, model performance, causal effect or practical efficiency.
+- In the task's own locked Python3.12.10 environment, full comparison103 and additional full Profile18 passed. The unchanged required real Copier command passed fresh and all seven supported updated consumers, including finite raw endpoints, missing, censoring and unsuccessful outcomes in both formats. Its original fixture warnings and migration-owned preservation behavior remain; no live downstream project was updated.
+- Both unchanged authoritative commands passed and were admitted separately with actual exit statuses and raw-output digests. Focused report sha256:987af80e0648fc9077b0dbcd1a239660bf7ced78658c9f53fc4709bcecca0a15 captured1602.782815482 seconds; authoritative report sha256:36f625bb05c5681fc5d7381fe6efc2a812a3369a85676faea5f2316ed8e3b967 captured1818.683596235 seconds. These are distinct process intervals, not human time, provider-only time or an efficiency comparison. Smoke retained backend=fallback; environment/fixture warnings are not suppressed or described as warning-free.
+- Product d23e7190eb15e853317ea2a631bb5ac14311d307 contains exactly the reviewed eight paths and was accepted through the unchanged implementation_accepted event. A parent variable omission before any event and a JSON-reader formatting mistake after successful acceptance affected only preparation/reading; successful operations were not replayed. Normal completion, archive, final lifecycle commit and managed publication/retirement are the remaining delivery operations; no remote code push or operational adoption is authorized by local acceptance.
