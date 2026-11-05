@@ -9,4 +9,4 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-537	docs/plan/active/537-run-evaluations-from-frozen-warm-cache-snapshots.md	in_progress
+538	docs/plan/active/538-complete-frozen-warm-cache-with-approved-runtime.md	in_progress
