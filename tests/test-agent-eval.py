@@ -2180,15 +2180,29 @@ class VerifyAcceptanceTest(VerifyFixture):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn("tool_policy 'codex_exec_read_only' is not supported by run", result.stderr)
 
-    def test_a_validation_executable_named_by_path_is_refused_before_any_write(self) -> None:
-        # A path names a baseline file, never executable, or one the candidate could supply.
+    def test_a_validation_executable_named_by_path_is_refused_before_runtime(self) -> None:
+        # A path could name a validator supplied by the evaluated candidate.
         edit_json(self.root, f"{SMALL_FIX}/case.json", lambda case: case.update(validation_commands=[["./check.sh"]]))
-        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        self.assertEqual(self.resolve().returncode, 0)
         before = snapshot(self.output)
-        result = self.agent_eval("verify")
+        result = self.agent_eval("run", "--bwrap-bin", str(self.root / "missing-bwrap"), "--codex-bin", str(self.root / "missing-codex"))
         self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("agent-eval run failed:", result.stderr)
         self.assertIn("names validation executable './check.sh' by path", result.stderr)
         self.assertEqual(snapshot(self.output), before)
+        self.assertFalse((self.output / "runs").exists())
+
+    def test_an_unavailable_validator_in_a_later_case_is_refused_before_runtime(self) -> None:
+        name = "agent-eval-missing-validation-executable"
+        edit_json(self.root, f"{CROSS_FILE}/case.json", lambda case: case["validation_commands"].append([name]))
+        self.assertEqual(self.resolve().returncode, 0)
+        (self.codex_home / "auth.json").unlink()
+        before = snapshot(self.output)
+        result = self.run_command(self.root / "missing-codex")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"validation executable {name!r} is unavailable on the trusted system path", result.stderr)
+        self.assertEqual(snapshot(self.output), before)
+        self.assertFalse((self.output / "runs").exists())
 
     def rederive_observation(self, run_id: str) -> None:
         """Rewrite observation.json exactly as verify derives it from the current records."""

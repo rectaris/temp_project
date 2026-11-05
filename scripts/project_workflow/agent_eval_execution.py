@@ -1517,6 +1517,12 @@ def run_experiment(
     except ValueError as exc:
         raise ExecutionError("OpenCode evaluation cell configuration is unsupported") from exc
     runner = load_runner(tool_root)
+    # Import after this module is initialized: verification also imports execution.
+    from project_workflow import agent_eval_verification as verification
+    try:
+        verification.require_validation_executables(runner, context)
+    except verification.VerificationError as exc:
+        raise ExecutionError(str(exc)) from exc
     go_backend = None
     try:
         resolved_bwrap = runner.require_executable("bwrap", bwrap_bin)
