@@ -397,3 +397,4 @@ id	path
 532	docs/plan/checked/2026/11/01-15/532-observe-declared-parent-timeout-source-links.md
 533	docs/plan/checked/2026/11/01-15/533-observe-declared-command-output-bytes.md
 535	docs/plan/checked/2026/11/01-15/535-complete-conditional-case-median-intervals-with-governing-pins.md
+536	docs/plan/checked/2026/11/01-15/536-reject-unverifiable-validation-executables-before-evaluation.md
