@@ -398,3 +398,4 @@ id	path
 533	docs/plan/checked/2026/11/01-15/533-observe-declared-command-output-bytes.md
 535	docs/plan/checked/2026/11/01-15/535-complete-conditional-case-median-intervals-with-governing-pins.md
 536	docs/plan/checked/2026/11/01-15/536-reject-unverifiable-validation-executables-before-evaluation.md
+538	docs/plan/checked/2026/11/01-15/538-complete-frozen-warm-cache-with-approved-runtime.md
