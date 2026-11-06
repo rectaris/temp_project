@@ -26,7 +26,7 @@ import stat
 import subprocess
 import sys
 from types import ModuleType
-from typing import Any
+from typing import Any, Callable
 
 
 SCHEMA_VERSION = 1
@@ -75,7 +75,7 @@ HOLDOUT_STATES = ("withheld", "not_used", "used_for_tuning")
 ORDERINGS = ("declared", "balanced")
 SANDBOXES = ("bubblewrap",)
 NETWORK_MODES = ("none", "shared_for_provider")
-CACHE_POLICIES = ("cold",)
+CACHE_POLICIES = ("cold", "warm_snapshot")
 RESOURCE_CONTROLS = ("uncontrolled",)
 
 CASE_KEYS = {
@@ -268,7 +268,7 @@ def _open_confined(root: Path, relative: str, label: str) -> int:
         os.close(current)
 
 
-def read_regular(root: Path, relative: str, label: str, limit: int) -> bytes:
+def read_regular(root: Path, relative: str, label: str, limit: int, *, single_link: bool = False) -> bytes:
     """Read one bounded regular file whose every component is a non-symlink."""
 
     _walk_components(root, relative, label, directory=False)
@@ -277,6 +277,8 @@ def read_regular(root: Path, relative: str, label: str, limit: int) -> bytes:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise DefinitionError(f"{label} is not a regular file: {relative}")
+        if single_link and info.st_nlink != 1:
+            raise DefinitionError(f"{label} must not be hard-linked: {relative}")
         if info.st_size > limit:
             raise DefinitionError(f"{label} exceeds {limit} bytes: {relative}")
         chunks: list[bytes] = []
@@ -407,8 +409,19 @@ def require_unique(values: list[str], label: str) -> list[str]:
 # Fixture trees and deterministic baselines
 
 
-def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, bytes]]:
+def read_fixture_tree(
+    root: Path,
+    relative: str,
+    label: str,
+    *,
+    max_files: int = MAX_FIXTURE_FILES,
+    path_validator: Callable[[str], str] | None = None,
+    single_link: bool = False,
+) -> list[tuple[str, bytes]]:
     """Read every regular file below one fixture directory, sorted by path."""
+
+    if type(max_files) is not int or not 1 <= max_files <= MAX_FIXTURE_FILES:
+        raise DefinitionError("fixture file bound must stay within the existing maximum")
 
     directory = _walk_components(root, relative, label, directory=True)
     files: list[tuple[str, bytes]] = []
@@ -440,6 +453,8 @@ def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, 
                 raise DefinitionError(f"{label} has a non-UTF-8 file name below {relative}") from exc
             member = f"{prefix}{name}"
             require_fixture_path(member, f"{label} member")
+            if path_validator is not None:
+                path_validator(member)
             if entry.is_symlink():
                 raise DefinitionError(f"{label} contains a symlink: {relative}/{member}")
             if entry.is_dir(follow_symlinks=False):
@@ -447,9 +462,9 @@ def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, 
                 continue
             if not entry.is_file(follow_symlinks=False):
                 raise DefinitionError(f"{label} contains a non-regular file: {relative}/{member}")
-            if len(files) >= MAX_FIXTURE_FILES:
-                raise DefinitionError(f"{label} holds more than {MAX_FIXTURE_FILES} files: {relative}")
-            data = read_regular(root, f"{relative}/{member}", f"{label} file", MAX_FIXTURE_FILE_BYTES)
+            if len(files) >= max_files:
+                raise DefinitionError(f"{label} holds more than {max_files} files: {relative}")
+            data = read_regular(root, f"{relative}/{member}", f"{label} file", MAX_FIXTURE_FILE_BYTES, single_link=single_link)
             total += len(data)
             if total > MAX_FIXTURE_TOTAL_BYTES:
                 raise DefinitionError(
@@ -465,6 +480,42 @@ def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, 
 
 def fixture_tree_manifest(files: list[tuple[str, bytes]]) -> list[dict[str, str]]:
     return [{"path": path, "digest": digest_bytes(data)} for path, data in files]
+
+
+def parse_cache_snapshot(root: Path, value: Any) -> dict[str, Any]:
+    """Acquire only the explicitly pinned eval-local initial cache bytes."""
+    label = "cache snapshot"
+    payload = require_exact_keys(value, {"path", "digest"}, label)
+    relative = require_evals_path(payload["path"], label)
+    if not relative.startswith("evals/cache-snapshots/"):
+        raise DefinitionError("cache snapshot path must be below evals/cache-snapshots/")
+    expected = payload["digest"]
+    if not isinstance(expected, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", expected) is None:
+        raise DefinitionError("cache snapshot digest must be a lowercase SHA-256")
+    backends = load_tool_module(
+        Path(__file__).resolve().parents[2], "scripts/project_workflow/worker_backends.py", "agent_eval_cache_inputs"
+    )
+    try:
+        backends.normalize_input_path(relative)
+        files = read_fixture_tree(
+            root, relative, label, max_files=backends.MAX_INPUT_PATHS,
+            path_validator=backends.normalize_input_path, single_link=True,
+        )
+    except backends.ReadOnlyInputError as exc:
+        raise DefinitionError(f"cache snapshot path is inadmissible: {exc}") from exc
+    manifest = fixture_tree_manifest(files)
+    if canonical_digest(manifest) != expected:
+        raise DefinitionError("cache snapshot digest differs from the declared initial bytes")
+    return {
+        "path": relative, "digest": expected, "target": "XDG_CACHE_HOME",
+        "file_count": len(files), "total_bytes": sum(len(data) for _, data in files),
+        "files": manifest, "_files": files,
+    }
+
+
+def initial_cache_record(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Keep only immutable initial-input metadata in a run record."""
+    return {key: snapshot[key] for key in ("path", "digest", "target", "file_count", "total_bytes")}
 
 
 def _quote_fast_import_path(path: str) -> str:
@@ -730,11 +781,12 @@ def parse_environment(root: Path, environment_id: str) -> dict[str, Any]:
     definition_path = f"evals/environments/{environment_id}.json"
     payload, data = read_definition(root, definition_path, "environment configuration")
     label = f"environment configuration {environment_id}"
-    require_exact_keys(payload, ENVIRONMENT_KEYS, label)
+    keys = ENVIRONMENT_KEYS | ({"cache_snapshot"} if payload.get("cache_policy") == "warm_snapshot" else set())
+    require_exact_keys(payload, keys, label)
     require_schema_version(payload, label)
     if require_id(payload["environment_id"], f"{label} environment_id") != environment_id:
         raise DefinitionError(f"{label} environment_id differs from its file name")
-    return {
+    environment = {
         "environment_id": environment_id,
         "definition": {"path": definition_path, "digest": digest_bytes(data)},
         "sandbox": require_choice(payload["sandbox"], SANDBOXES, f"{label} sandbox"),
@@ -745,6 +797,11 @@ def parse_environment(root: Path, environment_id: str) -> dict[str, Any]:
             payload["memory_limit"], RESOURCE_CONTROLS, f"{label} memory_limit"
         ),
     }
+    if environment["cache_policy"] == "warm_snapshot":
+        snapshot = parse_cache_snapshot(root, payload["cache_snapshot"])
+        snapshot.pop("_files")
+        environment["cache_snapshot"] = snapshot
+    return environment
 
 
 def parse_harness_profile_selection(
@@ -883,12 +940,19 @@ def parse_configuration(
 
 def parse_inline_environment(root: Path, configuration: dict[str, Any], path: str, data: bytes) -> dict[str, Any]:
     """Bind a Go-only environment to its configuration without shadowing files."""
-    payload = require_exact_keys(configuration["environment"], ENVIRONMENT_KEYS, "OpenCode inline environment")
+    raw = configuration["environment"]
+    keys = ENVIRONMENT_KEYS | ({"cache_snapshot"} if isinstance(raw, dict) and raw.get("cache_policy") == "warm_snapshot" else set())
+    payload = require_exact_keys(raw, keys, "OpenCode inline environment")
     require_schema_version(payload, "OpenCode inline environment")
     identifier = require_id(payload["environment_id"], "OpenCode inline environment id")
     if identifier != configuration["environment_id"] or os.path.lexists(root / f"evals/environments/{identifier}.json"):
         raise DefinitionError("OpenCode inline environment cannot shadow an existing environment or change its id")
-    return {"environment_id": identifier, "definition": {"path": path, "digest": digest_bytes(data)}, "sandbox": require_choice(payload["sandbox"], SANDBOXES, "inline sandbox"), "network": require_choice(payload["network"], ("none",), "inline network"), "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, "inline cache policy"), "cpu_limit": require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, "inline cpu limit"), "memory_limit": require_choice(payload["memory_limit"], RESOURCE_CONTROLS, "inline memory limit")}
+    environment = {"environment_id": identifier, "definition": {"path": path, "digest": digest_bytes(data)}, "sandbox": require_choice(payload["sandbox"], SANDBOXES, "inline sandbox"), "network": require_choice(payload["network"], ("none",), "inline network"), "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, "inline cache policy"), "cpu_limit": require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, "inline cpu limit"), "memory_limit": require_choice(payload["memory_limit"], RESOURCE_CONTROLS, "inline memory limit")}
+    if environment["cache_policy"] == "warm_snapshot":
+        snapshot = parse_cache_snapshot(root, payload["cache_snapshot"])
+        snapshot.pop("_files")
+        environment["cache_snapshot"] = snapshot
+    return environment
 
 
 def require_experiment_path(value: Any) -> tuple[str, str]:

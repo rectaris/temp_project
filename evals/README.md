@@ -48,10 +48,87 @@ A run configuration declares `configuration_id`, `backend`, `runtime` (`cli_vers
 ## Environment configuration
 
 An environment declares `environment_id`, `sandbox`, `network`, `cache_policy`, `cpu_limit` and `memory_limit`.
-Phase 1 admits only `bubblewrap`, the network modes `none` and `shared_for_provider`, the `cold` cache policy and `uncontrolled` CPU and memory.
+Environments admit `bubblewrap`, the network modes `none` and `shared_for_provider`, the cache policies `cold` and `warm_snapshot`, and `uncontrolled` CPU and memory.
 `shared_for_provider` means the evaluated process shares the host network namespace so that it can reach its model provider; no other part of an evaluation, such as resolve or a verifier, is given network access. The run section states what sharing that namespace exposes.
 `uncontrolled` states that no limit is applied, rather than leaving the limit implied.
-Randomized ordering, cgroup limits and warm caches are not available in Phase 1.
+Randomized ordering and cgroup limits remain unavailable.
+
+### Fixed initial XDG cache
+
+`cold` keeps the existing empty-cache behavior and rejects a `cache_snapshot` field.
+To opt in, set `cache_policy` to `warm_snapshot` and add
+`cache_snapshot: {"path": "...", "digest": "sha256:..."}` to the selected environment.
+The path must name a directory below `evals/cache-snapshots/`; the digest must be
+the lowercase SHA-256 of the canonical sorted file manifest, not a directory
+mtime or a hash inferred from another run. Each manifest entry contains the
+relative file `path` and the SHA-256 `digest` of its exact bytes.
+
+Prepare and review the initial data separately. For an approved tree at
+`evals/cache-snapshots/sample`, print the field to insert before resolving a new
+experiment:
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "scripts")
+from project_workflow import agent_eval_definitions as definitions, worker_backends
+relative = "evals/cache-snapshots/sample"
+worker_backends.normalize_input_path(relative)
+files = definitions.read_fixture_tree(
+    Path.cwd(), relative, "cache snapshot",
+    max_files=worker_backends.MAX_INPUT_PATHS,
+    path_validator=worker_backends.normalize_input_path, single_link=True,
+)
+print(json.dumps({"cache_snapshot": {
+    "path": relative,
+    "digest": definitions.canonical_digest(definitions.fixture_tree_manifest(files)),
+}}, indent=2))
+PY
+```
+
+The tree must contain 1–64 regular files, at most 1 MiB per file and 8 MiB total,
+with at most 512 file/directory entries and 16 directory levels. Cache-relative paths
+are limited to 400 UTF-8 bytes in both the evaluator and Go API, with existing
+private-input exclusions; unrelated read-only input path limits stay unchanged.
+Symlinks, hardlinks, special files, private credential/configuration paths and
+file/directory conflicts are refused. Filename checks do **not** prove that
+arbitrary file contents contain no secret or conversation data: only separately
+approved noncredential initial data belongs here. The runner never collects a
+host cache, HOME, authentication, configuration, conversation history or prior
+run state for this feature.
+
+Both Codex and Go evaluated task processes receive the same pinned initial bytes
+in a **new writable `XDG_CACHE_HOME` copy for every run**. A task may modify its
+copy without changing the source or a later run. HOME, authentication,
+configuration, conversation/state directories and `/tmp` retain their existing
+fresh handling. Runtime probes and validation commands do not receive the seed.
+Keep the original input tree unchanged and available for run and verify; drift
+refuses before a run starts or verification writes results.
+
+The frozen environment holds the full initial manifest. Each warm execution
+records only its initial `path`, `digest`, `target: XDG_CACHE_HOME`, `file_count`
+and `total_bytes`, which verification compares with that frozen environment.
+These fields describe the **initial input**, not the final cache, cache hits or
+measured speed. The environment configuration keeps its existing byte-digest
+semantics, and cold frozen record bytes stay unchanged at the same freeze time.
+Verifier/runtime provenance remains strict; this does not reauthorize historical
+receipts from a different verifier. Never rewrite old records or refresh their
+pins to make changed data pass.
+
+The root and generated Go backend also accept optional trusted-parent
+`run(..., cache_files=((relative_path, immutable_bytes), ...))` input with these
+bounds, validated before runtime probing and credential acquisition. This API
+accepts bytes, never a host cache directory; `None` preserves its empty-cache
+default. No evaluator or new cache CLI is installed into generated projects.
+For seeded requests, private scratch is disposed before returning evidence,
+including runtime-modified permissions and links. If disposal fails, the backend
+raises `BackendUnavailable` rather than reporting completion or successful
+teardown; the answer observer is not called. Cleanup never follows cache links.
+Only XDG cache initialization is controlled here, not OS page caches or every
+harness-specific cache. No real-provider performance benefit is established.
 
 ## Experiment
 
@@ -89,7 +166,7 @@ It reuses the resolver on the current selected inputs at the recorded freeze tim
 It does not copy unrelated `evals/` or `docs/agent/` subtrees, so an unselected nonregular entry cannot break this recheck. Selected sources still pass the resolver's existing bounded, component-wise no-follow checks.
 The normal resolve command keeps its original output directory; selecting private recheck output is an internal parent API, not a new CLI flag or record format.
 A changed case, run configuration, instruction asset, environment, capability registry or experiment, and a rewritten record, protocol or matrix, even one whose digest was updated in `experiment.json`, each refuse the whole experiment before a run starts; a changed definition needs a new experiment id.
-Run also refuses before any run when `runs/` already exists, when a configuration declares a policy it does not implement (backend `codex`, context policy `task_frame_then_case_task`, tool policy `codex_exec_workspace_write`, subagent topology `single_agent`, a declared reasoning effort and a cold Bubblewrap environment), or when Bubblewrap, Codex or the Codex `auth.json` is unavailable or the Codex installation cannot be mounted safely.
+Run also refuses before any run when `runs/` already exists, when a configuration declares a policy it does not implement (backend `codex`, context policy `task_frame_then_case_task`, tool policy `codex_exec_workspace_write`, subagent topology `single_agent`, a declared reasoning effort and a supported Bubblewrap cache environment), or when Bubblewrap, Codex or the Codex `auth.json` is unavailable or the Codex installation cannot be mounted safely.
 
 It then executes every matrix run once, in frozen order, and never retries one or falls back to another model:
 

@@ -331,6 +331,31 @@ def event(kind, **data):
     return record["id"]
 
 
+def cache_observation():
+    root = os.environ["XDG_CACHE_HOME"]
+    before, after = {}, {}
+    paths = SETTINGS.get("cache_probe_paths", {"seed": "seed", "compiler/object": "compiler/object"})
+    for label, name in paths.items():
+        path = os.path.join(root, name)
+        try:
+            with open(path, "rb") as stream:
+                before[label] = stream.read().hex()
+        except FileNotFoundError:
+            before[label] = None
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as stream:
+            stream.write(b"changed-by-request\n")
+        with open(path, "rb") as stream:
+            after[label] = stream.read().hex()
+    if SETTINGS.get("cache_hostile"):
+        if SETTINGS.get("cache_symlink_target"):
+            os.symlink(SETTINGS["cache_symlink_target"], os.path.join(root, "outside"))
+        os.chmod(os.path.join(root, "compiler"), 0)
+        os.chmod(root, 0)
+        return {"before": before, "after": after, "cache_mode": os.stat(root).st_mode & 0o777}
+    return {"before": before, "after": after}
+
+
 def generate(item):
     global FINAL_TEXT
     if BEHAVIOR == "sleep":
@@ -344,6 +369,16 @@ def generate(item):
     if BEHAVIOR != "missing_step":
         event("session.step.started", assistantMessageID="msg_assistant",
               model={"providerID": "opencode-go", "id": "glm-5.3", "variant": "default"})
+    if BEHAVIOR == "cache_probe" or SETTINGS.get("cache_probe"):
+        cache = cache_observation()
+        if SETTINGS.get("cache_required") and cache["before"] != {
+                "seed": b"fixed-start\n".hex(), "compiler/object": b"\x00\x01".hex()}:
+            event("session.step.failed", error={"type": "cache.seed", "message": "initial cache differs"})
+            DONE.set()
+            EVENTS.put(None)
+            return
+        if BEHAVIOR == "cache_probe":
+            FINAL_TEXT = answer(summary=json.dumps(cache, sort_keys=True))
     if BEHAVIOR == "adversarial":
         adversarial()
     elif BEHAVIOR == "retry":
@@ -1043,6 +1078,122 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         self.assertEqual(WB.validate_evidence(evidence), evidence)
         self.assertNotIn(SENTINEL, json.dumps(evidence))
         return evidence
+
+    @contextlib.contextmanager
+    def _cache_scratch(self):
+        scratch = self.workspace / "cache-scratch"
+        scratch.mkdir(mode=0o700)
+        allocate = OGB.tempfile.mkdtemp
+
+        def create(*args, **kwargs):
+            return allocate(*args, **{**kwargs, "dir": scratch})
+
+        try:
+            with mock.patch.object(OGB.tempfile, "mkdtemp", side_effect=create):
+                yield scratch
+        finally:
+            for private in scratch.iterdir():
+                for directory in (private / "cache", private / "cache/compiler"):
+                    if directory.is_dir() and not directory.is_symlink():
+                        directory.chmod(0o700)
+            shutil.rmtree(scratch)
+
+    def test_cache_requests_get_independent_writable_copies_and_do_not_seed_later_cold_requests(self) -> None:
+        backend = self.backend("cache_probe")
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", MODEL)
+        source = (self.repo / "docs/guide.md").read_bytes()
+        files = (("seed", b"fixed-start\n"), ("compiler/object", b"\x00\x01"))
+        initial = {name: data.hex() for name, data in files}
+        for expected, options in ((initial, {"cache_files": files}), (initial, {"cache_files": files}),
+                                  ({"seed": None, "compiler/object": None}, {})):
+            evidence = backend.run(request, snapshot, **options)
+            self.assertEqual(evidence["status"], "completed", evidence["failure"])
+            observed = json.loads(evidence["findings"][0]["summary"])
+            self.assertEqual(observed["before"], expected)
+            self.assertEqual(observed["after"], {name: b"changed-by-request\n".hex() for name, _ in files})
+            self.assertNotIn(SENTINEL, json.dumps(evidence))
+        self.assertEqual((self.repo / "docs/guide.md").read_bytes(), source)
+
+    def test_cache_paths_at_400_utf8_bytes_remain_readable_and_writable(self) -> None:
+        paths = {"ascii": "a" * 199 + "/" + "b" * 200, "utf8": "a" * 199 + "/" + "é" * 100}
+        backend = self.backend("cache_probe", cache_probe_paths=paths)
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", MODEL)
+        contents = {"ascii": b"ascii-bound", "utf8": b"utf8-bound"}
+        files = tuple((path, contents[label]) for label, path in paths.items())
+        evidence = backend.run(request, snapshot, cache_files=files)
+        self.assertEqual(evidence["status"], "completed", evidence["failure"])
+        observed = json.loads(evidence["findings"][0]["summary"])
+        self.assertEqual(observed["before"], {label: data.hex() for label, data in contents.items()})
+        self.assertEqual(observed["after"], {name: b"changed-by-request\n".hex() for name in paths})
+
+    def test_invalid_cache_inputs_never_reach_provider_transport(self) -> None:
+        backend = self.backend("answer")
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Read public data.", MODEL)
+        large = b"x" * WB.MAX_INPUT_FILE_BYTES
+        invalid = (
+            [], (), (("../seed", b"x"),), (("auth.json", b"x"),),
+            (("a" * 199 + "/" + "b" * 201, b"x"),),
+            (("a" * 199 + "/" + "é" * 100 + "x", b"x"),),
+            (("seed", bytearray(b"mutable")),),
+            (("seed", b"x"), ("seed", b"y")),
+            (("seed", b"x"), ("seed/child", b"y")),
+            (("seed", large + b"x"),),
+            tuple((f"file-{index}", b"x") for index in range(65)),
+            tuple((f"file-{index}", large) for index in range(9)),
+            (("directory/" * 17 + "seed", b"x"),),
+            tuple((f"branch-{index}/" + "directory/" * 8 + "seed", b"x") for index in range(64)),
+        )
+        for value in invalid:
+            with self.subTest(kind=type(value).__name__, files=len(value)):
+                with self.assertRaises(OGB.ConfigurationError):
+                    backend.run(request, snapshot, cache_files=value)
+        self.assertEqual(self.authorizations, [])
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_hostile_cache_permissions_are_removed_without_following_links(self) -> None:
+        outside = self.workspace / "outside-cache"
+        outside.mkdir(mode=0o700)
+        canary = outside / "keep"
+        canary.write_bytes(b"outside-cache\n")
+        backend = self.backend("cache_probe", cache_hostile=True, cache_symlink_target=str(outside))
+        snapshot = self.snapshot("docs/guide.md")
+        source = (self.repo / "docs/guide.md").read_bytes()
+        request = WB.ReadOnlyRequest("repository_exploration", "Inspect initial cache.", MODEL)
+        with self._cache_scratch() as scratch:
+            evidence = backend.run(
+                request, snapshot, cache_files=(("seed", b"fixed-start\n"), ("compiler/object", b"\x00\x01"))
+            )
+            self.assertEqual(evidence["status"], "completed", evidence["failure"])
+            observed = json.loads(evidence["findings"][0]["summary"])
+            self.assertEqual(observed["cache_mode"], 0)
+            self.assertEqual(tuple(scratch.iterdir()), ())
+        self.assertEqual(canary.read_bytes(), b"outside-cache\n")
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.repo / "docs/guide.md").read_bytes(), source)
+
+    def test_failed_cache_disposal_never_reports_a_completed_answer(self) -> None:
+        backend = self.backend("cache_probe", cache_hostile=True)
+        observed = []
+        backend.evaluation_observer = observed.append
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Inspect initial cache.", MODEL)
+        remove_directory = OGB.os.rmdir
+
+        def fail_cache(path, *args, **kwargs):
+            if Path(path).name == "cache":
+                raise PermissionError("the runtime-modified cache cannot be removed")
+            return remove_directory(path, *args, **kwargs)
+
+        with self._cache_scratch():
+            with mock.patch.object(OGB.os, "rmdir", side_effect=fail_cache):
+                with self.assertRaises(OGB.BackendUnavailable):
+                    backend.run(
+                        request, snapshot, cache_files=(("seed", b"fixed-start\n"), ("compiler/object", b"\x00\x01"))
+                    )
+            self.assertEqual(observed, [])
 
     def test_evaluation_observer_preserves_exact_bytes_and_enforces_bound(self) -> None:
         backend = self.backend("answer")
@@ -1931,6 +2082,111 @@ class ReadOnlyLayoutTests(unittest.TestCase):
                 else:
                     self.assertEqual(completed.stdout, "")
                     self.assertIn("refused", completed.stderr)
+
+    def test_fresh_and_versioned_updated_consumers_run_independent_warm_cache_requests(self) -> None:
+        bwrap = require_bwrap()
+        workspace = Path(tempfile.mkdtemp(prefix="paw-installed-warm-cache-"))
+        self.addCleanup(shutil.rmtree, workspace, True)
+        source, updated, fresh = (workspace / name for name in ("source", "updated", "fresh"))
+
+        def command(arguments: list[str], cwd: Path, *, credential: bool = False) -> subprocess.CompletedProcess[str]:
+            env = dict(os.environ)
+            if credential:
+                env[CREDENTIAL_VARIABLE] = SENTINEL
+            result = subprocess.run(arguments, cwd=cwd, env=env, capture_output=True, text=True, timeout=300, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result
+
+        def project_data(project: Path) -> None:
+            (project / "docs").mkdir(parents=True)
+            (project / "docs/guide.md").write_bytes(b"# Guide\nThe answer is 42.\n")
+            (project / "app.py").write_bytes(b"def project_owned():\n    return 42\n")
+            git(project, "init", "-q")
+            git(project, "add", ".")
+            git(project, "commit", "-qm", "Project-owned inputs before installation")
+
+        command(["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(source)], workspace)
+        git(source, "tag", "v99.537.0")
+        project_data(updated)
+        command([sys.executable, "-m", "copier", "copy", "--trust", "--defaults",
+                 "--vcs-ref", "v99.537.0", str(source), str(updated)], workspace)
+        git(updated, "add", ".")
+        git(updated, "commit", "-qm", "Actual baseline installation")
+        inventory = ROOT / "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+        for relative in inventory.read_text().splitlines():
+            if relative and not relative.startswith("#"):
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+        (source / ".warm-cache-fixture-version").write_text("current candidate\n")
+        git(source, "add", ".")
+        git(source, "commit", "-qm", "Exact current distribution candidate")
+        git(source, "tag", "v99.537.1")
+        command([sys.executable, "-m", "copier", "update", "--trust", "--defaults",
+                 "--vcs-ref", "v99.537.1"], updated)
+        project_data(fresh)
+        command([sys.executable, "-m", "copier", "copy", "--trust", "--defaults",
+                 "--vcs-ref", "v99.537.1", str(source), str(fresh)], workspace)
+        git(fresh, "add", ".")
+        git(fresh, "commit", "-qm", "Actual fresh candidate installation")
+
+        upstream = _FakeUpstreamServer()
+        upstream.set_default({"kind": "ok", "body": b'{"ok":true}'})
+        thread = threading.Thread(target=upstream.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+        binary = write_fake_cli(workspace / "fake-cache-runtime", "cache_probe", input="docs/guide.md")
+        program = r"""
+import importlib.util,json,sys,tempfile
+from pathlib import Path
+sys.dont_write_bytecode = True
+project, binary, digest, bwrap, port, credential, raw_configuration = sys.argv[1:]
+path = Path(project) / ".project-agent-workflow/scripts/opencode_go_backend.py"
+spec = importlib.util.spec_from_file_location("installed_warm_cache_backend", path)
+go = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = go
+spec.loader.exec_module(go)
+with tempfile.TemporaryDirectory(prefix="paw-installed-warm-snapshot-") as temporary:
+    destination = Path(temporary) / "snapshot"
+    destination.mkdir(mode=0o700)
+    snapshot = go.BACKENDS.build_snapshot(Path(project), ["docs/guide.md"], destination)
+    backend = go.create_backend(
+        configuration=go.parse_configuration(raw_configuration.encode()), binary=Path(binary),
+        expected_binary_sha256=digest, bwrap=bwrap,
+        credential_source=go.credential_source(environment_name=credential, file_path=None),
+        authorize=lambda request: True,
+        target=go.TRANSPORT.UpstreamTarget(host="127.0.0.1", port=int(port),
+                                         path=go.TRANSPORT.UPSTREAM_PATH, tls=False))
+    results = []
+    try:
+        request = go.BACKENDS.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", "glm-5.3")
+        files = (("seed", b"fixed-start\n"), ("compiler/object", b"\x00\x01"))
+        for options in ({"cache_files": files}, {"cache_files": files}, {}):
+            evidence = backend.run(request, snapshot, **options)
+            if evidence["status"] != "completed":
+                raise RuntimeError(evidence["failure"])
+            results.append(json.loads(evidence["findings"][0]["summary"]))
+    finally:
+        backend.close()
+        go.BACKENDS.release_snapshot(destination)
+print(json.dumps(results, sort_keys=True))
+"""
+        after = {name: b"changed-by-request\n".hex() for name in ("seed", "compiler/object")}
+        warm = {"before": {"seed": b"fixed-start\n".hex(), "compiler/object": "0001"}, "after": after}
+        cold = {"before": {"seed": None, "compiler/object": None}, "after": after}
+        for project in (fresh, updated):
+            with self.subTest(installation=project.name):
+                self.assertEqual((project / "app.py").read_bytes(), b"def project_owned():\n    return 42\n")
+                before = repository_state(project)
+                result = command(
+                    [sys.executable, "-I", "-c", program, str(project), str(binary), executable_digest(binary),
+                     bwrap, str(upstream.server_address[1]), CREDENTIAL_VARIABLE, json.dumps(configuration_document())],
+                    project, credential=True)
+                self.assertEqual(json.loads(result.stdout), [warm, warm, cold])
+                self.assertNotIn(SENTINEL, result.stdout + result.stderr)
+                self.assertEqual(repository_state(project), before)
 
     def test_versioned_copier_update_admits_ui_data_without_repairing_installed_code(self) -> None:
         workspace = Path(tempfile.mkdtemp(prefix="paw-updated-native-ui-"))

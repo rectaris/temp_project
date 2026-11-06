@@ -656,6 +656,20 @@ def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[
             _require_equal(f"case {frozen['reference']} fixture tree", frozen["fixture_tree"], current["fixture_tree"])
             cases[frozen["case_id"]] = {"frozen": frozen, "files": current.pop("_files")}
         environments = {item["environment_id"]: item for item in record["environments"]}
+        cache_files: dict[str, tuple[tuple[str, bytes], ...]] = {}
+        acquired: dict[tuple[str, str], tuple[dict[str, Any], tuple[tuple[str, bytes], ...]]] = {}
+        for identifier, environment in environments.items():
+            if environment["cache_policy"] != "warm_snapshot":
+                continue
+            selected = environment["cache_snapshot"]
+            identity = (selected["path"], selected["digest"])
+            if identity not in acquired:
+                parsed = definitions.parse_cache_snapshot(root, {"path": identity[0], "digest": identity[1]})
+                files = tuple(parsed.pop("_files"))
+                acquired[identity] = (parsed, files)
+            descriptor, files = acquired[identity]
+            _require_equal(f"environment {identifier} cache snapshot", selected, descriptor)
+            cache_files[identifier] = files
         configurations = {
             item["configuration_id"]: item | {"environment": environments[item["environment_id"]]}
             for item in record["configurations"]
@@ -673,6 +687,7 @@ def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[
         "runs": runs,
         "cases": cases,
         "configurations": configurations,
+        "cache_files": cache_files,
     }
 
 
@@ -696,8 +711,8 @@ def require_supported(configuration: dict[str, Any]) -> None:
     if not configuration["reasoning_settings"]["supported"]:
         raise ExecutionError(f"{label} must declare a reasoning effort for the Codex backend")
     environment = configuration["environment"]
-    if environment["sandbox"] != "bubblewrap" or environment["cache_policy"] != "cold":
-        raise ExecutionError(f"{label} environment must be a cold Bubblewrap environment")
+    if environment["sandbox"] != "bubblewrap" or environment["cache_policy"] not in definitions.CACHE_POLICIES:
+        raise ExecutionError(f"{label} environment must be a supported Bubblewrap environment")
 
 
 def build_prompt(root: Path, configuration: dict[str, Any], case: dict[str, Any]) -> bytes:
@@ -1057,6 +1072,16 @@ def sandbox_environment(runner: ModuleType, scratch: Path, codex_home: Path) -> 
     return environment
 
 
+def stage_cache_files(files: tuple[tuple[str, bytes], ...], target: Path) -> None:
+    """Populate a fresh XDG directory from already validated parent bytes."""
+    for name, data in files:
+        destination = target / name
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+
+
 def read_cli_version(
     runner: ModuleType, bwrap_bin: str, codex_bin: str, repo_root: Path, base: Path, redactor: Redactor
 ) -> str | None:
@@ -1232,6 +1257,8 @@ def execute_run(
         cli_version = read_cli_version(runner, bwrap_bin, codex_bin, root, work, redactor)
         executable, roots = codex_launch(runner, codex_bin, repo_root=root, clone=clone, scratch=scratch)
         env_vars = sandbox_environment(runner, scratch, codex_home)
+        if environment["cache_policy"] == "warm_snapshot":
+            stage_cache_files(context["cache_files"][environment["environment_id"]], Path(env_vars["XDG_CACHE_HOME"]))
         codex_argv = worker_backends.RUNNER_BACKENDS[SUPPORTED_BACKEND]().command(
             executable=executable,
             clone_dir=clone,
@@ -1367,6 +1394,8 @@ def execute_run(
         "credential_changed": credential_changed,
         "teardown": {"clone_removed": clone_removed, "scratch_removed": scratch_removed and base_removed},
     }
+    if environment["cache_policy"] == "warm_snapshot":
+        execution["environment"]["cache_snapshot"] = definitions.initial_cache_record(environment["cache_snapshot"])
     if read_only_case:
         execution["schema_version"] = 2
         execution["environment"]["mounts"][0] = "fixture_clone_read_only"
@@ -1437,7 +1466,11 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
         backend.configuration = opencode_configuration(configuration["model"], run["timeout_seconds"])
         backend.evaluation_observer = observed.append
         start = time.monotonic()
-        evidence = backend.run(go.BACKENDS.ReadOnlyRequest("repository_exploration", prompt.decode("utf-8"), configuration["model"]), snapshot)
+        request = go.BACKENDS.ReadOnlyRequest("repository_exploration", prompt.decode("utf-8"), configuration["model"])
+        if environment["cache_policy"] == "warm_snapshot":
+            evidence = backend.run(request, snapshot, cache_files=context["cache_files"][environment["environment_id"]])
+        else:
+            evidence = backend.run(request, snapshot)
         elapsed = time.monotonic() - start
         source = read_only_source_observation(snapshot_path, case["files"])
         # Construct the parent-collected Git diff from the actual bounded source
@@ -1478,6 +1511,10 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
     if not removed:
         raise ExecutionError("OpenCode evaluation scratch teardown failed")
     record = {"schema_version": 2, "record_type": "evaluation_run_execution", "experiment_id": context["experiment_id"], "experiment_record_digest": context["record_digest"], "protocol_digest": context["record"]["protocol"]["digest"], "matrix_digest": context["record"]["matrix"]["digest"], **{key: run[key] for key in ("run_id", "order", "repetition", "case_id", "suite", "configuration_id", "configuration_digest", "repository_baseline", "timeout_seconds")}, "started_at": started_at, "finished_at": utc_now(), "outcome": outcome, "outcome_reason": reason, "exit_status": receipt["exit_status"], "timed_out": outcome == "timed_out", "retried": False, "command": {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(prompt)}, "environment": {"environment_id": environment["environment_id"], "environment_configuration_digest": environment["definition"]["digest"], "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}, "telemetry": opencode_telemetry(elapsed, native["runtime_version"]), "credential_changed": False, "teardown": {"clone_removed": True, "scratch_removed": True}, "read_only": {"source_observation": source, "answer_status": answer_status}, "opencode_go": native}
+    if environment["cache_policy"] == "warm_snapshot":
+        record["environment"].update(
+            cache_policy="warm_snapshot", cache_snapshot=definitions.initial_cache_record(environment["cache_snapshot"])
+        )
     record["artifacts"] = {"events": write_artifact(run_directory / EVENTS_RECORD, events) | {"truncated": False}, "stderr": write_artifact(run_directory / STDERR_RECORD, b"") | {"truncated": False}, "candidate_patch": write_artifact(run_directory / PATCH_RECORD, patch) | ({"status": "collected"} if patch_reason is None else {"status": "not_collected", "reason": patch_reason}), "redaction_report": write_artifact(run_directory / REDACTION_REPORT, record_bytes(report)), "answer": write_artifact(run_directory / "answer.json", answer)}
     write_artifact(run_directory / EXECUTION_RECORD, record_bytes(record))
     return record

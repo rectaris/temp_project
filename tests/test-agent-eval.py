@@ -137,6 +137,17 @@ def edit_json(root: Path, relative: str, change) -> None:
     write_json(root, relative, value)
 
 
+def make_cache_snapshot(root: Path, files: dict[str, bytes] | None = None) -> dict[str, str]:
+    files = {"seed": b"fixed-start\n", "compiler/object": b"\x00\x01"} if files is None else files
+    relative = "evals/cache-snapshots/unit"
+    for name, data in files.items():
+        path = root / relative / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    manifest = [{"path": name, "digest": sha(data)} for name, data in sorted(files.items())]
+    return {"path": relative, "digest": canonical(manifest)}
+
+
 def snapshot(root: Path, exclude: Path | None = None) -> dict[str, tuple]:
     """Map every path below root to its type, mode and bytes."""
 
@@ -548,6 +559,63 @@ class BaselineTest(unittest.TestCase):
 
 
 class ResolveTest(ResolverFixture):
+    def test_changed_warm_cache_input_refuses_before_rewriting_frozen_records(self) -> None:
+        cache = make_cache_snapshot(self.root)
+        edit_json(self.root, ENVIRONMENT, lambda environment: environment.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        resolved = self.resolve()
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        before = snapshot(self.output)
+        (self.root / cache["path"] / "seed").write_bytes(b"changed-input\n")
+        refused = self.resolve()
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertEqual(snapshot(self.output), before)
+
+    def test_cache_snapshot_accepts_the_exact_file_and_total_byte_limits(self) -> None:
+        megabyte = b"x" * (1024 * 1024)
+        files = {f"large-{index}": megabyte for index in range(7)}
+        files["remainder"] = megabyte[:-56]
+        files.update({f"small-{index}": b"x" for index in range(56)})
+        cache = make_cache_snapshot(self.root, files)
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        record = self.assert_resolves()
+        selected = record["environments"][0]["cache_snapshot"]
+        self.assertEqual((selected["file_count"], selected["total_bytes"]), (64, 8 * 1024 * 1024))
+
+    def test_unsafe_or_oversized_cache_trees_never_produce_frozen_records(self) -> None:
+        megabyte = b"x" * (1024 * 1024)
+        cases = {
+            "private": {"auth.json": b"synthetic-private-value"},
+            "symlink": {"seed": b"same", "extra": b"same"},
+            "hardlink": {"seed": b"same", "extra": b"same"},
+            "files": {f"file-{index}": b"x" for index in range(65)},
+            "file-bytes": {"seed": megabyte + b"x"},
+            "total-bytes": {f"file-{index}": megabyte for index in range(9)},
+            "depth": {"directory/" * 17 + "seed": b"x"},
+            "entries": {f"branch-{index}/" + "directory/" * 8 + "seed": b"x" for index in range(64)},
+        }
+        for name, files in cases.items():
+            with self.subTest(boundary=name):
+                shutil.rmtree(self.root / "evals/cache-snapshots", ignore_errors=True)
+                cache = make_cache_snapshot(self.root, files)
+                directory = self.root / cache["path"]
+                if name in ("symlink", "hardlink"):
+                    (directory / "extra").unlink()
+                    if name == "symlink":
+                        (directory / "extra").symlink_to("seed")
+                    else:
+                        os.link(directory / "seed", directory / "extra")
+                edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+                refused = self.resolve()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertFalse(self.output.exists())
+
+    def test_cold_environment_does_not_accept_snapshot_configuration(self) -> None:
+        cache = make_cache_snapshot(self.root)
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_snapshot=cache))
+        refused = self.resolve()
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertFalse(self.output.exists())
+
     def test_record_binds_the_digest_of_every_input(self) -> None:
         record = self.assert_resolves()
         self.assertEqual(sorted(os.listdir(self.output)), ["experiment.json", "matrix.json", "protocol.json"])
@@ -984,6 +1052,17 @@ report = {
     "writes": {},
     "interfaces": sorted(name for _, name in socket.if_nameindex()),
 }
+if BEHAVIOR.get("cache_probe"):
+    before, after = {}, {}
+    for name in ("seed", "compiler/object"):
+        path = os.path.join(os.environ["XDG_CACHE_HOME"], name)
+        with open(path, "rb") as stream:
+            before[name] = stream.read().hex()
+        with open(path, "wb") as stream:
+            stream.write(b"changed-by-request\n")
+        with open(path, "rb") as stream:
+            after[name] = stream.read().hex()
+    report["cache_before"], report["cache_after"] = before, after
 for path in BEHAVIOR.get("reads", []):
     report["reads"][path] = os.path.exists(path)
 for path in BEHAVIOR.get("listings", []):
@@ -1915,6 +1994,27 @@ class VerifyFixture(RunFixture):
 
 
 class VerifyAcceptanceTest(VerifyFixture):
+    def test_warm_codex_runs_start_from_the_same_bytes_but_verification_stays_fresh(self) -> None:
+        cache = make_cache_snapshot(self.root)
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        fresh_cache = ["python3", "-c", "import os,sys; sys.exit(int(os.path.exists(os.path.join(os.environ['XDG_CACHE_HOME'],'seed'))))"]
+        for directory in (SMALL_FIX, CROSS_FILE):
+            edit_json(self.root, f"{directory}/case.json", lambda item: item["validation_commands"].append(fresh_cache))
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES, cache_probe=True))
+        expected = cache | {"target": "XDG_CACHE_HOME", "file_count": 2, "total_bytes": len(b"fixed-start\n") + 2}
+        for run in self.matrix():
+            report = self.report(run["run_id"])
+            self.assertEqual(report["cache_before"], {"seed": b"fixed-start\n".hex(), "compiler/object": "0001"})
+            self.assertEqual(report["cache_after"], {name: b"changed-by-request\n".hex() for name in report["cache_before"]})
+            self.assertEqual(self.execution(run["run_id"])["environment"]["cache_snapshot"], expected)
+        self.assertEqual((self.root / cache["path"] / "seed").read_bytes(), b"fixed-start\n")
+        self.assert_verifies()
+        for run in self.matrix():
+            self.assertEqual(self.assert_observation_binds_its_run(run)["quality"]["acceptance_result"], "pass")
+        compared = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn('"insufficient_evidence"', compared.stdout)
+
     def test_the_verifier_sandbox_holds_only_the_patched_baseline_without_network_or_credential(self) -> None:
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -2910,7 +3010,7 @@ class OpenCodeEvaluationTest(VerifyFixture):
         for path, identifier in ((CONFIGURATION, "codex-current"), (REPLICA, "codex-current-replica")):
             write_json(self.root, path, dict(config, configuration_id=identifier, environment_id=identifier + "-private", environment=dict(config["environment"], environment_id=identifier + "-private")))
 
-    def native_run(self, answers=None, upstream_status=200, credential_value=None):
+    def native_run(self, answers=None, upstream_status=200, credential_value=None, cache_probe=False):
         import threading
         h = self.helper
         upstream = h._FakeUpstreamServer()
@@ -2920,13 +3020,41 @@ class OpenCodeEvaluationTest(VerifyFixture):
         self.addCleanup(thread.join, 10)
         self.addCleanup(upstream.server_close)
         self.addCleanup(upstream.shutdown)
-        binary = h.write_fake_cli(Path(self.temporary.name) / "fake-opencode", "answer", answers=answers or self.answers)
+        cache_options = {"cache_probe": True, "cache_required": True} if cache_probe else {}
+        binary = h.write_fake_cli(Path(self.temporary.name) / "fake-opencode", "answer", answers=answers or self.answers, **cache_options)
         credential_name = "AGENT_EVAL_OFFLINE_TEST_KEY"
         with self.mock.patch.dict(os.environ, {credential_name: h.SENTINEL if credential_value is None else credential_value}):
             backend = self.go.OpenCodeGoBackend(configuration=self.ex.opencode_configuration("glm-5.3", 30), binary=binary, expected_binary_sha256=h.executable_digest(binary), bwrap=shutil.which("bwrap"), credential_source=self.go.credential_source(environment_name=credential_name, file_path=None), authorize=lambda request: True, target=self.go.TRANSPORT.UpstreamTarget(host="127.0.0.1", port=upstream.server_address[1], path=self.go.TRANSPORT.UPSTREAM_PATH, tls=False), evaluation_observer=lambda value: None, max_answer_bytes=65536)
             self.assert_resolves()
             with self.mock.patch.object(self.go, "OpenCodeGoBackend", return_value=backend), self.mock.patch.object(self.ex, "check_codex_launch", side_effect=AssertionError("Go-only run must not probe Codex")):
                 return self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
+
+    def test_warm_native_runs_verify_and_compare_but_tampered_initial_cache_is_refused(self):
+        self.codex_home.joinpath("auth.json").unlink()
+        cache = make_cache_snapshot(self.root)
+        for relative in (CONFIGURATION, REPLICA):
+            edit_json(self.root, relative, lambda item: item["environment"].update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        records = self.native_run(cache_probe=True)
+        expected = cache | {"target": "XDG_CACHE_HOME", "file_count": 2, "total_bytes": len(b"fixed-start\n") + 2}
+        for record in records:
+            self.assertEqual(record["outcome"], "completed", record["outcome_reason"])
+            self.assertEqual(record["environment"]["cache_snapshot"], expected)
+        self.assertEqual((self.root / cache["path"] / "seed").read_bytes(), b"fixed-start\n")
+        directory = self.run_directory(records[-1]["run_id"])
+        execution_path = directory / "execution.json"
+        original = execution_path.read_bytes()
+        edit_json(directory, "execution.json", lambda item: item["environment"]["cache_snapshot"].update(digest="sha256:" + "0" * 64))
+        before = snapshot(self.output)
+        refused = self.agent_eval("verify")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertEqual(snapshot(self.output), before)
+        execution_path.write_bytes(original)
+        self.assert_verifies()
+        for record in records:
+            self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "pass")
+        compared = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn('"insufficient_evidence"', compared.stdout)
 
     def test_native_raw_run_verify_compare_without_codex_auth(self):
         self.codex_home.joinpath("auth.json").unlink()

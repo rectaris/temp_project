@@ -215,7 +215,11 @@ def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, 
         "variables": RUN_VARIABLES,
         "credential": RUN_CREDENTIAL,
     }
-    if set(recorded) != ENVIRONMENT_KEYS:
+    keys = ENVIRONMENT_KEYS
+    if environment["cache_policy"] == "warm_snapshot":
+        expected["cache_snapshot"] = definitions.initial_cache_record(environment["cache_snapshot"])
+        keys = keys | {"cache_snapshot"}
+    if set(recorded) != keys:
         raise VerificationError(f"{label} environment does not have exactly the fields run writes")
     for key, value in expected.items():
         if not same(recorded[key], value):
@@ -628,6 +632,10 @@ def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context
     frozen = context["cases"][run["case_id"]]["frozen"]
     environment = configuration["environment"]
     expected_environment = {"environment_id": environment["environment_id"], "environment_configuration_digest": environment["definition"]["digest"], "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}
+    if environment["cache_policy"] == "warm_snapshot":
+        expected_environment.update(
+            cache_policy="warm_snapshot", cache_snapshot=definitions.initial_cache_record(environment["cache_snapshot"])
+        )
     expected_command = {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(execution.build_prompt(root, configuration, frozen))}
     if not same(record["environment"], expected_environment) or not same(record["command"], expected_command):
         raise VerificationError(f"{label} differs from the backend-native read-only launch")

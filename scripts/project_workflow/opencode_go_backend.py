@@ -14,8 +14,11 @@ policy prevents model-requested code execution. The sandbox has no
 network namespace shared with the host; the only way out is the Unix socket of
 the parent-owned relay in `opencode_go_transport.py`, which holds the
 credential, forwards only the admitted model and stops at the first refusal,
-rate limit or server error. The snapshot is mounted read-only, HOME, XDG and
-/tmp are fresh tmpfs scratch. A private authenticated V2 server supplies both
+rate limit or server error. The snapshot is mounted read-only. HOME, XDG
+configuration/state and /tmp are fresh tmpfs scratch. XDG cache is empty by
+default; optional admitted parent bytes populate a new private writable copy
+for this request, never a host cache directory or a previous request's copy.
+A private authenticated V2 server supplies both
 live execution events and durable message history; CLI presentation output is
 not completion evidence. Project configuration and model fetching are disabled.
 
@@ -592,6 +595,90 @@ class ConfigurationError(ValueError):
 
 class BackendUnavailable(RuntimeError):
     """Raised when the runtime, sandbox or binary cannot be admitted."""
+
+
+def _validated_cache_files(value: Any) -> tuple[tuple[str, bytes], ...]:
+    """Admit immutable parent bytes, never a host cache directory."""
+    if type(value) is not tuple or not 1 <= len(value) <= BACKENDS.MAX_INPUT_PATHS:
+        raise ConfigurationError("cache snapshot must contain between 1 and 64 files")
+    names: set[str] = set()
+    directories: set[str] = set()
+    total = 0
+    for item in value:
+        if type(item) is not tuple or len(item) != 2:
+            raise ConfigurationError("cache snapshot entries must be path/bytes pairs")
+        name, data = item
+        try:
+            BACKENDS.normalize_input_path(name)
+        except BACKENDS.ReadOnlyInputError as exc:
+            raise ConfigurationError(f"cache snapshot path is inadmissible: {exc}") from exc
+        if len(name.encode("utf-8")) > 400:
+            raise ConfigurationError("cache snapshot path exceeds 400 bytes")
+        if name in names:
+            raise ConfigurationError("cache snapshot repeats a path")
+        parts = name.split("/")
+        if len(parts) > 17:
+            raise ConfigurationError("cache snapshot exceeds 16 directory levels")
+        if type(data) is not bytes or len(data) > BACKENDS.MAX_INPUT_FILE_BYTES:
+            raise ConfigurationError("cache snapshot file must be bytes within the file limit")
+        total += len(data)
+        if total > BACKENDS.MAX_SNAPSHOT_BYTES:
+            raise ConfigurationError("cache snapshot exceeds the total byte limit")
+        names.add(name)
+        directories.update("/".join(parts[:end]) for end in range(1, len(parts)))
+        if len(names) + len(directories) > 512:
+            raise ConfigurationError("cache snapshot exceeds 512 entries")
+    if any(name in directories for name in names):
+        raise ConfigurationError("cache snapshot has conflicting file/directory paths")
+    return value
+
+
+def _remove_private_tree(path: Path) -> bool:
+    """Dispose runtime-modified scratch without following links or recursing."""
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        if not os.path.lexists(path):
+            return True
+        if os.path.islink(path) or not stat.S_ISDIR(os.lstat(path).st_mode):
+            os.unlink(path)
+            return not os.path.lexists(path)
+        os.chmod(path, 0o700)
+        descriptor = os.open(path, directory_flags)
+        names: list[str] = []
+        try:
+            while True:
+                with os.scandir(descriptor) as iterator:
+                    batch = []
+                    for entry in iterator:
+                        batch.append((entry.name, entry.is_dir(follow_symlinks=False)))
+                        if len(batch) >= 1024:
+                            break
+                if not batch:
+                    if not names:
+                        break
+                    parent = os.open("..", directory_flags, dir_fd=descriptor)
+                    os.close(descriptor)
+                    descriptor = parent
+                    os.rmdir(names.pop(), dir_fd=descriptor)
+                    continue
+                child_name = None
+                for name, is_directory in batch:
+                    if is_directory:
+                        child_name = child_name or name
+                    else:
+                        os.unlink(name, dir_fd=descriptor)
+                if child_name is not None:
+                    os.chmod(child_name, 0o700, dir_fd=descriptor)
+                    child = os.open(child_name, directory_flags, dir_fd=descriptor)
+                    os.close(descriptor)
+                    descriptor = child
+                    names.append(child_name)
+        finally:
+            os.close(descriptor)
+        os.rmdir(path)
+    except (OSError, ValueError):
+        return False
+    return not os.path.lexists(path)
 
 
 @dataclass(frozen=True)
@@ -1261,6 +1348,7 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         snapshot: Any,
         *,
         cancel: threading.Event | None = None,
+        cache_files: tuple[tuple[str, bytes], ...] | None = None,
     ) -> dict[str, Any]:
         if request.capability not in self.configuration.enabled_capabilities:
             raise ConfigurationError(f"capability {request.capability!r} is not enabled for {BACKEND_ID}")
@@ -1278,11 +1366,21 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
             TRANSPORT.validate_protocol(self.configuration.protocol)
         except TRANSPORT.TransportError as exc:
             raise ConfigurationError(str(exc)) from exc
+        cache_entries = None if cache_files is None else _validated_cache_files(cache_files)
         probe = self.probe()
         limits = self.configuration.limits
         private = Path(tempfile.mkdtemp(prefix="paw-opencode-go-"))
         try:
             os.chmod(private, 0o700)
+            if cache_entries is not None:
+                cache = private / "cache"
+                cache.mkdir(mode=0o700)
+                for name, data in cache_entries:
+                    target = cache / name
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(descriptor, "wb") as stream:
+                        stream.write(data)
             socket_directory = private / "relay"
             socket_directory.mkdir(mode=0o700)
             socket_path = socket_directory / "relay.sock"
@@ -1309,6 +1407,10 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
                 transport_module=Path(TRANSPORT.__file__).resolve(),
                 python=python_runtime(),
             )
+            if cache_entries is not None:
+                # The fixed target receives this request's own writable copy.
+                separator = argv.index("--")
+                argv[separator:separator] = ["--bind", str(cache), f"{SANDBOX_HOME}/.cache"]
             try:
                 transport = TRANSPORT.create_transport(
                     socket_path=socket_path,
@@ -1336,7 +1438,10 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
             finally:
                 result = transport.close()
         finally:
-            shutil.rmtree(private, ignore_errors=True)
+            if cache_entries is None:
+                shutil.rmtree(private, ignore_errors=True)
+            elif not _remove_private_tree(private):
+                raise BackendUnavailable("the OpenCode cache scratch teardown failed")
         observed = BACKENDS.observed_identity(
             runtime_name="opencode",
             runtime_version=probe.version,
