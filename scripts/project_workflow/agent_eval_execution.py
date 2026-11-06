@@ -691,6 +691,62 @@ def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[
     }
 
 
+def declare_tuning_use(
+    root: Path, experiment_path: str, run_id: str, *, tool_root: Path | None = None,
+) -> bytes:
+    """Emit an operator declaration, not evidence authenticating real-world use."""
+    root = root.resolve()
+    tool_root = (tool_root or Path(__file__).resolve().parents[2]).resolve()
+    try:
+        try:
+            definitions.require_id(run_id, "declared tuning-use run_id")
+        except definitions.DefinitionError:
+            raise ExecutionError("declared tuning-use run_id must use the existing identifier syntax") from None
+        context = recheck_resolved(root, experiment_path, tool_root)
+        run = next((item for item in context["runs"] if item["run_id"] == run_id), None)
+        if run is None:
+            raise ExecutionError("declared tuning-use run is absent from the frozen matrix")
+        relative = (context["output"] / RUNS_DIRECTORY / run_id / EXECUTION_RECORD).relative_to(root).as_posix()
+        data = definitions.read_regular(root, relative, "declared tuning-use execution", MAX_RECORD_BYTES, single_link=True)
+        recorded = definitions.parse_json_object(data, "declared tuning-use execution")
+        if (type(recorded.get("schema_version")) is not int
+                or recorded["schema_version"] not in (1, 2)
+                or recorded.get("record_type") != "evaluation_run_execution"):
+            raise ExecutionError("declared tuning-use source is not a recorded execution")
+        expected = {
+            "experiment_id": context["experiment_id"],
+            "experiment_record_digest": context["record_digest"],
+            "protocol_digest": context["record"]["protocol"]["digest"],
+            "matrix_digest": context["record"]["matrix"]["digest"],
+            **{key: run[key] for key in (
+                "run_id", "order", "repetition", "case_id", "suite", "configuration_id",
+                "configuration_digest", "repository_baseline", "timeout_seconds",
+            )},
+        }
+        for key, value in expected.items():
+            if type(recorded.get(key)) is not type(value) or recorded[key] != value:
+                raise ExecutionError(f"declared tuning-use execution {key} differs from its frozen run")
+        definitions.require_choice(recorded.get("outcome"), OUTCOMES, "declared tuning-use execution outcome")
+        entry = {
+            "case_id": run["case_id"], "experiment_id": context["experiment_id"], "run_id": run_id,
+            "experiment_record_digest": context["record_digest"],
+            "execution_record_digest": definitions.digest_bytes(data),
+        }
+        uses = list(context["record"].get("tuning_use", {}).get("uses", []))
+        if entry not in uses:
+            uses.append(entry)
+        manifest = definitions.validated_tuning_use_manifest({
+            "schema_version": definitions.SCHEMA_VERSION, "record_type": "declared_tuning_use_manifest",
+            "declared_only": True, "uses": uses,
+        })
+        result = record_bytes(manifest)
+        if len(result) > definitions.MAX_DEFINITION_BYTES:
+            raise ExecutionError("declared tuning-use manifest exceeds the definition byte bound")
+        return result
+    except definitions.DefinitionError as exc:
+        raise ExecutionError(str(exc)) from exc
+
+
 def require_supported(configuration: dict[str, Any]) -> None:
     """Refuse a configuration whose declared policy this runner does not implement."""
 

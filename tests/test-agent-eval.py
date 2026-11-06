@@ -559,6 +559,119 @@ class BaselineTest(unittest.TestCase):
 
 
 class ResolveTest(ResolverFixture):
+    def test_one_declared_tuning_use_invalidates_the_whole_fresh_holdout(self) -> None:
+        originals = {}
+        for reference in (SMALL_FIX, CROSS_FILE):
+            edit_json(self.root, f"{reference}/case.json", lambda case: case.update(holdout="withheld"))
+            originals[reference] = (self.root / reference / "case.json").read_bytes()
+        manifest_path = "evals/tuning-use/earlier.json"
+        write_json(self.root, manifest_path, {
+            "schema_version": 1,
+            "record_type": "declared_tuning_use_manifest",
+            "declared_only": True,
+            "uses": [{
+                "case_id": read_json(self.root, f"{SMALL_FIX}/case.json")["case_id"],
+                "experiment_id": "earlier-evaluation",
+                "run_id": "run-001",
+                "experiment_record_digest": sha(b"earlier frozen record"),
+                "execution_record_digest": sha(b"earlier execution record"),
+            }],
+        })
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(tuning_use={
+            "path": manifest_path,
+            "digest": sha((self.root / manifest_path).read_bytes()),
+        }))
+        resolved = self.assert_resolves()
+        self.assertEqual(resolved["holdout_status"], "used_for_tuning")
+        self.assertEqual(read_json(self.output, "protocol.json")["freeze"]["holdout_status"], "used_for_tuning")
+        self.assertEqual([case["holdout"] for case in resolved["cases"]], ["withheld", "withheld"])
+        for reference, original in originals.items():
+            self.assertEqual((self.root / reference / "case.json").read_bytes(), original)
+
+    def pin_tuning_manifest(self, uses: list[dict], **changes) -> None:
+        relative = "evals/tuning-use/selected.json"
+        payload = {
+            "schema_version": 1, "record_type": "declared_tuning_use_manifest",
+            "declared_only": True, "uses": uses,
+        }
+        payload.update(changes)
+        write_json(self.root, relative, payload)
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(tuning_use={
+            "path": relative, "digest": sha((self.root / relative).read_bytes()),
+        }))
+
+    def tuning_statement(self, case_id: str, run_id: str = "run-001") -> dict:
+        return {
+            "case_id": case_id, "experiment_id": "prior-evaluation", "run_id": run_id,
+            "experiment_record_digest": sha(b"prior frozen record"),
+            "execution_record_digest": sha(run_id.encode()),
+        }
+
+    def test_maximal_nonmatching_declarations_do_not_invalidate_selected_cases(self) -> None:
+        for reference in (SMALL_FIX, CROSS_FILE):
+            edit_json(self.root, f"{reference}/case.json", lambda case: case.update(holdout="withheld"))
+        self.pin_tuning_manifest([
+            self.tuning_statement(f"unselected-{index:03d}") for index in range(64)
+        ])
+        self.assert_resolves()
+        self.assertEqual(read_json(self.output, "protocol.json")["freeze"]["holdout_status"], "withheld")
+
+    def test_invalid_declarations_refuse_before_any_frozen_output(self) -> None:
+        entry = self.tuning_statement("small-fix")
+        invalid = [
+            ([], {}),
+            ([entry] * 2, {}),
+            ([self.tuning_statement("small-fix", f"run-{index:03d}") for index in range(65)], {}),
+            ([entry], {"declared_only": False}),
+            ([entry], {"schema_version": True}),
+            ([dict(entry, case_id="case/escape")], {}),
+            ([dict(entry, execution_record_digest="sha256:" + "A" * 64)], {}),
+        ]
+        for uses, changes in invalid:
+            with self.subTest(uses=uses, changes=changes):
+                self.pin_tuning_manifest(uses, **changes)
+                before = snapshot(self.root)
+                refused = self.resolve()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual(snapshot(self.root), before)
+                self.assertFalse(self.output.exists())
+
+    def test_tuning_manifest_aliases_and_byte_drift_refuse_without_output(self) -> None:
+        for alias in ("symlink", "hardlink", "byte-drift", "oversized"):
+            with self.subTest(alias=alias):
+                self.pin_tuning_manifest([self.tuning_statement("small-fix")])
+                selected = self.root / "evals/tuning-use/selected.json"
+                if alias in ("symlink", "hardlink"):
+                    original = self.root / f"evals/tuning-use/original-{alias}.json"
+                    original.write_bytes(selected.read_bytes())
+                    selected.unlink()
+                    if alias == "symlink":
+                        selected.symlink_to(original.name)
+                    else:
+                        os.link(original, selected)
+                elif alias == "byte-drift":
+                    selected.write_bytes(selected.read_bytes() + b" ")
+                else:
+                    selected.write_bytes(b" " * 65537)
+                    edit_json(self.root, EXPERIMENT, lambda item: item["tuning_use"].update(digest=sha(selected.read_bytes())))
+                before = snapshot(self.root)
+                refused = self.resolve()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual(snapshot(self.root), before)
+                self.assertFalse(self.output.exists())
+                selected.unlink()
+
+    def test_invalid_tuning_identifier_is_not_reflected_in_diagnostics(self) -> None:
+        private_value = "malformed/private-value-marker"
+        self.pin_tuning_manifest([self.tuning_statement(private_value)])
+        refused = self.resolve()
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertEqual(refused.stdout, "")
+        self.assertNotIn(private_value, refused.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_changed_warm_cache_input_refuses_before_rewriting_frozen_records(self) -> None:
         cache = make_cache_snapshot(self.root)
         edit_json(self.root, ENVIRONMENT, lambda environment: environment.update(cache_policy="warm_snapshot", cache_snapshot=cache))
@@ -1920,10 +2033,12 @@ if problems:
 class VerifyFixture(RunFixture):
     """Run a resolved experiment with a fake Codex, then verify and compare it."""
 
-    def agent_eval(self, command: str, *arguments: str) -> subprocess.CompletedProcess:
+    def agent_eval(
+        self, command: str, *arguments: str, experiment: str = EXPERIMENT,
+    ) -> subprocess.CompletedProcess:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         return subprocess.run(
-            [sys.executable, str(COMMAND), command, EXPERIMENT, "--root", str(self.root), *arguments],
+            [sys.executable, str(COMMAND), command, experiment, "--root", str(self.root), *arguments],
             capture_output=True,
             text=True,
             env=env,
@@ -1940,6 +2055,82 @@ class VerifyFixture(RunFixture):
     def run_and_verify(self, fake: Path) -> subprocess.CompletedProcess:
         self.assert_runs(fake)
         return self.assert_verifies()
+
+    def assert_tuning_use_round_trip(self, run_experiment, *, execution_schema: int) -> None:
+        definition = read_json(self.root, EXPERIMENT)
+        original_cases = {}
+        for reference in definition["cases"]:
+            path = f"evals/cases/{reference}/case.json"
+            edit_json(self.root, path, lambda item: item.update(holdout="withheld"))
+            original_cases[path] = (self.root / path).read_bytes()
+
+        def verify_and_compare(experiment, output):
+            verified = self.agent_eval("verify", experiment=experiment)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            for run in read_json(output, "matrix.json")["runs"]:
+                directory = output / "runs" / run["run_id"]
+                recorded = read_json(directory, "execution.json")
+                self.assertEqual(recorded["schema_version"], execution_schema)
+                self.assertEqual(recorded["outcome"], "completed")
+                self.assertEqual(read_json(directory, "validation.json")["acceptance_result"], "pass")
+            compared = self.agent_eval("compare", "--format", "json", experiment=experiment)
+            self.assertEqual(compared.returncode, 0, compared.stderr)
+            return json.loads(compared.stdout)
+
+        run_experiment(EXPERIMENT)
+        original_report = verify_and_compare(EXPERIMENT, self.output)
+        self.assertEqual(original_report["declared_only"]["holdout_status"], "withheld")
+        original_artifacts = snapshot(self.output)
+        first_run = read_json(self.output, "matrix.json")["runs"][0]
+        declared = self.agent_eval("declare-tuning-use", "--run-id", first_run["run_id"])
+        self.assertEqual(declared.returncode, 0, declared.stderr)
+        first = json.loads(declared.stdout)
+        expected_first = {
+            "case_id": first_run["case_id"], "experiment_id": EXPERIMENT_ID,
+            "run_id": first_run["run_id"],
+            "experiment_record_digest": sha((self.output / "experiment.json").read_bytes()),
+            "execution_record_digest": sha((self.run_directory(first_run["run_id"]) / "execution.json").read_bytes()),
+        }
+        self.assertEqual(first["uses"], [expected_first])
+        repeated = self.agent_eval("declare-tuning-use", "--run-id", first_run["run_id"])
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertEqual(repeated.stdout, declared.stdout, "repeating one declaration must not duplicate or mutate history")
+
+        manifest_path = "evals/tuning-use/transition-1.json"
+        selected = self.root / manifest_path
+        selected.parent.mkdir(parents=True)
+        selected.write_bytes(declared.stdout.encode())
+        next_id = "declared-use-followup"
+        next_experiment = f"evals/experiments/{next_id}.json"
+        write_json(self.root, next_experiment, dict(
+            definition, experiment_id=next_id,
+            tuning_use={"path": manifest_path, "digest": sha(selected.read_bytes())},
+        ))
+        run_experiment(next_experiment)
+        next_output = self.root / ".agent-artifacts/evaluations" / next_id
+        next_report = verify_and_compare(next_experiment, next_output)
+        self.assertEqual(next_report["declared_only"]["holdout_status"], "used_for_tuning")
+        for entry in next_report["comparisons"]:
+            self.assertIn("holdout_used_for_tuning", entry["evidence_blockers"])
+            self.assertEqual(entry["recommendation"], "insufficient_evidence")
+        next_run = read_json(next_output, "matrix.json")["runs"][0]
+        extended = self.agent_eval(
+            "declare-tuning-use", "--run-id", next_run["run_id"], experiment=next_experiment,
+        )
+        self.assertEqual(extended.returncode, 0, extended.stderr)
+        expected_next = {
+            "case_id": next_run["case_id"], "experiment_id": next_id, "run_id": next_run["run_id"],
+            "experiment_record_digest": sha((next_output / "experiment.json").read_bytes()),
+            "execution_record_digest": sha((next_output / "runs" / next_run["run_id"] / "execution.json").read_bytes()),
+        }
+        self.assertEqual(
+            {tuple(sorted(entry.items())) for entry in json.loads(extended.stdout)["uses"]},
+            {tuple(sorted(entry.items())) for entry in (expected_first, expected_next)},
+        )
+        self.assertEqual(selected.read_bytes(), declared.stdout.encode())
+        self.assertEqual(snapshot(self.output), original_artifacts)
+        for path, original in original_cases.items():
+            self.assertEqual((self.root / path).read_bytes(), original)
 
     def validation(self, run_id: str) -> dict:
         return read_json(self.run_directory(run_id), "validation.json")
@@ -1994,6 +2185,27 @@ class VerifyFixture(RunFixture):
 
 
 class VerifyAcceptanceTest(VerifyFixture):
+    def test_codex_tuning_declaration_preserves_history_and_invalidates_fresh_evaluation(self) -> None:
+        fake = self.fake(mode="complete", fixes=ALL_FIXES)
+
+        def run_experiment(experiment):
+            resolved = self.resolve(experiment)
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            result = self.run_command(fake, experiment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.assert_tuning_use_round_trip(run_experiment, execution_schema=1)
+
+    def test_tuning_declaration_refuses_a_cross_case_execution_identity(self) -> None:
+        self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
+        directory = self.run_directory("run-001")
+        edit_json(directory, "execution.json", lambda item: item.update(case_id="another-case"))
+        before = snapshot(self.output)
+        refused = self.agent_eval("declare-tuning-use", "--run-id", "run-001")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertEqual(refused.stdout, "")
+        self.assertEqual(snapshot(self.output), before)
+
     def test_warm_codex_runs_start_from_the_same_bytes_but_verification_stays_fresh(self) -> None:
         cache = make_cache_snapshot(self.root)
         edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
@@ -3010,7 +3222,7 @@ class OpenCodeEvaluationTest(VerifyFixture):
         for path, identifier in ((CONFIGURATION, "codex-current"), (REPLICA, "codex-current-replica")):
             write_json(self.root, path, dict(config, configuration_id=identifier, environment_id=identifier + "-private", environment=dict(config["environment"], environment_id=identifier + "-private")))
 
-    def native_run(self, answers=None, upstream_status=200, credential_value=None, cache_probe=False):
+    def native_run(self, answers=None, upstream_status=200, credential_value=None, cache_probe=False, experiment=EXPERIMENT):
         import threading
         h = self.helper
         upstream = h._FakeUpstreamServer()
@@ -3025,9 +3237,16 @@ class OpenCodeEvaluationTest(VerifyFixture):
         credential_name = "AGENT_EVAL_OFFLINE_TEST_KEY"
         with self.mock.patch.dict(os.environ, {credential_name: h.SENTINEL if credential_value is None else credential_value}):
             backend = self.go.OpenCodeGoBackend(configuration=self.ex.opencode_configuration("glm-5.3", 30), binary=binary, expected_binary_sha256=h.executable_digest(binary), bwrap=shutil.which("bwrap"), credential_source=self.go.credential_source(environment_name=credential_name, file_path=None), authorize=lambda request: True, target=self.go.TRANSPORT.UpstreamTarget(host="127.0.0.1", port=upstream.server_address[1], path=self.go.TRANSPORT.UPSTREAM_PATH, tls=False), evaluation_observer=lambda value: None, max_answer_bytes=65536)
-            self.assert_resolves()
+            resolved = self.resolve(experiment)
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
             with self.mock.patch.object(self.go, "OpenCodeGoBackend", return_value=backend), self.mock.patch.object(self.ex, "check_codex_launch", side_effect=AssertionError("Go-only run must not probe Codex")):
-                return self.ex.run_experiment(self.root, EXPERIMENT, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
+                return self.ex.run_experiment(self.root, experiment, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
+
+    def test_native_tuning_declaration_preserves_history_and_invalidates_fresh_evaluation(self):
+        self.codex_home.joinpath("auth.json").unlink()
+        self.assert_tuning_use_round_trip(
+            lambda experiment: self.native_run(experiment=experiment), execution_schema=2,
+        )
 
     def test_warm_native_runs_verify_and_compare_but_tampered_initial_cache_is_refused(self):
         self.codex_home.joinpath("auth.json").unlink()

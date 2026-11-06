@@ -21,6 +21,9 @@ without applying a patch or executing candidate validation commands. Compare
 rederives that grading before accepting its observation.
 `compare` passes the protocol, every observation and every evidence file to the
 existing comparison command and prints its report unchanged.
+`declare-tuning-use` emits only an explicit operator declaration about an
+identified frozen run, preserving prior selected declarations without changing
+source, historical records or execution authority.
 This command is root-only and never ships in the template.
 """
 
@@ -96,6 +99,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="repository root that holds evals/ and the observations (default: this repository)",
     )
     compare.add_argument("--format", choices=("text", "json"), default="text", help="report format (default: text)")
+    declare = commands.add_parser(
+        "declare-tuning-use", help="emit an offline operator declaration for one recorded frozen run",
+    )
+    declare.add_argument("experiment", help="evals/experiments/<experiment-id>.json, already run")
+    declare.add_argument("--run-id", required=True, help="run_id from the frozen matrix")
+    declare.add_argument(
+        "--root", type=Path, default=Path(__file__).resolve().parents[1],
+        help="repository root holding the current frozen experiment and execution record",
+    )
     return parser.parse_args(argv)
 
 
@@ -162,8 +174,21 @@ def compare_command(args: argparse.Namespace) -> int:
     return result.returncode
 
 
+def declare_tuning_use_command(args: argparse.Namespace) -> int:
+    try:
+        result = execution.declare_tuning_use(args.root, args.experiment, args.run_id)
+    except (execution.ExecutionError, definitions.DefinitionError) as exc:
+        print(f"agent-eval declare-tuning-use failed: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(result)
+    sys.stdout.flush()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.command == "declare-tuning-use":
+        return declare_tuning_use_command(args)
     if args.command == "run":
         return run_command(args)
     if args.command == "verify":

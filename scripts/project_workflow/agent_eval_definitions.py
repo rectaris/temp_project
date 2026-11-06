@@ -963,11 +963,77 @@ def require_experiment_path(value: Any) -> tuple[str, str]:
     return path, require_id(parts[2][: -len(".json")], "experiment file name")
 
 
+TUNING_USE_FIELDS = (
+    "case_id", "experiment_id", "run_id", "experiment_record_digest", "execution_record_digest",
+)
+MAX_TUNING_USES = 64
+
+
+def validated_tuning_use_manifest(value: Any) -> dict[str, Any]:
+    """Validate operator assertions, never authenticate use or complete history."""
+    label = "declared tuning-use manifest"
+    payload = require_exact_keys(value, {"schema_version", "record_type", "declared_only", "uses"}, label)
+    require_schema_version(payload, label)
+    if payload["record_type"] != "declared_tuning_use_manifest" or payload["declared_only"] is not True:
+        raise DefinitionError(f"{label} must identify operator-declared use only")
+    uses = []
+    identities = set()
+    for item in require_list(payload["uses"], f"{label} uses", minimum=1, maximum=MAX_TUNING_USES):
+        entry = require_exact_keys(item, set(TUNING_USE_FIELDS), f"{label} entry")
+        checked = {}
+        for key in TUNING_USE_FIELDS:
+            field = entry[key]
+            if key.endswith("_digest"):
+                if not isinstance(field, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", field) is None:
+                    raise DefinitionError(f"{label} {key} must be a lowercase SHA-256")
+            else:
+                try:
+                    require_id(field, f"{label} {key}")
+                except DefinitionError:
+                    raise DefinitionError(f"{label} {key} must use the existing identifier syntax") from None
+            checked[key] = field
+        identity = tuple(checked[key] for key in TUNING_USE_FIELDS)
+        if identity in identities:
+            raise DefinitionError(f"{label} repeats an assertion")
+        identities.add(identity)
+        uses.append(checked)
+    uses.sort(key=lambda entry: tuple(entry[key] for key in TUNING_USE_FIELDS))
+    return {
+        "schema_version": SCHEMA_VERSION, "record_type": "declared_tuning_use_manifest",
+        "declared_only": True, "uses": uses,
+    }
+
+
+def parse_tuning_use(root: Path, value: Any) -> dict[str, Any]:
+    """Acquire one explicitly pinned, confined declaration file."""
+    label = "tuning_use"
+    reference = require_exact_keys(value, {"path", "digest"}, label)
+    relative = require_evals_path(reference["path"], label)
+    if not relative.startswith("evals/tuning-use/") or not relative.endswith(".json"):
+        raise DefinitionError("tuning_use path must name JSON below evals/tuning-use/")
+    expected = reference["digest"]
+    if not isinstance(expected, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", expected) is None:
+        raise DefinitionError("tuning_use digest must be a lowercase SHA-256")
+    backends = load_tool_module(
+        Path(__file__).resolve().parents[2], "scripts/project_workflow/worker_backends.py",
+        "agent_eval_tuning_use_inputs",
+    )
+    try:
+        backends.normalize_input_path(relative)
+    except backends.ReadOnlyInputError as exc:
+        raise DefinitionError(f"tuning_use path is inadmissible: {exc}") from exc
+    data = read_regular(root, relative, label, MAX_DEFINITION_BYTES, single_link=True)
+    if digest_bytes(data) != expected:
+        raise DefinitionError("tuning_use digest differs from the declared bytes")
+    payload = validated_tuning_use_manifest(parse_json_object(data, label))
+    return {"path": relative, "digest": expected, "declared_only": True, "uses": payload["uses"]}
+
+
 def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
     path, stem = require_experiment_path(experiment_path)
     payload, data = read_definition(root, path, "experiment definition")
     label = f"experiment definition {stem}"
-    require_exact_keys(payload, EXPERIMENT_KEYS, label)
+    require_exact_keys(payload, EXPERIMENT_KEYS | ({"tuning_use"} if "tuning_use" in payload else set()), label)
     require_schema_version(payload, label)
     if require_id(payload["experiment_id"], f"{label} experiment_id") != stem:
         raise DefinitionError(f"{label} experiment_id differs from its file name")
@@ -1029,7 +1095,7 @@ def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
             f"{label} budget max_elapsed_seconds must be above 0 and at most "
             f"{MAX_ELAPSED_BUDGET_SECONDS}"
         )
-    return {
+    result = {
         "path": path,
         "digest": digest_bytes(data),
         "experiment_id": stem,
@@ -1070,6 +1136,9 @@ def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
             ),
         },
     }
+    if "tuning_use" in payload:
+        result["tuning_use"] = parse_tuning_use(root, payload["tuning_use"])
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1367,6 +1436,10 @@ def _write_resolved(
     tool_root: Path,
     frozen_at: str,
 ) -> dict[str, Any]:
+    declared_uses = experiment.get("tuning_use", {}).get("uses", [])
+    selected_ids = {case["case_id"] for case in cases}
+    has_declared_tuning_use = any(entry["case_id"] in selected_ids for entry in declared_uses)
+    holdout_status = "used_for_tuning" if has_declared_tuning_use else cases[0]["holdout"]
     work = output / WORK_DIRECTORY
     work.mkdir()
     for index, case in enumerate(cases):
@@ -1421,7 +1494,7 @@ def _write_resolved(
         "decision_limits": experiment["decision_limits"],
         "freeze": {
             "declared_frozen_at": frozen_at,
-            "holdout_status": cases[0]["holdout"],
+            "holdout_status": holdout_status,
             "ordering_evidence": None,
         },
     }
@@ -1460,7 +1533,7 @@ def _write_resolved(
         "definition": {"path": experiment["path"], "digest": experiment["digest"]},
         "invariant_digest": protocol["invariant_digest"],
         "authority_digest": protocol["authority_digest"],
-        "holdout_status": cases[0]["holdout"],
+        "holdout_status": holdout_status,
         "ordering": experiment["ordering"],
         "repetitions": experiment["repetitions"],
         "run_count": len(runs),
@@ -1473,6 +1546,8 @@ def _write_resolved(
         "protocol": {"path": PROTOCOL_RECORD, "digest": digest_bytes(protocol_bytes)},
         "matrix": {"path": MATRIX_RECORD, "digest": digest_bytes(matrix_bytes)},
     }
+    if "tuning_use" in experiment:
+        record["tuning_use"] = experiment["tuning_use"]
     write_record(output / EXPERIMENT_RECORD, record)
     record["output_directory"] = str(output)
     return record

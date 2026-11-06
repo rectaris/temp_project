@@ -133,7 +133,75 @@ harness-specific cache. No real-provider performance benefit is established.
 ## Experiment
 
 An experiment declares `experiment_id`, `invariant`, `authority`, `cases` (as `<suite>/<case-id>`), `configurations` (two to eight ids), `comparisons` (`comparison_id`, `baseline` and `candidate`), `repetitions`, `ordering` (`declared` or `balanced`), `budget` (`max_total_runs` and `max_elapsed_seconds`), `human_intervention_rule` and `decision_limits`.
-All cases of one experiment must share one holdout status, which becomes the protocol's `holdout_status`.
+All cases of one experiment must share one declared holdout status.
+Without `tuning_use`, that declaration becomes the protocol's `holdout_status`.
+An explicitly selected tuning-use declaration can conservatively mark the whole fresh protocol `used_for_tuning` without changing the cases.
+
+### Declared use of a result for tuning
+
+`declare-tuning-use` is an offline, stdout-only operator action, not a model
+run or an authentication of what the operator actually did.
+It rechecks the current frozen experiment, selects an existing `run_id`, and
+requires its execution record to match the frozen experiment, protocol,
+matrix and run identity before emitting any JSON.
+It reads execution metadata, not the answer, prompt transcript or credentials,
+and does not rewrite source, prior declarations or historical run artifacts.
+Old source or runner evidence does not gain acceptance through this action.
+
+Choose a new filename and keep earlier versions; for example:
+
+```sh
+mkdir -p evals/tuning-use
+set -C
+python3 scripts/agent-eval.py declare-tuning-use evals/experiments/<experiment-id>.json --run-id run-001 > evals/tuning-use/revision-1.json
+sha256sum evals/tuning-use/revision-1.json
+```
+
+In a **new** experiment definition, add the optional `tuning_use` object with
+exactly `path` and `digest`: the path of that file and `sha256:` followed by
+the lowercase hash of its exact bytes, including whitespace.
+The path must name JSON below `evals/tuning-use/` and obey the existing
+normalized private-input path restrictions.
+Symlinks, hard links, nonregular files, invalid digests and drift reject before
+frozen output, or before runtime/credential acquisition and `runs/` on recheck.
+The file is at most 64 KiB and contains exactly:
+
+- `schema_version`: integer `1`;
+- `record_type`: `declared_tuning_use_manifest`;
+- `declared_only`: boolean `true`;
+- `uses`: one to 64 distinct assertions, each with `case_id`, `experiment_id`,
+  `run_id`, `experiment_record_digest` and `execution_record_digest`.
+
+Identifiers use the existing 1–64-character syntax; both digests are lowercase
+`sha256:` values.
+Assertions contain only identifiers and content digests, not responses, prompts,
+provider settings or absolute paths.
+Input duplicates refuse; the producer preserves selected prior assertions,
+adds the chosen execution identity if absent, and emits their canonical sorted
+union without timestamps, truncation or hidden history discovery.
+To extend an earlier version, pin it in the source experiment before freezing
+and running that experiment; a later declaration then includes those prior uses.
+
+If any selected `case_id` occurs in the pinned assertions, the fresh protocol
+and experiment record use `holdout_status: used_for_tuning`.
+The original per-case declarations remain unchanged, as does refusal of mixed
+manual declarations.
+Assertions about unselected cases do not invalidate the selected roster.
+The experiment record freezes the selected path, raw digest and bounded
+declarations; the existing three-record rederivation checks them for `run`,
+`verify`, `compare` and the declaration action.
+The unchanged comparator reports `holdout_used_for_tuning` and withholds adoption.
+
+These are **operator declarations**, not proof of actual tuning, authenticated
+execution, complete prior use, independent storage or absence of exposure.
+Within this project the same `case_id` conservatively carries the declaration
+across case versions; a rename or new identifier does not establish independent
+holdout status.
+No selected file means no added field or behavior, not evidence of zero prior
+use; the original cold and warm frozen bytes stay unchanged at the same time.
+This connection does not implement custody of an independently protected suite,
+automatic detection of tuning or requalification.
+
 
 ## Resolve
 
