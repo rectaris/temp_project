@@ -1810,6 +1810,37 @@ def baseline100_fixture() -> tuple[dict, list[dict]]:
     return payload, records
 
 
+def grading_baseline100_fixture(*, comparison_code: Path | None = None) -> tuple[dict, list[dict]]:
+    """Synthetic source declarations and observations, never producer/runtime proof."""
+    payload, records = baseline100_fixture()
+    payload["grading_contract"] = {
+        "schema_version": 1, "grading_selection": "builtin_binary",
+        "comparison_digest": digest_bytes((comparison_code or TEMPLATE_COMMAND).read_bytes()),
+        "acceptance": "pass_fail", "criterion_weighting": "not_applicable",
+        "aggregation": {
+            "metric": "acceptance_pass_fraction", "weighting": "uniform",
+            "denominator": "all_cohort_records",
+        },
+        "cases": [
+            {
+                "schema_version": 1, "grading_selection": "builtin_binary",
+                "case_id": item["case_id"], "code_digest": sha("synthetic verifier v1"),
+                "sandbox_runner_digest": sha("synthetic runner v1"), "grader_digest": None,
+            }
+            for item in payload["cases"]
+        ],
+    }
+    for record in records:
+        judgment = record["quality"]["judgment"]
+        judgment["kind"] = "deterministic_test"
+        judgment["grading_identity"] = {
+            "schema_version": 1, "grading_selection": "builtin_binary",
+            "case_id": record["case_id"], "code_digest": sha("synthetic verifier v1"),
+            "sandbox_runner_digest": sha("synthetic runner v1"), "grader_digest": None,
+        }
+    return payload, records
+
+
 class FixedBaselineTest(HarnessComparisonBase):
     def _reference(self, root: Path, payload: dict, records: list[dict], name: str = "reference") -> tuple[Path, str, str]:
         produced = self.run_comparison(payload, records)
@@ -2091,6 +2122,184 @@ class FixedBaselineTest(HarnessComparisonBase):
                     for value in dimension.values():
                         self.assertIsNone(value["index"])
                         self.assertIn("current_environment_not_identified", value["reasons"])
+
+    def test_selected_grading_retains_all_five_indices_and_ordinary_decisions(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(command=command):
+                    ordinary = self.report(payload, records, command=command, paired_elapsed=True)
+                    indexed = self.report(
+                        payload, records, command=command, paired_elapsed=True,
+                        references={"canonical": reference},
+                    )
+                    self.assertEqual({key: value["index"] for key, value in self._metrics(indexed).items()}, {
+                        "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+                        "billed_cost_total": 200.0, "human_interventions_total": 200.0,
+                        "completed_fraction": 100.0,
+                    })
+                    self.assertTrue(all(
+                        group["grading_contracts_match"]
+                        for group in indexed["baseline_relative_indices"]["canonical"]["configurations"]
+                    ))
+                    self.assertEqual(indexed["comparisons"], ordinary["comparisons"])
+                    self.assertEqual(indexed["paired_elapsed_seconds"], ordinary["paired_elapsed_seconds"])
+
+    def test_selected_observed_sources_are_cohort_local_and_keep_raw_metrics(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            matched = self.report(payload, records, references={"canonical": reference})
+            for missing in (True, False):
+                changed = copy.deepcopy(records)
+                selected = next(row for row in changed if row["configuration_id"] == "candidate")
+                if missing:
+                    del selected["quality"]["judgment"]["grading_identity"]
+                    reason = "current_grading_identity_not_observed"
+                else:
+                    selected["quality"]["judgment"]["grading_identity"]["code_digest"] = sha("different verifier")
+                    reason = "current_grading_identity_mismatch"
+                for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                    with self.subTest(command=command, missing=missing):
+                        result = self.report(payload, changed, command=command, references={"canonical": reference})
+                        groups = {
+                            group["configuration_id"]: group
+                            for group in result["baseline_relative_indices"]["canonical"]["configurations"]
+                        }
+                        self.assertIs(groups["candidate"]["grading_contracts_match"], False)
+                        self.assertIs(groups["canonical"]["grading_contracts_match"], True)
+                        for key, value in self._metrics(result).items():
+                            self.assertEqual(value["status"], "undefined")
+                            self.assertIsNone(value["index"])
+                            self.assertIn(reason, value["reasons"])
+                            original = self._metrics(matched)[key]
+                            self.assertEqual(value["current"], original["current"])
+                            self.assertEqual(value["reference"], original["reference"])
+                        self.assertTrue(all(
+                            value["index"] == 100
+                            for value in self._metrics(result, configuration_id="canonical").values()
+                        ))
+
+    def test_selected_grading_needs_frozen_declarations_on_either_side(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        missing = copy.deepcopy(payload)
+        del missing["grading_contract"]
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            raw = reference[0].read_bytes()
+            saved = json.loads(raw)
+            del saved["protocol"]["grading_contract"]
+            unbound = Path(tmp) / "missing-declaration.json"
+            unbound.write_text(json.dumps(saved) + "\n")
+            unbound_reference = (unbound, reference[1], digest_bytes(unbound.read_bytes()))
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                for current, selected in (
+                    (missing, reference), (payload, unbound_reference), (missing, unbound_reference),
+                ):
+                    with self.subTest(command=command, current_declared="grading_contract" in current,
+                                      reference_declared=selected == reference):
+                        result = self.report(current, records, command=command, references={"canonical": selected})
+                        for group in result["baseline_relative_indices"]["canonical"]["configurations"]:
+                            self.assertIs(group["grading_contracts_match"], False)
+                        for value in self._metrics(result).values():
+                            self.assertIsNone(value["index"])
+                            self.assertIn("grading_contract_mismatch", value["reasons"])
+                self.assertEqual(reference[0].read_bytes(), raw)
+
+    def test_historical_selected_comparison_is_readable_but_current_code_must_match(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            original = reference[0].read_bytes()
+            historical = json.loads(original)
+            historical["protocol"]["grading_contract"]["comparison_digest"] = sha("historical comparator")
+            path = Path(tmp) / "historical-comparator.json"
+            path.write_text(json.dumps(historical) + "\n")
+            selected = (path, reference[1], digest_bytes(path.read_bytes()))
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(command=command):
+                    result = self.report(payload, records, command=command, references={"canonical": selected})
+                    for value in self._metrics(result).values():
+                        self.assertIsNone(value["index"])
+                        self.assertIn("grading_contract_mismatch", value["reasons"])
+                    current = copy.deepcopy(payload)
+                    current["grading_contract"]["comparison_digest"] = sha("historical comparator")
+                    rejected = self.run_comparison(current, records, command=command)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+                    self.assertEqual(reference[0].read_bytes(), original)
+
+    def test_selected_grading_rejects_malformed_and_cross_case_records_before_stdout(self) -> None:
+        for invalid in (
+            "boolean-contract-version", "boolean-observation-version", "newline-source",
+            "cross-case", "partial-identity", "null-identity", "self-reported-identity",
+            "duplicate-case", "numeric-weight", "changed-aggregation", "unknown-field",
+        ):
+            payload, records = grading_baseline100_fixture()
+            contract = payload["grading_contract"]
+            judgment = records[0]["quality"]["judgment"]
+            identity = judgment["grading_identity"]
+            if invalid == "boolean-contract-version":
+                contract["schema_version"] = True
+            elif invalid == "boolean-observation-version":
+                identity["schema_version"] = True
+            elif invalid == "newline-source":
+                identity["code_digest"] += "\n"
+            elif invalid == "cross-case":
+                identity["case_id"] = CASE_IDS[1]
+            elif invalid == "partial-identity":
+                del identity["sandbox_runner_digest"]
+            elif invalid == "null-identity":
+                judgment["grading_identity"] = None
+            elif invalid == "self-reported-identity":
+                judgment["kind"] = "agent_self_report"
+            elif invalid == "duplicate-case":
+                contract["cases"][1] = copy.deepcopy(contract["cases"][0])
+            elif invalid == "numeric-weight":
+                contract["criterion_weighting"] = 1
+            elif invalid == "changed-aggregation":
+                contract["aggregation"]["denominator"] = "successful_only"
+            else:
+                identity["source_authenticity"] = True
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(invalid=invalid, command=command):
+                    rejected = self.run_comparison(payload, records, command=command)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+
+    def test_schema_one_cannot_carry_selected_grading_records(self) -> None:
+        selected, _ = grading_baseline100_fixture()
+        for field in ("protocol", "observation"):
+            payload, records = protocol(), adoptable_observations()
+            if field == "protocol":
+                payload["grading_contract"] = selected["grading_contract"]
+            else:
+                records[0]["quality"]["judgment"]["grading_identity"] = selected["grading_contract"]["cases"][0]
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(field=field, command=command):
+                    rejected = self.run_comparison(payload, records, command=command)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+
+    def test_selected_grading_never_overrides_a_critical_failure(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            candidate = next(row for row in records if row["configuration_id"] == "candidate")
+            candidate["critical_violation"] = True
+            candidate["quality"]["acceptance_result"] = "fail"
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(command=command):
+                    ordinary = self.report(payload, records, command=command)
+                    result = self.report(payload, records, command=command, references={"canonical": reference})
+                    self.assertEqual(result["comparisons"], ordinary["comparisons"])
+                    self.assertEqual(result["comparisons"][0]["recommendation"], "blocked_critical_failure")
+                    self.assertEqual(self._metrics(result)["acceptance_pass_fraction"]["index"], 150)
+                    self.assertTrue(all(
+                        group["grading_contracts_match"]
+                        for group in result["baseline_relative_indices"]["canonical"]["configurations"]
+                    ))
 
 
 def paired_elapsed_fixture(

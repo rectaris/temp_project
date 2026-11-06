@@ -1235,6 +1235,7 @@ def build_observation(
     critical_violation: bool,
     evidence: dict[str, str],
     code_digest: str,
+    validation: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """One schema-2 observation that repeats every frozen digest of its cell."""
 
@@ -1244,7 +1245,7 @@ def build_observation(
     telemetry = record["telemetry"]
     model = telemetry.get("observed_model", {})
     runtime = telemetry.get("observed_runtime", {})
-    return {
+    observation = {
         "schema_version": OBSERVATION_SCHEMA_VERSION,
         "protocol_id": protocol["protocol_id"],
         "configuration_id": run["configuration_id"],
@@ -1298,6 +1299,16 @@ def build_observation(
         },
         "evidence_digests": evidence,
     }
+    if "grading_contract" in protocol and validation is not None:
+        verifier = validation["verifier"]
+        observation["quality"]["judgment"]["grading_identity"] = {
+            "schema_version": 1, "grading_selection": "builtin_binary",
+            "case_id": run["case_id"],
+            "code_digest": verifier["code_digest"],
+            "sandbox_runner_digest": verifier["sandbox_runner_digest"],
+            "grader_digest": validation.get("read_only", {}).get("grader_digest"),
+        }
+    return observation
 
 
 def require_observable(comparison: ModuleType, protocol: dict[str, Any], run: dict[str, Any], loaded: dict[str, Any]) -> None:
@@ -1314,6 +1325,7 @@ def require_observable(comparison: ModuleType, protocol: dict[str, Any], run: di
         observation = build_observation(
             protocol=protocol, run=run, record=loaded["record"], acceptance_result="fail",
             critical_violation=False, evidence=evidence, code_digest=placeholder,
+            validation=None,
         )
         comparison.parse_named_observation(observation, placeholder, protocol)
     except (KeyError, TypeError, AttributeError) as exc:
@@ -1390,6 +1402,7 @@ def verify_run(
     observation = build_observation(
         protocol=protocol, run=run, record=loaded["record"], acceptance_result=acceptance_result,
         critical_violation=outcome["critical_violation"], evidence=evidence, code_digest=code_digest,
+        validation=validation,
     )
     observation_bytes = execution.record_bytes(observation)
     try:
@@ -1854,6 +1867,7 @@ def require_consistent_verification(
     derived = build_observation(
         protocol=protocol, run=run, record=loaded["record"], acceptance_result=result,
         critical_violation=critical, evidence=evidence, code_digest=code_digest,
+        validation=validation,
     )
     if execution.record_bytes(derived) != observed:
         raise VerificationError(

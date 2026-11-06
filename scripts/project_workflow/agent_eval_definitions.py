@@ -77,6 +77,7 @@ SANDBOXES = ("bubblewrap",)
 NETWORK_MODES = ("none", "shared_for_provider")
 CACHE_POLICIES = ("cold", "warm_snapshot")
 RESOURCE_CONTROLS = ("uncontrolled",)
+GRADING_SELECTIONS = ("builtin_binary",)
 
 CASE_KEYS = {
     "schema_version",
@@ -1033,7 +1034,8 @@ def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
     path, stem = require_experiment_path(experiment_path)
     payload, data = read_definition(root, path, "experiment definition")
     label = f"experiment definition {stem}"
-    require_exact_keys(payload, EXPERIMENT_KEYS | ({"tuning_use"} if "tuning_use" in payload else set()), label)
+    optional = {"tuning_use", "grading_selection"} & payload.keys()
+    require_exact_keys(payload, EXPERIMENT_KEYS | optional, label)
     require_schema_version(payload, label)
     if require_id(payload["experiment_id"], f"{label} experiment_id") != stem:
         raise DefinitionError(f"{label} experiment_id differs from its file name")
@@ -1136,6 +1138,10 @@ def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
             ),
         },
     }
+    if "grading_selection" in payload:
+        result["grading_selection"] = require_choice(
+            payload["grading_selection"], GRADING_SELECTIONS, f"{label} grading_selection",
+        )
     if "tuning_use" in payload:
         result["tuning_use"] = parse_tuning_use(root, payload["tuning_use"])
     return result
@@ -1423,6 +1429,41 @@ def resolve_experiment(
     return record
 
 
+def _frozen_grading_contract(
+    cases: list[dict[str, Any]], comparison_digest: str, tool_root: Path,
+) -> dict[str, Any]:
+    """Declare selected file identities, not authenticated runtime closure."""
+    from project_workflow import agent_eval_verification as verification
+
+    code_digest = verification.verifier_code_digest()
+    runner_digest = verification.runner_digest_for(tool_root)
+    grader_digest = None
+    if any("read_only" in case for case in cases):
+        from project_workflow import agent_eval_read_only as read_only
+
+        grader_digest = digest_bytes(Path(read_only.__file__).read_bytes())
+    return {
+        "schema_version": 1,
+        "grading_selection": "builtin_binary",
+        "comparison_digest": comparison_digest,
+        "acceptance": "pass_fail",
+        "criterion_weighting": "not_applicable",
+        "aggregation": {
+            "metric": "acceptance_pass_fraction", "weighting": "uniform",
+            "denominator": "all_cohort_records",
+        },
+        "cases": [
+            {
+                "schema_version": 1, "grading_selection": "builtin_binary",
+                "case_id": case["case_id"], "code_digest": code_digest,
+                "sandbox_runner_digest": runner_digest,
+                "grader_digest": grader_digest if "read_only" in case else None,
+            }
+            for case in cases
+        ],
+    }
+
+
 def _write_resolved(
     output: Path,
     experiment: dict[str, Any],
@@ -1459,6 +1500,7 @@ def _write_resolved(
         run["timeout_seconds"] = case["timeout_seconds"]
         run["configuration_digest"] = by_configuration[run["configuration_id"]]["configuration_digest"]
 
+    comparison_bytes = (tool_root / COMPARISON_COMMAND).read_bytes()
     protocol = {
         "schema_version": comparison.NAMED_SCHEMA_VERSION,
         "protocol_id": experiment["experiment_id"],
@@ -1498,6 +1540,10 @@ def _write_resolved(
             "ordering_evidence": None,
         },
     }
+    if "grading_selection" in experiment:
+        protocol["grading_contract"] = _frozen_grading_contract(
+            cases, digest_bytes(comparison_bytes), tool_root,
+        )
     protocol_path = output / PROTOCOL_RECORD
     protocol_bytes = write_record(protocol_path, protocol)
     try:
@@ -1524,7 +1570,6 @@ def _write_resolved(
     }
     matrix_bytes = write_record(output / MATRIX_RECORD, matrix)
 
-    comparison_bytes = (tool_root / COMPARISON_COMMAND).read_bytes()
     record = {
         "schema_version": SCHEMA_VERSION,
         "record_type": "resolved_evaluation_experiment",
@@ -1546,6 +1591,8 @@ def _write_resolved(
         "protocol": {"path": PROTOCOL_RECORD, "digest": digest_bytes(protocol_bytes)},
         "matrix": {"path": MATRIX_RECORD, "digest": digest_bytes(matrix_bytes)},
     }
+    if "grading_selection" in experiment:
+        record["grading_selection"] = experiment["grading_selection"]
     if "tuning_use" in experiment:
         record["tuning_use"] = experiment["tuning_use"]
     write_record(output / EXPERIMENT_RECORD, record)

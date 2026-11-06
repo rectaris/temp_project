@@ -202,6 +202,67 @@ use; the original cold and warm frozen bytes stay unchanged at the same time.
 This connection does not implement custody of an independently protected suite,
 automatic detection of tuning or requalification.
 
+### Selected built-in binary grading sources
+
+Add optional `"grading_selection": "builtin_binary"` to a **new** experiment
+definition before resolving it.
+No other value, numeric rubric or weighting configuration is accepted.
+The selection records the existing pass/fail verifier; it does not introduce
+another scorer or an absolute 0–100 grade.
+
+The schema-2 `protocol.json` gains a bounded `grading_contract` with each case's
+selected verifier and sandbox-runner digests, the applicable read-only grader
+digest and the actual shared comparison-code digest.
+It declares `acceptance: pass_fail`, nonnumeric criterion weighting
+`not_applicable` and the existing uniform `acceptance_pass_fraction` over every
+cohort record, including failures.
+For a writable case, `grader_digest: null` means that a separate read-only
+grader does not apply, not an observed zero or a missing actual identity.
+`experiment.json` retains the selection; the matrix format does not change.
+
+Verification derives per-run `grading_identity` from checked
+`validation.verifier.code_digest`, `validation.verifier.sandbox_runner_digest`
+and applicable `validation.read_only.grader_digest`, not from frozen expected
+values.
+The verifier digest names `agent_eval_verification.py` itself, not the CLI
+entrypoint or a complete imported dependency closure.
+The observation carries the actual identity in `quality.judgment`; the ordinary
+report retains it in `observations[].quality_judgment`.
+Structural preflight does not invent an observed identity.
+The original three-record rederivation recomputes the selected source identities
+before runtime/authentication and during verification and comparison.
+Source or contract drift refuses rather than updating the old experiment.
+
+Save ordinary `agent-eval.py compare --format json` output as a new reference.
+Fixed-reference options belong to the existing public
+`scripts/compare-harness-runs.py` entrypoint, with every current protocol,
+observation and evidence file supplied explicitly.
+They are **not** options of `agent-eval.py compare`.
+Pin the saved report's exact raw SHA-256.
+The selected fixed-reference groups report `grading_contracts_match`; different
+declarations, missing declarations and missing or different actual identities
+make all five indices undefined with reasons.
+Raw measurements, failure denominators and ordinary adoption outcomes remain
+unchanged, and unrelated complete cohorts remain comparable.
+A historical reference may name older comparison code, but that difference
+does not become agreement with the current selected implementation.
+
+Without the selection, no grading field is added.
+At the same freeze time, unchanged cold/warm legacy inputs keep their original
+protocol and matrix bytes.
+A newly resolved experiment still fingerprints actual comparison code, so a
+changed implementation changes that existing digest rather than faking old-byte
+equality.
+Historical records and stale verifier evidence are never rewritten or
+requalified.
+Numeric grades and weights for other rubrics, authentic loaded-code closure,
+record truth, independent holdout protection and real-provider performance
+remain unproven.
+The evaluator stays Root-only; generated projects receive only the shared
+offline comparison support and aligned policy, with no new runtime, backend,
+registry, payment or execution authority.
+
+
 
 ## Resolve
 

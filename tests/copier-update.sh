@@ -1209,6 +1209,79 @@ with tempfile.TemporaryDirectory(prefix="installed-baseline100-") as temporary:
         )
         assert rejected.returncode != 0
         assert rejected.stdout == ""
+    # The Root public wrapper delegates to shared code; installed entries are that code.
+    comparison_code = fixtures.TEMPLATE_COMMAND if command == fixtures.ROOT_COMMAND else command
+    grading_payload, grading_records = fixtures.grading_baseline100_fixture(comparison_code=comparison_code)
+    graded = harness.run_comparison(grading_payload, grading_records, command=command, cwd=project)
+    assert graded.returncode == 0, graded.stderr
+    grading_path = root / "grading-reference.json"
+    grading_raw = graded.stdout.encode("utf-8")
+    grading_path.write_bytes(grading_raw)
+    grading_reference = (grading_path, "canonical", fixtures.digest_bytes(grading_raw))
+    grading_options = {"canonical": grading_reference}
+    matched = harness.run_comparison(
+        grading_payload, grading_records, command=command, cwd=project, references=grading_options,
+    )
+    assert matched.returncode == 0, matched.stderr
+    matched_report = json.loads(matched.stdout)
+    assert all(
+        group["grading_contracts_match"]
+        for group in matched_report["baseline_relative_indices"]["canonical"]["configurations"]
+    )
+    assert {key: value["index"] for key, value in metrics(matched_report, "canonical").items()} == {
+        "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+        "billed_cost_total": 200.0, "human_interventions_total": 200.0, "completed_fraction": 100.0,
+    }
+    assert matched_report["comparisons"] == json.loads(graded.stdout)["comparisons"]
+    legacy_payload, legacy_records = fixtures.baseline100_fixture()
+    for current_payload, current_records, selected in (
+        (grading_payload, grading_records, {"canonical": canonical}),
+        (legacy_payload, legacy_records, grading_options),
+    ):
+        incompatible = harness.run_comparison(
+            current_payload, current_records, command=command, cwd=project, references=selected,
+        )
+        assert incompatible.returncode == 0, incompatible.stderr
+        incompatible_report = json.loads(incompatible.stdout)
+        for group in incompatible_report["baseline_relative_indices"]["canonical"]["configurations"]:
+            assert group["grading_contracts_match"] is False
+        for value in metrics(incompatible_report, "canonical").values():
+            assert value["index"] is None and "grading_contract_mismatch" in value["reasons"]
+        text = harness.run_comparison(
+            current_payload, current_records, command=command, cwd=project, references=selected, fmt="text",
+        )
+        assert text.returncode == 0 and "grading_contract_mismatch" in text.stdout, text.stderr
+    unknown_records = json.loads(json.dumps(grading_records))
+    unknown = next(row for row in unknown_records if row["configuration_id"] == "candidate")
+    del unknown["quality"]["judgment"]["grading_identity"]
+    unobserved = harness.run_comparison(
+        grading_payload, unknown_records, command=command, cwd=project, references=grading_options,
+    )
+    assert unobserved.returncode == 0, unobserved.stderr
+    unobserved_report = json.loads(unobserved.stdout)
+    for value in metrics(unobserved_report, "canonical").values():
+        assert value["index"] is None and "current_grading_identity_not_observed" in value["reasons"]
+        assert value["current"]["denominator"] == 4
+    historical_report = json.loads(grading_raw)
+    historical_report["protocol"]["grading_contract"]["comparison_digest"] = fixtures.sha("historical installed comparator")
+    historical_path = root / "historical-grading-reference.json"
+    historical_raw = (json.dumps(historical_report) + "\n").encode("utf-8")
+    historical_path.write_bytes(historical_raw)
+    historical = harness.run_comparison(
+        grading_payload, grading_records, command=command, cwd=project,
+        references={"canonical": (historical_path, "canonical", fixtures.digest_bytes(historical_raw))},
+    )
+    assert historical.returncode == 0, historical.stderr
+    for value in metrics(json.loads(historical.stdout), "canonical").values():
+        assert value["index"] is None and "grading_contract_mismatch" in value["reasons"]
+    invalid_records = json.loads(json.dumps(grading_records))
+    invalid_records[0]["quality"]["judgment"]["grading_identity"]["case_id"] = fixtures.CASE_IDS[1]
+    malformed = harness.run_comparison(
+        grading_payload, invalid_records, command=command, cwd=project, references=grading_options,
+    )
+    assert malformed.returncode != 0 and malformed.stdout == ""
+    assert grading_path.read_bytes() == grading_raw
+    print(f"grading-source actual consumer: {command}; all five matching indices, bidirectional legacy incompatibility, unknown identities, historical versions and cross-case refusal observed")
     print(f"baseline100 actual consumer: {command}; synthetic arithmetic, separate references, JSON/text measurement basis, censoring and pin/alias/sample-identity refusal observed")
 PY_COMPARISON_INPUT_CASE
 }

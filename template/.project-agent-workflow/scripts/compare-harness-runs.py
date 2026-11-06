@@ -702,8 +702,75 @@ def classify_pair(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _grading_digest(value: Any, label: str) -> str:
+    if not isinstance(value, str) or DIGEST_PATTERN.fullmatch(value) is None:
+        raise ComparisonError(f"{label} must be a complete lowercase SHA-256 digest")
+    return value
+
+
+def _parse_grading_identity(value: Any, case_id: str, label: str) -> dict[str, Any]:
+    payload = require_exact_keys(value, {
+        "schema_version", "grading_selection", "case_id", "code_digest",
+        "sandbox_runner_digest", "grader_digest",
+    }, label)
+    if not is_schema_version(payload["schema_version"], 1):
+        raise ComparisonError(f"{label} schema_version must be the integer 1")
+    require_choice(payload["grading_selection"], ("builtin_binary",), label + " selection")
+    if require_text(payload["case_id"], label + " case_id") != case_id:
+        raise ComparisonError(f"{label} names a different case")
+    grader = payload["grader_digest"]
+    return {
+        "schema_version": 1, "grading_selection": "builtin_binary", "case_id": case_id,
+        "code_digest": _grading_digest(payload["code_digest"], label + " code_digest"),
+        "sandbox_runner_digest": _grading_digest(
+            payload["sandbox_runner_digest"], label + " sandbox_runner_digest",
+        ),
+        "grader_digest": None if grader is None else _grading_digest(grader, label + " grader_digest"),
+    }
+
+
+def _parse_grading_contract(
+    value: Any, cases: dict[str, dict[str, Any]], order: list[str],
+) -> dict[str, Any]:
+    label = "grading contract"
+    payload = require_exact_keys(value, {
+        "schema_version", "grading_selection", "comparison_digest", "acceptance",
+        "criterion_weighting", "aggregation", "cases",
+    }, label)
+    if not is_schema_version(payload["schema_version"], 1):
+        raise ComparisonError(f"{label} schema_version must be the integer 1")
+    require_choice(payload["grading_selection"], ("builtin_binary",), label + " selection")
+    if payload["acceptance"] != "pass_fail" or payload["criterion_weighting"] != "not_applicable":
+        raise ComparisonError("grading contract contradicts the selected nonnumeric Boolean rule")
+    aggregation = require_exact_keys(
+        payload["aggregation"], {"metric", "weighting", "denominator"}, label + " aggregation",
+    )
+    if aggregation != {
+        "metric": "acceptance_pass_fraction", "weighting": "uniform",
+        "denominator": "all_cohort_records",
+    }:
+        raise ComparisonError("grading contract changes the existing cohort aggregation")
+    if not isinstance(payload["cases"], list) or len(payload["cases"]) != len(cases):
+        raise ComparisonError("grading contract must cover exactly the frozen case roster")
+    identities = {}
+    for index, item in enumerate(payload["cases"]):
+        if not isinstance(item, dict):
+            raise ComparisonError("grading contract case must be an object")
+        case_id = require_text(item.get("case_id"), "grading contract case_id")
+        if case_id not in cases or case_id in identities:
+            raise ComparisonError("grading contract repeats or invents a case")
+        identities[case_id] = _parse_grading_identity(item, case_id, f"grading case[{index}]")
+    return {
+        "schema_version": 1, "grading_selection": "builtin_binary",
+        "comparison_digest": _grading_digest(payload["comparison_digest"], label + " comparison_digest"),
+        "acceptance": "pass_fail", "criterion_weighting": "not_applicable",
+        "aggregation": aggregation, "cases": [identities[case_id] for case_id in order],
+    }
+
+
 def parse_named_protocol(payload: dict[str, Any], source_digest: str) -> dict[str, Any]:
-    protocol = require_exact_keys(payload, NAMED_PROTOCOL_KEYS, "comparison protocol")
+    optional = {"grading_contract"} if isinstance(payload, dict) and "grading_contract" in payload else set()
+    protocol = require_exact_keys(payload, NAMED_PROTOCOL_KEYS | optional, "comparison protocol")
 
     configurations_value = protocol["configurations"]
     if (
@@ -768,7 +835,7 @@ def parse_named_protocol(payload: dict[str, Any], source_digest: str) -> dict[st
     cases, order = parse_cases(protocol["cases"], named=True)
     terms = parse_frozen_terms(protocol, len(cases), len(configurations))
 
-    return {
+    result = {
         "schema_version": NAMED_SCHEMA_VERSION,
         "protocol_id": require_text(protocol["protocol_id"], "protocol_id"),
         "invariant_digest": require_digest(protocol["invariant_digest"], "invariant_digest"),
@@ -781,6 +848,13 @@ def parse_named_protocol(payload: dict[str, Any], source_digest: str) -> dict[st
         **terms,
         "source_digest": source_digest,
     }
+    if "grading_contract" in protocol:
+        contract = _parse_grading_contract(protocol["grading_contract"], cases, order)
+        current_code = digest_bytes(read_bounded_regular_file(__file__, "selected comparison code"))
+        if contract["comparison_digest"] != current_code:
+            raise ComparisonError("grading contract does not name the current comparison code")
+        result["grading_contract"] = contract
+    return result
 
 
 def require_controlled_axes(protocol: dict[str, Any]) -> None:
@@ -927,9 +1001,12 @@ def parse_human_interventions(value: Any, rule_digest: str) -> dict[str, Any]:
     }
 
 
-def parse_judgment(value: Any, case: dict[str, Any]) -> dict[str, Any]:
+def parse_judgment(
+    value: Any, case: dict[str, Any], *, named: bool = False,
+) -> dict[str, Any]:
     label = "quality judgment"
-    payload = require_exact_keys(value, JUDGMENT_KEYS, label)
+    optional = {"grading_identity"} if named and isinstance(value, dict) and "grading_identity" in value else set()
+    payload = require_exact_keys(value, JUDGMENT_KEYS | optional, label)
     kind = require_choice(payload["kind"], JUDGMENT_KINDS, f"{label} kind")
     acceptance_item = require_digest(
         payload["acceptance_item_digest"], f"{label} acceptance_item_digest"
@@ -943,7 +1020,7 @@ def parse_judgment(value: Any, case: dict[str, Any]) -> dict[str, Any]:
         raise ComparisonError(
             f"{label} binds a rubric that differs from case {case['case_id']}"
         )
-    return {
+    judgment = {
         "kind": kind,
         "identity": require_text(payload["identity"], f"{label} identity"),
         "source_evidence_digest": require_digest(
@@ -956,9 +1033,18 @@ def parse_judgment(value: Any, case: dict[str, Any]) -> dict[str, Any]:
         "rubric_digest": rubric,
         "admissible": kind in ADMISSIBLE_JUDGMENT_KINDS,
     }
+    if "grading_identity" in payload:
+        if kind != "deterministic_test":
+            raise ComparisonError("built-in grading identity contradicts its judgment kind")
+        judgment["grading_identity"] = _parse_grading_identity(
+            payload["grading_identity"], case["case_id"], label + " grading_identity",
+        )
+    return judgment
 
 
-def parse_quality(value: Any, case: dict[str, Any]) -> dict[str, Any]:
+def parse_quality(
+    value: Any, case: dict[str, Any], *, named: bool = False,
+) -> dict[str, Any]:
     label = "quality"
     payload = require_exact_keys(value, {"status", "acceptance_result", "judgment"}, label)
     status = require_choice(payload["status"], ("observed", "not_observed"), f"{label} status")
@@ -974,7 +1060,7 @@ def parse_quality(value: Any, case: dict[str, Any]) -> dict[str, Any]:
     result = require_choice(
         payload["acceptance_result"], ("pass", "fail"), f"{label} acceptance_result"
     )
-    judgment = parse_judgment(payload["judgment"], case)
+    judgment = parse_judgment(payload["judgment"], case, named=named)
     return {
         "status": "observed",
         "acceptance_result": result,
@@ -1080,7 +1166,9 @@ def parse_observation_body(
         )
 
     evidence_digests = require_digest_map(record["evidence_digests"], "evidence_digests")
-    quality = parse_quality(record["quality"], case)
+    quality = parse_quality(
+        record["quality"], case, named=protocol["schema_version"] == NAMED_SCHEMA_VERSION,
+    )
     outcome = require_choice(record["outcome"], OUTCOMES, "run observation outcome")
     elapsed = parse_status_value(
         record["elapsed_seconds"],
@@ -1793,6 +1881,18 @@ def build_named_comparisons(
     return comparisons
 
 
+def _reported_judgment(judgment: dict[str, Any] | None) -> dict[str, Any] | None:
+    if judgment is None:
+        return None
+    result = {
+        key: judgment[key]
+        for key in ("kind", "identity", "reviewer_provenance", "source_evidence_digest")
+    }
+    if "grading_identity" in judgment:
+        result["grading_identity"] = judgment["grading_identity"]
+    return result
+
+
 def build_report(
     protocol: dict[str, Any],
     observations: list[dict[str, Any]],
@@ -1837,6 +1937,8 @@ def build_report(
                 for entry in protocol["comparisons"]
             ],
         }
+        if "grading_contract" in protocol:
+            protocol_section["grading_contract"] = protocol["grading_contract"]
     else:
         comparisons = []
         for name, baseline_slot, candidate_slot, axis in COMPARISONS:
@@ -1906,18 +2008,7 @@ def build_report(
                 "quality_status": record["quality"]["status"],
                 "quality_result": record["quality"]["acceptance_result"],
                 "quality_admissible": record["quality"]["admissible"],
-                "quality_judgment": (
-                    None
-                    if record["quality"]["judgment"] is None
-                    else {
-                        "kind": record["quality"]["judgment"]["kind"],
-                        "identity": record["quality"]["judgment"]["identity"],
-                        "reviewer_provenance": record["quality"]["judgment"]["reviewer_provenance"],
-                        "source_evidence_digest": record["quality"]["judgment"][
-                            "source_evidence_digest"
-                        ],
-                    }
-                ),
+                "quality_judgment": _reported_judgment(record["quality"]["judgment"]),
                 "declared_model": declared_view(
                     protocol["configurations"][record["configuration_key"]]
                 )["declared_model"],
@@ -1967,6 +2058,12 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
     cases, order = parse_cases(protocol.get("cases"), named=named)
     if require_counter(coverage.get("cases"), "report case count", minimum=1) != len(cases):
         raise ComparisonError("report case count disagrees with its roster")
+    grading_contract = None
+    if "grading_contract" in protocol:
+        if not named:
+            raise ComparisonError("grading contracts require a named schema-2 report")
+        # A historical reference names its own comparator, not today's executable.
+        grading_contract = _parse_grading_contract(protocol["grading_contract"], cases, order)
     if not named:
         repository = require_digest(protocol.get("repository_baseline"), "report repository baseline")
         cases = {key: {**case, "repository_baseline": repository} for key, case in cases.items()}
@@ -2030,6 +2127,7 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
         declared = declared_view(configurations[key])
         if row["declared_model"] != declared["declared_model"]:
             raise ComparisonError("report observation changes its declared model")
+        grading_identity = None
         quality_status = require_choice(row["quality_status"], ("observed", "not_observed"), "report quality status")
         admissible = require_bool(row["quality_admissible"], "report quality admissibility")
         if quality_status == "not_observed":
@@ -2037,17 +2135,23 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
                 raise ComparisonError("unobserved report quality must remain unknown")
         else:
             require_choice(row["quality_result"], ("pass", "fail"), "report quality result")
-            judgment = require_exact_keys(
-                row["quality_judgment"],
-                {"kind", "identity", "reviewer_provenance", "source_evidence_digest"},
-                "report quality judgment",
-            )
+            judgment_value = row["quality_judgment"]
+            judgment_keys = {"kind", "identity", "reviewer_provenance", "source_evidence_digest"}
+            if named and isinstance(judgment_value, dict) and "grading_identity" in judgment_value:
+                judgment_keys.add("grading_identity")
+            judgment = require_exact_keys(judgment_value, judgment_keys, "report quality judgment")
             judgment_kind = require_choice(judgment["kind"], JUDGMENT_KINDS, "report judgment kind")
             require_text(judgment["identity"], "report judgment identity")
             require_text(judgment["reviewer_provenance"], "report judgment provenance")
             require_digest(judgment["source_evidence_digest"], "report judgment source")
             if admissible != (judgment_kind in ADMISSIBLE_JUDGMENT_KINDS):
                 raise ComparisonError("report quality admissibility contradicts its judgment kind")
+            if "grading_identity" in judgment:
+                if judgment_kind != "deterministic_test":
+                    raise ComparisonError("built-in grading identity contradicts its report judgment")
+                grading_identity = _parse_grading_identity(
+                    judgment["grading_identity"], case_id, "report grading_identity",
+                )
         observed_model = parse_observed_model(row["observed_model"])
         runtime = parse_status_value(
             row["observed_runtime"], "report runtime",
@@ -2056,7 +2160,7 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
         loading = require_exact_keys(row["instruction_loading"], {"status", "host_instructions"}, "report instruction loading")
         require_choice(loading["status"], ("observed", "not_observed"), "report loading status")
         require_choice(loading["host_instructions"], ("known", "unknown"), "report host instructions")
-        cohorts[key].append({
+        sample = {
             "cell": cell,
             "source_digest": source_digest,
             "outcome": require_choice(row["outcome"], OUTCOMES, "report outcome"),
@@ -2075,7 +2179,10 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
             "elapsed": parse_status_value(row["elapsed_seconds"], "report elapsed", {"value": require_bounded_elapsed}),
             "cost": parse_billed_cost(row["billed_cost"]),
             "interventions": parse_human_interventions(row["human_interventions"], digest_text(rule)),
-        })
+        }
+        if grading_identity is not None:
+            sample["grading_identity"] = grading_identity
+        cohorts[key].append(sample)
     summaries = report.get("configuration_summaries")
     if not isinstance(summaries, list) or len(summaries) != len(configurations):
         raise ComparisonError("report summaries disagree with its configuration roster")
@@ -2105,7 +2212,7 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
             if require_counter(summary.get(field), f"report {field}") > len(samples):
                 raise ComparisonError("report confirmation count exceeds its samples")
         summary_by_key[key] = summary
-    return {
+    snapshot = {
         "conditions": {
             "cases": [cases[key] for key in order], "repetitions": repetitions,
             "invariant_digest": require_digest(protocol.get("invariant_digest"), "report invariant"),
@@ -2115,6 +2222,12 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
         "configurations": configurations, "cohorts": cohorts, "summaries": summary_by_key,
         "expected": len(cases) * repetitions,
     }
+    if grading_contract is not None:
+        snapshot["conditions"]["grading_contract"] = grading_contract
+        snapshot["grading_cases"] = {
+            item["case_id"]: item for item in grading_contract["cases"]
+        }
+    return snapshot
 
 
 def _baseline_measures(samples: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -2159,6 +2272,36 @@ def _baseline_measures(samples: list[dict[str, Any]]) -> dict[str, dict[str, Any
     }
 
 
+def _grading_reasons(
+    current: dict[str, Any], reference: dict[str, Any],
+    samples: list[dict[str, Any]], reference_samples: list[dict[str, Any]],
+) -> list[str] | None:
+    """None preserves legacy behavior; selected unknowns never become agreement."""
+    current_contract = current["conditions"].get("grading_contract")
+    reference_contract = reference["conditions"].get("grading_contract")
+    if (current_contract is None and reference_contract is None
+            and not any("grading_identity" in row for cohort in (samples, reference_samples) for row in cohort)):
+        return None
+    reasons = []
+    if current_contract is None or reference_contract is None or current_contract != reference_contract:
+        reasons.append("grading_contract_mismatch")
+    for side, snapshot, cohort in (
+        ("reference", reference, reference_samples), ("current", current, samples),
+    ):
+        expected = snapshot.get("grading_cases")
+        if expected is None:
+            continue
+        if len(cohort) != snapshot["expected"] or any("grading_identity" not in row for row in cohort):
+            reasons.append(side + "_grading_identity_not_observed")
+        if any(
+            "grading_identity" in row
+            and row["grading_identity"] != expected[row["grading_identity"]["case_id"]]
+            for row in cohort
+        ):
+            reasons.append(side + "_grading_identity_mismatch")
+    return reasons
+
+
 def _baseline_indices(report: dict[str, Any], options: dict[str, list[str]]) -> dict[str, Any]:
     current = _baseline_snapshot(report)
     result: dict[str, Any] = {
@@ -2188,7 +2331,7 @@ def _baseline_indices(report: dict[str, Any], options: dict[str, list[str]]) -> 
             metrics = _baseline_measures(samples)
             common = []
             for field in current["conditions"]:
-                if current["conditions"][field] != reference["conditions"][field]:
+                if field != "grading_contract" and current["conditions"][field] != reference["conditions"][field]:
                     common.append(field + "_mismatch")
             environment = configuration.get("dimensions", {}).get("environment_configuration_digest")
             if environment is None:
@@ -2205,6 +2348,9 @@ def _baseline_indices(report: dict[str, Any], options: dict[str, list[str]]) -> 
                         "declared_reasoning_confirmed", "declared_instructions_confirmed",
                         "instruction_loading_observed")) or summary["unknown_host_instructions"]):
                     common.append(side + "_configuration_not_confirmed")
+            grading_reasons = _grading_reasons(current, reference, samples, reference_samples)
+            if grading_reasons is not None:
+                common.extend(grading_reasons)
             dimensions: dict[str, dict[str, Any]] = {}
             for dimension, metric, inverse in _BASELINE_METRICS:
                 old, new = reference_metrics[metric], metrics[metric]
@@ -2238,7 +2384,10 @@ def _baseline_indices(report: dict[str, Any], options: dict[str, list[str]]) -> 
                     "index": index, "status": "undefined" if reasons else "defined",
                     "reasons": reasons, "current": new, "reference": old,
                 }
-            groups.append({"configuration_id": key, "dimensions": dimensions})
+            group = {"configuration_id": key, "dimensions": dimensions}
+            if grading_reasons is not None:
+                group["grading_contracts_match"] = not grading_reasons
+            groups.append(group)
         result[role] = {
             "source_report_digest": actual_digest, "configuration_id": configuration_id,
             "configuration_digest": reference_configuration["configuration_digest"],

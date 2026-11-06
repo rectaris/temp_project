@@ -2132,6 +2132,121 @@ class VerifyFixture(RunFixture):
         for path, original in original_cases.items():
             self.assertEqual((self.root / path).read_bytes(), original)
 
+    def assert_grading_round_trip(self, run_experiment, *, execution_schema: int) -> None:
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(grading_selection="builtin_binary"))
+        run_experiment(EXPERIMENT)
+        self.assert_verifies()
+        for run in self.matrix():
+            recorded = self.execution(run["run_id"])
+            validation = self.validation(run["run_id"])
+            self.assertEqual(recorded["schema_version"], execution_schema)
+            self.assertEqual(recorded["outcome"], "completed")
+            self.assertEqual(validation["acceptance_result"], "pass")
+            self.assertEqual(
+                self.observation(run["run_id"])["quality"]["judgment"]["grading_identity"],
+                {
+                    "schema_version": 1, "grading_selection": "builtin_binary",
+                    "case_id": run["case_id"],
+                    "code_digest": validation["verifier"]["code_digest"],
+                    "sandbox_runner_digest": validation["verifier"]["sandbox_runner_digest"],
+                    "grader_digest": validation.get("read_only", {}).get("grader_digest"),
+                },
+            )
+        original_artifacts = snapshot(self.output)
+        ordinary = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+        original_report = json.loads(ordinary.stdout)
+        reference = self.root / "grading-reference.json"
+        reference.write_bytes(ordinary.stdout.encode())
+        configuration = original_report["protocol"]["configurations"][0]["configuration_id"]
+        expected_configurations = {
+            item["configuration_id"] for item in original_report["protocol"]["configurations"]
+        }
+        expected_metrics = {
+            "acceptance_pass_fraction", "elapsed_seconds_mean", "billed_cost_total",
+            "human_interventions_total", "completed_fraction",
+        }
+        verification = load_verification()
+        context = verification.execution.recheck_resolved(self.root, EXPERIMENT, ROOT)
+        _, parsed_protocol = verification.load_comparison(ROOT, context)
+        runner = verification.execution.load_runner(ROOT)
+        trusted = verification.trusted_verifier(
+            runner, verification.verifier_code_digest(), verification.runner_digest_for(ROOT),
+        )
+        arguments = verification.comparison_arguments(self.root, context, parsed_protocol, trusted)
+
+        def compare_reference(format="json"):
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/compare-harness-runs.py"), *arguments,
+                 "--format", format, "--canonical-baseline",
+                 str(reference), configuration, sha(reference.read_bytes())],
+                capture_output=True, text=True, timeout=600, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout if format == "text" else json.loads(result.stdout)
+
+        def groups(report):
+            self.assertEqual(report["comparisons"], original_report["comparisons"])
+            self.assertEqual(report["coverage"], original_report["coverage"])
+            values = report["baseline_relative_indices"]["canonical"]["configurations"]
+            self.assertEqual({item["configuration_id"] for item in values}, expected_configurations)
+            return values
+
+        matched = compare_reference()
+        matched_metrics = {}
+        for group in groups(matched):
+            self.assertIs(group["grading_contracts_match"], True)
+            metrics = {
+                name: value for dimension in group["dimensions"].values()
+                for name, value in dimension.items()
+            }
+            self.assertEqual(set(metrics), expected_metrics)
+            matched_metrics[group["configuration_id"]] = metrics
+        # Real fixture telemetry stays unknown; a grading match must not invent it.
+        self.assertEqual(
+            matched_metrics[configuration]["billed_cost_total"]["current"]["observation_count"], 0,
+        )
+
+        changed = json.loads(ordinary.stdout)
+        changed_case = changed["protocol"]["grading_contract"]["cases"][0]
+        replacement = "sha256:" + ("1" if changed_case["code_digest"] == "sha256:" + "0" * 64 else "0") * 64
+        changed_case["code_digest"] = replacement
+        for row in changed["observations"]:
+            identity = row["quality_judgment"]["grading_identity"]
+            if identity["case_id"] == changed_case["case_id"]:
+                identity["code_digest"] = replacement
+        missing_identity = json.loads(ordinary.stdout)
+        for row in missing_identity["observations"]:
+            if row["cell"].startswith(configuration + "/"):
+                del row["quality_judgment"]["grading_identity"]
+        missing_contract = json.loads(ordinary.stdout)
+        del missing_contract["protocol"]["grading_contract"]
+        for name, report, reason in (
+            ("changed-source", changed, "grading_contract_mismatch"),
+            ("unknown-observed-source", missing_identity, "reference_grading_identity_not_observed"),
+            ("missing-frozen-declaration", missing_contract, "grading_contract_mismatch"),
+        ):
+            with self.subTest(grading_reference=name, execution_schema=execution_schema):
+                write_json(self.root, reference.name, report)
+                result = compare_reference()
+                for group in groups(result):
+                    self.assertIs(group["grading_contracts_match"], False)
+                    metrics = {
+                        metric: value for dimension in group["dimensions"].values()
+                        for metric, value in dimension.items()
+                    }
+                    self.assertEqual(set(metrics), expected_metrics)
+                    for metric, value in metrics.items():
+                        self.assertEqual(value["status"], "undefined")
+                        self.assertIsNone(value["index"])
+                        self.assertIn(reason, value["reasons"])
+                        original = matched_metrics[group["configuration_id"]][metric]
+                        self.assertEqual(value["current"], original["current"])
+                        self.assertEqual(value["reference"], original["reference"])
+                self.assertIn(reason, compare_reference("text"))
+        self.assertEqual(snapshot(self.output), original_artifacts)
+
+
     def validation(self, run_id: str) -> dict:
         return read_json(self.run_directory(run_id), "validation.json")
 
@@ -2195,6 +2310,18 @@ class VerifyAcceptanceTest(VerifyFixture):
             self.assertEqual(result.returncode, 0, result.stderr)
 
         self.assert_tuning_use_round_trip(run_experiment, execution_schema=1)
+
+    def test_codex_grading_sources_control_fixed_reference_comparability(self) -> None:
+        fake = self.fake(mode="complete", fixes=ALL_FIXES)
+
+        def run_experiment(experiment):
+            resolved = self.resolve(experiment)
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            result = self.run_command(fake, experiment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.assert_grading_round_trip(run_experiment, execution_schema=1)
+
 
     def test_tuning_declaration_refuses_a_cross_case_execution_identity(self) -> None:
         self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES))
@@ -2534,6 +2661,7 @@ class VerifyAcceptanceTest(VerifyFixture):
             record=self.execution(run_id), acceptance_result=validation["acceptance_result"],
             critical_violation=validation["critical_violation"], evidence=evidence,
             code_digest=validation["verifier"]["code_digest"],
+            validation=validation,
         )
         (directory / "observation.json").chmod(0o600)
         (directory / "observation.json").write_bytes(verification.execution.record_bytes(observation))
@@ -3247,6 +3375,13 @@ class OpenCodeEvaluationTest(VerifyFixture):
         self.assert_tuning_use_round_trip(
             lambda experiment: self.native_run(experiment=experiment), execution_schema=2,
         )
+
+    def test_native_grading_sources_control_fixed_reference_comparability(self):
+        self.codex_home.joinpath("auth.json").unlink()
+        self.assert_grading_round_trip(
+            lambda experiment: self.native_run(experiment=experiment), execution_schema=2,
+        )
+
 
     def test_warm_native_runs_verify_and_compare_but_tampered_initial_cache_is_refused(self):
         self.codex_home.joinpath("auth.json").unlink()
