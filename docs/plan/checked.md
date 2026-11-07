@@ -405,3 +405,4 @@ id	path
 543	docs/plan/checked/2026/11/01-15/543-project-explicit-retained-diagnosis-references.md
 544	docs/plan/checked/2026/11/01-15/544-observe-declared-review-request-correspondence.md
 545	docs/plan/checked/2026/11/01-15/545-separate-shared-observation-input-responsibilities.md
+546	docs/plan/checked/2026/11/01-15/546-add-opt-in-exact-diff-input-references.md
