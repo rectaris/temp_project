@@ -290,6 +290,16 @@ python3 .project-agent-workflow/scripts/summarize-agent-run.py "$EXECUTION_STATE
 - Preserve32 total explicit inputs across all roles,8MiB per raw file,256KiB UTF-8 output, acquisition-change checks and no-write/no-network behavior. Unsafe/nonregular/oversized or observed-changing acquisition refuses before stdout without exposing private original paths or bodies; separate reads promise no atomic multi-file snapshot.
 - Without this role, do not validate/project command metadata or change any default JSON/text/refusal or existing evidence, receipt or journal meaning. `--evidence` remains the run-manifest source-verification role. A byte match never verifies command execution, validation, source authenticity, current permission, complete history, resolved findings or comparative effect; `verification` stays `declared_only` and `execution_authority`/`causal_attribution` stay `not_observed`. Use the adopted controller for actual workflow decisions.
 
+### Explicit Retained Diagnosis References
+
+`--diagnosis-references` explicitly requests the existing diagnosis evidence declarations from selected schema8 snapshots. It requires at least one explicitly supplied schema8 snapshot.
+
+- `diagnosis_references` is an optional object on the original `/current_work/diagnosis` reference, retaining its pointer, sequence, event and target digests. JSON and text expose only `failure_digest`, `review_receipt_digest`, `result`, `invariant_digest` and `reproduction_digest`, not evidence bodies or declared paths.
+- Missing/null values remain unknown (`null`). A null diagnosis stays an absent reference in `null_slots`, not a fabricated operation. Accept only SHA-256 digests and the producer's declared results `confirmed`, `inconclusive` or `disputed`; reject known malformed additional declarations before stdout only when this option requests them.
+- Require unique keys throughout selected schema8 snapshots, including the declarations and every ancestor, using the existing strict decoder over the same already-read bytes. Preserve unrelated legacy/manifest/candidate decoding, all existing optional roles, shared input/output limits and no-write/no-network behavior.
+- Follow no evidence, receipt, reproduction, journal or controller path. Do not verify or compare these declarations, infer a causal relationship, clear a failure or grant acceptance/current permission. A declared `confirmed` result is not confirmed diagnosis here: `verification` remains `declared_only`, and `execution_authority`/`causal_attribution` remain `not_observed`. Use the adopted controller for workflow decisions.
+- Without this option, do not validate/project these additional declarations or change default JSON/text/refusals. Existing receipt, command-output and journal options retain their own checks and meanings. No complete-history or comparative-effect claim follows from this view.
+
 ## Explicit Execution Journal Observations
 
 Supply a schema8 JSONL journal explicitly to observe its operation metadata. A snapshot is optional and is related only when it too is supplied:

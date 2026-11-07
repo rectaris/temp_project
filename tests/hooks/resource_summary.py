@@ -194,6 +194,26 @@ def command_output_projection() -> tuple[dict, bytes]:
     return payload, raw
 
 
+def diagnosis_projection() -> tuple[dict, dict]:
+    """Declared references deliberately grant no diagnosis or workflow authority."""
+    payload = execution_projection()
+    declared = {
+        "failure_digest": digest_bytes(b"declared-failure"),
+        "review_receipt_digest": digest_bytes(b"declared-review"),
+        "result": "confirmed",
+        "invariant_digest": digest_bytes(b"declared-invariant"),
+        "reproduction_digest": digest_bytes(b"declared-reproduction"),
+    }
+    payload["journal"]["event_count"] = 7
+    payload["current_work"]["diagnosis"] = {
+        "sequence": 7, "event_digest": digest_bytes(b"diagnosis"),
+        "target_digest": "sha256:" + "a" * 64,
+        "evidence": {**declared, "path": "PRIVATE_DIAGNOSIS_REFERENCE",
+                     "cause": "PRIVATE_DIAGNOSIS_BODY"},
+    }
+    return payload, declared
+
+
 def execution_journal(
     count: int = 6, *, tick_base: int = 0, elapsed_base: float = 0.0,
 ) -> tuple[dict, list[bytes]]:
@@ -626,6 +646,151 @@ class ResourceSummaryTest(unittest.TestCase):
             review = next(r for r in references if r["pointer"] == "/current_work/review")
             self.assertEqual(review["manifest_input_match"], "no_matching_bytes")
             self.assertEqual(state.read_bytes(), original)
+
+    def test_diagnosis_references_are_explicit_private_and_declared_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            payload, declared = diagnosis_projection()
+            source = write_json(Path(tmp) / "state.json", payload)
+            original = source.read_bytes()
+            for command in (ROOT_SUMMARY, SUMMARY):
+                ordinary = run_summary(str(source), "--format", "json", command=command)
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                default_view = json.loads(ordinary.stdout)["execution_runs"][0]["projection"]
+                self.assertTrue(all("diagnosis_references" not in row
+                                    for row in default_view["retained_references"]))
+                for fmt in ("json", "text"):
+                    result = run_summary(
+                        str(source), "--diagnosis-references", "--format", fmt, command=command,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    if fmt == "text":
+                        line = next(line for line in result.stdout.splitlines()
+                                    if line.strip().startswith("diagnosis_references="))
+                        self.assertEqual(json.loads(line.split("=", 1)[1]), declared)
+                        self.assertIn("execution_authority=not_observed", result.stdout)
+                        continue
+                    run = json.loads(result.stdout)["execution_runs"][0]
+                    self.assertEqual(run["source_digest"], digest_bytes(original))
+                    view = run["projection"]
+                    self.assertEqual(view["verification"], "declared_only")
+                    self.assertEqual(view["execution_authority"], "not_observed")
+                    self.assertEqual(view["causal_attribution"], "not_observed")
+                    diagnosis = next(row for row in view["retained_references"]
+                                     if row["pointer"] == "/current_work/diagnosis")
+                    self.assertEqual(diagnosis.pop("diagnosis_references"), declared)
+                    self.assertEqual(view, default_view)
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_diagnosis_reference_unknowns_do_not_invent_known_values_or_operations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "state.json"
+            for evidence in ({}, dict.fromkeys(diagnosis_projection()[1]),
+                             {"result": "disputed"}, {"result": "inconclusive"}):
+                payload, declared = diagnosis_projection()
+                payload["current_work"]["diagnosis"]["evidence"] = evidence
+                write_json(source, payload)
+                expected = {key: evidence.get(key) for key in declared}
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    for fmt in ("json", "text"):
+                        result = run_summary(
+                            str(source), "--diagnosis-references", "--format", fmt, command=command,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        if fmt == "text":
+                            line = next(line for line in result.stdout.splitlines()
+                                        if line.strip().startswith("diagnosis_references="))
+                            actual = json.loads(line.split("=", 1)[1])
+                        else:
+                            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                            actual = next(row["diagnosis_references"] for row in view["retained_references"]
+                                          if row["pointer"] == "/current_work/diagnosis")
+                        self.assertEqual(actual, expected)
+            payload["current_work"]["diagnosis"] = None
+            write_json(source, payload)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                result = run_summary(str(source), "--diagnosis-references", "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                self.assertIn("/current_work/diagnosis", view["null_slots"])
+                self.assertFalse(any("diagnosis_references" in row for row in view["retained_references"]))
+
+    def test_malformed_diagnosis_declarations_refuse_only_when_requested(self) -> None:
+        _, declared = diagnosis_projection()
+        cases = [(key, True) for key in declared if key != "result"]
+        cases += [("failure_digest", digest_bytes(b"failure") + "\n"),
+                  ("result", "PRIVATE_INVALID_RESULT"), ("result", True), ("result", [])]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "state.json"
+            for key, value in cases:
+                with self.subTest(field=key, value=value):
+                    payload, _ = diagnosis_projection()
+                    payload["current_work"]["diagnosis"]["evidence"][key] = value
+                    write_json(source, payload)
+                    for command in (ROOT_SUMMARY, SUMMARY):
+                        ordinary = run_summary(str(source), "--format", "json", command=command)
+                        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                        refused = run_summary(
+                            str(source), "--diagnosis-references", "--format", "json", command=command,
+                        )
+                        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                        self.assertNotIn("PRIVATE_", refused.stderr)
+
+    def test_diagnosis_opt_in_rejects_ambiguous_snapshot_ancestors(self) -> None:
+        payload, _ = diagnosis_projection()
+        encoded = json.dumps(payload)
+        diagnosis = json.dumps(payload["current_work"]["diagnosis"])
+        duplicates = (
+            encoded.replace('"result": "confirmed"', '"result": "confirmed", "result": "disputed"', 1),
+            encoded.replace('"diagnosis": ' + diagnosis,
+                            '"diagnosis": null, "diagnosis": ' + diagnosis, 1),
+            encoded[:-1] + ', "current_work": ' + json.dumps(payload["current_work"]) + "}",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "state.json"
+            for raw in duplicates:
+                source.write_text(raw)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    ordinary = run_summary(str(source), "--format", "json", command=command)
+                    self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                    refused = run_summary(str(source), "--diagnosis-references", command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+
+    def test_diagnosis_references_require_schema8_and_compose_with_existing_roles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for payload in (execution_state(), run_manifest()):
+                source = write_json(root / "other.json", payload)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    refused = run_summary(str(source), "--diagnosis-references", command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            payload, raw = command_output_projection()
+            diagnostic, declared = diagnosis_projection()
+            diagnosis = diagnostic["current_work"]["diagnosis"]
+            diagnosis["sequence"] = 9
+            payload["journal"]["event_count"] = 9
+            payload["current_work"]["diagnosis"] = diagnosis
+            receipt = root / "receipt"
+            receipt.write_bytes(b"PRIVATE_OPAQUE_RECEIPT")
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(receipt.read_bytes())
+            capture = root / "capture"
+            capture.write_bytes(raw)
+            source = write_json(root / "state.json", payload)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                result = run_summary(
+                    str(source), "--diagnosis-references", "--review-receipt", str(receipt),
+                    "--command-output", str(capture), "--format", "json", command=command,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                references = {row["pointer"]: row for row in view["retained_references"]}
+                self.assertEqual(references["/current_work/diagnosis"]["diagnosis_references"], declared)
+                self.assertEqual(references["/current_work/review"]["receipt_input_match"], "matching_bytes")
+                self.assertEqual(references["/current_work/focused"]["command_outputs"][0]["output_input_match"],
+                                 "matching_bytes")
+                self.assertEqual(view["receipt_verified"], "not_observed")
+                self.assertEqual(view["execution_authority"], "not_observed")
 
     def test_review_receipt_matches_only_explicit_raw_bytes_without_authority(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

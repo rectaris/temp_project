@@ -1021,6 +1021,54 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     source.write_text(json.dumps(state))
     refused = run("json")
     assert refused.returncode == 1 and refused.stdout == ""
+    # Exercise the optional surface in the root, fresh copy and every update lane.
+    diagnosis_state = json.loads(original)
+    diagnosis_state["journal"]["event_count"] = 3
+    declared = {
+        "failure_digest": digest(b"declared-failure"),
+        "review_receipt_digest": digest(b"declared-review"),
+        "result": "confirmed",
+        "invariant_digest": digest(b"declared-invariant"),
+        "reproduction_digest": digest(b"declared-reproduction"),
+    }
+    diagnosis_state["current_work"]["diagnosis"] = {
+        "sequence": 3, "event_digest": digest(b"diagnosis"),
+        "target_digest": "sha256:" + "a" * 64,
+        "evidence": {**declared, "path": "PRIVATE_DIAGNOSIS_PATH",
+                     "cause": "PRIVATE_DIAGNOSIS_BODY"},
+    }
+    source.write_text(json.dumps(diagnosis_state))
+    diagnosis_original = source.read_bytes()
+    for fmt in ("json", "text"):
+        result = subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--diagnosis-references", "--format", fmt],
+            cwd=project, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr
+        if fmt == "text":
+            line = next(line for line in result.stdout.splitlines()
+                        if line.strip().startswith("diagnosis_references="))
+            assert json.loads(line.split("=", 1)[1]) == declared
+        else:
+            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            assert view["verification"] == "declared_only"
+            assert view["execution_authority"] == view["causal_attribution"] == "not_observed"
+            row = next(row for row in view["retained_references"]
+                       if row["pointer"] == "/current_work/diagnosis")
+            assert row["sequence"] == 3 and row["event_digest"] == digest(b"diagnosis")
+            assert row["diagnosis_references"] == declared
+    assert source.read_bytes() == diagnosis_original
+    ordinary = run("json")
+    assert ordinary.returncode == 0, ordinary.stderr
+    references = json.loads(ordinary.stdout)["execution_runs"][0]["projection"]["retained_references"]
+    assert all("diagnosis_references" not in row for row in references)
+    diagnosis_state["current_work"]["diagnosis"]["evidence"]["result"] = "PRIVATE_INVALID_RESULT"
+    source.write_text(json.dumps(diagnosis_state))
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), str(source), "--diagnosis-references", "--format", "json"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert run("json").returncode == 0
 PY_EXECUTION_PROJECTION
 }
 

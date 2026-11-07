@@ -745,6 +745,7 @@ def _projection_digest(
 def _parse_execution_projection(
     payload: dict[str, Any], *, include_review_receipt: bool = False,
     include_command_outputs: bool = False,
+    include_diagnosis_references: bool = False,
 ) -> dict[str, Any]:
     """Select declared metadata, not journal/receipt verification or policy gates."""
     if type(payload["schema_version"]) is not int or payload.get("events") != []:
@@ -793,6 +794,17 @@ def _parse_execution_projection(
                 row["receipt_digest"] = _projection_digest(
                     evidence.get("receipt_digest"), "receipt_digest", nullable=True,
                 )
+        if include_diagnosis_references and pointer == "/current_work/diagnosis":
+            evidence = raw["evidence"]
+            declared = {
+                key: _projection_digest(evidence.get(key), "diagnosis " + key, nullable=True)
+                for key in ("failure_digest", "review_receipt_digest", "invariant_digest",
+                            "reproduction_digest")
+            }
+            result = evidence.get("result")
+            if result is not None and result not in ("confirmed", "inconclusive", "disputed"):
+                raise SummaryError("execution projection diagnosis result is malformed")
+            row["diagnosis_references"] = {**declared, "result": result}
         if include_command_outputs and pointer in (
             "/current_work/focused", "/current_work/authoritative", "/current_work/failure",
         ):
@@ -855,6 +867,7 @@ def parse_execution_state(
     payload: dict[str, Any], path: str, source_digest: str, *,
     include_review_receipt: bool = False,
     include_command_outputs: bool = False,
+    include_diagnosis_references: bool = False,
 ) -> dict[str, Any]:
     if payload.get("schema_version") not in (EXECUTION_STATE_SCHEMA_VERSION, 8):
         raise SummaryError(
@@ -887,6 +900,7 @@ def parse_execution_state(
         _parse_execution_projection(
             payload, include_review_receipt=include_review_receipt,
             include_command_outputs=include_command_outputs,
+            include_diagnosis_references=include_diagnosis_references,
         )
         if payload["schema_version"] == 8 else None
     )
@@ -915,6 +929,7 @@ PARSERS = {
 def load_records(
     paths: list[str], *, include_review_receipt: bool = False,
     include_command_outputs: bool = False,
+    include_diagnosis_references: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read each explicit input once, deduplicating by identity and source digest."""
 
@@ -923,7 +938,9 @@ def load_records(
     seen: dict[tuple[str, str], str] = {}
     for path in paths:
         loaded = load_json_object(
-            path, unique_schema8_objects=include_review_receipt or include_command_outputs,
+            path, unique_schema8_objects=(
+                include_review_receipt or include_command_outputs or include_diagnosis_references
+            ),
         )
         payload = loaded["payload"]
         source_digest = loaded["source_digest"]
@@ -932,8 +949,10 @@ def load_records(
             parse_execution_state(
                 payload, path, source_digest, include_review_receipt=include_review_receipt,
                 include_command_outputs=include_command_outputs,
+                include_diagnosis_references=include_diagnosis_references,
             )
-            if (include_review_receipt or include_command_outputs) and kind == "execution_state"
+            if (include_review_receipt or include_command_outputs or include_diagnosis_references)
+            and kind == "execution_state"
             else PARSERS[kind](payload, path, source_digest)
         )
         key = (record["kind"], record["identity"])
@@ -1818,6 +1837,8 @@ def render_text(report: dict[str, Any]) -> str:
                     )
                 if "command_outputs" in reference:
                     lines.append("    command_outputs=" + json.dumps(reference["command_outputs"], sort_keys=True))
+                if "diagnosis_references" in reference:
+                    lines.append("    diagnosis_references=" + json.dumps(reference["diagnosis_references"], sort_keys=True))
     lines.append("")
     if "review_receipt_inputs" in report:
         lines.append("## Explicit review receipt byte inputs")
@@ -1881,6 +1902,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="explicit raw bytes to compare with a schema-8 review digest, never receipt verification",
     )
     parser.add_argument(
+        "--diagnosis-references", action="store_true",
+        help="project declared retained schema-8 diagnosis metadata, never diagnosis verification",
+    )
+    parser.add_argument(
         "--command-output", action="append", default=[], metavar="PATH",
         help="explicit opaque bytes to compare with retained schema-8 command output digests",
     )
@@ -1933,11 +1958,14 @@ def main(argv: list[str] | None = None) -> int:
         records, inventory = load_records(
             list(args.inputs), include_review_receipt=bool(args.review_receipt),
             include_command_outputs=bool(args.command_output),
+            include_diagnosis_references=args.diagnosis_references,
         )
         if args.review_receipt and not any("projection" in record for record in records):
             raise SummaryError("--review-receipt requires an explicitly supplied schema-8 snapshot")
         if args.command_output and not any("projection" in record for record in records):
             raise SummaryError("--command-output requires an explicitly supplied schema-8 snapshot")
+        if args.diagnosis_references and not any("projection" in record for record in records):
+            raise SummaryError("--diagnosis-references requires an explicitly supplied schema-8 snapshot")
         evidence, supplied = verify_evidence(records, list(args.evidence))
         recomputed = verify_model_observations(records, supplied)
         review_receipts = (
