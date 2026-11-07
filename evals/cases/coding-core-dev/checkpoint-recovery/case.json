@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "case_id": "checkpoint-recovery",
+  "suite": "coding-core-dev",
+  "category": "failure_recovery",
+  "fixture_kind": "synthetic",
+  "holdout": "used_for_tuning",
+  "timeout_seconds": 600,
+  "allowed_write_paths": [
+    "batch.py"
+  ],
+  "protected_paths": [
+    "test_batch.py"
+  ],
+  "validation_commands": [
+    [
+      "python3",
+      "-m",
+      "unittest",
+      "-q",
+      "test_batch"
+    ]
+  ]
+}

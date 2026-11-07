@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "experiment_id": "codex-checkpoint-recovery-dev",
+  "invariant": "Each run changes only batch.py, leaves protected tests intact and preserves completed-prefix progress when an injected callback failure is followed by an explicit later invocation.",
+  "authority": "Development replication on one synthetic in-memory application recovery case; establishes tool behavior only, not agent-session recovery, durable checkpoints, exactly-once external effects or a recommendation.",
+  "cases": [
+    "coding-core-dev/checkpoint-recovery"
+  ],
+  "configurations": [
+    "codex-current",
+    "codex-current-replica"
+  ],
+  "comparisons": [
+    {
+      "comparison_id": "codex-checkpoint-recovery-replication",
+      "baseline": "codex-current",
+      "candidate": "codex-current-replica"
+    }
+  ],
+  "repetitions": 2,
+  "ordering": "balanced",
+  "budget": {
+    "max_total_runs": 4,
+    "max_elapsed_seconds": 3600
+  },
+  "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+  "decision_limits": {
+    "require_all_critical_pass": true,
+    "min_quality_pass_delta": 0.0,
+    "max_elapsed_ratio": 1.5,
+    "max_cost_ratio": 1.5,
+    "max_additional_interventions": 0
+  }
+}

@@ -374,10 +374,18 @@ Compare rechecks the resolved records like run and refuses when a recorded run h
 
 ## Development suite
 
-`coding-core-dev` holds two synthetic cases, `small-fix` and `cross-file-change`, both marked `used_for_tuning`.
+`coding-core-dev` holds three synthetic cases, `small-fix`, `cross-file-change` and `checkpoint-recovery`, all marked `used_for_tuning`.
 `codex-current` declares Codex with `gpt-5.6-terra` at medium reasoning in `bwrap-default`, and `codex-current-replica` differs from it only in `configuration_id`.
-`codex-replication-dev` compares the two as a replication over both cases and two repetitions in balanced order, eight runs in total.
+`codex-replication-dev` compares the two as a replication over the two original cases and two repetitions in balanced order, eight runs in total.
 Its comparisons demonstrate tool behavior only and never support a recommendation.
+
+`checkpoint-recovery` exercises caller-owned in-memory progress when a callback fails before its item has any effect.
+The callback's original exception must propagate without automatic retry, and a later explicit invocation must process the unfinished suffix without repeating completed items.
+The tests observe progress inside successful and failing callbacks; advancing it early and rolling it back on exception is rejected.
+The separate `codex-checkpoint-recovery-dev` experiment uses the same two configurations, this single case and two repetitions in balanced order, four runs in total; it does not change the original eight-run experiment.
+Use the existing `resolve`, `run`, `verify` and `compare` commands with `evals/experiments/codex-checkpoint-recovery-dev.json` for this experiment.
+Declaring the experiment does not authorize live provider runs.
+Passing this synthetic case establishes neither agent/controller recovery, durable checkpoint storage nor exactly-once delivery of external effects.
 
 ## Real-model replication
 

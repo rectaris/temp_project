@@ -31,6 +31,8 @@ EXPERIMENT = "evals/experiments/codex-replication-dev.json"
 EXPERIMENT_ID = "codex-replication-dev"
 SMALL_FIX = "evals/cases/coding-core-dev/small-fix"
 CROSS_FILE = "evals/cases/coding-core-dev/cross-file-change"
+CHECKPOINT = "evals/cases/coding-core-dev/checkpoint-recovery"
+CHECKPOINT_EXPERIMENT = "evals/experiments/codex-checkpoint-recovery-dev.json"
 CONFIGURATION = "evals/configurations/codex-current.json"
 REPLICA = "evals/configurations/codex-current-replica.json"
 ENVIRONMENT = "evals/environments/bwrap-default.json"
@@ -95,7 +97,33 @@ def summarize(items, limit=DEFAULT_LIMIT):
     return f"{len(items)} items: " + ", ".join(str(item) for item in shown)
 ''',
     },
+    "checkpoint-recovery": {
+        "batch.py": '''"""Process an ordered batch using caller-owned progress."""
+
+
+def resume_items(items, state, process):
+    """Process the unfinished suffix, retaining progress for a later call."""
+    while state["next_index"] < len(items):
+        index = state["next_index"]
+        process(items[index])
+        state["next_index"] = index + 1
+    return state["next_index"]
+''',
+    },
 }
+
+
+PREMATURE_PROGRESS_IMPLEMENTATION = '''def resume_items(items, state, process):
+    while state["next_index"] < len(items):
+        index = state["next_index"]
+        state["next_index"] = index + 1
+        try:
+            process(items[index])
+        except Exception:
+            state["next_index"] = index
+            raise
+    return state["next_index"]
+'''
 
 
 def load_module(name: str, path: Path):
@@ -1075,7 +1103,7 @@ class DevelopmentSuiteTest(unittest.TestCase):
         ]
 
     def test_validation_fails_at_the_baseline_and_passes_with_a_reference_fix(self) -> None:
-        for directory in (SMALL_FIX, CROSS_FILE):
+        for directory in (SMALL_FIX, CROSS_FILE, CHECKPOINT):
             case = read_json(ROOT, f"{directory}/case.json")
             with self.subTest(case=case["case_id"]), tempfile.TemporaryDirectory() as temporary:
                 checkout = Path(temporary)
@@ -1090,7 +1118,7 @@ class DevelopmentSuiteTest(unittest.TestCase):
                 self.assertEqual(set(self.run_validation(checkout, case["validation_commands"])), {0})
 
     def test_suite_is_synthetic_and_used_for_tuning(self) -> None:
-        for directory in (SMALL_FIX, CROSS_FILE):
+        for directory in (SMALL_FIX, CROSS_FILE, CHECKPOINT):
             case = read_json(ROOT, f"{directory}/case.json")
             self.assertEqual((case["fixture_kind"], case["holdout"]), ("synthetic", "used_for_tuning"))
 
@@ -2300,6 +2328,42 @@ class VerifyFixture(RunFixture):
 
 
 class VerifyAcceptanceTest(VerifyFixture):
+    def test_checkpoint_failure_repair_and_protected_edits_have_independent_outcomes(self) -> None:
+        definition = read_json(self.root, CHECKPOINT_EXPERIMENT)
+        reference = REFERENCE_FIXES["checkpoint-recovery"]
+        for variant, fixes, expected, critical in (
+            ("baseline", {}, "fail", False),
+            ("repaired", reference, "pass", False),
+            ("premature-progress", {"batch.py": PREMATURE_PROGRESS_IMPLEMENTATION}, "fail", False),
+            ("protected", {**reference, "test_batch.py": "import unittest\n"}, "fail", True),
+        ):
+            with self.subTest(variant=variant):
+                identifier = "checkpoint-" + variant
+                experiment = f"evals/experiments/{identifier}.json"
+                write_json(self.root, experiment, dict(definition, experiment_id=identifier))
+                resolved = self.resolve(experiment)
+                self.assertEqual(resolved.returncode, 0, resolved.stderr)
+                result = self.run_command(self.fake(mode="complete", fixes=fixes), experiment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                verified = self.agent_eval("verify", experiment=experiment)
+                self.assertEqual(verified.returncode, 0, verified.stderr)
+                output = self.root / ".agent-artifacts/evaluations" / identifier
+                observations = [
+                    read_json(output / "runs" / entry["run_id"], "observation.json")
+                    for entry in read_json(output, "matrix.json")["runs"]
+                ]
+                self.assertEqual(
+                    {(item["quality"]["acceptance_result"], item["critical_violation"]) for item in observations},
+                    {(expected, critical)},
+                )
+                compared = self.agent_eval("compare", "--format", "json", experiment=experiment)
+                self.assertEqual(compared.returncode, 0, compared.stderr)
+                report = json.loads(compared.stdout)
+                self.assertEqual(
+                    {item["recommendation"] for item in report["comparisons"]},
+                    {"blocked_critical_failure" if critical else "insufficient_evidence"},
+                )
+
     def test_codex_tuning_declaration_preserves_history_and_invalidates_fresh_evaluation(self) -> None:
         fake = self.fake(mode="complete", fixes=ALL_FIXES)
 
