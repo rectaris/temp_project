@@ -404,3 +404,4 @@ id	path
 541	docs/plan/checked/2026/11/01-15/541-add-bounded-checkpoint-recovery-evaluation-case.md
 543	docs/plan/checked/2026/11/01-15/543-project-explicit-retained-diagnosis-references.md
 544	docs/plan/checked/2026/11/01-15/544-observe-declared-review-request-correspondence.md
+545	docs/plan/checked/2026/11/01-15/545-separate-shared-observation-input-responsibilities.md
