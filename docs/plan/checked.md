@@ -401,3 +401,4 @@ id	path
 538	docs/plan/checked/2026/11/01-15/538-complete-frozen-warm-cache-with-approved-runtime.md
 539	docs/plan/checked/2026/11/01-15/539-bind-declared-tuning-use-to-frozen-evaluations.md
 540	docs/plan/checked/2026/11/01-15/540-bind-grading-sources-to-fixed-baseline-comparisons.md
+541	docs/plan/checked/2026/11/01-15/541-add-bounded-checkpoint-recovery-evaluation-case.md

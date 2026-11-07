@@ -1,6 +1,6 @@
 # Add a bounded checkpoint-recovery evaluation case
 
-status: in_progress
+status: checked
 primary_invariant: One synthetic application fixture evaluates callback-failure progress preservation through the unchanged evaluator without claiming agent recovery or external-effect exactly-once behavior; existing cases, history, validation and authority remain intact.
 task_types:
   - planning_docs
@@ -82,7 +82,7 @@ checked_summary_ja: 処理失敗後の進捗保持を評価する合成課題を
 - [x] Publish this exact checked authoring input and plan, then prepare its plan-bound worktree and admit serial parent-direct execution with the existing canonical reviewer registry and a genuine route check.
 - [x] Add the bounded fixture, separate balanced experiment and reference repair; extend the existing actual consumer to prove failing, accepted and protected-edit outcomes without changing old cases.
 - [x] Exercise actual fixture and pipeline behavior, update usage/changelog with limits, inspect the exact nine-path diff and complete independent preflight/review plus original focused and mandatory validation.
-- [ ] Commit only the reviewed scope, record exact product acceptance, complete/archive the plan and publish locally through the manager with the task worktree and temporary branch absent.
+- [x] Commit only the reviewed scope, record exact product acceptance, complete/archive the plan and publish locally through the manager with the task worktree and temporary branch absent.
 
 ## Validation Notes
 
@@ -112,3 +112,5 @@ checked_summary_ja: 処理失敗後の進捗保持を評価する合成課題を
 - Corrected-target focused validation passed: python3 tests/test-agent-eval.py exited0,155 tests; capture sha256:a34a6c2ed8ee2b555bc56c3238409daf4c1e74a66b60636c65a395063cb9352e. The fresh native review completed with exit0 and REVIEW-VERDICT none; parent admitted exact-target receipt sha256:b81f86901104738b530067d79ca92aee26ac9c04944940b86575218d80beb077 through the canonical registry. Two formal reviews and three requests are retained, including the refused preparation. The first Medium is cleared only by this fresh reviewed target; original mandatory validation remains required before acceptance.
 - Local template feedback early-fixture-python-selection-refusal was prepared through the existing draft command in agent_select_local mode, checked digest sha256:047b8fbf154bac426e1a8568c6f4e6a240fadad4b79ba7ebb25335660ef22de1. It records the observed early-selector refusal, keeps template revision and attribution unknown, and is not persisted as a project report or product/tooling change.
 - Both original mandatory commands passed in this task's own locked environment after the exact-target clearing review: scripts/lint-project-workflow.sh exited0 in1790.831 seconds and tests/smoke.sh exited0 in137.262 seconds. Parent admitted actual authoritative capture sha256:51fcfc3b356d319069002ccb1ec0c80524c1b7a8fa17d6aa81b6a7b8b2517e11 for target sha256:de79566301e6cf51697e2f1253d4419d4b3075748dbdf16cb0ab7c6e4abffe0a. The original focused witness, actual smoke, latest clearing review and unchanged mandatory suite now satisfy the declared completion conditions; commit and exact product-acceptance recording remain next.
+- Parent accepted product commit11a454cf53fdf59fa2e76214359e4c3f0a913437 as the exact reviewed and tested nine-path target; acceptance event sha256:a15ebf0a331c82a85aecf72ecc6ecd53e998c60ef2f4361a8eda884decfc17d7 and the governed completion gate both verified successfully. No unresolved review finding or validation failure remains.
+- Finalization is one unpublished lifecycle transaction. Its completed checklist and checked-file candidate remain provisional until managed local publication confirms the exact source branch tip and removal of both task worktree and temporary branch; no publication or retirement is claimed before that receipt. Publish locally only, with no remote push or live benchmark run. Read-only native reviewers supplied advisory findings; the parent verified exact receipts, actual behavior and original validation before accepting the product.
