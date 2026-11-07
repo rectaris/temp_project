@@ -22,6 +22,9 @@ MAX_REFERENCE_DETAILS = 20
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_MODULE_BYTES = 2 * 1024 * 1024
 MAX_GIT_TRACKED_METADATA_BYTES = 8 * 1024 * 1024
+MAX_DIFF_BYTES = 8 * 1024 * 1024
+DIFF_FILE_PREFIX = "code:diff-file:"
+DIFF_HUNK_PREFIX = "code:diff-hunk:"
 REPORT_KIND = "verified_native_review_input_references"
 UNOBSERVED = ("original_origin", "semantic_sufficiency", "source_range_coverage",
               "provider_runtime_provenance")
@@ -355,13 +358,148 @@ def report_references(controller: ModuleType, state: dict[str, Any], target: str
     return rows
 
 
+def _diff_file_key(controller: ModuleType, path: str) -> str:
+    return DIFF_FILE_PREFIX + controller.digest(path).removeprefix("sha256:")
+
+
+def _diff_hunk_key(file_key: str, position: int) -> str:
+    return DIFF_HUNK_PREFIX + file_key.removeprefix(DIFF_FILE_PREFIX) + ":" + str(position)
+
+
+def diff_references(controller: ModuleType, state: dict[str, Any], target: str,
+                    scope: Sequence[str]) -> list[dict[str, Any]]:
+    """Identify exact patch extractions, never separately read source-file bodies."""
+    root = controller.repository_root()
+    runtime = shared_module(scripts_directory(), "process_runtime.py", "project_workflow_native_diff_runtime")
+    environment = controller.sanitized_git_environment()
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    try:
+        captured = runtime.capture(
+            ["git", "-c", "core.fsmonitor=false", "diff", "--binary", "--full-index",
+             state["source_head"], "--", *scope],
+            cwd=root, env=environment, limit=MAX_DIFF_BYTES, description="exact native diff")
+        patch = captured.stdout
+        if captured.returncode or len(patch) > MAX_DIFF_BYTES or controller.digest(patch) != target:
+            raise PreparationError("diff locations require the exact bounded verified target")
+        result = runtime.capture(
+            ["git", "apply", "--numstat", "-z"], cwd=root, data=patch,
+            env=controller.sanitized_git_environment(), limit=MAX_DIFF_BYTES,
+            description="exact diff path metadata")
+    except (runtime.CommandError, OSError) as exc:
+        raise PreparationError("exact diff extraction could not complete within its process bounds") from exc
+    if result.returncode or len(result.stdout) > MAX_DIFF_BYTES or not result.stdout.endswith(b"\0"):
+        raise PreparationError("exact diff path metadata is unavailable or oversized")
+    records = result.stdout[:-1].split(b"\0")
+    starts = [match.start() for match in re.finditer(rb"(?m)^diff --git ", patch)]
+    if not starts or starts[0] != 0 or len(starts) != len(records):
+        raise PreparationError("exact diff file blocks and path metadata disagree")
+    starts.append(len(patch))
+    allowed, observed = set(scope), set()
+    rows: list[dict[str, Any]] = []
+    for position, record in enumerate(records, 1):
+        fields = record.split(b"\t", 2)
+        if (len(fields) != 3 or not (
+                fields[:2] == [b"-", b"-"] or all(value.isdigit() for value in fields[:2]))):
+            raise PreparationError("exact diff path metadata is malformed")
+        path = fields[2].decode("utf-8")
+        if path not in allowed or path in observed:
+            raise PreparationError("exact diff path metadata does not match admitted scope")
+        observed.add(path)
+        block = patch[starts[position - 1]:starts[position]]
+        # Only LF delimits Git patch lines; source CR or Unicode separators
+        # must not create artificial headers or change extracted byte identity.
+        hunks = list(re.finditer(
+            rb"(?m)^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@[^\n]*\n",
+            block))
+        file_key, file_identity = _diff_file_key(controller, path), controller.digest(block)
+        rows.append({"key": file_key, "identity": file_identity, "locator": {
+            "path": path, "position": position, "hunk_count": len(hunks),
+            "target_digest": target, "source_head": state["source_head"]}})
+        for hunk_position, hunk in enumerate(hunks, 1):
+            end = hunks[hunk_position].start() if hunk_position < len(hunks) else len(block)
+            rows.append({"key": _diff_hunk_key(file_key, hunk_position),
+                         "identity": controller.digest(block[hunk.start():end]), "locator": {
+                             "path": path, "file_key": file_key, "file_identity": file_identity,
+                             "position": hunk_position,
+                             "before_start": int(hunk[1]), "before_count": int(hunk[2] or b"1"),
+                             "after_start": int(hunk[3]), "after_count": int(hunk[4] or b"1")}})
+    return rows
+
+
+def _validate_diff_locators(controller: ModuleType, references: Sequence[dict[str, Any]],
+                            keyed: dict[str, Any], packet: dict[str, Any]) -> None:
+    """Validate only the relationships emitted by the opt-in patch projection."""
+    files: dict[str, dict[str, Any]] = {}
+    paths: set[str] = set()
+    current_file = None
+    seen_hunks = 0
+    previous_ends = (0, 0)
+    core_ended = False
+    scope = keyed["code:target"]["locator"]["write_scope"]
+    source = keyed["code:target"]["locator"]["source_head"]
+    for row in references:
+        key, identity, locator = row["key"], row["identity"], row["locator"]
+        if not key.startswith((DIFF_FILE_PREFIX, DIFF_HUNK_PREFIX)):
+            if core_ended:
+                raise ValueError("core reference follows diff references")
+            continue
+        core_ended = True
+        if (not isinstance(identity, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", identity) is None
+                or not isinstance(locator, dict)):
+            raise ValueError("invalid observed diff reference")
+        path = locator.get("path")
+        if (not isinstance(path, str) or not path or path not in scope
+                or Path(path).is_absolute() or ".." in Path(path).parts or str(Path(path)) != path):
+            raise ValueError("invalid diff reference path")
+        file_key = _diff_file_key(controller, path)
+        if key.startswith(DIFF_FILE_PREFIX):
+            if current_file is not None and seen_hunks != files[current_file]["locator"]["hunk_count"]:
+                raise ValueError("missing diff hunk references")
+            if (set(locator) != {"path", "position", "hunk_count", "target_digest", "source_head"}
+                    or key != file_key or path in paths
+                    or type(locator["position"]) is not int or locator["position"] != len(files) + 1
+                    or type(locator["hunk_count"]) is not int or locator["hunk_count"] < 0
+                    or locator["target_digest"] != packet["review_target_digest"]
+                    or locator["source_head"] != source):
+                raise ValueError("inconsistent diff file reference")
+            files[key], current_file = row, key
+            paths.add(path)
+            seen_hunks, previous_ends = 0, (0, 0)
+        else:
+            if (set(locator) != {"path", "file_key", "file_identity", "position",
+                                "before_start", "before_count", "after_start", "after_count"}
+                    or current_file != file_key or file_key not in files
+                    or locator["file_key"] != file_key
+                    or locator["file_identity"] != files[file_key]["identity"]
+                    or type(locator["position"]) is not int or locator["position"] != seen_hunks + 1
+                    or key != _diff_hunk_key(file_key, locator["position"])):
+                raise ValueError("inconsistent diff hunk membership")
+            for side, previous_end in zip(("before", "after"), previous_ends, strict=True):
+                start, count = locator[side + "_start"], locator[side + "_count"]
+                if (type(start) is not int or type(count) is not int or start < 0 or count < 0
+                        or start == 0 and count != 0 or start < previous_end):
+                    raise ValueError("invalid or overlapping diff coordinates")
+            if locator["before_count"] == locator["after_count"] == 0:
+                raise ValueError("empty textual diff hunk")
+            previous_ends = (locator["before_start"] + locator["before_count"],
+                             locator["after_start"] + locator["after_count"])
+            seen_hunks += 1
+    if not files or current_file is None or seen_hunks != files[current_file]["locator"]["hunk_count"]:
+        raise ValueError("missing diff file or hunk references")
+
+
 def valid_reference_identity(value: Any) -> bool:
     return value is None or (
         isinstance(value, str) and re.fullmatch(
             r"(?:sha256:[0-9a-f]{64}|git:(?:[0-9a-f]{40}|[0-9a-f]{64}))", value) is not None)
 
 
-def valid_reference_key(value: Any) -> bool:
+def valid_reference_key(value: Any, *, diff_locations: bool = False) -> bool:
+    if (diff_locations and isinstance(value, str)
+            and re.fullmatch(r"code:diff-(?:file:[0-9a-f]{64}|hunk:[0-9a-f]{64}:[1-9][0-9]*)",
+                             value) is not None):
+        return True
     return isinstance(value, str) and len(value) <= 4096 and re.fullmatch(
         r"(?:code:(?:target|base)|plan|policy|execution:genesis|"
         r"specification:[^\x00-\x1f]+|retained:(?:failure|diagnosis|classification|review)|"
@@ -470,7 +608,8 @@ def _validate_prior_locators(controller: ModuleType, references: Sequence[dict[s
             raise ValueError("inconsistent capture command references")
 
 
-def prior_report(reader: ModuleType, controller: ModuleType, path: str) -> tuple[dict[str, Any], str]:
+def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
+                 diff_locations: bool = False) -> tuple[dict[str, Any], str]:
     raw = evidence_bytes(reader, path, MAX_REQUEST_BYTES, "previous input report")
 
     def unique_object(pairs):
@@ -489,11 +628,13 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str) -> tuple
         if (not isinstance(report, dict) or set(report) != {
                 "schema_version", "record_type", "purpose", "grants_authority",
                 "direct_reads_required", "unobserved", "review_packet", "references", "comparison"}
-                or type(report["schema_version"]) is not int or report["schema_version"] != 1
+                or type(report["schema_version"]) is not int
+                or report["schema_version"] not in ((1, 2) if diff_locations else (1,))
                 or report["record_type"] != REPORT_KIND or report["purpose"] not in {"review", "diagnosis"}
                 or report["grants_authority"] is not False or report["direct_reads_required"] is not True
                 or report["unobserved"] != list(UNOBSERVED)):
             raise ValueError("incompatible report")
+        has_diff_locations = report["schema_version"] == 2
         packet = report["review_packet"]
         packet_keys = {"plan_digest", "review_target_digest", "admitted_diff_digest",
                        "worker_receipt_digests", "applicable_specification_digests",
@@ -514,7 +655,8 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str) -> tuple
         keyed = {}
         for row in references:
             if (not isinstance(row, dict) or set(row) != {"key", "identity", "locator"}
-                    or not valid_reference_key(row["key"]) or row["key"] in keyed
+                    or not valid_reference_key(row["key"], diff_locations=has_diff_locations)
+                    or row["key"] in keyed
                     or not valid_reference_identity(row["identity"])
                     or row["locator"] is not None and not isinstance(row["locator"], dict)):
                 raise ValueError("invalid or duplicate reference")
@@ -532,7 +674,11 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str) -> tuple
         if (packet["admitted_diff_digest"] != packet["review_target_digest"]
                 or [row["identity"] for row in references if row["key"].startswith("specification:")] != specifications):
             raise ValueError("inconsistent ordered inputs")
-        _validate_prior_locators(controller, references, keyed, packet)
+        core_references = [row for row in references
+                           if not row["key"].startswith((DIFF_FILE_PREFIX, DIFF_HUNK_PREFIX))]
+        _validate_prior_locators(controller, core_references, keyed, packet)
+        if has_diff_locations:
+            _validate_diff_locators(controller, references, keyed, packet)
         comparison = report["comparison"]
         if comparison is not None:
             if (not isinstance(comparison, dict) or set(comparison) != {
@@ -546,7 +692,8 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str) -> tuple
             for row in comparison["references"]:
                 if (not isinstance(row, dict) or set(row) != {
                         "key", "status", "previous_identity", "current_identity", "locator_changed"}
-                        or not valid_reference_key(row["key"]) or row["key"] in seen
+                        or not valid_reference_key(row["key"], diff_locations=has_diff_locations)
+                        or row["key"] in seen
                         or row["status"] not in {"equal", "changed", "added", "removed", "unobserved"}
                         or not valid_reference_identity(row["previous_identity"])
                         or not valid_reference_identity(row["current_identity"])
@@ -585,8 +732,11 @@ def compare_references(current: Sequence[dict[str, Any]], previous: dict[str, An
 def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
             before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
             authoring_input: str | None = None, purpose: str | None = None,
-            output_format: str = "text", previous_inputs: str | None = None) -> str:
+            output_format: str = "text", previous_inputs: str | None = None,
+            diff_locations: bool = False) -> str:
     """Return ordinary instructions followed by the unchanged canonical packet."""
+    if diff_locations and output_format != "json":
+        raise PreparationError("diff locations require explicit JSON preparation")
     if output_format not in {"text", "json"} or previous_inputs is not None and output_format != "json":
         raise PreparationError("previous input comparison requires JSON preparation")
     with current_inputs(state_path=state_path, run_id=run_id,
@@ -716,12 +866,16 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         if output_format == "json":
             rows = report_references(controller, state, target, specs, scope, authoring_input,
                                      authoring_metadata, selected, before_evidence, after_evidence, references)
+            if diff_locations:
+                rows.extend(diff_references(controller, state, target, scope))
+                _validate_diff_locators(controller, rows, {row["key"]: row for row in rows}, packet)
             comparison = None
             if previous_inputs is not None:
-                previous, previous_digest = prior_report(reader, controller, previous_inputs)
+                previous, previous_digest = prior_report(
+                    reader, controller, previous_inputs, diff_locations=diff_locations)
                 comparison = {"previous_report_digest": previous_digest, "previous_origin": "not_observed",
                               "references": compare_references(rows, previous)}
-            report = {"schema_version": 1, "record_type": REPORT_KIND, "purpose": kind,
+            report = {"schema_version": 2 if diff_locations else 1, "record_type": REPORT_KIND, "purpose": kind,
                       "grants_authority": False, "direct_reads_required": True,
                       "unobserved": list(UNOBSERVED), "review_packet": packet,
                       "references": rows, "comparison": comparison}

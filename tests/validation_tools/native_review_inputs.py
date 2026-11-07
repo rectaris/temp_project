@@ -40,8 +40,19 @@ class NativeReviewInputsTest(unittest.TestCase):
 
     def fixture(self, *, generated=False, attributes=False, installed=False, declaration=False, nested=False,
                 attribute_path="allowed.txt", attribute_driver="review-input", route=True, validation=None,
-                metadata_scenario=None, installed_metadata=None):
-        fixture = self.execution.NecessityExecutionTest()
+                metadata_scenario=None, installed_metadata=None, products=None):
+        fixture_type = self.execution.NecessityExecutionTest
+        if products is not None:
+            execution = self.execution
+
+            class ProductScopeFixture(fixture_type):
+                def target(self):
+                    return execution.digest(subprocess.check_output(
+                        ["git", "diff", "--binary", "--full-index", self.source, "--", *products],
+                        cwd=self.repo))
+
+            fixture_type = ProductScopeFixture
+        fixture = fixture_type()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
         prefix = Path(".project-agent-workflow/scripts") if generated else Path("scripts")
@@ -65,6 +76,22 @@ class NativeReviewInputsTest(unittest.TestCase):
                 fixture, generated=generated, installed=installed_metadata is not None,
                 scenario=metadata_scenario)
         fixture.setup_policy(generated=generated, validation=validation)
+        if products is not None:
+            scope_declaration = "write_scope:\n  - allowed.txt\n"
+            text = fixture.f.plan.read_text()
+            self.assertIn(scope_declaration, text)
+            fixture.f.plan.write_text(text.replace(
+                scope_declaration, "write_scope:\n" + "".join("  - " + path + "\n" for path in products), 1))
+            for relative, (before, _after) in products.items():
+                path = fixture.repo / relative
+                if before is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(before)
+            self.command(["git", "add", "."], fixture.repo)
+            self.command(["git", "commit", "-qm", "Declare offline product scope"], fixture.repo)
+            fixture.source = self.command(["git", "rev-parse", "HEAD"], fixture.repo).stdout.strip()
         if installed or installed_metadata is not None:
             self.assertTrue(generated)
             # Remove fixture-supplied managed code before actual copy/update.
@@ -111,7 +138,17 @@ class NativeReviewInputsTest(unittest.TestCase):
             fixture.source = self.command(["git", "rev-parse", "HEAD"], fixture.repo).stdout.strip()
             original = fixture.file("authoring-original", data)
         fixture.initialize()
-        (fixture.repo / "allowed.txt").write_text("PRIVATE_PRODUCT_BODY_SENTINEL\n")
+        if products is None:
+            (fixture.repo / "allowed.txt").write_text("PRIVATE_PRODUCT_BODY_SENTINEL\n")
+        else:
+            for relative, (_before, after) in products.items():
+                path = fixture.repo / relative
+                if after is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(after)
+            self.command(["git", "add", "-A", "--", *products], fixture.repo)
         if route:
             fixture.route()
         return fixture, fixture.repo / prefix / "run-sandboxed-plan-worker.py", original
@@ -1027,6 +1064,213 @@ for line in sys.stdin:
         self.assertEqual("not_observed", compared["comparison"]["previous_origin"])
         self.assertEqual(before, self.snapshot(current))
 
+    def test_diff_locations_keep_independent_file_and_hunk_identities(self):
+        original = [f"line-{index}\n".encode() for index in range(80)]
+        original[4] = b"context\rdiff --git a/decoy b/decoy\n"
+        old_lines = original.copy()
+        old_lines[5], old_lines[50] = b"PRIVATE_FIRST_CHANGE\n", b"PRIVATE_SECOND_CHANGE\n"
+        new_lines = old_lines.copy()
+        new_lines[50] = b"PRIVATE_DIFFERENT_SECOND_CHANGE\n"
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                previous, previous_runner, _ = self.fixture(generated=generated, products={
+                    "space name.txt": (b"before\n", b"PRIVATE_UNCHANGED_EXTRACTION\n"),
+                    "日本語.txt": (b"".join(original), b"".join(old_lines)),
+                })
+                self.command(["git", "config", "diff.context", "3"], previous.repo)
+                previous.reserve_review()
+                first = self.prepare(previous, previous_runner, "--format", "json", "--diff-locations")
+                first_report = json.loads(first.stdout)
+                current, runner, _ = self.fixture(generated=generated, products={
+                    "space name.txt": (b"before\n", b"PRIVATE_UNCHANGED_EXTRACTION\n"),
+                    "日本語.txt": (b"".join(original), b"".join(new_lines)),
+                })
+                self.command(["git", "config", "diff.context", "3"], current.repo)
+                current.reserve_review()
+                prior = current.file("explicit-earlier-diff-report", first_report)
+                before = self.snapshot(current)
+                result = self.prepare(current, runner, "--format", "json", "--diff-locations",
+                                      "--previous-inputs", prior)
+                report = json.loads(result.stdout)
+                files = {row["locator"]["path"]: row for row in report["references"]
+                         if row["key"].startswith("code:diff-file:")}
+                hunks = [row for row in report["references"] if row["key"].startswith("code:diff-hunk:")
+                         and row["locator"]["path"] == "日本語.txt"]
+                compared = {row["key"]: row for row in report["comparison"]["references"]}
+                self.assertEqual(set(files), {"space name.txt", "日本語.txt"})
+                self.assertEqual([row["locator"]["position"] for row in hunks], [1, 2])
+                self.assertEqual([(row["locator"]["before_start"], row["locator"]["before_count"],
+                                   row["locator"]["after_start"], row["locator"]["after_count"])
+                                  for row in hunks], [(3, 7, 3, 7), (48, 7, 48, 7)])
+                self.assertEqual(compared["code:target"]["status"], "changed")
+                self.assertEqual(compared[files["space name.txt"]["key"]]["status"], "equal")
+                self.assertEqual(compared[files["日本語.txt"]["key"]]["status"], "changed")
+                self.assertEqual([compared[row["key"]]["status"] for row in hunks], ["equal", "changed"])
+                self.assertTrue(compared[hunks[0]["key"]]["locator_changed"])
+                self.assertEqual(report["comparison"]["previous_origin"], "not_observed")
+                self.assertFalse(report["grants_authority"])
+                self.assertTrue(report["direct_reads_required"])
+                self.assertIn("source_range_coverage", report["unobserved"])
+                self.assertNotIn("PRIVATE_", first.stdout + first.stderr + result.stdout + result.stderr)
+                self.assertEqual(before, self.snapshot(current))
+
+    def test_diff_locations_distinguish_empty_sides_and_nontextual_changes(self):
+        for generated in (False, True):
+            for name, original, changed, expected in (
+                ("addition", None, b"PRIVATE_ADDED_WITHOUT_FINAL_NEWLINE", (0, 0, 1, 1)),
+                ("deletion", b"PRIVATE_REMOVED\n", None, (1, 1, 0, 0)),
+                ("binary", b"\0PRIVATE_BEFORE", b"\0PRIVATE_AFTER", None),
+                ("mode-only", b"PRIVATE_SAME\n", b"PRIVATE_SAME\n", None),
+            ):
+                with self.subTest(generated=generated, case=name):
+                    fixture, runner, _ = self.fixture(
+                        generated=generated, products={"allowed.txt": (original, changed)})
+                    if name == "mode-only":
+                        (fixture.repo / "allowed.txt").chmod(0o755)
+                    fixture.reserve_review()
+                    before = self.snapshot(fixture)
+                    result = self.prepare(fixture, runner, "--format", "json", "--diff-locations")
+                    report = json.loads(result.stdout)
+                    files = [row for row in report["references"] if row["key"].startswith("code:diff-file:")]
+                    hunks = [row for row in report["references"] if row["key"].startswith("code:diff-hunk:")]
+                    self.assertEqual(len(files), 1)
+                    self.assertEqual(files[0]["locator"]["path"], "allowed.txt")
+                    self.assertEqual(files[0]["locator"]["hunk_count"], 0 if expected is None else 1)
+                    if expected is None:
+                        self.assertEqual(hunks, [])
+                    else:
+                        self.assertEqual(len(hunks), 1)
+                        locator = hunks[0]["locator"]
+                        self.assertEqual((locator["before_start"], locator["before_count"],
+                                          locator["after_start"], locator["after_count"]), expected)
+                        self.assertEqual(locator["file_identity"], files[0]["identity"])
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    self.assertEqual(before, self.snapshot(fixture))
+
+    def test_diff_locations_preserve_rename_and_copy_destinations_with_or_without_hunks(self):
+        original = [f"PRIVATE_RENAME_LINE_{index}\n".encode() for index in range(80)]
+        changed = original.copy()
+        changed[40] = b"PRIVATE_RENAME_DESTINATION_CHANGE\n"
+        retained = original.copy()
+        retained[10] = b"PRIVATE_RENAME_SOURCE_CHANGE\n"
+        for generated in (False, True):
+            for copying in (False, True):
+                for edited in (False, True):
+                    with self.subTest(generated=generated, copying=copying, edited=edited):
+                        fixture, runner, _ = self.fixture(generated=generated, products={
+                            "before name.txt": (b"".join(original), b"".join(retained) if copying else None),
+                            "after name.txt": (None, b"".join(changed if edited else original)),
+                        })
+                        self.command(["git", "config", "diff.renames", "copies" if copying else "true"], fixture.repo)
+                        self.command(["git", "config", "diff.context", "3"], fixture.repo)
+                        fixture.reserve_review()
+                        before = self.snapshot(fixture)
+                        result = self.prepare(fixture, runner, "--format", "json", "--diff-locations")
+                        report = json.loads(result.stdout)
+                        files = [row for row in report["references"]
+                                 if row["key"].startswith("code:diff-file:")]
+                        hunks = [row for row in report["references"]
+                                 if row["key"].startswith("code:diff-hunk:")
+                                 and row["locator"]["path"] == "after name.txt"]
+                        expected_paths = {"before name.txt", "after name.txt"} if copying else {"after name.txt"}
+                        self.assertEqual({row["locator"]["path"] for row in files}, expected_paths)
+                        self.assertEqual(len(files), len(expected_paths))
+                        destination = next(row for row in files if row["locator"]["path"] == "after name.txt")
+                        self.assertEqual(destination["locator"]["hunk_count"], 1 if edited else 0)
+                        self.assertEqual(len(hunks), 1 if edited else 0)
+                        if not copying:
+                            self.assertEqual(destination["identity"], report["review_packet"]["review_target_digest"])
+                        if edited:
+                            self.assertEqual(hunks[0]["locator"]["file_identity"], destination["identity"])
+                            self.assertEqual(hunks[0]["locator"]["file_key"], destination["key"])
+                        self.assertNotIn("PRIVATE_RENAME_", result.stdout + result.stderr)
+                        self.assertEqual(before, self.snapshot(fixture))
+
+    def test_diff_locations_refuse_oversized_input_and_incomplete_reference_output(self):
+        original = [f"context-{index}\n".encode() for index in range(14000)]
+        changed = original.copy()
+        for index in range(10, len(changed), 20):
+            changed[index] = f"PRIVATE_BOUND_CHANGE_{index}\n".encode()
+        for generated in (False, True):
+            for label, before_bytes, after_bytes in (
+                ("input", b"PRIVATE_BOUND_ORIGINAL\n", b"PRIVATE_BOUND_" + b"x" * (8 * 1024 * 1024)),
+                ("output", b"".join(original), b"".join(changed)),
+            ):
+                with self.subTest(generated=generated, bound=label):
+                    fixture, runner, _ = self.fixture(
+                        generated=generated, products={"allowed.txt": (before_bytes, after_bytes)})
+                    self.command(["git", "config", "diff.context", "3"], fixture.repo)
+                    self.command(["git", "config", "diff.interHunkContext", "0"], fixture.repo)
+                    fixture.reserve_review()
+                    before = self.snapshot(fixture)
+                    ordinary = self.prepare(fixture, runner, "--format", "json")
+                    refused = self.prepare(fixture, runner, "--format", "json", "--diff-locations", check=False)
+                    self.assertEqual(json.loads(ordinary.stdout)["schema_version"], 1)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_BOUND_", ordinary.stdout + ordinary.stderr + refused.stderr)
+                    self.assertNotIn("Traceback", refused.stderr)
+                    self.assertEqual(before, self.snapshot(fixture))
+
+    def test_diff_location_prior_modes_and_malformed_relations_refuse_without_effects(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                fixture.reserve_review()
+                ordinary = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                selected = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--diff-locations").stdout)
+                old = fixture.file("explicit-schema1-history", ordinary)
+                historical = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--diff-locations", "--previous-inputs", old).stdout)
+                added = [row for row in historical["comparison"]["references"]
+                         if row["key"].startswith(("code:diff-file:", "code:diff-hunk:"))]
+                self.assertEqual([row["status"] for row in added], ["added", "added"])
+                self.assertEqual(historical["comparison"]["previous_origin"], "not_observed")
+                valid = fixture.file("explicit-schema2-history", selected)
+                for extra in (("--diff-locations",),
+                              ("--purpose", "route", "--format", "json", "--diff-locations"),
+                              ("--format", "json", "--previous-inputs", valid)):
+                    before = self.snapshot(fixture)
+                    refused = self.prepare(fixture, runner, *extra, check=False)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertEqual(before, self.snapshot(fixture))
+                malformed = []
+                for field, value in (("path", "outside.txt"), ("position", True), ("hunk_count", 2),
+                                     ("target_digest", "sha256:" + "0" * 64),
+                                     ("source_head", "0" * 40)):
+                    changed = copy.deepcopy(selected)
+                    changed["references"][-2]["locator"][field] = value
+                    malformed.append(changed)
+                for field, value in (("file_identity", "sha256:" + "0" * 64),
+                                     ("file_key", selected["references"][-1]["key"]),
+                                     ("position", True), ("before_start", -1), ("before_start", 0),
+                                     ("after_count", True), ("after_count", -1)):
+                    changed = copy.deepcopy(selected)
+                    changed["references"][-1]["locator"][field] = value
+                    malformed.append(changed)
+                changed = copy.deepcopy(selected)
+                changed["references"].append(copy.deepcopy(changed["references"][-1]))
+                malformed.append(changed)
+                changed = copy.deepcopy(selected)
+                changed["references"][-2:] = reversed(changed["references"][-2:])
+                malformed.append(changed)
+                changed = copy.deepcopy(selected)
+                changed["references"].pop()
+                malformed.append(changed)
+                changed = copy.deepcopy(selected)
+                changed["references"][-1]["locator"].update(
+                    before_start=0, before_count=0, after_start=0, after_count=0)
+                malformed.append(changed)
+                for index, report in enumerate(malformed):
+                    with self.subTest(generated=generated, malformed=index):
+                        prior = fixture.file("malformed-diff-" + str(index), report)
+                        before = self.snapshot(fixture)
+                        refused = self.prepare(fixture, runner, "--format", "json", "--diff-locations",
+                                               "--previous-inputs", prior, check=False)
+                        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                        self.assertNotIn("Traceback", refused.stderr)
+                        self.assertEqual(before, self.snapshot(fixture))
+
     def test_unsafe_or_malformed_prior_reports_refuse_without_partial_output_or_normalization(self):
         fixture, runner, _ = self.fixture(validation=["true"])
         fixture.review()
@@ -1167,6 +1411,24 @@ for line in sys.stdin:
                 self.assertEqual("unobserved", rows["retained:failure"]["status"])
                 self.assertFalse(compared["grants_authority"])
                 self.assertEqual(before, self.snapshot(fixture))
+                self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
+                                 fixture.metadata_protected)
+                located = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--diff-locations").stdout)
+                location_prior = fixture.file("installed-explicit-location-prior", located)
+                before_locations = self.snapshot(fixture)
+                location_result = self.prepare(
+                    fixture, runner, "--format", "json", "--diff-locations",
+                    "--previous-inputs", location_prior)
+                location_comparison = json.loads(location_result.stdout)
+                extraction_rows = [row for row in location_comparison["comparison"]["references"]
+                                   if row["key"].startswith(("code:diff-file:", "code:diff-hunk:"))]
+                self.assertEqual([row["status"] for row in extraction_rows], ["equal", "equal"])
+                self.assertEqual(location_comparison["comparison"]["previous_origin"], "not_observed")
+                self.assertFalse(location_comparison["grants_authority"])
+                self.assertTrue(location_comparison["direct_reads_required"])
+                self.assertNotIn("PRIVATE_", location_result.stdout + location_result.stderr)
+                self.assertEqual(before_locations, self.snapshot(fixture))
                 self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
                                  fixture.metadata_protected)
 
