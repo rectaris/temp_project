@@ -1,6 +1,6 @@
 # Retain supported early diagnostics when a default command is not admitted
 
-status: in_progress
+status: backlog
 primary_invariant: Early diagnostics execute only admitted existing checks; unsupported defaults remain explicit uncovered work and never weaken declared validation or grant acceptance.
 task_types:
   - template_workflow
