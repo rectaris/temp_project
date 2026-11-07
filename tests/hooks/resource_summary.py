@@ -254,6 +254,62 @@ def execution_journal(
     return snapshot, rows
 
 
+def declared_review_request_journal(
+    count: int = 30, *, genesis_digest: str | None = None,
+    evidence_overrides: dict[int, dict] | None = None,
+) -> list[bytes]:
+    """Inert hash-consistent declarations, including mutually inconsistent metadata."""
+    _, rows = execution_journal(count)
+    header = json.loads(rows[0])
+    if genesis_digest is not None:
+        header["genesis"]["genesis_digest"] = genesis_digest
+    def encoded(value):
+        return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    rows[0] = encoded(header)
+    previous = header["genesis"]["genesis_digest"]
+    for sequence in range(1, count + 1):
+        event = json.loads(rows[sequence])
+        event.pop("event_digest")
+        event.update(event_type="elapsed_checkpoint", target_digest="sha256:" + "a" * 64,
+                     previous_event_digest=previous)
+        evidence = event["evidence"]
+        if sequence in {1, 2, 3, 12, 14} or sequence > 30:
+            event["event_type"] = "review_started"
+            evidence["review_round"] = 2
+        elif sequence in {5, 6, 8, 9, 11, 15, 16}:
+            event["event_type"] = "review_failed"
+            reservation = {5: 2, 6: 1, 8: 4, 15: 14}.get(sequence)
+            evidence["reservation_digest"] = (
+                json.loads(rows[reservation])["event_digest"] if reservation is not None else
+                header["genesis"]["genesis_digest"] if sequence == 9 else
+                digest_bytes(b"unobserved request") if sequence == 11 else None
+            )
+            evidence["reason"] = {5: "failed", 6: "refused", 15: "capacity", 16: "unknown"}.get(sequence)
+        elif sequence in {7, 10, 13, 17, 18, 19, 30}:
+            event["event_type"] = "parent_review"
+            reservation = {7: 1, 13: 12, 30: 2}.get(sequence)
+            if reservation is not None:
+                evidence["receipt"] = {
+                    "review_reservation_digest": json.loads(rows[reservation])["event_digest"],
+                    "body": "PRIVATE_RECEIPT_BODY", "path": "PRIVATE_RECEIPT_PATH",
+                }
+            elif sequence == 17:
+                evidence["receipt"] = None
+            elif sequence == 18:
+                evidence["receipt"] = {"review_reservation_digest": None}
+            elif sequence == 19:
+                evidence["receipt"] = {}
+        if sequence in {12, 13, 15}:
+            event["target_digest"] = ""
+        elif sequence == 7:
+            event["target_digest"] = "sha256:" + "b" * 64
+        evidence.update((evidence_overrides or {}).get(sequence, {}))
+        event["event_digest"] = digest_bytes(encoded(event)[:-1])
+        previous = event["event_digest"]
+        rows[sequence] = encoded(event)
+    return rows
+
+
 def declared_reconstruction_journals() -> tuple[list[bytes], dict]:
     """An older source prefix and a child declaration, never transition authority."""
     _, rows = execution_journal(30)
@@ -776,10 +832,15 @@ class ResourceSummaryTest(unittest.TestCase):
             capture = root / "capture"
             capture.write_bytes(raw)
             source = write_json(root / "state.json", payload)
+            journal = root / "selected.jsonl"
+            journal.write_bytes(b"".join(declared_review_request_journal(
+                genesis_digest=digest_bytes(b"separate selected journal"))))
             for command in (ROOT_SUMMARY, SUMMARY):
                 result = run_summary(
                     str(source), "--diagnosis-references", "--review-receipt", str(receipt),
-                    "--command-output", str(capture), "--format", "json", command=command,
+                    "--command-output", str(capture), "--execution-journal", str(journal),
+                    "--review-request-links", "--reconstruction-links", "--prior-execution-links",
+                    "--parent-timeout-links", "--format", "json", command=command,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
@@ -791,6 +852,10 @@ class ResourceSummaryTest(unittest.TestCase):
                                  "matching_bytes")
                 self.assertEqual(view["receipt_verified"], "not_observed")
                 self.assertEqual(view["execution_authority"], "not_observed")
+                journals = json.loads(result.stdout)["execution_journals"]
+                self.assertEqual(journals["review_request_links"]["links"][0]["request_correspondence"],
+                                 "matching_metadata")
+                self.assertEqual(journals["execution_authority"], "not_observed")
 
     def test_review_receipt_matches_only_explicit_raw_bytes_without_authority(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1293,6 +1358,177 @@ class ResourceSummaryTest(unittest.TestCase):
                                           if r["pointer"] == "/current_work/review")
                             self.assertEqual(review["finding_severities"], severities)
                             self.assertEqual(view["verification"], "declared_only")
+
+    def test_review_requests_use_exact_prior_identity_and_keep_target_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "selected.jsonl"
+            rows = declared_review_request_journal()
+            original = b"".join(rows)
+            journal.write_bytes(original)
+            positions = [5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 30]
+            references = [2, 1, 1, 4, 0, None, None, 12, 14, None, None, None, None, 2]
+            identities = ["matching_metadata"] * 3 + ["conflicting_metadata"] * 2 + [
+                "not_observed"] * 2 + ["matching_metadata"] * 2 + ["not_observed"] * 4 + ["matching_metadata"]
+            targets = ["matching_metadata", "matching_metadata", "conflicting_metadata"] + [
+                "not_observed"] * 10 + ["matching_metadata"]
+            for command in (ROOT_SUMMARY, SUMMARY):
+                ordinary = run_summary("--execution-journal", str(journal), "--format", "json", command=command)
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                self.assertNotIn("review_request_links", json.loads(ordinary.stdout)["execution_journals"])
+                selected = run_summary("--execution-journal", str(journal), "--review-request-links",
+                                       "--format", "json", command=command)
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                self.assertNotIn("PRIVATE_", selected.stdout + selected.stderr)
+                self.assertNotIn("operation:", selected.stdout)
+                view = json.loads(selected.stdout)["execution_journals"]
+                self.assertEqual(view["journal_verified"], "not_observed")
+                self.assertEqual(view["execution_authority"], "not_observed")
+                self.assertEqual(view["causal_attribution"], "not_observed")
+                self.assertEqual(view["journals"][0]["event_details_omitted"], 10)
+                projected = view["review_request_links"]
+                links = projected["links"]
+                self.assertEqual([row["closure"]["sequence"] for row in links], positions)
+                self.assertEqual([row["referenced_sequence"] for row in links], references)
+                self.assertEqual([row["request_correspondence"] for row in links], identities)
+                self.assertEqual([row["target_correspondence"] for row in links], targets)
+                for link, sequence, request_sequence in zip(links, positions, references, strict=True):
+                    self.assertEqual(link["closure"]["event_digest"], json.loads(rows[sequence])["event_digest"])
+                    self.assertEqual(link["closure"]["source_line"], sequence + 1)
+                    if link["request_correspondence"] == "matching_metadata":
+                        self.assertEqual(link["request"]["event_digest"],
+                                         json.loads(rows[request_sequence])["event_digest"])
+                        self.assertEqual(link["request"]["source_line"], request_sequence + 1)
+                    else:
+                        self.assertIsNone(link["request"])
+                self.assertEqual(links[1]["failure_reason"], "refused")
+                self.assertEqual(links[8]["failure_reason"], "capacity")
+                self.assertEqual(links[9]["failure_reason"], "unknown")
+                self.assertIsNone(links[6]["failure_reason"])
+                self.assertNotIn("failure_reason", links[2])
+                pending = projected["requests_without_observed_closure"]
+                self.assertEqual([row["sequence"] for row in pending], [3])
+                self.assertEqual(pending[0]["event_digest"], json.loads(rows[3])["event_digest"])
+                text = run_summary("--execution-journal", str(journal), "--review-request-links",
+                                   "--format", "text", command=command)
+                self.assertEqual(text.returncode, 0, text.stderr)
+                self.assertNotIn("PRIVATE_", text.stdout + text.stderr)
+                rendered = [json.loads(line.split("review request link: ", 1)[1])
+                            for line in text.stdout.splitlines() if "review request link: " in line]
+                self.assertEqual(rendered, links)
+            self.assertEqual(journal.read_bytes(), original)
+
+    def test_review_request_scope_does_not_search_other_selected_journals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = declared_review_request_journal()
+            reservation = json.loads(rows[3])["event_digest"]
+            other = declared_review_request_journal(
+                genesis_digest=digest_bytes(b"another journal"),
+                evidence_overrides={11: {"reservation_digest": reservation}},
+            )
+            first, second = root / "first.jsonl", root / "second.jsonl"
+            first.write_bytes(b"".join(rows))
+            second.write_bytes(b"".join(other))
+            payload = execution_projection()
+            payload["journal"]["event_count"] = 30
+            payload["current_work"] = {
+                key: 0 if isinstance(value, int) else None
+                for key, value in payload["current_work"].items()
+            }
+            checkpoint = json.loads(rows[4])
+            payload["current_work"]["assessment"] = {
+                key: checkpoint[key] for key in ("sequence", "event_digest", "target_digest", "evidence")
+            }
+            snapshot = write_json(root / "snapshot.json", payload)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                refused = run_summary(str(snapshot), "--review-request-links", command=command)
+                self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+                indexed = run_summary(str(snapshot), "--execution-journal", str(first),
+                                      "--review-request-links", "--format", "json", command=command)
+                self.assertEqual(indexed.returncode, 0, indexed.stderr)
+                view = json.loads(indexed.stdout)["execution_journals"]
+                self.assertTrue(view["journals"][0]["snapshot_correspondence"][0]["complete_metadata_correspondence"])
+                wrong_kind = next(row for row in view["review_request_links"]["links"]
+                                  if row["closure"]["sequence"] == 8)
+                self.assertEqual(wrong_kind["referenced_sequence"], 4)
+                self.assertEqual(wrong_kind["request_correspondence"], "conflicting_metadata")
+                self.assertIsNone(wrong_kind["request"])
+                for paths in ((first, second), (second, first)):
+                    result = run_summary("--execution-journal", str(paths[0]), "--execution-journal",
+                                         str(paths[1]), "--review-request-links", "--format", "json", command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    links = json.loads(result.stdout)["execution_journals"]["review_request_links"]["links"]
+                    declaration = next(row for row in links if
+                                       row["genesis_digest"] == json.loads(other[0])["genesis"]["genesis_digest"]
+                                       and row["closure"]["sequence"] == 11)
+                    self.assertEqual(declaration["reservation_digest"], reservation)
+                    self.assertIsNone(declaration["referenced_sequence"])
+                    self.assertIsNone(declaration["request"])
+                    self.assertEqual(declaration["request_correspondence"], "not_observed")
+                    self.assertEqual(declaration["target_correspondence"], "not_observed")
+            self.assertEqual(first.read_bytes(), b"".join(rows))
+            self.assertEqual(second.read_bytes(), b"".join(other))
+
+    def test_review_request_malformed_metadata_stops_only_the_requested_valid_prefix(self) -> None:
+        cases = [(6, {"reason": value}) for value in (False, [], "", "PRIVATE_BAD_REASON")]
+        cases += [(6, {"reservation_digest": value}) for value in
+                  (False, {}, "", digest_bytes(b"request") + "\n")]
+        cases += [(10, {"receipt": value}) for value in (False, 0, [], "")]
+        cases += [(10, {"receipt": {"review_reservation_digest": value}})
+                  for value in (False, {}, digest_bytes(b"request") + "\n")]
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "selected.jsonl"
+            for sequence, evidence in cases:
+                original = b"".join(declared_review_request_journal(evidence_overrides={sequence: evidence}))
+                journal.write_bytes(original)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    with self.subTest(sequence=sequence, evidence=evidence, command=command):
+                        ordinary = run_summary("--execution-journal", str(journal), "--format", "json", command=command)
+                        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                        self.assertEqual(json.loads(ordinary.stdout)["execution_journals"]["journals"][0][
+                            "observed_event_count"], 30)
+                        result = run_summary("--execution-journal", str(journal), "--review-request-links",
+                                             "--format", "json", command=command)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                        view = json.loads(result.stdout)["execution_journals"]
+                        observed = view["journals"][0]
+                        self.assertEqual(observed["observed_event_count"], sequence - 1)
+                        self.assertEqual(observed["source_digest"], digest_bytes(original))
+                        self.assertEqual(observed["diagnostics"], [
+                            {"source_line": sequence + 1, "code": "unsupported_event_shape"}])
+                        self.assertFalse(observed["complete_jsonl_input"])
+                        self.assertFalse(view["complete"])
+                        projected = view["review_request_links"]
+                        self.assertEqual([row["closure"]["sequence"] for row in projected["links"]],
+                                         [5] if sequence == 6 else [5, 6, 7, 8, 9])
+                        self.assertEqual([row["sequence"] for row in projected["requests_without_observed_closure"]],
+                                         [1, 3] if sequence == 6 else [3])
+                self.assertEqual(journal.read_bytes(), original)
+
+    def test_review_request_data_bounds_do_not_count_duplicate_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "selected.jsonl"
+            journal.write_bytes(b"".join(declared_review_request_journal(230)))
+            arguments = [part for _ in range(20) for part in ("--execution-journal", str(journal))]
+            for command in (ROOT_SUMMARY, SUMMARY):
+                result = run_summary(*arguments, "--review-request-links", "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                view = json.loads(result.stdout)["execution_journals"]
+                self.assertEqual(view["duplicate_inputs_ignored"], 19)
+                self.assertEqual([row["sequence"] for row in
+                                  view["review_request_links"]["requests_without_observed_closure"]],
+                                 [3] + list(range(31, 231)))
+            original = b"".join(declared_review_request_journal(4000))
+            journal.write_bytes(original)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                ordinary = run_summary("--execution-journal", str(journal), "--format", "json", command=command)
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                refused = run_summary("--execution-journal", str(journal), "--review-request-links",
+                                      "--format", "json", command=command)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertNotIn("PRIVATE_", refused.stderr)
+            self.assertEqual(journal.read_bytes(), original)
 
     def test_journal_preserves_source_order_privacy_and_snapshot_correspondence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

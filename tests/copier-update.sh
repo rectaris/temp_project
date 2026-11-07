@@ -1069,6 +1069,94 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
         cwd=project, capture_output=True, text=True, check=False)
     assert refused.returncode == 1 and refused.stdout == ""
     assert run("json").returncode == 0
+    # Exercise reservation identity and partial-prefix behavior in every actual delivery lane.
+    source.write_bytes(diagnosis_original)
+    request_initial = copy.deepcopy(initial)
+    request_initial["genesis_digest"] = digest(b"installed-review-request-source")
+    request_rows = [encoded({"record_type": "prospective_execution_journal", "genesis": request_initial})]
+    previous = request_initial["genesis_digest"]
+    for sequence in range(1, 9):
+        event = {
+            "schema_version": 8, "sequence": sequence, "event_id": f"request:{sequence}",
+            "event_type": "review_started" if sequence in (1, 2, 5) else "review_failed",
+            "target_digest": "sha256:" + "a" * 64,
+            "evidence": {"body": "PRIVATE_REQUEST_BODY", "path": "PRIVATE_REQUEST_PATH"},
+            "elapsed_seconds": sequence * 0.5, "monotonic_ns": sequence * 1000,
+            "previous_event_digest": previous,
+        }
+        if sequence in (1, 2, 5):
+            event["evidence"]["review_round"] = 2
+        elif sequence == 3:
+            event["evidence"].update(
+                reservation_digest=json.loads(request_rows[1])["event_digest"], reason="refused")
+        elif sequence == 4:
+            event["event_type"] = "parent_review"
+            event["target_digest"] = "sha256:" + "b" * 64
+            event["evidence"]["receipt"] = {
+                "review_reservation_digest": json.loads(request_rows[2])["event_digest"],
+                "body": "PRIVATE_RECEIPT_BODY"}
+        elif sequence == 6:
+            event["evidence"].update(reservation_digest=None, reason="unknown")
+        elif sequence == 7:
+            event["evidence"]["reservation_digest"] = request_initial["genesis_digest"]
+        else:
+            event["evidence"].update(
+                reservation_digest=json.loads(request_rows[5])["event_digest"], reason=False)
+        event["event_digest"] = digest(encoded(event)[:-1])
+        previous = event["event_digest"]
+        request_rows.append(encoded(event))
+    request_journal = root / "request-links.jsonl"
+    request_original = b"".join(request_rows[:8])
+    request_journal.write_bytes(request_original)
+    def request_run(fmt, selected=True):
+        return subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--diagnosis-references",
+             "--execution-journal", str(request_journal), "--reconstruction-links",
+             "--prior-execution-links", "--parent-timeout-links",
+             *(["--review-request-links"] if selected else []), "--format", fmt],
+            cwd=project, capture_output=True, text=True, check=False)
+    expected = None
+    for fmt in ("json", "text"):
+        result = request_run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr and "request:" not in result.stdout
+        if fmt == "json":
+            report = json.loads(result.stdout)
+            journals = report["execution_journals"]
+            assert journals["execution_authority"] == journals["causal_attribution"] == "not_observed"
+            expected = journals["review_request_links"]["links"]
+            assert [row["referenced_sequence"] for row in expected] == [1, 2, None, 0]
+            assert [row["closure"]["sequence"] for row in expected] == [3, 4, 6, 7]
+            assert [row["request_correspondence"] for row in expected] == [
+                "matching_metadata", "matching_metadata", "not_observed", "conflicting_metadata"]
+            assert [row["target_correspondence"] for row in expected] == [
+                "matching_metadata", "conflicting_metadata", "not_observed", "not_observed"]
+            assert expected[0]["request"]["event_digest"] == json.loads(request_rows[1])["event_digest"]
+            assert expected[1]["request"]["event_digest"] == json.loads(request_rows[2])["event_digest"]
+            assert expected[0]["failure_reason"] == "refused"
+            assert [row["sequence"] for row in
+                    journals["review_request_links"]["requests_without_observed_closure"]] == [5]
+            diagnosis = next(row for row in report["execution_runs"][0]["projection"]["retained_references"]
+                             if row["pointer"] == "/current_work/diagnosis")
+            assert diagnosis["diagnosis_references"] == declared
+        else:
+            rendered = [json.loads(line.split("review request link: ", 1)[1])
+                        for line in result.stdout.splitlines() if "review request link: " in line]
+            assert rendered == expected
+    ordinary = request_run("json", selected=False)
+    assert ordinary.returncode == 0, ordinary.stderr
+    assert "review_request_links" not in json.loads(ordinary.stdout)["execution_journals"]
+    assert request_journal.read_bytes() == request_original
+    request_journal.write_bytes(b"".join(request_rows))
+    partial = request_run("json")
+    assert partial.returncode == 1, partial.stderr
+    journals = json.loads(partial.stdout)["execution_journals"]
+    assert not journals["complete"] and journals["journals"][0]["observed_event_count"] == 7
+    assert journals["journals"][0]["diagnostics"] == [{"source_line": 9, "code": "unsupported_event_shape"}]
+    assert journals["review_request_links"]["links"] == expected
+    assert request_run("json", selected=False).returncode == 0
+    assert request_journal.read_bytes() == b"".join(request_rows)
+    assert source.read_bytes() == diagnosis_original
 PY_EXECUTION_PROJECTION
 }
 

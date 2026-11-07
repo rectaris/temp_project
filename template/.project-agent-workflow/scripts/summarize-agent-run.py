@@ -1929,6 +1929,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--parent-timeout-links", action="store_true",
         help="relate declared parent-validation-timeout source metadata using only explicit journals",
     )
+    parser.add_argument(
+        "--review-request-links", action="store_true",
+        help="relate declared review reservation digests within each explicit journal prefix, never review verification",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     if args.reconstruction_links and not args.execution_journal:
@@ -1937,6 +1941,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--prior-execution-links requires --execution-journal")
     if args.parent_timeout_links and not args.execution_journal:
         parser.error("--parent-timeout-links requires --execution-journal")
+    if args.review_request_links and not args.execution_journal:
+        parser.error("--review-request-links requires --execution-journal")
     if not args.inputs and not args.omp_session and not args.execution_journal:
         parser.error("at least one explicit input is required")
     return args
@@ -1986,6 +1992,8 @@ def main(argv: list[str] | None = None) -> int:
                 reconstruction_links=args.reconstruction_links,
                 prior_execution_links=args.prior_execution_links,
                 parent_timeout_links=args.parent_timeout_links,
+                review_request_links=args.review_request_links,
+                review_request_byte_limit=MAX_OUTPUT_BYTES if args.review_request_links else None,
             )
         try:
             if args.format == "json":

@@ -131,9 +131,56 @@ def _declared_parent_timeout(initial: dict[str, Any]) -> dict[str, Any]:
             "source_event_chain_digest": chain}
 
 
+def _review_reference(event: dict[str, Any]) -> dict[str, Any]:
+    return {key: event[key] for key in ("sequence", "source_line", "event_digest", "target_digest")}
+
+
+def _review_closure(
+    row: dict[str, Any], number: int, genesis: str,
+    prefixes: dict[str, int], observed: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    evidence = row["evidence"]
+    reason = None
+    if row["event_type"] == "review_failed":
+        reservation = evidence.get("reservation_digest")
+        reason = evidence.get("reason")
+        if reason is not None and (
+            not isinstance(reason, str) or reason not in {"timeout", "failed", "refused", "capacity", "unknown"}
+        ):
+            raise ValueError("unsupported_event_shape")
+    else:
+        receipt = evidence.get("receipt")
+        if receipt is not None and not isinstance(receipt, dict):
+            raise ValueError("unsupported_event_shape")
+        reservation = receipt.get("review_reservation_digest") if receipt is not None else None
+    if reservation is not None and not is_digest(reservation):
+        raise ValueError("unsupported_event_shape")
+    sequence = prefixes.get(reservation) if reservation is not None else None
+    request = observed.get(sequence) if sequence is not None else None
+    if request is not None and request["event_type"] != "review_started":
+        request = None
+    identity = ("not_observed" if sequence is None else
+                "matching_metadata" if request is not None else "conflicting_metadata")
+    target = "not_observed"
+    if request is not None and request["target_digest"] and row["target_digest"]:
+        target = ("matching_metadata" if request["target_digest"] == row["target_digest"]
+                  else "conflicting_metadata")
+    link = {
+        "input_number": number, "genesis_digest": genesis, "event_type": row["event_type"],
+        "closure": _review_reference(row), "reservation_digest": reservation,
+        "referenced_sequence": sequence,
+        "request": _review_reference(request) if request is not None else None,
+        "request_correspondence": identity, "target_correspondence": target,
+    }
+    if row["event_type"] == "review_failed":
+        link["failure_reason"] = reason
+    return link
+
+
 def observe(
     path: str, number: int, snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
     prior_execution_links: bool = False, parent_timeout_links: bool = False,
+    review_request_links: bool = False, review_request_byte_limit: int | None = None,
 ) -> dict[str, Any]:
     source = Path(path).absolute()
     if ".." in source.parts:
@@ -149,9 +196,12 @@ def observe(
     related: list[dict[str, Any]] = []
     wanted: set[int] = set()
     prefixes: dict[str, int] | None = (
-        {} if reconstruction_links or prior_execution_links or parent_timeout_links else None
+        {} if reconstruction_links or prior_execution_links or parent_timeout_links or review_request_links else None
     )
     declarations: dict[str, dict[str, Any]] = {}
+    review_links: list[dict[str, Any]] | None = [] if review_request_links else None
+    unclosed: set[int] | None = set() if review_request_links else None
+    review_bytes = 0
     with sources.acquire_source(source, number) as descriptor:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_BYTES:
@@ -220,6 +270,19 @@ def observe(
                     selected = {key: row[key] for key in (
                         "sequence", "event_type", "target_digest", "event_digest", "monotonic_ns", "elapsed_seconds")}
                     selected["source_line"] = lines
+                    if review_links is not None:
+                        kind = row["event_type"]
+                        if kind in {"parent_review", "review_failed"}:
+                            link = _review_closure(selected | {"evidence": row["evidence"]},
+                                                   number, genesis, prefixes, observed)
+                            review_links.append(link)
+                            if link["request"] is not None:
+                                unclosed.discard(link["referenced_sequence"])
+                        elif kind == "review_started":
+                            unclosed.add(row["sequence"])
+                        if kind in {"review_started", "parent_review", "review_failed"}:
+                            # Each displayed record contributes its own digest even after a later closure.
+                            review_bytes += len(row["event_digest"])
                     details.append(selected)
                     count += 1
                     counts[row["event_type"]] += 1
@@ -227,7 +290,7 @@ def observe(
                     previous, monotonic = row["event_digest"], tick
                     if prefixes is not None:
                         prefixes[row["event_digest"]] = count
-                    if count in wanted:
+                    if count in wanted or (review_links is not None and row["event_type"] == "review_started"):
                         observed[count] = selected
                 except (ValueError, OverflowError, RecursionError) as exc:
                     if lines == 1:
@@ -247,6 +310,8 @@ def observe(
                     }
                     diagnostics.append({"source_line": lines,
                                         "code": str(exc) if str(exc) in known_codes else "malformed_json"})
+                if review_request_byte_limit is not None and review_bytes > review_request_byte_limit:
+                    raise sources.ObservationError("requested review correspondence exceeds the report byte bound")
     if genesis is None:
         raise sources.ObservationError(f"journal input {number} has no genesis")
     correspondences = []
@@ -279,8 +344,17 @@ def observe(
         "snapshot_correspondence": correspondences,
         "complete": not diagnostics and all(c["complete_metadata_correspondence"] for c in correspondences),
     }
-    if prefixes is not None:
+    if reconstruction_links or prior_execution_links or parent_timeout_links:
         report["_link_observations"] = {"declarations": declarations, "prefixes": prefixes}
+    if review_links is not None:
+        report["_review_request_observations"] = {
+            "links": review_links,
+            "requests_without_observed_closure": [
+                {"input_number": number, "genesis_digest": genesis, **_review_reference(event)}
+                for sequence, event in observed.items() if sequence in unclosed
+            ],
+            "minimum_output_bytes": review_bytes,
+        }
     return report
 
 
@@ -312,15 +386,19 @@ def _source_links(
 def summarize(
     paths: list[str], snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
     prior_execution_links: bool = False, parent_timeout_links: bool = False,
+    review_request_links: bool = False, review_request_byte_limit: int | None = None,
 ) -> dict[str, Any]:
     projections = [s for s in snapshots if "projection" in s]
     journals: list[dict[str, Any]] = []
     seen: dict[str, str] = {}
     duplicates = 0
+    review_bytes = 0
     for number, path in enumerate(paths, 1):
         journal = observe(path, number, projections, reconstruction_links=reconstruction_links,
                           prior_execution_links=prior_execution_links,
-                          parent_timeout_links=parent_timeout_links)
+                          parent_timeout_links=parent_timeout_links,
+                          review_request_links=review_request_links,
+                          review_request_byte_limit=review_request_byte_limit)
         genesis, source = journal["genesis_digest"], journal["source_digest"]
         if genesis in seen:
             if seen[genesis] != source:
@@ -328,6 +406,10 @@ def summarize(
             duplicates += 1
             continue
         seen[genesis] = source
+        if review_request_links:
+            review_bytes += journal["_review_request_observations"]["minimum_output_bytes"]
+            if review_request_byte_limit is not None and review_bytes > review_request_byte_limit:
+                raise sources.ObservationError("requested review correspondence exceeds the report byte bound")
         journals.append(journal)
     report = {"journals": journals, "duplicate_inputs_ignored": duplicates,
             "complete": all(j["complete"] for j in journals),
@@ -345,6 +427,15 @@ def summarize(
             report["prior_execution_links"] = _source_links(selected, "prior_execution")
         if parent_timeout_links:
             report["parent_timeout_links"] = _source_links(selected, "parent_timeout")
+    if review_request_links:
+        links, requests = [], []
+        for journal in journals:
+            observation = journal.pop("_review_request_observations")
+            links.extend(observation["links"])
+            requests.extend(observation["requests_without_observed_closure"])
+        report["review_request_links"] = {
+            "links": links, "requests_without_observed_closure": requests,
+        }
     return report
 
 
@@ -377,6 +468,12 @@ def render(report: dict[str, Any]) -> str:
         lines.append("### Declared parent-validation-timeout source correspondence (metadata only)")
         for link in report["parent_timeout_links"]:
             lines.append("  parent timeout: " + json.dumps(link, sort_keys=True))
+    if "review_request_links" in report:
+        lines.append("### Declared review-request correspondence (metadata only)")
+        for link in report["review_request_links"]["links"]:
+            lines.append("  review request link: " + json.dumps(link, sort_keys=True))
+        for request in report["review_request_links"]["requests_without_observed_closure"]:
+            lines.append("  request without observed closure: " + json.dumps(request, sort_keys=True))
     lines.append(f"- duplicate_inputs_ignored={report['duplicate_inputs_ignored']} "
                  f"unmatched_snapshot_digests={report['unmatched_snapshot_digests']}")
     return "\n".join(lines)

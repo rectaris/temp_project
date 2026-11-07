@@ -358,6 +358,22 @@ python3 scripts/summarize-agent-run.py --execution-journal "$SOURCE_JOURNAL_JSON
 - All three relation options may be selected together with distinct declaration rules and arrays and one shared transient prefix index. Preserve existing no-follow acquisition, deduplication and byte/line/input/detail/output bounds.
 - Observe one hop only. Never open the declared authorization reference, state path, contract or unselected ancestor, replay a controller, clear a stop or infer approval, actual timeout cause, source authenticity, findings resolution, complete history, global recency or efficiency. `journal_verified`, `causal_attribution` and `execution_authority` remain `not_observed`.
 
+### Declared Review-Request Correspondence
+
+`--review-request-links` explicitly requests recorded request-to-closure metadata correspondence within selected journal prefixes, without verifying reviewer execution, acceptance or permission. It requires at least one `--execution-journal`.
+
+```sh
+python3 scripts/summarize-agent-run.py --execution-journal "$JOURNAL_JSONL" --review-request-links --format json
+```
+
+- `execution_journals.review_request_links` contains `links` and `requests_without_observed_closure`; JSON and text carry the same metadata. The latter means only that no observed declaration references the start in that selected valid prefix, never that a review is actually open, pending or still running.
+- Recognize `review_started` identities and the existing `review_failed.evidence.reservation_digest` or `parent_review.evidence.receipt.review_reservation_digest` declarations. Match an exact earlier digest in the same selected journal prefix, never a target, review round, timestamp, later record or another journal. Preserve every closure declaration, including repeated and conflicting ones.
+- Each link retains its input/genesis, closure type and source reference, nullable declared reservation digest and `referenced_sequence`, nullable request reference, and independent `request_correspondence` and `target_correspondence`. References contain sequence, source line, event digest and target digest, including starts older than the ordinary detail window.
+- Request correspondence is `matching_metadata` only for an earlier `review_started`; a known different record, including genesis sequence0, is `conflicting_metadata`. Missing/null/unobserved references remain `not_observed`. Report target match/conflict only when both legitimate request and closure targets are nonempty known digests; unavailable targets never match each other.
+- For `review_failed`, expose only nullable declared `failure_reason`: `timeout`, `failed`, `refused`, `capacity` or `unknown`. Do not turn a declared reason into an authenticated provider failure or cause. Missing/null receipt containers, reservation digests and reasons remain unknown; known non-object receipt containers, malformed digests or unsupported reasons end the valid prefix with the existing diagnostic and partial-output exit1. Never skip a bad row or discard an already observed valid prefix.
+- Reuse anchored acquisition, strict decoding/hash checks, the existing prefix and selected-reference maps, duplicate-input handling and byte/line/input/detail/output bounds. Added data that cannot fit the existing output-byte bound refuses before stdout rather than silently truncating links; these are data safeguards, not execution or review ceilings.
+- Without this option, default output and refusal behavior are unchanged. It composes with all three source-link modes and existing snapshot, diagnosis, raw receipt/output and OMP roles. Never follow a declared path, discover another input, parse/verify a separate receipt body, replay transitions, clear findings/stops, infer complete history or claim efficiency. `journal_verified`, `causal_attribution` and `execution_authority` remain `not_observed`.
+
 ## Explicit OMP Session Views
 
 Use the existing `inspect-agent-session` skill for the read-only investigation order, not another state ledger. Supply only the selected local version3 JSONL files:
