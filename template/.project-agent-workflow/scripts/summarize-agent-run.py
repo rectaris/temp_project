@@ -26,6 +26,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_log_manifest  # noqa: E402
+import observation_inputs  # noqa: E402
 import omp_session_observations  # noqa: E402
 import execution_journal_observations  # noqa: E402
 
@@ -222,7 +223,7 @@ def read_raw_digest_inputs(paths: list[str], label: str) -> list[dict[str, Any]]
         digest = hashlib.sha256()
         size = 0
         try:
-            with omp_session_observations.acquire_source(source, number) as descriptor:
+            with observation_inputs.acquire_source(source, number) as descriptor:
                 status = os.fstat(descriptor)
                 if not stat.S_ISREG(status.st_mode):
                     raise SummaryError(f"{label} input {number} must be a regular file")
@@ -236,7 +237,7 @@ def read_raw_digest_inputs(paths: list[str], label: str) -> list[dict[str, Any]]
                     if size > MAX_INPUT_BYTES:
                         raise SummaryError(f"{label} input {number} exceeds the input byte bound")
                     digest.update(chunk)
-        except (OSError, omp_session_observations.ObservationError) as exc:
+        except (OSError, observation_inputs.ObservationError) as exc:
             raise SummaryError(
                 f"{label} input {number} could not be acquired consistently"
             ) from exc
@@ -258,7 +259,7 @@ def load_json_object(path: str, *, unique_schema8_objects: bool = False) -> dict
             # Preserve other record decoders; recheck only opt-in snapshots
             # from the same text, releasing the first tree before replacement.
             del value
-            value = json.loads(text, object_pairs_hook=omp_session_observations.unique_object)
+            value = json.loads(text, object_pairs_hook=observation_inputs.unique_object)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise SummaryError(f"input record is not valid UTF-8 JSON: {path}") from exc
     if not isinstance(value, dict):
@@ -2015,7 +2016,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"report exceeds the {MAX_OUTPUT_BYTES}-byte output bound; "
                 "summarize fewer records per invocation"
             )
-    except (SummaryError, omp_session_observations.ObservationError) as exc:
+    except (SummaryError, observation_inputs.ObservationError) as exc:
         print(f"summarize-agent-run failed: {exc}", file=sys.stderr)
         return 1
     # The encoded bytes were already checked, so writing them avoids failing

@@ -241,6 +241,25 @@ Individual model statements stay on the records that reported them, as `metadata
 - Bind each statement to what its own source shape can observe. A shape reports only its declared evidence classes and its declared execution identities, so a runtime context statement can never arrive as a requested or provider-confirmed one, and a session-scoped shape can never name a turn. A statement that claims either is rejected.
 - `resource_observations` version 1 totals, provenance, maxima, coverage, and input limits stay exactly as they were. A model statement names an observed model, never its resource usage, so `per_model_token_totals`, `per_model_billed_cost`, and `per_model_completed_task_counts` are reported as unavailable rather than derived by dividing a run-wide total across model names.
 
+## Observation Input Responsibilities
+
+The shared input primitives have one canonical owner; OMP interpretation is not a general-purpose input library.
+
+| Module | Responsibility |
+| --- | --- |
+| `observation_inputs.py` | Anchored acquisition, post-read source identity, acquisition errors, duplicate-key rejection and numeric JSON hooks |
+| `omp_session_observations.py` | OMP record interpretation, response timing, statistics and OMP-specific bounds |
+| `execution_journal_observations.py` | Journal schema, checked-prefix decoding, digest checks and reference lookup |
+| `summarize-agent-run.py` | Explicit source-role selection, snapshot views, opaque receipt digests and CLI output |
+
+The three consumers import shared primitives directly from `observation_inputs.py`, not through the OMP reader.
+The root entrypoint delegates to the same installed summary and shared module rather than maintaining another copy.
+Each caller retains its own accepted source roles, input bounds, JSON decoder selection, schema checks, partial-input rules and exception-to-CLI behavior.
+This separation does not strengthen legacy readers or verify evidence provenance.
+
+During template maintenance, the root policy checker inspects direct imports in exactly two declared stdlib-only leaves: `copier_plan_alignment.py` and `observation_inputs.py`.
+It parses their ASTs without executing them, rejects relative and non-stdlib imports including nested imports, and does not claim a dynamic dependency closure or knowledge of external Python consumers.
+
 ## Explicit Execution Snapshot Views
 
 The same positional input accepts legacy schema6 execution records and explicitly selected schema8 snapshots. A schema8 file supplies retained `current_work` references, not the journal itself:

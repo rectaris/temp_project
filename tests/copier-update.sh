@@ -1108,11 +1108,21 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     request_journal = root / "request-links.jsonl"
     request_original = b"".join(request_rows[:8])
     request_journal.write_bytes(request_original)
+    omp_source = root / "omp.jsonl"
+    omp_records = [
+        {"type": "session", "version": 3, "id": "PRIVATE_OMP_SESSION", "timestamp": 0},
+        {"type": "message", "id": "PRIVATE_OMP_RESPONSE", "timestamp": 4000,
+         "message": {"role": "assistant", "timestamp": 0, "completedAt": 4000,
+                     "duration": 4000, "ttft": 1000, "stopReason": "stop",
+                     "content": [{"text": "PRIVATE_OMP_BODY"}]}},
+    ]
+    omp_original = b"".join(encoded(row) for row in omp_records)
+    omp_source.write_bytes(omp_original)
     def request_run(fmt, selected=True):
         return subprocess.run(
             [sys.executable, str(entrypoint), str(source), "--diagnosis-references",
              "--execution-journal", str(request_journal), "--reconstruction-links",
-             "--prior-execution-links", "--parent-timeout-links",
+             "--prior-execution-links", "--parent-timeout-links", "--omp-session", str(omp_source),
              *(["--review-request-links"] if selected else []), "--format", fmt],
             cwd=project, capture_output=True, text=True, check=False)
     expected = None
@@ -1120,8 +1130,13 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
         result = request_run(fmt)
         assert result.returncode == 0, result.stderr
         assert "PRIVATE_" not in result.stdout + result.stderr and "request:" not in result.stdout
+        assert digest(omp_original) in result.stdout
         if fmt == "json":
             report = json.loads(result.stdout)
+            timing = report["omp_sessions"]
+            assert timing["sessions"][0]["model_responses"] == 1
+            assert timing["sessions"][0]["reported_response_duration"]["sum"] == 4.0
+            assert timing["recorded_interval_union_seconds"] == 4.0
             journals = report["execution_journals"]
             assert journals["execution_authority"] == journals["causal_attribution"] == "not_observed"
             expected = journals["review_request_links"]["links"]
@@ -1157,6 +1172,15 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     assert request_run("json", selected=False).returncode == 0
     assert request_journal.read_bytes() == b"".join(request_rows)
     assert source.read_bytes() == diagnosis_original
+    assert omp_source.read_bytes() == omp_original
+    omp_link = root / "omp-link"
+    omp_link.symlink_to(omp_source)
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), "--omp-session", str(omp_link), "--format", "json"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert (refused.returncode, refused.stdout) == (1, "")
+    assert "Traceback" not in refused.stderr and "PRIVATE_" not in refused.stderr
+    assert omp_source.read_bytes() == omp_original
 PY_EXECUTION_PROJECTION
 }
 

@@ -122,7 +122,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(directory), "commit", "-qm", "update"], check=True)
 
-    def test_root_policy_plan_source_import_boundary(self) -> None:
+    def test_root_policy_stdlib_source_import_boundaries(self) -> None:
         cases = (
             ("stdlib", "from pathlib import Path\nfrom typing import Callable\n", True),
             (
@@ -138,51 +138,68 @@ class PlanValidationCommandsTest(unittest.TestCase):
             ("nested", "if False:\n    import project_workflow.plan_authoring\n", False),
             ("third-party", "import uninstalled_third_party\n", False),
         )
+        leaves = (
+            "scripts/project_workflow/copier_plan_alignment.py",
+            "template/.project-agent-workflow/scripts/observation_inputs.py",
+        )
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw)
-            source = directory / "scripts/project_workflow/copier_plan_alignment.py"
-            source.parent.mkdir(parents=True)
             marker = directory / "target-executed"
             module = self.load_root_policy(directory)
-            for name, imports, accepted in cases:
-                with self.subTest(case=name):
-                    source.write_text(
-                        imports
-                        + "from pathlib import Path\n"
-                        + f"Path({str(marker)!r}).write_text('executed')\n",
-                        encoding="utf-8",
-                    )
-                    with contextlib.redirect_stderr(io.StringIO()):
-                        if accepted:
-                            module.check_plan_source_module_imports()
-                        else:
-                            with self.assertRaises(SystemExit) as stopped:
-                                module.check_plan_source_module_imports()
-                            self.assertEqual(stopped.exception.code, 1)
-                    self.assertFalse(marker.exists(), "policy inspection executed its target")
+            for relative in leaves:
+                for name, imports, accepted in cases:
+                    with self.subTest(source=relative, case=name):
+                        for declared in leaves:
+                            source = directory / declared
+                            source.parent.mkdir(parents=True, exist_ok=True)
+                            source.write_text("import os\n", encoding="utf-8")
+                        source = directory / relative
+                        source.write_text(
+                            imports
+                            + "from pathlib import Path\n"
+                            + f"Path({str(marker)!r}).write_text('executed')\n",
+                            encoding="utf-8",
+                        )
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            if accepted:
+                                module.check_stdlib_source_module_imports()
+                            else:
+                                with self.assertRaises(SystemExit) as stopped:
+                                    module.check_stdlib_source_module_imports()
+                                self.assertEqual(stopped.exception.code, 1)
+                        self.assertFalse(marker.exists(), "policy inspection executed its target")
 
-    def test_root_policy_plan_source_import_read_failures(self) -> None:
+    def test_root_policy_stdlib_source_import_read_failures(self) -> None:
         cases = (
             ("missing", None),
             ("directory", None),
             ("invalid-utf8", b"\xff"),
             ("invalid-syntax", b"import (\n"),
         )
+        leaves = (
+            "scripts/project_workflow/copier_plan_alignment.py",
+            "template/.project-agent-workflow/scripts/observation_inputs.py",
+        )
         with tempfile.TemporaryDirectory() as raw:
-            for name, data in cases:
-                with self.subTest(case=name):
-                    directory = Path(raw) / name
-                    source = directory / "scripts/project_workflow/copier_plan_alignment.py"
-                    source.parent.mkdir(parents=True)
-                    if name == "directory":
-                        source.mkdir()
-                    elif data is not None:
-                        source.write_bytes(data)
-                    module = self.load_root_policy(directory)
-                    with contextlib.redirect_stderr(io.StringIO()):
-                        with self.assertRaises(SystemExit) as stopped:
-                            module.check_plan_source_module_imports()
-                    self.assertEqual(stopped.exception.code, 1)
+            for index, relative in enumerate(leaves):
+                for name, data in cases:
+                    with self.subTest(source=relative, case=name):
+                        directory = Path(raw) / str(index) / name
+                        for declared in leaves:
+                            source = directory / declared
+                            source.parent.mkdir(parents=True, exist_ok=True)
+                            source.write_text("import os\n", encoding="utf-8")
+                        source = directory / relative
+                        source.unlink()
+                        if name == "directory":
+                            source.mkdir()
+                        elif data is not None:
+                            source.write_bytes(data)
+                        module = self.load_root_policy(directory)
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            with self.assertRaises(SystemExit) as stopped:
+                                module.check_stdlib_source_module_imports()
+                        self.assertEqual(stopped.exception.code, 1)
 
     def test_root_policy_accepts_a_valid_execution_group(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

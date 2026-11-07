@@ -11,7 +11,7 @@ import re
 import stat
 from typing import Any
 
-import omp_session_observations as sources
+import observation_inputs as sources
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_LINE_BYTES = 65_536

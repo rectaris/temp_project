@@ -620,25 +620,28 @@ def check_required_files() -> None:
             fail(f"missing required root policy file: {rel}")
 
 
-def check_plan_source_module_imports() -> None:
-    """Check declared dependency direction without executing the root-only unit."""
-    relative = "scripts/project_workflow/copier_plan_alignment.py"
-    try:
-        tree = ast.parse(read(relative), filename=relative)
-    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-        fail(f"{relative}: cannot inspect direct imports: {exc}")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                fail(f"{relative}:{node.lineno}: relative imports violate the root-only boundary")
-            names = [node.module or ""]
-        else:
-            continue
-        for name in names:
-            if name.split(".", 1)[0] not in sys.stdlib_module_names:
-                fail(f"{relative}:{node.lineno}: non-stdlib import violates the boundary: {name}")
+def check_stdlib_source_module_imports() -> None:
+    """Check the two declared stdlib leaves without executing either source."""
+    for relative in (
+        "scripts/project_workflow/copier_plan_alignment.py",
+        "template/.project-agent-workflow/scripts/observation_inputs.py",
+    ):
+        try:
+            tree = ast.parse(read(relative), filename=relative)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            fail(f"{relative}: cannot inspect direct imports: {exc}")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    fail(f"{relative}:{node.lineno}: relative imports violate the stdlib-only boundary")
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                if name.split(".", 1)[0] not in sys.stdlib_module_names:
+                    fail(f"{relative}:{node.lineno}: non-stdlib import violates the boundary: {name}")
 
 
 def check_gitignore() -> None:
@@ -4799,7 +4802,7 @@ def main() -> int:
     if args.self_test:
         self_test()
     check_required_files()
-    check_plan_source_module_imports()
+    check_stdlib_source_module_imports()
     check_gitignore()
     check_agents_rules()
     check_agents_entrypoint_size()

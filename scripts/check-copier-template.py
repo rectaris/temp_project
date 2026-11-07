@@ -4043,6 +4043,7 @@ def require_session_observation_distribution() -> None:
         f"template/{bridge}",
         "template/.project-agent-workflow/skills/inspect-agent-session/SKILL.md",
         "template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml",
+        "template/.project-agent-workflow/scripts/observation_inputs.py",
         "template/.project-agent-workflow/scripts/omp_session_observations.py",
         "template/.project-agent-workflow/scripts/execution_journal_observations.py",
         "template/.project-agent-workflow/scripts/summarize-agent-run.py",

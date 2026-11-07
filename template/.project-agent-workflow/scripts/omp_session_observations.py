@@ -11,10 +11,11 @@ import json
 import math
 import os
 import stat
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import observation_inputs
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_LINE_BYTES = 8 * 1024 * 1024
@@ -22,10 +23,6 @@ MAX_RECORDS = 200_000
 MAX_DETAILS = 20
 TOOLS = frozenset(("read", "write", "edit", "bash", "eval", "find", "grep", "glob",
                    "task", "wait", "todo", "ask", "web_search"))
-
-
-class ObservationError(Exception):
-    """An explicit source cannot be safely or consistently read."""
 
 
 def fingerprint(value: bytes | str) -> str:
@@ -83,62 +80,12 @@ def statistics(values: list[float], records: int) -> dict[str, Any]:
     try:
         total = math.fsum(values) if values else None
     except OverflowError as exc:
-        raise ObservationError("OMP duration aggregate exceeds numeric representation") from exc
+        raise observation_inputs.ObservationError("OMP duration aggregate exceeds numeric representation") from exc
     return {"unit": "seconds", "observed": len(values), "not_observed": records - len(values),
             "sum": total, "minimum": min(values) if values else None,
             "maximum": max(values) if values else None,
             "mean": total / len(values) if values else None}
 
-
-def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def reject_constant(_value: str) -> None:
-    raise ValueError("non-JSON numeric constant")
-
-
-def bounded_number(token: str) -> int | float:
-    value = float(token) if any(char in token for char in ".eE") else int(token)
-    if not math.isfinite(value) or (
-            value == 0 and any(char in "123456789" for char in token.lower().split("e", 1)[0])):
-        raise ValueError("unrepresentable JSON number")
-    return value
-
-
-@contextmanager
-def acquire_source(source: Path, input_number: int):
-    """Anchor every component; a substituted parent never redirects acquisition."""
-    descriptors: list[int] = []
-    try:
-        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-        descriptors.append(os.open(source.anchor, directory_flags))
-        for component in source.parts[1:-1]:
-            descriptors.append(os.open(component, directory_flags, dir_fd=descriptors[-1]))
-        descriptors.append(os.open(
-            source.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-            dir_fd=descriptors[-1]))
-        identities = [os.fstat(descriptor) for descriptor in descriptors]
-        yield descriptors[-1]
-        for index, component in enumerate(source.parts[1:]):
-            named = os.stat(component, dir_fd=descriptors[index], follow_symlinks=False)
-            if not os.path.samestat(identities[index + 1], named):
-                raise ObservationError(f"OMP input {input_number} changed path components during acquisition")
-            if index == len(identities) - 2 and source_identity(named) != source_identity(identities[-1]):
-                raise ObservationError(f"OMP input {input_number} changed during acquisition")
-    except OSError as exc:
-        raise ObservationError(f"OMP input {input_number} is not consistently readable without symlinks") from exc
-    finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
-
-def source_identity(status: os.stat_result) -> tuple[int, ...]:
-    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
 
 
 def error_observation(message: dict[str, Any], line: int, at: float | None, outcome: str) -> dict[str, Any]:
@@ -162,7 +109,7 @@ def error_observation(message: dict[str, Any], line: int, at: float | None, outc
 def observe(path: str, input_number: int) -> tuple[dict[str, Any], list[tuple[float, float]]]:
     source = Path(path).absolute()
     if any(component in {".", ".."} for component in source.parts):
-        raise ObservationError(f"OMP input {input_number} contains path traversal")
+        raise observation_inputs.ObservationError(f"OMP input {input_number} contains path traversal")
     model: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
@@ -181,17 +128,17 @@ def observe(path: str, input_number: int) -> tuple[dict[str, Any], list[tuple[fl
     def diagnose(line: int, reason: str) -> None:
         diagnostics.append({"line": line, "reason": reason})
 
-    with acquire_source(source, input_number) as descriptor:
+    with observation_inputs.acquire_source(source, input_number) as descriptor:
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES:
-            raise ObservationError(f"OMP input {input_number} is not a regular file within the byte bound")
+            raise observation_inputs.ObservationError(f"OMP input {input_number} is not a regular file within the byte bound")
         os.set_blocking(descriptor, True)
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
             while raw := stream.readline(MAX_LINE_BYTES + 1):
                 lines += 1
                 byte_count += len(raw)
                 if byte_count > MAX_BYTES or len(raw) > MAX_LINE_BYTES or lines > MAX_RECORDS:
-                    raise ObservationError(f"OMP input {input_number} exceeds a parser resource bound")
+                    raise observation_inputs.ObservationError(f"OMP input {input_number} exceeds a parser resource bound")
                 source_hash.update(raw)
                 if not raw.endswith(b"\n"):
                     invalid = True
@@ -199,9 +146,9 @@ def observe(path: str, input_number: int) -> tuple[dict[str, Any], list[tuple[fl
                 if not raw.strip():
                     continue
                 try:
-                    record = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
-                                        parse_constant=reject_constant,
-                                        parse_int=bounded_number, parse_float=bounded_number)
+                    record = json.loads(raw.decode("utf-8"), object_pairs_hook=observation_inputs.unique_object,
+                                        parse_constant=observation_inputs.reject_constant,
+                                        parse_int=observation_inputs.bounded_number, parse_float=observation_inputs.bounded_number)
                     if not isinstance(record, dict):
                         raise ValueError("non-object record")
                 except (UnicodeError, ValueError, OverflowError, RecursionError):
@@ -216,19 +163,19 @@ def observe(path: str, input_number: int) -> tuple[dict[str, Any], list[tuple[fl
                     if not raw.endswith(b"\n"):
                         diagnose(lines, "record_identity_not_observed")
                         continue
-                    raise ObservationError(f"OMP input {input_number} has a recognized record without an identity")
+                    raise observation_inputs.ObservationError(f"OMP input {input_number} has a recognized record without an identity")
                 if isinstance(identifier, str) and identifier.strip():
                     key = fingerprint(identifier)
                     content = fingerprint(json.dumps(record, sort_keys=True, separators=(",", ":")))
                     if key in seen:
                         if seen[key] != content:
-                            raise ObservationError(f"OMP input {input_number} has a conflicting record identity")
+                            raise observation_inputs.ObservationError(f"OMP input {input_number} has a conflicting record identity")
                         duplicates += 1
                         continue
                     seen[key] = content
                 if session is None and record_type != "session":
                     if recognized:
-                        raise ObservationError(f"OMP input {input_number} has observations before its session header")
+                        raise observation_inputs.ObservationError(f"OMP input {input_number} has observations before its session header")
                     diagnose(lines, "preheader_metadata_not_attributed")
                     continue
                 at = timestamp(record.get("timestamp"))
@@ -237,7 +184,7 @@ def observe(path: str, input_number: int) -> tuple[dict[str, Any], list[tuple[fl
                     session_count += 1
                     if (type(record.get("version")) is not int or record["version"] != 3
                             or not isinstance(identifier, str) or not identifier):
-                        raise ObservationError(f"OMP input {input_number} has an unsupported session header")
+                        raise observation_inputs.ObservationError(f"OMP input {input_number} has an unsupported session header")
                     session = fingerprint(identifier)
                     latest = {"line": lines, "timestamp": iso(at), "event": "session"}
                     bound_activity = True
@@ -310,10 +257,10 @@ def observe(path: str, input_number: int) -> tuple[dict[str, Any], list[tuple[fl
                     else:
                         diagnose(lines, "record_timing_not_observed")
         after = os.fstat(descriptor)
-        if source_identity(before) != source_identity(after):
-            raise ObservationError(f"OMP input {input_number} changed during acquisition")
+        if observation_inputs.source_identity(before) != observation_inputs.source_identity(after):
+            raise observation_inputs.ObservationError(f"OMP input {input_number} changed during acquisition")
     if session_count != 1 or session is None:
-        raise ObservationError(f"OMP input {input_number} requires exactly one version-3 session header")
+        raise observation_inputs.ObservationError(f"OMP input {input_number} requires exactly one version-3 session header")
     intervals = [(row["start"], row["finish"]) for row in model
                  if row["start"] is not None and row["finish"] is not None and row["finish"] >= row["start"]]
     tool_times: list[float] = []
@@ -389,7 +336,7 @@ def summarize(paths: list[str]) -> dict[str, Any]:
         identity, content = report["session_digest"], report["source_digest"]
         previous = seen.get(identity)
         if previous is not None and previous != content:
-            raise ObservationError("OMP inputs contain conflicting snapshots of one session")
+            raise observation_inputs.ObservationError("OMP inputs contain conflicting snapshots of one session")
         inventory.append({"input_number": number, "source_digest": content,
                           "status": "duplicate_ignored" if previous is not None else "included"})
         if previous is not None:

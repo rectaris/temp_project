@@ -1012,6 +1012,62 @@ class ResourceSummaryTest(unittest.TestCase):
             refused = run_summary(str(state), "--review-receipt", str(large))
             self.assertEqual((refused.returncode, refused.stdout), (1, ""))
 
+    def test_review_receipt_refuses_ancestor_substitution_after_leaf_open(self) -> None:
+        script = """
+import os, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+_, summary, state, source_name, target_name, retained_name = sys.argv
+source, target, retained = map(Path, (source_name, target_name, retained_name))
+original = os.open
+swapped = []
+def race(name, *args, **kwargs):
+    descriptor = original(name, *args, **kwargs)
+    if (os.fspath(name) == source.name and kwargs.get("dir_fd") is not None
+            and not swapped):
+        source.parent.rename(retained)
+        source.parent.symlink_to(target, target_is_directory=True)
+        swapped.append(True)
+    return descriptor
+sys.argv = [summary, state, "--review-receipt", str(source), "--format", "json"]
+try:
+    with patch.object(os, "open", side_effect=race):
+        runpy.run_path(summary, run_name="__main__")
+finally:
+    assert swapped, "substitution was not exercised"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selected, attacker, retained = (root / name for name in ("selected", "attacker", "retained"))
+            selected.mkdir()
+            attacker.mkdir()
+            source = selected / "receipt"
+            original_bytes, substituted_bytes = b"PRIVATE_ORIGINAL_RECEIPT", b"PRIVATE_SUBSTITUTED_RECEIPT"
+            source.write_bytes(original_bytes)
+            (attacker / source.name).write_bytes(substituted_bytes)
+            payload = execution_projection()
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(original_bytes)
+            state = write_json(root / "state.json", payload)
+            ordinary = run_summary(str(state), "--review-receipt", str(source), "--format", "json")
+            self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+            view = json.loads(ordinary.stdout)["execution_runs"][0]["projection"]
+            review = next(row for row in view["retained_references"]
+                          if row["pointer"] == "/current_work/review")
+            self.assertEqual((review["receipt_input_match"], review["receipt_input_numbers"]),
+                             ("matching_bytes", [1]))
+            result = subprocess.run(
+                [sys.executable, "-c", script, str(SUMMARY), str(state), str(source),
+                 str(attacker), str(retained)],
+                capture_output=True, text=True, check=False, timeout=20,
+            )
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertNotIn("PRIVATE_", result.stderr)
+            self.assertTrue(selected.is_symlink())
+            self.assertEqual(selected.resolve(), attacker)
+            self.assertEqual((retained / source.name).read_bytes(), original_bytes)
+            self.assertEqual(source.read_bytes(), substituted_bytes)
+
     def test_review_receipt_refuses_ambiguous_snapshot_keys_only_when_opted_in(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
