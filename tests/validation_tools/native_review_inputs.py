@@ -31,6 +31,10 @@ class NativeReviewInputsTest(unittest.TestCase):
         cls.execution = load_module(ROOT / "tests/test-plan-execution-state.py",
                                     "review_input_execution_fixtures")
 
+    def setUp(self):
+        self.addCleanup(setattr, sys, "dont_write_bytecode", sys.dont_write_bytecode)
+        self.addCleanup(setattr, sys, "pycache_prefix", sys.pycache_prefix)
+
     def command(self, args, cwd, *, check=True, **kwargs):
         result = subprocess.run(list(map(str, args)), cwd=cwd, text=True,
                                 capture_output=True, **kwargs)

@@ -2,6 +2,10 @@
 
 ## 未リリース
 
+- ネイティブ入力テストが変更したPythonのキャッシュ制御を、各ケース終了時に開始前の値へ戻すようにした。
+  同一プロセス内の準備処理が例外で終わる場合も、後続の`py_compile`へ`/dev/null`のキャッシュ先を残さない。
+  本体のキャッシュ制御、既存のassertion、生成・更新処理と検証コマンドは変更しない。
+
 - 診断用のtext準備とdispatchに、親が明示した小さなJSON観測を渡す`--diagnosis-observations`を追加した。
   失敗・対象・不変条件と現対象のjournal参照を照合し、既存の原本読取り、8 KiB・8件・要約400 UTF-8 bytesの上限、要求全体と収集時の改変拒否を維持する。
   dispatchでは親が確認したraw SHA-256を`--diagnosis-observations-digest`へ必須指定し、送信前の差替えをprovider照会・推論前に拒否する。
