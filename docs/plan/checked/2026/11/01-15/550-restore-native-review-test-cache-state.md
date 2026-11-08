@@ -1,6 +1,6 @@
 # Restore native review test Python cache state per case
 
-status: in_progress
+status: checked
 primary_invariant: Native review tests restore the exact inherited process-global Python cache controls at each case boundary, including direct-preparation exceptions, without changing production behavior, assertions, source requirements or validation authority.
 task_types:
   - template_workflow
@@ -64,15 +64,24 @@ checked_summary_ja: ネイティブ入力テストが変更したPythonキャッ
 
 ## Tasks
 
-- [ ] Verify the published plan, exact source-repair relation, scope, canonical registry and stopped-source bindings; prepare this exact managed plan task and obtain normal prospective independent-repair admission before product implementation.
-- [ ] Add standard class-owned per-case cleanup for both Python cache-control values with exact inherited restoration; preserve every existing assertion and all production files.
-- [ ] Exercise the actual case lifecycle, real root/generated preparation and exception, then subsequent owned parent compilation; retain exact before evidence and smoke outputs without adding a permanent wiring/copy test.
-- [ ] Record the bounded change in CHANGELOG.md and run all original focused Python/Copier commands plus unchanged lint/smoke in this task own locked environment.
-- [ ] Obtain genuine independent final exact-target review through the installed normal route; resolve every High/Medium through existing evidence-bearing gates without source requirement or validation reduction.
-- [ ] After all independent and runtime checks pass, commit only the exact reviewed/validated product, record normal implementation acceptance and prepare truthful normal completion/archive/publication inputs.
+- [x] Verify the published plan, exact source-repair relation, scope, canonical registry and stopped-source bindings; prepare this exact managed plan task and obtain normal prospective independent-repair admission before product implementation.
+- [x] Add standard class-owned per-case cleanup for both Python cache-control values with exact inherited restoration; preserve every existing assertion and all production files.
+- [x] Exercise the actual case lifecycle, real root/generated preparation and exception, then subsequent owned parent compilation; retain exact before evidence and smoke outputs without adding a permanent wiring/copy test.
+- [x] Record the bounded change in CHANGELOG.md and run all original focused Python/Copier commands plus unchanged lint/smoke in this task own locked environment.
+- [x] Obtain genuine independent final exact-target review through the installed normal route; resolve every High/Medium through existing evidence-bearing gates without source requirement or validation reduction.
+- [x] After all independent and runtime checks pass, commit only the exact reviewed/validated product, record normal implementation acceptance and prepare truthful normal completion/archive/publication inputs.
 
 ## Validation Notes
 
 - Source548 remains repair_required at event36 e38829c23e8a22dedc80a57c712dbfd9ea4ee6dd92faf77e865d76e738758fd3; failure88917d9b198111bfcbd1c38b364949d3e33704249a64dfe2c3d0f4557c056af4 and targetc80df330a51533d854fcb7e52bec8dc6bd111a1231bd5a1b15444e3d392c8dc6 are retained. Its original full suite is not rerun to confirm the known error.
 - Confirmed cause binds actual parent reproductionaf4c54999a42950623e34d70a6dc11e57a0ce8e0e025fcb0ec695452a868cd8f and genuine independently admitted receipt67e23f8e9681ed013bc1640a0ff93ccb88c77fe8f50b03a4a8ded40c1e5b0dd0. Reviewer did not execute the suite or independently observe runtime ordering/traceback; no new projection-output defect is inferred.
 - This plan grants no correction or validation in stopped548, original-reader exception, copy/repackage/chmod of the refused original, new controller adoption, payment/config/account/provider change, push, PR or release. Source548 resumption and whole-Issue acceptance remain separate later gates.
+- Published implementation authorization is source287f5d0e49586f407e5ac35b09c90f0bbaa08df5; normal independent-repair genesis397c105d8ebdad57e3cd3cbc5a6bfebbf777aa7906c5c929de25b6b3cd49686f binds the original classified source548 without reopening it.
+- Real unittest case execution covered eight owned root/generated normal/exception and inherited-context combinations, restored both exact values, and then compiled and executed the default-cache pyc with value41; observationaa4115bc7fa33f901ea49b7300d36f468c08557703f7fe063dacec6d0cbea3ba and parent acceptancef0a838746afcdb5e2c0df8aa589c28ef825f4a3367b67ca20c3ca06467edbbf0 retain that synthetic offline runtime proof, not source548 validation or provider activity.
+- Genuine independent native source review1 returned no findings; normal receipt925551430ea17b031d0d5f3aa18501282cb073be1c4e45ad5fc9ff70fd9617e2 was admitted at event5/11e8053c9852cc73957f0f466fe780f4b4397e50ca9c2f1b4341ff1ebf08df8e against exact two-path target1ae827ab0281784da4379277c7b40d4d9afbf1ce226f13b15927d56b74503b71.
+- The reviewer read the admitted plan, normative sources and complete scoped diff but executed no validation and wrote no files; the original canonical registryd0879cfe0d458f0407840d0139b73bd1a808c644b0245ab7ca7b8a2dc2add198 appended genuine fresh reviewer0475987b7aa0beb1bf400b749c2f932dcf44a3c09b59cfa208aa9033d226fe2e at event224 without replacement or reset.
+- Unchanged focused commands passed in this exact task's own locked environment: python3 tests/test-validation-tools.py ran766 tests0 with outputf4e51ea74510a0823c56aa2620857501925c1e63d4b491add2d18a579f8a1e67, and tests/copier-update.sh --require-copier completed0 with output26e7864a1f3855aa83738ed4792dd669288abfdd814810941ec67688d1732ec2; actual capture89f625d9bdd6a08a5bc91373d088e813770f5f3e546a35e1d047f103360f974e was normally admitted at event6.
+- Both unchanged authoritative commands passed in the same environment: scripts/lint-project-workflow.sh0/outputc4847e7315584104b42a92e99df5cc76cea3ed90ea9d97c31d778176f9480ba0 and tests/smoke.sh0/output02eb074ee10f9666c42504dfae29509cfbf4e8d873080f23f0eb9ee9d520f47e; actual capture5d67387fe1b0c0639ba4fe3885cf94a9e2188da99062026cd96b38c32562da0a was normally admitted at event7/f99ebdcc76f0aaaa0e33ca33a2704f1e88c8ec198467529d574a39c11cac1081.
+- Complete staged product bytes matched that same review/validation target before normal commite028892c0c24d1b18a182299f4f4c24c36433dd6; normal implementation acceptance8/e7b26c9c227433035d66491fc1848ba714fb1a867ab5d32cbfd78234517f62f9 and the normal completion gate both passed before lifecycle editing.
+- Parent manual manifest .agent-logs/plan550-parent-cache-repair-20261108/manifest.json passed its checker and explicitly records the main external transcript and hook sources as missing/not ingested; genuine native runtime evidence is separate, requested profile is not provider-resolved or named-execution proof, and no raw private originals, account configuration or credential values were copied into plan notes.
+- The stopped source548 state, journal, index, plan and eight product paths retained their original identities; only the canonical reviewer registry changed through its legitimate normal admission, and normal completion/archive/managed-publication outputs are retained separately rather than inferred from these prepared inputs.

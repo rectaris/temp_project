@@ -408,3 +408,4 @@ id	path
 546	docs/plan/checked/2026/11/01-15/546-add-opt-in-exact-diff-input-references.md
 547	docs/plan/checked/2026/11/01-15/547-report-retained-pr-input-version-correspondence.md
 549	docs/plan/checked/2026/11/01-15/549-deliver-bounded-parent-diagnosis-observations.md
+550	docs/plan/checked/2026/11/01-15/550-restore-native-review-test-cache-state.md
