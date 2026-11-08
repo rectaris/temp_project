@@ -104,6 +104,36 @@ The first five fields use the corresponding GitHub REST object/list shapes; `dif
 `ci` has `head_sha`, `checks` and `statuses`, using check-run and commit-status rows for that exact head.
 Neither offline input nor a `github_get` collector provenance label authenticates an acquisition or supplies a formal receipt.
 
+## Optional Retained Input Version Correspondence
+
+`report --history` adds `version_history` to each existing input row.
+It derives that output only from the same validated private state, retaining every saved version's source, revision, target, head and decisions in saved order.
+Repository ID, PR ID, source kind and numeric input ID retain their existing identity boundaries; matching body text or numeric IDs never merges different inputs.
+
+```sh
+python3 "$INTAKE" report --state .agent-artifacts/pr-reviews/pr7.json --history
+```
+
+Each saved version adds:
+
+- `version_number`: its one-based position in that input's stored version array, not a timestamp, acquisition count or provider finding ID.
+- `changes_from_previous`: a sorted list of fields differing from the immediately preceding saved version, or `null` when no preceding version exists.
+  The compared fields are `source.author`, `source.body_digest`, `source.has_body`, `source.updated_at`, `source.context`, `source.url`, `target_digest` and `head_sha`.
+  A source-time-only change is not a body change, and unchanged source metadata at another target still records the target/head change.
+- `previous_revision_target_match`: the nearest earlier version number in the same input whose `revision` and `target_digest` both match, or `null` when none is stored.
+  This compares that pair only, not every saved field or decision.
+
+The correspondence is saved metadata, not authenticated origin, a duplicate provider delivery, semantic defect recurrence, common cause, resolution, currentness or permission to reuse any decision.
+Old decisions remain attached to their original versions and never replace the current report's decision or status.
+Identical repeated observations may create no new version, and absence/reappearance intervals are not stored as separate versions; neither acquisition counts nor absence history can be reconstructed from this view.
+
+The argument is accepted only by `report` and may coexist with its unchanged explicit CI selectors.
+Without it, every existing command keeps its original output and behavior.
+It performs no acquisition, model call, state replacement, schema migration, refresh-hint service, classification or authority change.
+State schema1/schema2, pending/served records, current applicability and CI meaning remain unchanged.
+No original comment body or source diff is fetched or emitted.
+Existing private-file, lock and complete canonical output limits apply; an oversized history refuses before stdout without changing state.
+
 ## Caller-Declared Required CI
 
 `report` may evaluate saved CI with `--expected-head` and a nonempty set of repeatable `--required-check NAME` and/or `--required-status CONTEXT` arguments.

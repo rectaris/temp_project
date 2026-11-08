@@ -1028,6 +1028,7 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
             command.add_argument("--required-check", action="append", default=[])
             command.add_argument("--required-status", action="append", default=[])
             command.add_argument("--required-check-app", action="append", default=[])
+            command.add_argument("--history", action="store_true")
         elif name in ("request-refresh", "request-event-refresh", "receive-event-refresh"):
             command.add_argument("--repository", required=True)
             command.add_argument("--pr", required=True, type=int)
@@ -1105,6 +1106,30 @@ def main(argv: list[str] | None = None, *, script_dir: Path) -> int:
                                              args.required_check or args.required_status or args.required_check_app):
                 rendered["required_ci"] = _evaluate_required_ci(
                     state, args.expected_head, args.required_check, args.required_status, args.required_check_app)
+            if args.command == "report" and args.history:
+                for item_row in rendered["items"]:
+                    history = []
+                    matched_versions = {}
+                    prior_version = None
+                    for number, version in enumerate(state["items"][item_row["item"]]["versions"], 1):
+                        changes = None
+                        if prior_version is not None:
+                            changes = sorted(
+                                ["source." + key for key in (
+                                    "author", "body_digest", "has_body", "updated_at", "context", "url"
+                                ) if version["source"][key] != prior_version["source"][key]]
+                                + [key for key in ("target_digest", "head_sha")
+                                   if version[key] != prior_version[key]]
+                            )
+                        identity = (version["revision"], version["target_digest"])
+                        history.append({
+                            **version, "version_number": number,
+                            "changes_from_previous": changes,
+                            "previous_revision_target_match": matched_versions.get(identity),
+                        })
+                        matched_versions[identity] = number
+                        prior_version = version
+                    item_row["version_history"] = history
             if event_result is not None:
                 rendered = {"advisory_only": True, "grants_authority": False, **event_result, "report": rendered}
             output = canonical(rendered).decode("utf-8")

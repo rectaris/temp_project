@@ -188,6 +188,117 @@ class PrReviewIntakeTest(unittest.TestCase):
                 self.assertNotEqual(changed["target_digest"], second_decision["target_digest"])
                 self.assertIsNone(self.item(changed)["decision"])
 
+    def test_history_reports_source_changes_and_nearest_prior_target(self) -> None:
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                self.state.unlink(missing_ok=True)
+                original = snapshot()
+                accepted = self.decide(self.ingest(original, generated=generated), generated=generated)
+                decision = self.item(accepted)["decision"]
+                self.ingest(original, generated=generated)
+                metadata = copy.deepcopy(original)
+                metadata["review_comments"][0]["updated_at"] = "2026-10-13T02:00:00Z"
+                location = copy.deepcopy(metadata)
+                location["review_comments"][0]["path"] = "src/other.py"
+                content = copy.deepcopy(location)
+                content["review_comments"][0]["body"] = "PRIVATE_HISTORY_COUNTEREXAMPLE"
+                target = copy.deepcopy(content)
+                target["pull_request"]["head"]["sha"] = "e" * 40
+                target["ci"]["head_sha"] = "e" * 40
+                target["ci"]["checks"][0]["head_sha"] = "e" * 40
+                for value in (metadata, location, content, target, original, metadata, original):
+                    self.ingest(value, generated=generated)
+                result = self.run_cli("report", "--history", generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                item = self.item(report)
+                history = item["version_history"]
+                self.assertEqual([row["version_number"] for row in history], list(range(1, 9)))
+                self.assertEqual([row["changes_from_previous"] for row in history], [
+                    None, ["source.updated_at"], ["source.context"], ["source.body_digest"],
+                    ["head_sha", "target_digest"],
+                    ["head_sha", "source.body_digest", "source.context", "source.updated_at", "target_digest"],
+                    ["source.updated_at"], ["source.updated_at"],
+                ])
+                self.assertEqual(
+                    [row["previous_revision_target_match"] for row in history],
+                    [None, None, None, None, None, 1, 2, 6],
+                )
+                self.assertEqual(history[0]["decisions"], [decision])
+                self.assertEqual(history[-1]["decisions"], [])
+                self.assertEqual(item["status"], "unclassified")
+                self.assertIsNone(item["decision"])
+                peer = self.item(report, "review:7")["version_history"]
+                self.assertEqual([row["version_number"] for row in peer], [1, 2, 3])
+                self.assertEqual([row["previous_revision_target_match"] for row in peer], [None, None, 1])
+                self.assertNotIn("PRIVATE_HISTORY_COUNTEREXAMPLE", result.stdout)
+                self.assertTrue(report["advisory_only"])
+                self.assertFalse(report["grants_authority"])
+
+    def test_history_is_read_only_with_pending_ci_and_absent_source(self) -> None:
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                self.state.unlink(missing_ok=True)
+                value = snapshot()
+                self.decide(self.ingest(value, generated=generated), generated=generated)
+                self.request("history:pending", generated=generated)
+                value["review_comments"] = value["review_comments"][1:]
+                self.ingest(value, generated=generated)
+                info = self.state.stat()
+                before = (self.state.read_bytes(), info.st_ino, info.st_mode, info.st_mtime_ns)
+                ordinary = self.run_cli("report", generated=generated)
+                selected = self.run_cli(
+                    "report", "--history", "--expected-head", HEAD, "--required-check", "required",
+                    generated=generated,
+                )
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                base, report = json.loads(ordinary.stdout), json.loads(selected.stdout)
+                self.assertEqual(report["schema_version"], 2)
+                self.assertEqual(report["pending_refresh_requests"], ["history:pending"])
+                self.assertEqual(report["required_ci"]["outcome"], "success")
+                self.assertEqual(self.item(report)["status"], "absent")
+                self.assertNotIn("review_comment:7", report["pending_items"])
+                for row in base["items"]:
+                    self.assertNotIn("version_history", row)
+                for row in report["items"]:
+                    self.assertIsNone(row["version_history"][0]["changes_from_previous"])
+                    self.assertIsNone(row["version_history"][0]["previous_revision_target_match"])
+                    del row["version_history"]
+                del report["required_ci"]
+                self.assertEqual(report, base)
+                after = self.state.stat()
+                self.assertEqual(
+                    (self.state.read_bytes(), after.st_ino, after.st_mode, after.st_mtime_ns), before,
+                )
+
+    def test_history_report_bound_refuses_without_partial_output(self) -> None:
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                self.state.unlink(missing_ok=True)
+                value = snapshot()
+                self.decide(self.ingest(value, generated=generated), generated=generated)
+                value["review_comments"][0]["body"] = "A new retained counterexample."
+                self.ingest(value, generated=generated)
+                ordinary = self.run_cli("report", generated=generated)
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                before = self.state.read_bytes()
+                maximum = max(len(before), len(ordinary.stdout.encode()))
+                module = (load_module(
+                    self.generated_cli.with_name("pr_review_intake.py"), "history_bound_generated"
+                ) if generated else self.module)
+                scripts = self.generated_cli.parent if generated else ROOT / "scripts"
+                plain, selected, errors = StringIO(), StringIO(), StringIO()
+                with patch.object(module, "MAX_BYTES", maximum), redirect_stderr(errors):
+                    with redirect_stdout(plain):
+                        normal_status = module.main(["report", "--state", str(self.state)], script_dir=scripts)
+                    with redirect_stdout(selected):
+                        history_status = module.main(
+                            ["report", "--state", str(self.state), "--history"], script_dir=scripts,
+                        )
+                self.assertEqual(normal_status, 0)
+                self.assertEqual((history_status, selected.getvalue(), self.state.read_bytes()), (1, "", before))
+
     def test_changed_base_diff_and_source_location_invalidate_classification(self) -> None:
         value = snapshot()
         old = self.decide(self.ingest(value))
@@ -3216,6 +3327,13 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
         fixture.assertEqual(report.returncode, 0, report.stderr)
         fixture.assertEqual(json.loads(report.stdout)["schema_version"], 1)
         fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
+        history = fixture.run_cli("report", "--history", generated=True)
+        fixture.assertEqual(history.returncode, 0, history.stderr)
+        initial_history = fixture.item(json.loads(history.stdout))["version_history"]
+        fixture.assertEqual(initial_history[0]["version_number"], 1)
+        fixture.assertIsNone(initial_history[0]["changes_from_previous"])
+        fixture.assertIsNone(initial_history[0]["previous_revision_target_match"])
+        fixture.assertEqual((state.read_bytes(), state.stat().st_ino), (before, inode))
         check = fixture.run_cli("report", "--expected-head", HEAD, "--required-check", "required", generated=True)
         fixture.assertEqual(check.returncode, 0, check.stderr)
         fixture.assertEqual(json.loads(check.stdout)["required_ci"]["outcome"], "success")
@@ -3323,6 +3441,17 @@ def _installed_refresh_case(project: Path, state: Path, mode: str) -> None:
             fixture.assertEqual(versions[0]["decisions"][-1], fixture.item(pending)["decision"])
             fixture.assertEqual(versions[-1]["decisions"], [])
             before = state.read_bytes(), state.stat().st_ino
+            history = fixture.run_cli("report", "--history", generated=True)
+            fixture.assertEqual(history.returncode, 0, history.stderr)
+            history_report = json.loads(history.stdout)
+            retained = fixture.item(history_report)["version_history"]
+            fixture.assertEqual(retained[-1]["changes_from_previous"], ["head_sha", "target_digest"])
+            fixture.assertIsNone(retained[-1]["previous_revision_target_match"])
+            fixture.assertEqual(retained[0]["decisions"][-1], fixture.item(pending)["decision"])
+            fixture.assertIsNone(fixture.item(history_report)["decision"])
+            fixture.assertEqual(history_report["pending_refresh_requests"], [])
+            fixture.assertFalse(history_report["grants_authority"])
+            fixture.assertEqual((state.read_bytes(), state.stat().st_ino), before)
             stale_ci = fixture.run_cli("report", "--expected-head", HEAD, "--required-check", "required",
                                        generated=True)
             fixture.assertNotEqual(stale_ci.returncode, 0)
