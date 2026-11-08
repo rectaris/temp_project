@@ -6322,6 +6322,8 @@ def native_review(args: argparse.Namespace) -> int:
                 authoring_input=args.authoring_input,
                 output_format=args.format, previous_inputs=args.previous_inputs,
                 diff_locations=args.diff_locations,
+                diagnosis_observations=args.diagnosis_observations,
+                diagnosis_observations_digest=args.diagnosis_observations_digest,
             )
             sys.stdout.buffer.write(request.encode("utf-8"))
             return 0
@@ -6369,6 +6371,10 @@ def build_parser() -> argparse.ArgumentParser:
         native.add_argument("--before-evidence", action="append", default=[])
         native.add_argument("--after-evidence", action="append", default=[])
         native.add_argument("--authoring-input")
+        native.add_argument("--diagnosis-observations",
+                            help="explicit bounded owned parent report; diagnosis text only")
+        native.add_argument("--diagnosis-observations-digest",
+                            help="parent-inspected raw report SHA-256; required for selected-report dispatch")
         if name == "prepare-native-review":
             native.add_argument("--format", choices=("text", "json"), default="text")
             native.add_argument("--previous-inputs")

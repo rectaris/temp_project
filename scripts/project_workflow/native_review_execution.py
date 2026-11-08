@@ -421,6 +421,8 @@ def dispatch(args: Any, inputs: Any) -> int:
         raise ExecutionError("existing provider configuration and task authorization must be explicit")
     if not NATIVE_RUN.fullmatch(args.native_run_id):
         raise ExecutionError("native run id must preserve the existing hook's exact identifier")
+    if args.diagnosis_observations is not None and args.diagnosis_observations_digest is None:
+        raise ExecutionError("dispatch requires the parent-inspected diagnosis report SHA-256")
     environment = process_environment(args.native_run_id, args.native_account_home)
     reader = inputs.shared_module(inputs.scripts_directory(), "parent_authority.py", "native_execution_owned_io")
     local_processes = inputs.shared_module(
@@ -440,7 +442,9 @@ def dispatch(args: Any, inputs: Any) -> int:
                                       lifecycle_state=args.lifecycle_state, purpose=purpose,
                                       before_evidence=args.before_evidence,
                                       after_evidence=args.after_evidence,
-                                      authoring_input=args.authoring_input)
+                                      authoring_input=args.authoring_input,
+                                      diagnosis_observations=args.diagnosis_observations,
+                                      diagnosis_observations_digest=args.diagnosis_observations_digest)
             prefix = ("Independent read-only native source task. Parent owns all execution, diagnosis, validation, acceptance and publication decisions. "
                       "Do not execute repository code, tests, scripts, builds, formatters, network calls or extra agents; do not write. "
                       "Read the admitted plan, required specifications and complete exact scoped diff directly. "
@@ -492,6 +496,9 @@ def dispatch(args: Any, inputs: Any) -> int:
                       "started_unix_ns": time.time_ns(), "finished_unix_ns": None,
                       "exit_status": None, "outcome": "not_started", "manifest_path": None,
                       "named_profile_execution": "not_observed", "provider_resolved_model": "not_observed"}
+            if args.diagnosis_observations is not None:
+                record["diagnosis_observations"] = args.diagnosis_observations
+                record["diagnosis_observations_digest"] = args.diagnosis_observations_digest
             claim_path, claim_digest, run_directory = _claim_dispatch(reader, controller, state, record, destination)
             record.update(claim_path=str(claim_path), claim_digest=claim_digest)
         record.update(_run_native(reader, [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
@@ -531,6 +538,8 @@ def collect(args: Any, inputs: Any) -> int:
     for name, field in (("stdout.jsonl", "stdout_digest"), ("stderr.txt", "stderr_digest")):
         if reader.digest(reader.read_owned(directory / name)) != record.get(field):
             raise ExecutionError("native process evidence bytes changed")
+    if record.get("diagnosis_observations") is not None and record.get("diagnosis_observations_digest") is None:
+        raise ExecutionError("selected diagnosis report has no parent-inspected digest")
     with inputs.current_inputs(state_path=record["state_path"], run_id=record["run_id"],
                                lifecycle_state=record["lifecycle_state"], purpose=record["purpose"]) as current:
         controller, state, _, _, _, purpose = current
@@ -546,7 +555,9 @@ def collect(args: Any, inputs: Any) -> int:
                                   lifecycle_state=record["lifecycle_state"], purpose=purpose,
                                   before_evidence=record["before_evidence"],
                                   after_evidence=record["after_evidence"],
-                                  authoring_input=record["authoring_input"])
+                                  authoring_input=record["authoring_input"],
+                                  diagnosis_observations=record.get("diagnosis_observations"),
+                                  diagnosis_observations_digest=record.get("diagnosis_observations_digest"))
         if (packet_from_request(controller, prepared) != packet
                 or controller.digest(prepared.encode()) != record.get("preparation_digest")):
             raise ExecutionError("current canonical packet or original evidence differs from the native request")

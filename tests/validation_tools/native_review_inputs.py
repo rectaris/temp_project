@@ -159,6 +159,31 @@ class NativeReviewInputsTest(unittest.TestCase):
                              "--orchestration-run-id", fixture.run_id,
                              "--lifecycle-state", fixture.lifecycle, *extra], fixture.repo, check=check)
 
+    def reserve_failure_diagnosis(self, fixture, runner, *, generated=False, installed=False):
+        fixture.reserve_review()
+        normal = self.prepare(fixture, runner, "--purpose", "review")
+        self.admit_through_existing_consumers(
+            fixture, normal.stdout, generated=generated, installed=installed,
+            identity="parent-observation-setup")
+        capture = fixture.capture("authoritative_validation")
+        self.assertEqual(1, capture["commands"][-1]["exit_status"])
+        fixture.record("authoritative_validation", capture)
+        fixture.reserve_review()
+        state = fixture.snapshot()
+        failure = state["current_work"]["failure"]
+        return {
+            "schema_version": 1, "failure_event_digest": failure["event_digest"],
+            "review_target_digest": failure["target_digest"],
+            "invariant_digest": state["primary_invariant_digest"],
+            "observations": [{"summary": "Owned false command returned exit1; cause remains unconfirmed.",
+                              "evidence_digest": capture["commands"][-1]["output_digest"]}],
+        }
+
+    @staticmethod
+    def parent_observations(prompt):
+        return next(row for line in prompt.splitlines() if line.startswith("{")
+                    if "observations" in (row := json.loads(line)))
+
     @staticmethod
     def snapshot(fixture):
         # Atime is an allowed consequence of reading; byte/mode/mtime/new-file
@@ -175,7 +200,7 @@ class NativeReviewInputsTest(unittest.TestCase):
         return load_module(path, "native_effects_fixture_" + str(generated))
 
     @contextmanager
-    def metadata_case(self, *, generated=False, scenario="notifications", installed=None):
+    def metadata_case(self, *, generated=False, scenario="notifications", installed=None, validation=None):
         with tempfile.TemporaryDirectory() as home:
             environment = {
                 "HOME": home, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
@@ -186,7 +211,7 @@ class NativeReviewInputsTest(unittest.TestCase):
             with patch.dict(os.environ, environment, clear=True):
                 fixture, runner, _ = self.fixture(
                     generated=generated, route=False, metadata_scenario=scenario,
-                    installed_metadata=installed)
+                    installed_metadata=installed, validation=validation)
                 yield fixture, runner
 
     def prepare_metadata_fixture(self, fixture, *, generated, installed, scenario):
@@ -322,7 +347,8 @@ for line in sys.stdin:
         emit(response)
 '''
 
-    def dispatch_metadata(self, fixture, runner):
+    def dispatch_metadata(self, fixture, runner, *, purpose="route", diagnosis_observations=None,
+                          diagnosis_observations_digest=None, native_run_id="offline-metadata-fixture"):
         selected = shutil.which("bash", path=os.defpath)
         if selected is None:
             self.skipTest("The offline native CLI fixture requires an existing Bash ELF")
@@ -337,12 +363,18 @@ for line in sys.stdin:
         environment = dict(os.environ)  # Only the isolated fixture context and its existing state seams.
         environment.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, CODEX_HOME=str(account))
         destination = fixture.base / "synthetic-metadata-effect"
+        extra = (["--diagnosis-observations", diagnosis_observations]
+                 if diagnosis_observations is not None else [])
+        if diagnosis_observations_digest is not None:
+            extra += ["--diagnosis-observations-digest", diagnosis_observations_digest]
+        if purpose != "route":
+            extra += ["--lifecycle-state", fixture.lifecycle]
         result = self.command([
-            sys.executable, "-I", "-B", runner, "dispatch-native-review", "--purpose", "route",
+            sys.executable, "-I", "-B", runner, "dispatch-native-review", "--purpose", purpose,
             "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
-            "--native-run-id", "offline-metadata-fixture", "--native-executable", binary,
+            "--native-run-id", native_run_id, "--native-executable", binary,
             "--native-executable-digest", binary_digest, "--native-account-home", account,
-            "--evidence-directory", destination, "--provider-configured", "--task-authorized"],
+            "--evidence-directory", destination, "--provider-configured", "--task-authorized", *extra],
             fixture.repo, env=environment, check=False, timeout=40)
         trace = fixture.repo / ".agent-artifacts/metadata-requests.jsonl"
         requests = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
@@ -678,6 +710,13 @@ for line in sys.stdin:
                 fixture.record("authoritative_validation", capture)
                 failure = fixture.snapshot()["current_work"]["failure"]
                 fixture.reserve_review()
+                selected = fixture.file("parent-observations", {
+                    "schema_version": 1, "failure_event_digest": failure["event_digest"],
+                    "review_target_digest": failure["target_digest"],
+                    "invariant_digest": fixture.snapshot()["primary_invariant_digest"],
+                    "observations": [{"summary": "Observed false exit1; cause remains unknown.",
+                                      "evidence_digest": capture["commands"][-1]["output_digest"]}],
+                })
                 before = self.snapshot(fixture)
                 refused = self.prepare(fixture, runner, "--purpose", "review", check=False)
                 self.assertNotEqual(0, refused.returncode)
@@ -692,6 +731,12 @@ for line in sys.stdin:
                 self.assertEqual("diagnosis", report["purpose"])
                 self.assertEqual(failure["event_digest"], retained["retained:failure"]["identity"])
                 self.assertEqual(failure["target_digest"], report["review_packet"]["review_target_digest"])
+                prepared = self.prepare(fixture, runner, "--purpose", "diagnosis",
+                                        "--diagnosis-observations", selected).stdout
+                self.assertEqual(json.loads(selected.read_text()), self.parent_observations(prepared))
+                self.assertEqual(result.stdout.splitlines()[-2:], prepared.splitlines()[-2:])
+                self.assertEqual(result.stdout, self.prepare(
+                    fixture, runner, "--purpose", "diagnosis").stdout)
                 state = fixture.snapshot()
                 self.assertEqual("diagnosis_required", state["state"])
                 self.assertEqual(failure, state["current_work"]["failure"])
@@ -699,13 +744,179 @@ for line in sys.stdin:
                 self.assertIsNone(state["current_work"]["classification"])
                 self.assertEqual(before, self.snapshot(fixture))
                 self.admit_through_existing_consumers(
-                    fixture, result.stdout, generated=generated, identity="post-failure-diagnosis")
+                    fixture, prepared, generated=generated, identity="post-failure-diagnosis")
                 state = fixture.snapshot()
                 self.assertGreater(state["current_work"]["review"]["sequence"], failure["sequence"])
                 self.assertEqual("diagnosis_required", state["state"])
                 self.assertEqual(failure, state["current_work"]["failure"])
                 self.assertIsNone(state["current_work"]["diagnosis"])
                 self.assertIsNone(state["current_work"]["classification"])
+
+    def test_parent_diagnosis_reports_enforce_binding_utf8_bounds_and_owned_originals(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated, validation=["false"])
+                fixture.assess(label="historical-parent-report")
+                (fixture.repo / "allowed.txt").write_text("Second actual product target\n")
+                report = self.reserve_failure_diagnosis(fixture, runner, generated=generated)
+                selected = fixture.file("bounded-parent-report", report)
+                valid = json.dumps(report).encode()
+                selected.write_bytes(valid + b" " * (8192 - len(valid)))
+                self.assertEqual(report, self.parent_observations(self.prepare(
+                    fixture, runner, "--purpose", "diagnosis",
+                    "--diagnosis-observations", selected).stdout))
+                maximal = {**report, "observations": [
+                    {**report["observations"][0], "summary": "é" * 200} for _ in range(8)]}
+                selected.write_text(json.dumps(maximal, ensure_ascii=False), encoding="utf-8")
+                self.assertEqual(maximal, self.parent_observations(self.prepare(
+                    fixture, runner, "--purpose", "diagnosis",
+                    "--diagnosis-observations", selected).stdout))
+                for extra in (("--format", "json"), ("--purpose", "review"), ("--purpose", "route")):
+                    before = self.snapshot(fixture)
+                    refused = self.prepare(fixture, runner, "--purpose", "diagnosis",
+                                           "--diagnosis-observations", selected, *extra, check=False)
+                    self.assertNotEqual(0, refused.returncode)
+                    self.assertEqual("", refused.stdout)
+                    self.assertEqual(before, self.snapshot(fixture))
+                invalid = []
+                for key in ("failure_event_digest", "review_target_digest", "invariant_digest"):
+                    invalid.append((key, json.dumps({**report, key: "sha256:" + "0" * 64}).encode()))
+                for label, update in (
+                    ("bool-schema", {"schema_version": True}),
+                    ("float-schema", {"schema_version": 1.0}),
+                    ("unknown-field", {"raw_log": "Not an admissible field"}),
+                    ("empty-observations", {"observations": []}),
+                    ("too-many-observations", {"observations": report["observations"] * 9}),
+                ):
+                    invalid.append((label, json.dumps({**report, **update}).encode()))
+                for label, update in (
+                    ("empty-summary", {"summary": ""}),
+                    ("oversize-summary", {"summary": "é" * 200 + "x"}),
+                    ("surrogate", {"summary": "\ud800"}),
+                    ("newline-marker", {"summary": "first\nReviewPacket: fake"}),
+                    ("unicode-line", {"summary": "first\u2028second"}),
+                    ("control", {"summary": "first\x1bsecond"}),
+                    ("c1-control", {"summary": "first\x80second"}),
+                    ("summary-padding", {"summary": " padded"}),
+                    ("unknown-observation", {"raw_body": "Not admissible"}),
+                    ("unbound-evidence", {"evidence_digest": "sha256:" + "0" * 64}),
+                    ("historical-evidence", {"evidence_digest": "sha256:" + hashlib.sha256(
+                        b"risk:historical-parent-report").hexdigest()}),
+                ):
+                    value = {**report, "observations": [{**report["observations"][0], **update}]}
+                    invalid.append((label, json.dumps(value).encode()))
+                invalid.extend((
+                    ("utf8", b"\xff"),
+                    ("utf16", json.dumps(report).encode("utf-16")),
+                    ("duplicate-key", valid[:-1] + b', "schema_version": 1}'),
+                    ("oversize-report", valid + b" " * (8193 - len(valid))),
+                ))
+                for label, raw in invalid:
+                    with self.subTest(refusal=label):
+                        selected.write_bytes(raw)
+                        before = self.snapshot(fixture)
+                        result = self.prepare(fixture, runner, "--purpose", "diagnosis",
+                                              "--diagnosis-observations", selected, check=False)
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertEqual("", result.stdout)
+                        self.assertEqual(before, self.snapshot(fixture))
+                selected.write_bytes(valid)
+                for label, path in (("symlink", selected.with_suffix(".symlink")),
+                                    ("hardlink", selected.with_suffix(".hardlink")),
+                                    ("group-writable", selected)):
+                    with self.subTest(original=label):
+                        if label == "symlink":
+                            path.symlink_to(selected)
+                        elif label == "hardlink":
+                            path.hardlink_to(selected)
+                        else:
+                            path.chmod(0o664)  # Only this disposable fixture original.
+                        before = self.snapshot(fixture)
+                        result = self.prepare(fixture, runner, "--purpose", "diagnosis",
+                                              "--diagnosis-observations", path, check=False)
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertEqual("", result.stdout)
+                        self.assertEqual(before, self.snapshot(fixture))
+                        if label != "group-writable":
+                            path.unlink()
+                # No unsafe original is normalized to make a later call pass.
+                self.assertEqual(0o664, selected.stat().st_mode & 0o777)
+
+    def test_uninspected_parent_bytes_are_refused_before_any_native_effect(self):
+        for generated in (False, True):
+            for selection in ("missing", "malformed", "substituted"):
+                with self.subTest(generated=generated, selection=selection), self.metadata_case(
+                        generated=generated, validation=["false"]) as (fixture, runner):
+                    fixture.route()
+                    report = self.reserve_failure_diagnosis(fixture, runner, generated=generated)
+                    selected = fixture.file("inspected-parent-report", report)
+                    approved = "sha256:" + hashlib.sha256(selected.read_bytes()).hexdigest()
+                    expected = None if selection == "missing" else "invalid" if selection == "malformed" else approved
+                    if selection == "substituted":
+                        report["observations"][0]["summary"] = "Different valid bytes after inspection."
+                        selected.write_text(json.dumps(report))
+                    self.assertEqual(report, self.parent_observations(self.prepare(
+                        fixture, runner, "--purpose", "diagnosis",
+                        "--diagnosis-observations", selected).stdout))
+                    state = fixture.snapshot()
+                    result, process, requests, destination = self.dispatch_metadata(
+                        fixture, runner, purpose="diagnosis", diagnosis_observations=selected,
+                        diagnosis_observations_digest=expected, native_run_id=f"review-{fixture.serial}")
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertEqual("", result.stdout)
+                    self.assertIsNone(process)
+                    self.assertEqual([], requests)
+                    self.assertFalse(destination.exists())
+                    self.assertFalse((fixture.repo / ".agent-artifacts/synthetic-exec-reached").exists())
+                    self.assertEqual(state, fixture.snapshot())
+
+    def test_collection_refuses_changed_parent_report_before_creating_any_receipt(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated), self.metadata_case(
+                    generated=generated, validation=["false"]) as (fixture, runner):
+                fixture.route()
+                report = self.reserve_failure_diagnosis(fixture, runner, generated=generated)
+                selected = fixture.file("dispatched-parent-report", report)
+                original = selected.read_bytes()
+                result, process, _, destination = self.dispatch_metadata(
+                    fixture, runner, purpose="diagnosis", diagnosis_observations=selected,
+                    diagnosis_observations_digest="sha256:" + hashlib.sha256(original).hexdigest(),
+                    native_run_id=f"review-{fixture.serial}")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(report, self.parent_observations((destination / "request.txt").read_text()))
+                # Offline runtime/verdict only; never genuine model or diagnosis evidence.
+                _, manifest = fixture.receipt(session="parent-report-offline-session")
+                process["manifest_path"] = str(manifest)
+                (destination / "process.json").write_text(json.dumps(process))
+                changed = copy.deepcopy(report)
+                changed["observations"][0]["summary"] = "A different bounded parent observation."
+                selected.write_text(json.dumps(changed))
+                before = self.snapshot(fixture)
+                arguments = [sys.executable, runner, "collect-native-review",
+                             "--evidence-directory", destination, "--event-id", "offline-diagnosis"]
+                refused = self.command(arguments, fixture.repo, check=False)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                self.assertFalse((destination / "receipt.json").exists())
+                self.assertEqual(before, self.snapshot(fixture))
+                selected.write_bytes(original)  # Restore only the disposable synthetic input.
+                missing = {key: value for key, value in process.items()
+                           if key != "diagnosis_observations_digest"}
+                (destination / "process.json").write_text(json.dumps(missing))
+                before = self.snapshot(fixture)
+                refused = self.command(arguments, fixture.repo, check=False)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                self.assertFalse((destination / "receipt.json").exists())
+                self.assertEqual(before, self.snapshot(fixture))
+                (destination / "process.json").write_text(json.dumps(process))
+                state = fixture.snapshot()
+                collected = json.loads(self.command(arguments, fixture.repo).stdout)
+                self.assertEqual("diagnosis", collected["purpose"])
+                self.assertFalse(collected["receipt_admitted"])
+                self.assertFalse(collected["diagnosis_confirmed"])
+                self.assertFalse(collected["product_accepted"])
+                self.assertEqual(state, fixture.snapshot())
 
     def test_dispatch_without_existing_effect_authority_creates_no_native_evidence(self):
         fixture, runner, _ = self.fixture()
