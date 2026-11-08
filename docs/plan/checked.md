@@ -407,3 +407,4 @@ id	path
 545	docs/plan/checked/2026/11/01-15/545-separate-shared-observation-input-responsibilities.md
 546	docs/plan/checked/2026/11/01-15/546-add-opt-in-exact-diff-input-references.md
 547	docs/plan/checked/2026/11/01-15/547-report-retained-pr-input-version-correspondence.md
+549	docs/plan/checked/2026/11/01-15/549-deliver-bounded-parent-diagnosis-observations.md
