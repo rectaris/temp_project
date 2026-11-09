@@ -2,6 +2,11 @@
 
 ## 未リリース
 
+- 明示した実行状態で`--accepted-source-references`を選んだ場合だけ、状態直下と保持受入記録のcommit宣言を出典付きで表示できるようにした。
+  未知・null・状態直下の空文字を保持し、既知の不正、矛盾と重複キーは選択時だけ拒否する。
+  JSONとtextで元の位置・操作参照を維持し、既定出力、他の任意表示、入力非変更と各上限を変えない。
+  宣言の一致を実際の受入れ、commitの実在、現在の権限、履歴全体や負担削減の証明には使わない。
+
 - Root用checkerのwitness照合を既存の`copier_plan_alignment.py`へ移し、同じ位置から元の`read`と`fail`を渡すようにした。
   marker、検査順と失敗時の診断を維持し、module・import・inventory・生成側のコピーは追加しない。
   実CLIの正常・欠落・競合5ケースは変更前後でstatus・stdout・stderrが一致し、キャッシュなし・あり・別cwdでは実行コードと元のcallbackを確認した。

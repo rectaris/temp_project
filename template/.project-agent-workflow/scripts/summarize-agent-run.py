@@ -743,10 +743,19 @@ def _projection_digest(
     return value
 
 
+def _projection_commit(value: Any, label: str, *, empty: bool = False) -> str | None:
+    if value is None or (empty and value == ""):
+        return value
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{40}", value) is None:
+        raise SummaryError(f"execution projection {label} must be a commit identifier")
+    return value
+
+
 def _parse_execution_projection(
     payload: dict[str, Any], *, include_review_receipt: bool = False,
     include_command_outputs: bool = False,
     include_diagnosis_references: bool = False,
+    include_accepted_source_references: bool = False,
 ) -> dict[str, Any]:
     """Select declared metadata, not journal/receipt verification or policy gates."""
     if type(payload["schema_version"]) is not int or payload.get("events") != []:
@@ -850,7 +859,7 @@ def _parse_execution_projection(
         else:
             reference(raw, pointer, review=slot == "review")
     references.sort(key=lambda row: (row["sequence"], row["pointer"]))
-    return {
+    projection = {
         "verification": "declared_only", "history": "not_loaded",
         "journal_verified": "not_observed", "execution_authority": "not_observed",
         "causal_attribution": "not_observed", "event_count_source": "declared_journal",
@@ -862,6 +871,34 @@ def _parse_execution_projection(
         },
         "null_slots": null_slots, "retained_references": references,
     }
+    if include_accepted_source_references:
+        snapshot_commit = _projection_commit(
+            payload.get("accepted_source_head"), "accepted source head", empty=True,
+        )
+        accepted = work["accepted"]
+        retained_commit = None
+        retained = None
+        if accepted is not None:
+            retained_commit = _projection_commit(
+                accepted["evidence"].get("accepted_source_head"), "accepted reference commit",
+            )
+            retained = {
+                "pointer": "/current_work/accepted/evidence/accepted_source_head",
+                "value": retained_commit,
+                "sequence": accepted["sequence"],
+                "event_digest": accepted["event_digest"],
+                "target_digest": accepted["target_digest"],
+            }
+        if snapshot_commit and retained_commit and snapshot_commit != retained_commit:
+            raise SummaryError("execution projection accepted source declarations conflict")
+        projection["accepted_source_references"] = {
+            "snapshot": {"pointer": "/accepted_source_head", "value": snapshot_commit},
+            "retained": retained,
+            "correspondence": (
+                "matching_metadata" if snapshot_commit and retained_commit else "not_observed"
+            ),
+        }
+    return projection
 
 
 def parse_execution_state(
@@ -869,6 +906,7 @@ def parse_execution_state(
     include_review_receipt: bool = False,
     include_command_outputs: bool = False,
     include_diagnosis_references: bool = False,
+    include_accepted_source_references: bool = False,
 ) -> dict[str, Any]:
     if payload.get("schema_version") not in (EXECUTION_STATE_SCHEMA_VERSION, 8):
         raise SummaryError(
@@ -902,6 +940,7 @@ def parse_execution_state(
             payload, include_review_receipt=include_review_receipt,
             include_command_outputs=include_command_outputs,
             include_diagnosis_references=include_diagnosis_references,
+            include_accepted_source_references=include_accepted_source_references,
         )
         if payload["schema_version"] == 8 else None
     )
@@ -931,6 +970,7 @@ def load_records(
     paths: list[str], *, include_review_receipt: bool = False,
     include_command_outputs: bool = False,
     include_diagnosis_references: bool = False,
+    include_accepted_source_references: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read each explicit input once, deduplicating by identity and source digest."""
 
@@ -941,6 +981,7 @@ def load_records(
         loaded = load_json_object(
             path, unique_schema8_objects=(
                 include_review_receipt or include_command_outputs or include_diagnosis_references
+                or include_accepted_source_references
             ),
         )
         payload = loaded["payload"]
@@ -951,8 +992,10 @@ def load_records(
                 payload, path, source_digest, include_review_receipt=include_review_receipt,
                 include_command_outputs=include_command_outputs,
                 include_diagnosis_references=include_diagnosis_references,
+                include_accepted_source_references=include_accepted_source_references,
             )
-            if (include_review_receipt or include_command_outputs or include_diagnosis_references)
+            if (include_review_receipt or include_command_outputs or include_diagnosis_references
+                or include_accepted_source_references)
             and kind == "execution_state"
             else PARSERS[kind](payload, path, source_digest)
         )
@@ -1821,6 +1864,10 @@ def render_text(report: dict[str, Any]) -> str:
             lines.append(f"  null_slots: {projection['null_slots']}")
             if "receipt_verified" in projection:
                 lines.append(f"  receipt_verified={projection['receipt_verified']}")
+            if "accepted_source_references" in projection:
+                lines.append("  accepted_source_references=" + json.dumps(
+                    projection["accepted_source_references"], sort_keys=True,
+                ))
             for reference in projection["retained_references"]:
                 lines.append(
                     f"  {reference['pointer']}: sequence={reference['sequence']} "
@@ -1907,6 +1954,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="project declared retained schema-8 diagnosis metadata, never diagnosis verification",
     )
     parser.add_argument(
+        "--accepted-source-references", action="store_true",
+        help="project declared schema-8 accepted source commits, never acceptance verification",
+    )
+    parser.add_argument(
         "--command-output", action="append", default=[], metavar="PATH",
         help="explicit opaque bytes to compare with retained schema-8 command output digests",
     )
@@ -1972,6 +2023,7 @@ def main(argv: list[str] | None = None) -> int:
             list(args.inputs), include_review_receipt=bool(args.review_receipt),
             include_command_outputs=bool(args.command_output),
             include_diagnosis_references=args.diagnosis_references,
+            include_accepted_source_references=args.accepted_source_references,
         )
         if args.review_receipt and not any("projection" in record for record in records):
             raise SummaryError("--review-receipt requires an explicitly supplied schema-8 snapshot")
@@ -1979,6 +2031,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SummaryError("--command-output requires an explicitly supplied schema-8 snapshot")
         if args.diagnosis_references and not any("projection" in record for record in records):
             raise SummaryError("--diagnosis-references requires an explicitly supplied schema-8 snapshot")
+        if args.accepted_source_references and not any("projection" in record for record in records):
+            raise SummaryError("--accepted-source-references requires an explicitly supplied schema-8 snapshot")
         evidence, supplied = verify_evidence(records, list(args.evidence))
         recomputed = verify_model_observations(records, supplied)
         review_receipts = (

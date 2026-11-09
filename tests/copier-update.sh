@@ -1021,6 +1021,49 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     source.write_text(json.dumps(state))
     refused = run("json")
     assert refused.returncode == 1 and refused.stdout == ""
+    # Accepted source declarations stay advisory in every actual delivery lane.
+    accepted_state = json.loads(original)
+    accepted_state["accepted_source_head"] = "c" * 40
+    accepted_state["journal"]["event_count"] = 3
+    accepted_state["current_work"]["accepted"] = {
+        "sequence": 3, "event_digest": digest(b"accepted-source"),
+        "target_digest": "sha256:" + "b" * 64,
+        "evidence": {"accepted_source_head": "c" * 40, "body": "PRIVATE_ACCEPTED_BODY"},
+    }
+    source.write_text(json.dumps(accepted_state))
+    accepted_original = source.read_bytes()
+    for fmt in ("json", "text"):
+        result = subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--accepted-source-references",
+             "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr
+        if fmt == "text":
+            line = next(line for line in result.stdout.splitlines()
+                        if line.strip().startswith("accepted_source_references="))
+            accepted_view = json.loads(line.split("=", 1)[1])
+        else:
+            projection = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            assert projection["verification"] == "declared_only"
+            assert projection["execution_authority"] == projection["causal_attribution"] == "not_observed"
+            accepted_view = projection["accepted_source_references"]
+        assert accepted_view["snapshot"] == {"pointer": "/accepted_source_head", "value": "c" * 40}
+        assert accepted_view["retained"] == {
+            "pointer": "/current_work/accepted/evidence/accepted_source_head",
+            "value": "c" * 40, "sequence": 3, "event_digest": digest(b"accepted-source"),
+            "target_digest": "sha256:" + "b" * 64,
+        }
+        assert accepted_view["correspondence"] == "matching_metadata"
+    assert source.read_bytes() == accepted_original
+    accepted_state["current_work"]["accepted"]["evidence"]["accepted_source_head"] = "d" * 40
+    source.write_text(json.dumps(accepted_state))
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), str(source), "--accepted-source-references"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert "PRIVATE_" not in refused.stderr
+    assert run("json").returncode == 0
+    source.write_bytes(original)
     # Exercise the optional surface in the root, fresh copy and every update lane.
     diagnosis_state = json.loads(original)
     diagnosis_state["journal"]["event_count"] = 3

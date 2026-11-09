@@ -214,6 +214,20 @@ def diagnosis_projection() -> tuple[dict, dict]:
     return payload, declared
 
 
+def accepted_source_projection(commit: str = "a" * 40) -> dict:
+    """Selected acceptance declarations are not authenticated workflow authority."""
+    payload = execution_projection()
+    payload["accepted_source_head"] = commit
+    payload["journal"]["event_count"] = 7
+    payload["current_work"]["accepted"] = {
+        "sequence": 7, "event_digest": digest_bytes(("accepted:" + commit).encode()),
+        "target_digest": "sha256:" + "b" * 64,
+        "evidence": {"accepted_source_head": commit, "path": "PRIVATE_ACCEPTED_PATH",
+                     "body": "PRIVATE_ACCEPTED_BODY"},
+    }
+    return payload
+
+
 def execution_journal(
     count: int = 6, *, tick_base: int = 0, elapsed_base: float = 0.0,
 ) -> tuple[dict, list[bytes]]:
@@ -764,6 +778,204 @@ class ResourceSummaryTest(unittest.TestCase):
             review = next(r for r in references if r["pointer"] == "/current_work/review")
             self.assertEqual(review["manifest_input_match"], "no_matching_bytes")
             self.assertEqual(state.read_bytes(), original)
+
+    def test_accepted_sources_bind_each_run_without_authenticating_acceptance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources = []
+            originals = []
+            for index, commit in enumerate(("a" * 40, "b" * 40)):
+                payload = accepted_source_projection(commit)
+                payload["run_id"] = f"declared-{index}"
+                source = write_json(root / f"state-{index}.json", payload)
+                sources.append(source)
+                originals.append(source.read_bytes())
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    result = run_summary(
+                        *(str(source) for source in sources), "--accepted-source-references",
+                        "--format", fmt, command=command,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    if fmt == "text":
+                        views = [json.loads(line.split("=", 1)[1])
+                                 for line in result.stdout.splitlines()
+                                 if line.strip().startswith("accepted_source_references=")]
+                        self.assertEqual([view["snapshot"]["value"] for view in views],
+                                         ["a" * 40, "b" * 40])
+                        self.assertEqual([view["retained"]["value"] for view in views],
+                                         ["a" * 40, "b" * 40])
+                        continue
+                    runs = json.loads(result.stdout)["execution_runs"]
+                    for index, run in enumerate(runs):
+                        commit = ("a" if index == 0 else "b") * 40
+                        view = run["projection"]["accepted_source_references"]
+                        self.assertEqual(run["source_digest"], digest_bytes(originals[index]))
+                        self.assertEqual(run["state"], "replan_required")
+                        self.assertEqual(view["snapshot"],
+                                         {"pointer": "/accepted_source_head", "value": commit})
+                        self.assertEqual(view["retained"], {
+                            "pointer": "/current_work/accepted/evidence/accepted_source_head",
+                            "value": commit, "sequence": 7,
+                            "event_digest": digest_bytes(("accepted:" + commit).encode()),
+                            "target_digest": "sha256:" + "b" * 64,
+                        })
+                        self.assertEqual(view["correspondence"], "matching_metadata")
+                        self.assertEqual(run["projection"]["verification"], "declared_only")
+                        self.assertEqual(run["projection"]["execution_authority"], "not_observed")
+                        self.assertEqual(run["projection"]["causal_attribution"], "not_observed")
+            self.assertEqual([source.read_bytes() for source in sources], originals)
+
+    def test_accepted_source_unknowns_keep_known_values_and_absent_operations(self) -> None:
+        missing = object()
+        cases = [(value, "a" * 40, False) for value in (missing, None, "")]
+        cases += [("a" * 40, value, False) for value in (missing, None)]
+        cases += [(None, None, False), ("a" * 40, None, True), ("", None, True)]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "state.json"
+            for root_value, retained_value, absent in cases:
+                payload = accepted_source_projection()
+                if root_value is missing:
+                    del payload["accepted_source_head"]
+                else:
+                    payload["accepted_source_head"] = root_value
+                if absent:
+                    payload["current_work"]["accepted"] = None
+                elif retained_value is missing:
+                    del payload["current_work"]["accepted"]["evidence"]["accepted_source_head"]
+                else:
+                    payload["current_work"]["accepted"]["evidence"]["accepted_source_head"] = retained_value
+                write_json(source, payload)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    result = run_summary(str(source), "--accepted-source-references",
+                                         "--format", "json", command=command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    projection = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                    view = projection["accepted_source_references"]
+                    self.assertEqual(view["snapshot"]["value"],
+                                     None if root_value is missing else root_value)
+                    self.assertEqual(view["correspondence"], "not_observed")
+                    if absent:
+                        self.assertIsNone(view["retained"])
+                        self.assertIn("/current_work/accepted", projection["null_slots"])
+                    else:
+                        self.assertEqual(view["retained"]["value"],
+                                         None if retained_value is missing else retained_value)
+                        self.assertEqual(view["retained"]["sequence"], 7)
+
+    def test_bad_accepted_commits_are_not_hidden_by_missing_other_declarations(self) -> None:
+        invalid = (True, 42, [], {}, "A" * 40, "g" * 40, "a" * 39, "a" * 41,
+                   "sha256:" + "a" * 64, "PRIVATE_INVALID_COMMIT\n", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "state.json"
+            for role in ("root", "retained"):
+                for value in invalid:
+                    if role == "root" and value == "":
+                        continue
+                    with self.subTest(role=role, value=value):
+                        payload = accepted_source_projection()
+                        if role == "root":
+                            payload["accepted_source_head"] = value
+                            payload["current_work"]["accepted"] = None
+                        else:
+                            del payload["accepted_source_head"]
+                            payload["current_work"]["accepted"]["evidence"]["accepted_source_head"] = value
+                        write_json(source, payload)
+                        for command in (ROOT_SUMMARY, SUMMARY):
+                            ordinary = run_summary(str(source), command=command)
+                            self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                            refused = run_summary(str(source), "--accepted-source-references",
+                                                  command=command)
+                            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                            self.assertNotIn("PRIVATE_", refused.stderr)
+
+    def test_conflicting_known_accepted_commits_refuse_before_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = accepted_source_projection()
+            payload["current_work"]["accepted"]["evidence"]["accepted_source_head"] = "b" * 40
+            source = write_json(Path(tmp) / "state.json", payload)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    ordinary = run_summary(str(source), "--format", fmt, command=command)
+                    self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                    refused = run_summary(str(source), "--accepted-source-references",
+                                          "--format", fmt, command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_", refused.stderr)
+
+    def test_accepted_source_opt_in_refuses_duplicate_declarations_and_ancestors(self) -> None:
+        payload = accepted_source_projection()
+        encoded = json.dumps(payload)
+        accepted = json.dumps(payload["current_work"]["accepted"])
+        field = '"accepted_source_head": "' + "a" * 40 + '"'
+        duplicates = (
+            encoded[:-1] + ', ' + field + "}",
+            encoded.replace(field, field + ", " + field, 1),
+            encoded.replace('"accepted": ' + accepted,
+                            '"accepted": null, "accepted": ' + accepted, 1),
+            encoded[:-1] + ', "current_work": ' + json.dumps(payload["current_work"]) + "}",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "state.json"
+            for raw in duplicates:
+                source.write_text(raw)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    ordinary = run_summary(str(source), command=command)
+                    self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                    refused = run_summary(str(source), "--accepted-source-references", command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+
+    def test_accepted_sources_require_schema8_and_compose_with_existing_roles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for payload in (execution_state(), run_manifest()):
+                source = write_json(root / "other.json", payload)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    refused = run_summary(str(source), "--accepted-source-references", command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            payload, raw = command_output_projection()
+            accepted = accepted_source_projection()["current_work"]["accepted"]
+            accepted["sequence"] = 9
+            payload["accepted_source_head"] = "a" * 40
+            payload["current_work"]["accepted"] = accepted
+            diagnostic, declared = diagnosis_projection()
+            diagnostic["current_work"]["diagnosis"]["sequence"] = 10
+            payload["current_work"]["diagnosis"] = diagnostic["current_work"]["diagnosis"]
+            payload["journal"]["event_count"] = 10
+            receipt = root / "receipt"
+            receipt.write_bytes(b"PRIVATE_OPAQUE_RECEIPT")
+            payload["current_work"]["review"]["evidence"]["receipt_digest"] = digest_bytes(receipt.read_bytes())
+            capture = root / "capture"
+            capture.write_bytes(raw)
+            source = write_json(root / "state.json", payload)
+            journal = root / "selected.jsonl"
+            journal.write_bytes(b"".join(declared_review_request_journal(
+                genesis_digest=digest_bytes(b"separate selected journal"))))
+            for command in (ROOT_SUMMARY, SUMMARY):
+                result = run_summary(
+                    str(source), "--accepted-source-references", "--diagnosis-references",
+                    "--review-receipt", str(receipt), "--command-output", str(capture),
+                    "--execution-journal", str(journal), "--review-request-links",
+                    "--reconstruction-links", "--prior-execution-links",
+                    "--parent-timeout-links", "--checked-repair-links",
+                    "--format", "json", command=command,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                projection = report["execution_runs"][0]["projection"]
+                view = projection["accepted_source_references"]
+                self.assertEqual(view["retained"]["sequence"], 9)
+                self.assertEqual(view["snapshot"]["value"], "a" * 40)
+                self.assertEqual(view["correspondence"], "matching_metadata")
+                references = {row["pointer"]: row for row in projection["retained_references"]}
+                self.assertEqual(references["/current_work/diagnosis"]["diagnosis_references"], declared)
+                self.assertEqual(references["/current_work/review"]["receipt_input_match"], "matching_bytes")
+                self.assertEqual(references["/current_work/focused"]["command_outputs"][0]["output_input_match"],
+                                 "matching_bytes")
+                self.assertEqual(projection["receipt_verified"], "not_observed")
+                self.assertEqual(report["execution_journals"]["execution_authority"], "not_observed")
 
     def test_diagnosis_references_are_explicit_private_and_declared_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

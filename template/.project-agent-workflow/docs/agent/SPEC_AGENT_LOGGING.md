@@ -319,6 +319,17 @@ python3 .project-agent-workflow/scripts/summarize-agent-run.py "$EXECUTION_STATE
 - Follow no evidence, receipt, reproduction, journal or controller path. Do not verify or compare these declarations, infer a causal relationship, clear a failure or grant acceptance/current permission. A declared `confirmed` result is not confirmed diagnosis here: `verification` remains `declared_only`, and `execution_authority`/`causal_attribution` remain `not_observed`. Use the adopted controller for workflow decisions.
 - Without this option, do not validate/project these additional declarations or change default JSON/text/refusals. Existing receipt, command-output and journal options retain their own checks and meanings. No complete-history or comparative-effect claim follows from this view.
 
+### Explicit Declared Accepted-Source References
+
+`--accepted-source-references` requests per-run commit declarations from already-read schema8 snapshots and requires at least one explicitly selected schema8 input.
+
+- JSON adds `projection.accepted_source_references`; text carries the same object. `snapshot` retains `/accepted_source_head` as its fixed source pointer and the declared `value`. `retained`, when present, retains `/current_work/accepted/evidence/accepted_source_head`, its value and the original accepted reference's sequence, event digest and target digest. The run's source-byte digest remains separate from commit and target identities.
+- Missing/null values remain unknown (`null`). Preserve the producer's root empty-string unavailable marker as `""`, never a known commit. A null accepted slot gives `retained: null` and stays in `null_slots`; do not invent an operation or infer that acceptance never occurred.
+- Accept known commits only as40 lowercase hexadecimal characters. Reject malformed known values, including an empty retained commit, before stdout even when the other declaration is missing. Two known unequal values also refuse before stdout without echoing supplied values; two known equal values give `matching_metadata`, while either unknown value gives `not_observed`. These are declaration comparisons, not verified acceptance.
+- Use the existing unique-key schema8 decoder over the same acquired bytes, rejecting ambiguous declarations and ancestors only when this option is selected. Keep existing legacy/manifest/candidate decoding, bounded leaf-no-follow positional input acquisition,32-input/8MiB-source/256KiB-output bounds and no-write/no-network behavior. Read no declared path, Git object, controller, receipt or unselected source; emit no evidence body, command or private reference path.
+- Without this option, do not validate/project the additional declarations or change default JSON/text/refusals or any old optional role. Keep `verification: declared_only`, `history: not_loaded`, and journal verification, execution authority and causal attribution `not_observed`. Commit equality establishes no authenticity, Git-object existence, workflow transition, actual acceptance, finding resolution, complete history, current permission or comparative effect; use the adopted controller for workflow decisions.
+
+
 ## Explicit Execution Journal Observations
 
 Supply a schema8 JSONL journal explicitly to observe its operation metadata. A snapshot is optional and is related only when it too is supplied:
