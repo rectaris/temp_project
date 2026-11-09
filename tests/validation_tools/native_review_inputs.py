@@ -1213,6 +1213,284 @@ for line in sys.stdin:
         self.assertNotIn("PRIVATE_UNKNOWN_KEY_SENTINEL", result.stderr)
         self.assertNotIn("ghp_" + "x" * 36, result.stderr)
 
+    review_source_keys = ("retained:review:transcript", "retained:review:message", "retained:review:content")
+
+    def retain_source_review(self, fixture, *, content=None, metadata=False, blank=False, change_target=False):
+        """Admit only owned offline evidence into this fixture's isolated registry."""
+        if content is None:
+            content = "REVIEW-VERDICT: Medium\nPRIVATE_REVIEW_BODY_SENTINEL: 正規化済みfixture。\n"
+        receipt, manifest = fixture.receipt(["Medium"], session="owned-retained-source")
+        fixture.f.set_review_verdict(manifest, content)
+        value = json.loads(manifest.read_text())
+        transcript = manifest.parent / value["transcript_log"]
+        records = [json.loads(line) for line in transcript.read_text().splitlines()]
+        if metadata:
+            records[-1]["metadata"]["owned_note"] = "metadata-only change"
+        trailing = copy.deepcopy(records[-1])
+        trailing.update(role="user", content="PRIVATE_TRAILING_USER_SENTINEL")
+        lines = [json.dumps(record, sort_keys=True) for record in records]
+        if blank:
+            lines.insert(1, "")
+        transcript.write_text("\n".join([*lines, json.dumps(trailing, sort_keys=True)]) + "\n")
+        value["resource_observations"]["evidence_digests"]["external_transcript"] = (
+            "sha256:" + hashlib.sha256(transcript.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(value))
+        fixture.cli("review", fixture.state, "--run-id", fixture.run_id,
+                    "--event-id", "retained-source-review-" + str(fixture.serial),
+                    "--implementation-mode", "parent_direct", "--review-receipt", receipt,
+                    "--review-resource-manifest", manifest, "--reviewer-registry", fixture.f.registry,
+                    "--lifecycle-state", fixture.lifecycle,
+                    "--invariant-digest", fixture.snapshot()["primary_invariant_digest"],
+                    "--finding-severity", "Medium")
+        if change_target:
+            (fixture.repo / "allowed.txt").write_text("Different target after the retained review\n")
+        fixture.reserve_review()
+        return transcript
+
+    def test_retained_manifest_updates_during_preparation_refuse_without_mixed_references(self):
+        for generated in (False, True):
+            for timing in ("after-resolver", "after-transcript-read"):
+                with self.subTest(generated=generated, timing=timing):
+                    fixture, _runner, _ = self.fixture(generated=generated)
+                    fixture.reserve_review()
+                    transcript = self.retain_source_review(fixture)
+                    manifest = transcript.parent.parent / "manifest.json"
+                    changed = json.loads(manifest.read_bytes())
+                    records = [json.loads(line) for line in transcript.read_text().splitlines()]
+                    next(record for record in reversed(records) if record.get("record_type") == "message"
+                         and record.get("role") == "assistant")["content"] = "REVIEW-VERDICT: Medium\nPRIVATE_RACE_BODY\n"
+                    replacement = transcript.with_name("replacement-transcript.jsonl")
+                    raw = "".join(json.dumps(record, sort_keys=True) + "\n" for record in records).encode()
+                    descriptor = os.open(replacement, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(descriptor, "wb") as stream:
+                        stream.write(raw)
+                    changed["transcript_log"] = "raw/replacement-transcript.jsonl"
+                    changed["resource_observations"]["evidence_digests"]["external_transcript"] = (
+                        "sha256:" + hashlib.sha256(raw).hexdigest())
+                    changed_raw = (json.dumps(changed, sort_keys=True) + "\n").encode()
+                    module_path = fixture.repo / (
+                        ".project-agent-workflow/scripts/native_review_inputs.py" if generated
+                        else "scripts/project_workflow/native_review_inputs.py")
+                    # Match the real entrypoint's -B while loading inside the fixture.
+                    with patch.object(sys, "dont_write_bytecode", True):
+                        inputs = load_module(module_path, "native_snapshot_boundary_" + str(generated) + timing)
+                    original_context = inputs.current_inputs
+                    effects = {"armed": False, "mutations": 0}
+
+                    def mutate():
+                        self.assertEqual(0, effects["mutations"])
+                        manifest.write_bytes(changed_raw)
+                        effects["mutations"] += 1
+
+                    @contextmanager
+                    def racing_context(**kwargs):
+                        with original_context(**kwargs) as current:
+                            controller = current[0]
+                            resolve = controller.necessity_resolve_manifest
+                            read = controller.read_bound_resource_evidence
+
+                            def resolve_then_arm(*args, **kw):
+                                path = resolve(*args, **kw)
+                                effects["armed"] = True
+                                if timing == "after-resolver":
+                                    mutate()
+                                return path
+
+                            def read_then_update(*args, **kw):
+                                value = read(*args, **kw)
+                                if effects["armed"] and args[2] == "external_transcript":
+                                    if timing == "after-transcript-read" and not effects["mutations"]:
+                                        mutate()
+                                return value
+
+                            with patch.object(controller, "necessity_resolve_manifest", side_effect=resolve_then_arm), \
+                                    patch.object(controller, "read_bound_resource_evidence", side_effect=read_then_update):
+                                yield current
+
+                    with self.execution.chdir(fixture.repo), patch.object(inputs, "current_inputs", racing_context):
+                        with self.assertRaisesRegex(inputs.PreparationError, "retained review manifest"):
+                            inputs.prepare(state_path=str(fixture.state), run_id=fixture.run_id,
+                                           lifecycle_state=str(fixture.lifecycle),
+                                           output_format="json", review_locations=True)
+                    self.assertEqual(1, effects["mutations"])
+
+    def test_retained_source_survives_verified_retirement_and_linked_checkout_relocation(self):
+        for generated in (False, True):
+            for relocation in ("retired", "other-linked-checkout"):
+                with self.subTest(generated=generated, relocation=relocation):
+                    fixture, runner, _ = self.fixture(generated=generated)
+                    fixture.reserve_review()
+                    transcript = self.retain_source_review(fixture)
+                    original = self.prepare(
+                        fixture, runner, "--format", "json", "--review-locations", "--diff-locations").stdout
+                    review = fixture.snapshot()["current_work"]["review"]
+                    reference = review["evidence"]["manifest_reference"]
+                    directory = transcript.parent.parent
+                    if relocation == "retired":
+                        destination = (fixture.repo / ".agent-logs/retired-tasks"
+                                       / reference["retired_task"] / directory.name)
+                    else:
+                        linked = fixture.base / "owned-linked" / reference["retired_task"]
+                        linked.parent.mkdir()
+                        self.command(["git", "worktree", "add", "--detach", linked, "HEAD"], fixture.repo)
+                        destination = linked / ".agent-logs" / directory.name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(directory), str(destination))
+                    before = self.snapshot(fixture)
+                    result = self.prepare(
+                        fixture, runner, "--format", "json", "--review-locations", "--diff-locations")
+                    self.assertEqual(original, result.stdout)
+                    self.assertNotIn("PRIVATE_", result.stdout)
+                    self.assertEqual(before, self.snapshot(fixture))
+                    relocated_transcript = destination / "raw/transcript.jsonl"
+                    relocated_transcript.write_bytes(relocated_transcript.read_bytes() + b"\n")
+                    before_corruption_read = self.snapshot(fixture)
+                    refused = self.prepare(
+                        fixture, runner, "--format", "json", "--review-locations", check=False)
+                    self.assertEqual((1, ""), (refused.returncode, refused.stdout))
+                    self.assertNotIn("Traceback", refused.stderr)
+                    self.assertEqual(before_corruption_read, self.snapshot(fixture))
+
+    def test_retained_source_selection_distinguishes_container_record_content_and_target(self):
+        for generated in (False, True):
+            reports = {}
+            for variant in ("base", "container", "metadata", "content", "target"):
+                with self.subTest(generated=generated, variant=variant):
+                    fixture, runner, _ = self.fixture(generated=generated)
+                    fixture.reserve_review()
+                    transcript = self.retain_source_review(
+                        fixture, metadata=variant == "metadata", blank=variant == "container",
+                        change_target=variant == "target",
+                        content="REVIEW-VERDICT: Medium\nPRIVATE_REVIEW_BODY_SENTINEL: changed.\n"
+                        if variant == "content" else None)
+                    before = self.snapshot(fixture)
+                    result = self.prepare(fixture, runner, "--format", "json",
+                                          "--review-locations", "--diff-locations")
+                    report = json.loads(result.stdout)
+                    rows = {row["key"]: row for row in report["references"]}
+                    selected = [(number, line, json.loads(line))
+                                for number, line in enumerate(transcript.read_text().splitlines(), 1)
+                                if line.strip() and json.loads(line).get("record_type") == "message"
+                                and json.loads(line).get("role") == "assistant"][-1]
+                    transcript_row, message, content = (rows[key] for key in self.review_source_keys)
+                    self.assertEqual("sha256:" + hashlib.sha256(transcript.read_bytes()).hexdigest(),
+                                     transcript_row["identity"])
+                    self.assertEqual("sha256:" + hashlib.sha256(selected[1].encode()).hexdigest(), message["identity"])
+                    canonical = json.dumps(selected[2]["content"], sort_keys=True, separators=(",", ":")).encode()
+                    self.assertEqual("sha256:" + hashlib.sha256(canonical).hexdigest(), content["identity"])
+                    self.assertEqual(3 if variant == "container" else 2, message["locator"]["record_line"])
+                    self.assertEqual(message["identity"], content["locator"]["record_digest"])
+                    self.assertEqual(variant != "target", transcript_row["locator"]["current_target"])
+                    self.assertNotIn("PRIVATE_REVIEW_BODY_SENTINEL", result.stdout)
+                    self.assertNotIn("PRIVATE_TRAILING_USER_SENTINEL", result.stdout)
+                    self.assertEqual(before, self.snapshot(fixture))
+                    if variant != "base":
+                        prior = fixture.file("explicit-retained-source-prior", reports["base"])
+                        compared = json.loads(self.prepare(
+                            fixture, runner, "--format", "json", "--review-locations",
+                            "--previous-inputs", prior).stdout)
+                        changes = {row["key"]: row for row in compared["comparison"]["references"]}
+                        expected = (("equal", "equal") if variant in {"container", "target"}
+                                    else ("changed", "equal") if variant == "metadata" else ("changed", "changed"))
+                        self.assertEqual(expected, tuple(changes[key]["status"] for key in self.review_source_keys[1:]))
+                        if variant == "container":
+                            self.assertTrue(changes[self.review_source_keys[1]]["locator_changed"])
+                    reports[variant] = report
+
+    def test_retained_truncation_identity_is_the_parsed_representation_not_unwrapped_head(self):
+        head = ("REVIEW-VERDICT: Medium\nPRIVATE_REVIEW_BODY_SENTINEL\n" + "x" * 12000)[:12000]
+        wrapper = {"truncated": True, "length": 12001, "sha256": "0" * 64, "head": head}
+        identities = []
+        for content in (wrapper, json.dumps(wrapper, sort_keys=True)):
+            fixture, runner, _ = self.fixture()
+            fixture.reserve_review()
+            self.retain_source_review(fixture, content=content)
+            result = self.prepare(fixture, runner, "--format", "json", "--review-locations")
+            rows = {row["key"]: row for row in json.loads(result.stdout)["references"]}
+            canonical = json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+            identity = rows[self.review_source_keys[2]]["identity"]
+            self.assertEqual("sha256:" + hashlib.sha256(canonical).hexdigest(), identity)
+            self.assertNotIn("PRIVATE_REVIEW_BODY_SENTINEL", result.stdout)
+            identities.append(identity)
+        self.assertNotEqual(*identities)
+
+    def test_retained_source_prior_links_modes_and_paths_refuse_without_effects(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                fixture.reserve_review()
+                self.retain_source_review(fixture)
+                report = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations").stdout)
+                malformed = []
+                for key, field, value in (
+                        (self.review_source_keys[0], "path", "../escape"),
+                        (self.review_source_keys[0], "manifest_reference", {"path": "/escape", "retired_task": "repo"}),
+                        (self.review_source_keys[0], "event_digest", "sha256:" + "f" * 64),
+                        (self.review_source_keys[0], "reviewer_session_digest", "not-a-digest"),
+                        (self.review_source_keys[0], "current_target", 1),
+                        (self.review_source_keys[1], "transcript_digest", "sha256:" + "f" * 64),
+                        (self.review_source_keys[1], "record_line", True),
+                        (self.review_source_keys[2], "record_digest", "sha256:" + "f" * 64),
+                        (self.review_source_keys[2], "record_line", 0),
+                        (self.review_source_keys[2], "pointer", "/content/0")):
+                    changed = copy.deepcopy(report)
+                    next(row for row in changed["references"] if row["key"] == key)["locator"][field] = value
+                    malformed.append(changed)
+                for field, value in (("review_locations", False), ("diff_locations", 1)):
+                    changed = copy.deepcopy(report)
+                    changed[field] = value
+                    malformed.append(changed)
+                changed = copy.deepcopy(report)
+                changed["references"] = [row for row in changed["references"] if row["key"] != self.review_source_keys[1]]
+                malformed.append(changed)
+                changed = copy.deepcopy(report)
+                next(row for row in changed["references"] if row["key"] == "retained:review").update(identity=None, locator=None)
+                malformed.append(changed)
+                for index, changed in enumerate(malformed):
+                    prior = fixture.file("malformed-retained-source-" + str(index), changed)
+                    before = self.snapshot(fixture)
+                    result = self.prepare(fixture, runner, "--format", "json", "--review-locations",
+                                          "--previous-inputs", prior, check=False)
+                    self.assertEqual((1, ""), (result.returncode, result.stdout))
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(before, self.snapshot(fixture))
+                for flags in ((), ("--diff-locations",)):
+                    prior = fixture.file("earlier-mode-" + str(len(flags)), json.loads(
+                        self.prepare(fixture, runner, "--format", "json", *flags).stdout))
+                    compared = json.loads(self.prepare(fixture, runner, "--format", "json", "--review-locations",
+                                                       "--previous-inputs", prior).stdout)
+                    self.assertEqual(["added"] * 3, [row["status"] for row in compared["comparison"]["references"]
+                                                   if row["key"] in self.review_source_keys])
+                    nested = fixture.file("composed-mode-history-" + str(len(flags)), compared)
+                    self.prepare(fixture, runner, "--format", "json", "--review-locations", "--previous-inputs", nested)
+                prior = fixture.file("explicit-new-mode", report)
+                for flags in ((), ("--diff-locations",)):
+                    result = self.prepare(fixture, runner, "--format", "json", *flags, "--previous-inputs", prior, check=False)
+                    self.assertEqual((1, ""), (result.returncode, result.stdout))
+
+    def test_absent_review_sources_stay_unobserved_but_corrupt_present_sources_refuse(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                fixture.reserve_review()
+                report = json.loads(self.prepare(fixture, runner, "--format", "json", "--review-locations").stdout)
+                rows = {row["key"]: row for row in report["references"]}
+                self.assertEqual([(None, None)] * 3, [(rows[key]["identity"], rows[key]["locator"])
+                                                    for key in self.review_source_keys])
+                prior = fixture.file("earlier-unobserved-sources", report)
+                compared = json.loads(self.prepare(fixture, runner, "--format", "json", "--review-locations",
+                                                   "--previous-inputs", prior).stdout)
+                self.assertEqual(["unobserved"] * 3, [row["status"] for row in compared["comparison"]["references"]
+                                                    if row["key"] in self.review_source_keys])
+                transcript = self.retain_source_review(fixture)
+                transcript.write_bytes(transcript.read_bytes() + b"\n")
+                before = self.snapshot(fixture)
+                result = self.prepare(fixture, runner, "--format", "json", "--review-locations", check=False)
+                self.assertEqual((1, ""), (result.returncode, result.stdout))
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(before, self.snapshot(fixture))
+
     def test_input_identity_equality_keeps_absence_unobserved_and_grants_no_completion(self):
         for generated in (False, True):
             with self.subTest(generated=generated):
@@ -1644,6 +1922,24 @@ for line in sys.stdin:
                 self.assertTrue(location_comparison["direct_reads_required"])
                 self.assertNotIn("PRIVATE_", location_result.stdout + location_result.stderr)
                 self.assertEqual(before_locations, self.snapshot(fixture))
+                self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
+                                 fixture.metadata_protected)
+                self.retain_source_review(fixture)
+                source_report = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations").stdout)
+                source_prior = fixture.file("installed-retained-source-prior", source_report)
+                before_sources = self.snapshot(fixture)
+                source_result = self.prepare(
+                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations",
+                    "--previous-inputs", source_prior)
+                source_comparison = json.loads(source_result.stdout)
+                source_rows = {row["key"]: row for row in source_comparison["comparison"]["references"]}
+                self.assertEqual(["equal"] * 3, [source_rows[key]["status"] for key in self.review_source_keys])
+                self.assertEqual([False] * 3, [source_rows[key]["locator_changed"] for key in self.review_source_keys])
+                self.assertEqual("not_observed", source_comparison["comparison"]["previous_origin"])
+                self.assertFalse(source_comparison["grants_authority"])
+                self.assertNotIn("PRIVATE_", source_result.stdout + source_result.stderr)
+                self.assertEqual(before_sources, self.snapshot(fixture))
                 self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
                                  fixture.metadata_protected)
 

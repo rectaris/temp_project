@@ -6321,7 +6321,7 @@ def native_review(args: argparse.Namespace) -> int:
                 before_evidence=args.before_evidence, after_evidence=args.after_evidence,
                 authoring_input=args.authoring_input,
                 output_format=args.format, previous_inputs=args.previous_inputs,
-                diff_locations=args.diff_locations,
+                diff_locations=args.diff_locations, review_locations=args.review_locations,
                 diagnosis_observations=args.diagnosis_observations,
                 diagnosis_observations_digest=args.diagnosis_observations_digest,
             )
@@ -6379,6 +6379,7 @@ def build_parser() -> argparse.ArgumentParser:
             native.add_argument("--format", choices=("text", "json"), default="text")
             native.add_argument("--previous-inputs")
             native.add_argument("--diff-locations", action="store_true")
+            native.add_argument("--review-locations", action="store_true")
         if name == "dispatch-native-review":
             native.add_argument("--native-run-id", required=True)
             native.add_argument("--evidence-directory", required=True)

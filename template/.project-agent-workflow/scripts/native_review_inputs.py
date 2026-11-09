@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from types import ModuleType
@@ -30,6 +31,7 @@ MAX_DIAGNOSIS_SUMMARY_BYTES = 400
 DIFF_FILE_PREFIX = "code:diff-file:"
 DIFF_HUNK_PREFIX = "code:diff-hunk:"
 REPORT_KIND = "verified_native_review_input_references"
+REVIEW_SOURCE_KEYS = ("retained:review:transcript", "retained:review:message", "retained:review:content")
 UNOBSERVED = ("original_origin", "semantic_sufficiency", "source_range_coverage",
               "provider_runtime_provenance")
 
@@ -403,6 +405,72 @@ def report_references(controller: ModuleType, state: dict[str, Any], target: str
     return rows
 
 
+def _retained_review_references(controller: ModuleType, state: dict[str, Any],
+                                target: str) -> list[dict[str, Any]]:
+    event = state["current_work"]["review"]
+    if event is None:
+        return [{"key": key, "identity": None, "locator": None} for key in REVIEW_SOURCE_KEYS]
+    review = event["evidence"]
+    path = controller.necessity_resolve_manifest(
+        review["manifest_reference"], review["manifest_digest"], state)
+    # The maintained resolver already verifies live and relocated evidence.
+    # Bind the exact parsed bytes under the maintained manifest reader's bound.
+    controller.reject_symlink_ancestors(path, include_target=True)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise PreparationError("retained review manifest must be a regular file")
+        manifest_raw = os.read(descriptor, controller.MAX_BYTES + 1)
+    finally:
+        os.close(descriptor)
+    if len(manifest_raw) > controller.MAX_BYTES:
+        raise PreparationError("retained review manifest exceeds its existing resource bound")
+    if controller.digest(manifest_raw) != review["manifest_digest"]:
+        raise PreparationError("retained review manifest changed after verification")
+    manifest = json.loads(manifest_raw)
+    observations = controller.validate_resource_observations(manifest.get("resource_observations"))
+    session = review["receipt"]["reviewer_session_digest"]
+    if observations["root_session_identity"] != {"status": "observed", "digest": session}:
+        raise PreparationError("retained review session differs from its bound source")
+    transcript_digest = observations["evidence_digests"]["external_transcript"]
+    if transcript_digest is None:
+        raise PreparationError("retained review has no bound transcript")
+    declared = manifest[controller.RESOURCE_EVIDENCE_SOURCES["external_transcript"]]
+    evidence = controller.read_bound_resource_evidence(
+        path.resolve().parent, declared, "external_transcript", transcript_digest)
+    if controller.source_session_digests(evidence, "external_transcript") != {session}:
+        raise PreparationError("retained review transcript has a different source session")
+    selected = None
+    for number, line in enumerate(evidence.decode("utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError) as exc:
+            raise PreparationError("retained review transcript is invalid JSONL") from exc
+        if isinstance(record, dict) and record.get("record_type") == "message" and record.get("role") == "assistant":
+            selected = (number, line, record)
+    if selected is None:
+        raise PreparationError("retained review transcript has no assistant message")
+    number, line, record = selected
+    controller.review_message_text(record["content"])
+    record_digest = controller.digest(line)
+    if controller.review_route_manifest_digest(path) != review["manifest_digest"]:
+        raise PreparationError("retained review manifest changed during preparation")
+    return [
+        {"key": REVIEW_SOURCE_KEYS[0], "identity": transcript_digest, "locator": {
+            "event_digest": event["event_digest"], "manifest_digest": review["manifest_digest"],
+            "manifest_reference": review["manifest_reference"], "reviewer_session_digest": session,
+            "path": declared, "target_digest": event["target_digest"],
+            "current_target": event["target_digest"] == target}},
+        {"key": REVIEW_SOURCE_KEYS[1], "identity": record_digest, "locator": {
+            "transcript_digest": transcript_digest, "record_line": number}},
+        {"key": REVIEW_SOURCE_KEYS[2], "identity": controller.canonical_digest(record["content"]), "locator": {
+            "record_digest": record_digest, "transcript_digest": transcript_digest,
+            "record_line": number, "pointer": "/content"}},
+    ]
+
+
 def _diff_file_key(controller: ModuleType, path: str) -> str:
     return DIFF_FILE_PREFIX + controller.digest(path).removeprefix("sha256:")
 
@@ -540,7 +608,9 @@ def valid_reference_identity(value: Any) -> bool:
             r"(?:sha256:[0-9a-f]{64}|git:(?:[0-9a-f]{40}|[0-9a-f]{64}))", value) is not None)
 
 
-def valid_reference_key(value: Any, *, diff_locations: bool = False) -> bool:
+def valid_reference_key(value: Any, *, diff_locations: bool = False, review_locations: bool = False) -> bool:
+    if review_locations and value in REVIEW_SOURCE_KEYS:
+        return True
     if (diff_locations and isinstance(value, str)
             and re.fullmatch(r"code:diff-(?:file:[0-9a-f]{64}|hunk:[0-9a-f]{64}:[1-9][0-9]*)",
                              value) is not None):
@@ -653,8 +723,59 @@ def _validate_prior_locators(controller: ModuleType, references: Sequence[dict[s
             raise ValueError("inconsistent capture command references")
 
 
+def _validate_review_locators(controller: ModuleType, keyed: dict[str, Any],
+                              packet: dict[str, Any]) -> None:
+    def sha(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+
+    def fields(value: Any, expected: set[str]) -> bool:
+        return isinstance(value, dict) and set(value) == expected
+
+    def relative(value: Any) -> bool:
+        return (isinstance(value, str) and bool(value) and "\\" not in value
+                and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+                and not Path(value).is_absolute() and Path(value).as_posix() == value
+                and all(part not in {"", ".", ".."} for part in value.split("/")))
+
+    transcript, message, content = (keyed[key] for key in REVIEW_SOURCE_KEYS)
+    review = keyed["retained:review"]
+    rows = (transcript, message, content)
+    if review["identity"] is None:
+        if any(row["identity"] is not None or row["locator"] is not None for row in rows):
+            raise ValueError("unobserved review has observed source references")
+        return
+    if any(not sha(row["identity"]) for row in rows):
+        raise ValueError("retained review source identities are incomplete")
+    source, record, value = (row["locator"] for row in rows)
+    if not fields(source, {"event_digest", "manifest_digest", "manifest_reference",
+                           "reviewer_session_digest", "path", "target_digest", "current_target"}):
+        raise ValueError("invalid retained transcript locator")
+    reference = source["manifest_reference"]
+    if (not fields(reference, {"path", "retired_task"}) or not relative(reference["path"])
+            or not reference["path"].startswith(".agent-logs/")
+            or not isinstance(reference["retired_task"], str)
+            or controller.ID_RE.fullmatch(reference["retired_task"]) is None
+            or not relative(source["path"]) or not sha(source["manifest_digest"])
+            or not sha(source["reviewer_session_digest"])
+            or source["event_digest"] != review["identity"]
+            or source["target_digest"] != review["locator"]["target_digest"]
+            or type(source["current_target"]) is not bool
+            or source["current_target"] != (source["target_digest"] == packet["review_target_digest"])):
+        raise ValueError("inconsistent retained transcript context")
+    if (not fields(record, {"transcript_digest", "record_line"})
+            or record["transcript_digest"] != transcript["identity"]
+            or type(record["record_line"]) is not int or record["record_line"] <= 0):
+        raise ValueError("inconsistent retained message locator")
+    if (not fields(value, {"record_digest", "transcript_digest", "record_line", "pointer"})
+            or value["record_digest"] != message["identity"]
+            or value["transcript_digest"] != transcript["identity"]
+            or type(value["record_line"]) is not int or value["record_line"] != record["record_line"]
+            or value["pointer"] != "/content"):
+        raise ValueError("inconsistent retained content locator")
+
+
 def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
-                 diff_locations: bool = False) -> tuple[dict[str, Any], str]:
+                 diff_locations: bool = False, review_locations: bool = False) -> tuple[dict[str, Any], str]:
     raw = evidence_bytes(reader, path, MAX_REQUEST_BYTES, "previous input report")
 
     def unique_object(pairs):
@@ -670,16 +791,21 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
 
     try:
         report = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
-        if (not isinstance(report, dict) or set(report) != {
-                "schema_version", "record_type", "purpose", "grants_authority",
-                "direct_reads_required", "unobserved", "review_packet", "references", "comparison"}
+        has_review_locations = isinstance(report, dict) and report.get("schema_version") == 3
+        expected = {"schema_version", "record_type", "purpose", "grants_authority",
+                    "direct_reads_required", "unobserved", "review_packet", "references", "comparison"}
+        if has_review_locations:
+            expected |= {"review_locations", "diff_locations"}
+        if (not isinstance(report, dict) or set(report) != expected
                 or type(report["schema_version"]) is not int
-                or report["schema_version"] not in ((1, 2) if diff_locations else (1,))
+                or report["schema_version"] not in ((1, 2, 3) if review_locations else (1, 2) if diff_locations else (1,))
                 or report["record_type"] != REPORT_KIND or report["purpose"] not in {"review", "diagnosis"}
                 or report["grants_authority"] is not False or report["direct_reads_required"] is not True
                 or report["unobserved"] != list(UNOBSERVED)):
             raise ValueError("incompatible report")
-        has_diff_locations = report["schema_version"] == 2
+        if has_review_locations and (report["review_locations"] is not True or type(report["diff_locations"]) is not bool):
+            raise ValueError("invalid retained-review mode")
+        has_diff_locations = report["diff_locations"] if has_review_locations else report["schema_version"] == 2
         packet = report["review_packet"]
         packet_keys = {"plan_digest", "review_target_digest", "admitted_diff_digest",
                        "worker_receipt_digests", "applicable_specification_digests",
@@ -700,7 +826,8 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
         keyed = {}
         for row in references:
             if (not isinstance(row, dict) or set(row) != {"key", "identity", "locator"}
-                    or not valid_reference_key(row["key"], diff_locations=has_diff_locations)
+                    or not valid_reference_key(row["key"], diff_locations=has_diff_locations,
+                                               review_locations=has_review_locations)
                     or row["key"] in keyed
                     or not valid_reference_identity(row["identity"])
                     or row["locator"] is not None and not isinstance(row["locator"], dict)):
@@ -709,6 +836,8 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
         required = {"code:base", "code:target", "plan", "policy", "execution:genesis", "original:authoring"}
         required.update("retained:" + slot for slot in ("failure", "diagnosis", "classification", "review"))
         required.update("capture:" + slot for slot in ("focused", "authoritative"))
+        if has_review_locations:
+            required.update(REVIEW_SOURCE_KEYS)
         if (not required <= keyed.keys() or not isinstance(keyed["code:base"]["identity"], str)
                 or re.fullmatch(r"git:(?:[0-9a-f]{40}|[0-9a-f]{64})", keyed["code:base"]["identity"]) is None):
             raise ValueError("missing core reference")
@@ -719,11 +848,13 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
         if (packet["admitted_diff_digest"] != packet["review_target_digest"]
                 or [row["identity"] for row in references if row["key"].startswith("specification:")] != specifications):
             raise ValueError("inconsistent ordered inputs")
-        core_references = [row for row in references
-                           if not row["key"].startswith((DIFF_FILE_PREFIX, DIFF_HUNK_PREFIX))]
+        core_references = [row for row in references if row["key"] not in REVIEW_SOURCE_KEYS
+                           and not row["key"].startswith((DIFF_FILE_PREFIX, DIFF_HUNK_PREFIX))]
         _validate_prior_locators(controller, core_references, keyed, packet)
         if has_diff_locations:
             _validate_diff_locators(controller, references, keyed, packet)
+        if has_review_locations:
+            _validate_review_locators(controller, keyed, packet)
         comparison = report["comparison"]
         if comparison is not None:
             if (not isinstance(comparison, dict) or set(comparison) != {
@@ -737,7 +868,8 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
             for row in comparison["references"]:
                 if (not isinstance(row, dict) or set(row) != {
                         "key", "status", "previous_identity", "current_identity", "locator_changed"}
-                        or not valid_reference_key(row["key"], diff_locations=has_diff_locations)
+                        or not valid_reference_key(row["key"], diff_locations=has_diff_locations or has_review_locations,
+                                                   review_locations=has_review_locations)
                         or row["key"] in seen
                         or row["status"] not in {"equal", "changed", "added", "removed", "unobserved"}
                         or not valid_reference_identity(row["previous_identity"])
@@ -778,7 +910,8 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
             before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
             authoring_input: str | None = None, purpose: str | None = None,
             output_format: str = "text", previous_inputs: str | None = None,
-            diff_locations: bool = False, diagnosis_observations: str | None = None,
+            diff_locations: bool = False, review_locations: bool = False,
+            diagnosis_observations: str | None = None,
             diagnosis_observations_digest: str | None = None) -> str:
     """Return ordinary instructions followed by the unchanged canonical packet."""
     if diagnosis_observations_digest is not None and (
@@ -789,6 +922,8 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         raise PreparationError("diagnosis observations require text preparation")
     if diff_locations and output_format != "json":
         raise PreparationError("diff locations require explicit JSON preparation")
+    if review_locations and output_format != "json":
+        raise PreparationError("review locations require explicit JSON preparation")
     if output_format not in {"text", "json"} or previous_inputs is not None and output_format != "json":
         raise PreparationError("previous input comparison requires JSON preparation")
     with current_inputs(state_path=state_path, run_id=run_id,
@@ -938,19 +1073,26 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         if output_format == "json":
             rows = report_references(controller, state, target, specs, scope, authoring_input,
                                      authoring_metadata, selected, before_evidence, after_evidence, references)
+            if review_locations:
+                rows.extend(_retained_review_references(controller, state, target))
+                _validate_review_locators(controller, {row["key"]: row for row in rows}, packet)
             if diff_locations:
                 rows.extend(diff_references(controller, state, target, scope))
                 _validate_diff_locators(controller, rows, {row["key"]: row for row in rows}, packet)
             comparison = None
             if previous_inputs is not None:
                 previous, previous_digest = prior_report(
-                    reader, controller, previous_inputs, diff_locations=diff_locations)
+                    reader, controller, previous_inputs, diff_locations=diff_locations,
+                    review_locations=review_locations)
                 comparison = {"previous_report_digest": previous_digest, "previous_origin": "not_observed",
                               "references": compare_references(rows, previous)}
-            report = {"schema_version": 2 if diff_locations else 1, "record_type": REPORT_KIND, "purpose": kind,
+            report = {"schema_version": 3 if review_locations else 2 if diff_locations else 1,
+                      "record_type": REPORT_KIND, "purpose": kind,
                       "grants_authority": False, "direct_reads_required": True,
                       "unobserved": list(UNOBSERVED), "review_packet": packet,
                       "references": rows, "comparison": comparison}
+            if review_locations:
+                report.update(review_locations=True, diff_locations=diff_locations)
             result = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
             if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
                 raise PreparationError("input report exceeds its output resource bound; no verified input is omitted")
