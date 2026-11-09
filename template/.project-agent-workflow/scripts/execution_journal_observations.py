@@ -131,6 +131,54 @@ def _declared_parent_timeout(initial: dict[str, Any]) -> dict[str, Any]:
             "source_event_chain_digest": chain}
 
 
+def _is_commit(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def _declared_checked_repair(initial: dict[str, Any]) -> dict[str, Any]:
+    unknown = {"declaration": "not_observed"}
+    absent = {"declaration": "no_checked_repair_declared"}
+    if "prior_execution" not in initial:
+        return unknown
+    prior = initial["prior_execution"]
+    if prior is None:
+        return absent
+    if not isinstance(prior, dict):
+        raise ValueError("malformed_checked_repair")
+    repair, chain = prior.get("genesis_digest"), prior.get("event_chain_digest")
+    if any(value is not None and not is_digest(value) for value in (repair, chain)):
+        raise ValueError("malformed_checked_repair")
+    if repair == initial["genesis_digest"]:
+        raise ValueError("conflicting_checked_repair")
+    if "transition" not in prior:
+        return unknown
+    transition = prior["transition"]
+    if transition is None:
+        return absent
+    if not isinstance(transition, dict):
+        raise ValueError("malformed_checked_repair")
+    if transition.get("kind") != "checked_repair_resume":
+        return unknown
+    identities = {key: transition.get(key) for key in (
+        "source_genesis_digest", "failure_digest", "diagnosis_digest",
+        "classification_digest", "repair_genesis_digest",
+    )}
+    commit = transition.get("repair_accepted_commit")
+    if (any(value is not None and not is_digest(value) for value in identities.values())
+            or (commit is not None and not _is_commit(commit))):
+        raise ValueError("malformed_checked_repair")
+    source, declared_repair = identities["source_genesis_digest"], identities["repair_genesis_digest"]
+    if (source == initial["genesis_digest"] or declared_repair == initial["genesis_digest"]
+            or (source is not None and (source == repair or source == declared_repair))
+            or (repair is not None and declared_repair is not None and repair != declared_repair)):
+        raise ValueError("conflicting_checked_repair")
+    if (prior.get("state") != "accepted" or repair is None or chain is None or commit is None
+            or any(value is None for value in identities.values())):
+        return unknown
+    return {"declaration": "checked_repair_resume", **identities,
+            "repair_event_chain_digest": chain, "repair_accepted_commit": commit}
+
+
 def _review_reference(event: dict[str, Any]) -> dict[str, Any]:
     return {key: event[key] for key in ("sequence", "source_line", "event_digest", "target_digest")}
 
@@ -181,6 +229,7 @@ def observe(
     path: str, number: int, snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
     prior_execution_links: bool = False, parent_timeout_links: bool = False,
     review_request_links: bool = False, review_request_byte_limit: int | None = None,
+    checked_repair_links: bool = False,
 ) -> dict[str, Any]:
     source = Path(path).absolute()
     if ".." in source.parts:
@@ -196,11 +245,13 @@ def observe(
     related: list[dict[str, Any]] = []
     wanted: set[int] = set()
     prefixes: dict[str, int] | None = (
-        {} if reconstruction_links or prior_execution_links or parent_timeout_links or review_request_links else None
+        {} if (reconstruction_links or prior_execution_links or parent_timeout_links
+               or review_request_links or checked_repair_links) else None
     )
     declarations: dict[str, dict[str, Any]] = {}
     review_links: list[dict[str, Any]] | None = [] if review_request_links else None
     unclosed: set[int] | None = set() if review_request_links else None
+    repair_commits: dict[int, str | None] | None = {} if checked_repair_links else None
     review_bytes = 0
     with sources.acquire_source(source, number) as descriptor:
         metadata = os.fstat(descriptor)
@@ -244,6 +295,8 @@ def observe(
                                 declarations["prior_execution"] = _declared_prior_execution(initial)
                             if parent_timeout_links:
                                 declarations["parent_timeout"] = _declared_parent_timeout(initial)
+                            if checked_repair_links:
+                                declarations["checked_repair"] = _declared_checked_repair(initial)
                         continue
                     if (not isinstance(row, dict) or set(row) != EVENT_KEYS
                             or type(row["schema_version"]) is not int or row["schema_version"] != 8
@@ -270,6 +323,11 @@ def observe(
                     selected = {key: row[key] for key in (
                         "sequence", "event_type", "target_digest", "event_digest", "monotonic_ns", "elapsed_seconds")}
                     selected["source_line"] = lines
+                    if repair_commits is not None and row["event_type"] == "implementation_accepted":
+                        commit = row["evidence"].get("accepted_source_head")
+                        if commit is not None and not _is_commit(commit):
+                            raise ValueError("unsupported_event_shape")
+                        repair_commits[row["sequence"]] = commit
                     if review_links is not None:
                         kind = row["event_type"]
                         if kind in {"parent_review", "review_failed"}:
@@ -290,7 +348,8 @@ def observe(
                     previous, monotonic = row["event_digest"], tick
                     if prefixes is not None:
                         prefixes[row["event_digest"]] = count
-                    if count in wanted or (review_links is not None and row["event_type"] == "review_started"):
+                    if (checked_repair_links or count in wanted
+                            or (review_links is not None and row["event_type"] == "review_started")):
                         observed[count] = selected
                 except (ValueError, OverflowError, RecursionError) as exc:
                     if lines == 1:
@@ -301,6 +360,10 @@ def observe(
                         if str(exc) == "conflicting_prior_execution":
                             raise sources.ObservationError(
                                 f"journal input {number} has conflicting prior-execution metadata"
+                            ) from exc
+                        if str(exc) == "conflicting_checked_repair":
+                            raise sources.ObservationError(
+                                f"journal input {number} has conflicting checked-repair metadata"
                             ) from exc
                         raise sources.ObservationError(f"journal input {number} has an unsupported genesis") from exc
                     known_codes = {
@@ -344,8 +407,10 @@ def observe(
         "snapshot_correspondence": correspondences,
         "complete": not diagnostics and all(c["complete_metadata_correspondence"] for c in correspondences),
     }
-    if reconstruction_links or prior_execution_links or parent_timeout_links:
+    if reconstruction_links or prior_execution_links or parent_timeout_links or checked_repair_links:
         report["_link_observations"] = {"declarations": declarations, "prefixes": prefixes}
+        if checked_repair_links:
+            report["_link_observations"].update(records=observed, accepted_commits=repair_commits)
     if review_links is not None:
         report["_review_request_observations"] = {
             "links": review_links,
@@ -383,10 +448,75 @@ def _source_links(
     return links
 
 
+def _checked_repair_reference(
+    selected: dict[str, tuple[dict[str, Any], dict[str, Any]]],
+    genesis: str, digest: str, expected: set[str],
+) -> dict[str, Any]:
+    result = {"event_digest": digest, "source_input_number": None, "reference": None,
+              "correspondence": "source_not_supplied"}
+    if genesis not in selected:
+        return result
+    journal, observation = selected[genesis]
+    result["source_input_number"] = journal["input_number"]
+    sequence = observation["prefixes"].get(digest)
+    if sequence is None:
+        result["correspondence"] = "not_observed"
+        return result
+    if sequence == 0:
+        result["reference"] = {"sequence": 0, "source_line": 1, "event_digest": digest,
+                               "target_digest": None, "event_type": None}
+        result["correspondence"] = "conflicting_metadata"
+        return result
+    record = observation["records"][sequence]
+    result["reference"] = {key: record[key] for key in (
+        "sequence", "source_line", "event_digest", "target_digest", "event_type",
+    )}
+    result["correspondence"] = (
+        "matching_metadata" if record["event_type"] in expected else "conflicting_metadata"
+    )
+    return result
+
+
+def _checked_repair_links(
+    selected: dict[str, tuple[dict[str, Any], dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    links = []
+    for child, observation in selected.values():
+        declaration = observation["declarations"]["checked_repair"]
+        link = {"child_input_number": child["input_number"],
+                "child_genesis_digest": child["genesis_digest"],
+                "declaration": declaration["declaration"]}
+        if declaration["declaration"] == "checked_repair_resume":
+            source, repair = declaration["source_genesis_digest"], declaration["repair_genesis_digest"]
+            link["source_genesis_digest"], link["repair_genesis_digest"] = source, repair
+            for name, expected in (
+                ("failure", {"focused_validation", "authoritative_validation"}),
+                ("diagnosis", {"failure_diagnosis"}), ("classification", {"repair_classification"}),
+            ):
+                link[name] = _checked_repair_reference(selected, source, declaration[name + "_digest"], expected)
+            accepted = _checked_repair_reference(
+                selected, repair, declaration["repair_event_chain_digest"], {"implementation_accepted"},
+            )
+            accepted.update(declared_accepted_commit=declaration["repair_accepted_commit"],
+                            observed_accepted_commit=None, commit_correspondence="not_observed")
+            if accepted["correspondence"] == "matching_metadata":
+                commit = selected[repair][1]["accepted_commits"][accepted["reference"]["sequence"]]
+                accepted["observed_accepted_commit"] = commit
+                if commit is not None:
+                    accepted["commit_correspondence"] = (
+                        "matching_metadata" if commit == declaration["repair_accepted_commit"]
+                        else "conflicting_metadata"
+                    )
+            link["repair"] = accepted
+        links.append(link)
+    return links
+
+
 def summarize(
     paths: list[str], snapshots: list[dict[str, Any]], *, reconstruction_links: bool = False,
     prior_execution_links: bool = False, parent_timeout_links: bool = False,
     review_request_links: bool = False, review_request_byte_limit: int | None = None,
+    checked_repair_links: bool = False,
 ) -> dict[str, Any]:
     projections = [s for s in snapshots if "projection" in s]
     journals: list[dict[str, Any]] = []
@@ -398,7 +528,8 @@ def summarize(
                           prior_execution_links=prior_execution_links,
                           parent_timeout_links=parent_timeout_links,
                           review_request_links=review_request_links,
-                          review_request_byte_limit=review_request_byte_limit)
+                          review_request_byte_limit=review_request_byte_limit,
+                          checked_repair_links=checked_repair_links)
         genesis, source = journal["genesis_digest"], journal["source_digest"]
         if genesis in seen:
             if seen[genesis] != source:
@@ -418,7 +549,7 @@ def summarize(
             "observation_scope": "selected_source_prefix_only",
             "hash_relations": "local_metadata_only", "journal_verified": "not_observed",
             "causal_attribution": "not_observed", "execution_authority": "not_observed"}
-    if reconstruction_links or prior_execution_links or parent_timeout_links:
+    if reconstruction_links or prior_execution_links or parent_timeout_links or checked_repair_links:
         # One optional prefix index per source, removed from every public journal.
         selected = {j["genesis_digest"]: (j, j.pop("_link_observations")) for j in journals}
         if reconstruction_links:
@@ -427,6 +558,8 @@ def summarize(
             report["prior_execution_links"] = _source_links(selected, "prior_execution")
         if parent_timeout_links:
             report["parent_timeout_links"] = _source_links(selected, "parent_timeout")
+        if checked_repair_links:
+            report["checked_repair_links"] = _checked_repair_links(selected)
     if review_request_links:
         links, requests = [], []
         for journal in journals:
@@ -468,6 +601,10 @@ def render(report: dict[str, Any]) -> str:
         lines.append("### Declared parent-validation-timeout source correspondence (metadata only)")
         for link in report["parent_timeout_links"]:
             lines.append("  parent timeout: " + json.dumps(link, sort_keys=True))
+    if "checked_repair_links" in report:
+        lines.append("### Declared checked-repair source correspondence (metadata only)")
+        for link in report["checked_repair_links"]:
+            lines.append("  checked repair: " + json.dumps(link, sort_keys=True))
     if "review_request_links" in report:
         lines.append("### Declared review-request correspondence (metadata only)")
         for link in report["review_request_links"]["links"]:

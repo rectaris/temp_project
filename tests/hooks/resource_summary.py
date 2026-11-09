@@ -346,6 +346,68 @@ def declared_parent_timeout_journals() -> tuple[list[bytes], dict]:
     return rows, child
 
 
+def declared_checked_repair_journals(
+    *, source_overrides: dict[int, dict] | None = None,
+    repair_overrides: dict[int, dict] | None = None,
+) -> tuple[list[bytes], list[bytes], dict]:
+    """Three inert declarations with independent source and repair patch identities."""
+    def encoded(value):
+        return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+    def rebuilt(count, genesis, changes):
+        _, rows = execution_journal(count)
+        header = json.loads(rows[0])
+        if genesis is not None:
+            header["genesis"]["genesis_digest"] = genesis
+        header["genesis"]["prior_execution"] = None
+        rows[0] = encoded(header)
+        previous = header["genesis"]["genesis_digest"]
+        for sequence in range(1, count + 1):
+            event = json.loads(rows[sequence])
+            event.pop("event_digest")
+            event.update(changes.get(sequence, {}))
+            event["previous_event_digest"] = previous
+            event["event_digest"] = digest_bytes(encoded(event)[:-1])
+            previous = event["event_digest"]
+            rows[sequence] = encoded(event)
+        return rows
+
+    source_changes = {
+        2: {"event_type": "focused_validation"}, 3: {"event_type": "failure_diagnosis"},
+        4: {"event_type": "repair_classification"},
+    }
+    for sequence, changes in (source_overrides or {}).items():
+        source_changes.setdefault(sequence, {}).update(changes)
+    source = rebuilt(30, None, source_changes)
+    repair_changes = {
+        6: {"event_type": "implementation_accepted", "target_digest": digest_bytes(b"repair patch"),
+            "evidence": {"accepted_source_head": "1" * 40, "body": "PRIVATE_REPAIR_BODY",
+                         "receipt_path": "../PRIVATE_REPAIR_RECEIPT_PATH"}},
+    }
+    for sequence, changes in (repair_overrides or {}).items():
+        repair_changes.setdefault(sequence, {}).update(changes)
+    repair_genesis = digest_bytes(b"independent repair genesis")
+    repair = rebuilt(6, repair_genesis, repair_changes)
+    child = json.loads(source[0])
+    child["genesis"]["genesis_digest"] = digest_bytes(b"checked repair successor genesis")
+    child["genesis"]["prior_execution"] = {
+        "state": "accepted", "genesis_digest": repair_genesis,
+        "event_chain_digest": json.loads(repair[6])["event_digest"],
+        "state_path": "../PRIVATE_REPAIR_STATE_PATH",
+        "transition": {
+            "kind": "checked_repair_resume",
+            "source_genesis_digest": json.loads(source[0])["genesis"]["genesis_digest"],
+            "failure_digest": json.loads(source[2])["event_digest"],
+            "diagnosis_digest": json.loads(source[3])["event_digest"],
+            "classification_digest": json.loads(source[4])["event_digest"],
+            "repair_genesis_digest": repair_genesis, "repair_accepted_commit": "1" * 40,
+            "checked_repair": "../PRIVATE_CHECKED_REPAIR_PATH",
+            "contract": {"path": "../PRIVATE_CONTRACT_PATH", "body": "PRIVATE_CONTRACT_BODY"},
+        },
+    }
+    return source, repair, child
+
+
 def model_evidence_manifest(
     root: Path,
     run_id: str = "run-a",
@@ -2072,6 +2134,286 @@ finally:
             self.assertEqual(baseline.returncode, 0, baseline.stderr)
             missing_journal = run_summary(str(snapshot), "--parent-timeout-links")
             self.assertEqual((missing_journal.returncode, missing_journal.stdout), (2, ""))
+
+    def test_checked_repair_links_keep_typed_old_prefixes_and_old_mode_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_rows, repair_rows, child = declared_checked_repair_journals()
+            source, repair, successor, alias = [root / name for name in (
+                "source.jsonl", "repair.jsonl", "child.jsonl", "source-alias.jsonl",
+            )]
+            source.write_bytes(b"".join(source_rows))
+            repair.write_bytes(b"".join(repair_rows))
+            successor.write_text(json.dumps(child) + "\n")
+            alias.write_bytes(source.read_bytes())
+            original = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (source, repair, successor, alias)}
+            inputs = []
+            for path in (successor, source, repair, alias):
+                inputs += ["--execution-journal", str(path)]
+            modes = ["--prior-execution-links", "--reconstruction-links",
+                     "--parent-timeout-links", "--review-request-links"]
+            baseline = run_summary(*inputs, *modes, "--format", "json")
+            result = run_summary(*inputs, *modes, "--checked-repair-links", "--format", "json")
+            self.assertEqual((baseline.returncode, result.returncode), (0, 0), result.stderr)
+            data = json.loads(result.stdout)
+            view = data["execution_journals"]
+            link = view.pop("checked_repair_links")[0]
+            self.assertEqual(data, json.loads(baseline.stdout))
+            self.assertEqual(view["duplicate_inputs_ignored"], 1)
+            self.assertEqual(view["journals"][1]["event_details_omitted"], 10)
+            self.assertNotIn(2, [event["sequence"] for event in view["journals"][1]["events"]])
+            self.assertEqual(link["declaration"], "checked_repair_resume")
+            for role, rows, sequence, number in (
+                ("failure", source_rows, 2, 2), ("diagnosis", source_rows, 3, 2),
+                ("classification", source_rows, 4, 2), ("repair", repair_rows, 6, 3),
+            ):
+                actual = json.loads(rows[sequence])
+                self.assertEqual(link[role]["correspondence"], "matching_metadata")
+                self.assertEqual(link[role]["source_input_number"], number)
+                self.assertEqual(link[role]["reference"], {
+                    "sequence": sequence, "source_line": sequence + 1,
+                    "event_digest": actual["event_digest"], "target_digest": actual["target_digest"],
+                    "event_type": actual["event_type"],
+                })
+            self.assertEqual(link["repair"]["commit_correspondence"], "matching_metadata")
+            self.assertEqual(link["repair"]["observed_accepted_commit"], "1" * 40)
+            self.assertNotEqual(link["failure"]["reference"]["target_digest"],
+                                link["repair"]["reference"]["target_digest"])
+            self.assertEqual(view["execution_authority"], "not_observed")
+            text = run_summary(*inputs, "--checked-repair-links", "--format", "text")
+            self.assertEqual(text.returncode, 0, text.stderr)
+            self.assertNotIn("PRIVATE_", result.stdout + text.stdout + result.stderr + text.stderr)
+            self.assertNotIn("operation:", result.stdout + text.stdout)
+            reordered = run_summary(
+                "--execution-journal", str(repair), "--execution-journal", str(source),
+                "--execution-journal", str(successor), "--checked-repair-links", "--format", "json",
+            )
+            self.assertEqual(reordered.returncode, 0, reordered.stderr)
+            reordered_link = json.loads(reordered.stdout)["execution_journals"]["checked_repair_links"][2]
+            self.assertEqual(reordered_link["child_input_number"], 3)
+            for role in ("failure", "diagnosis", "classification", "repair"):
+                self.assertEqual(reordered_link[role]["reference"], link[role]["reference"])
+            self.assertEqual(reordered_link["repair"]["source_input_number"], 1)
+            self.assertEqual(original, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in original})
+
+    def test_checked_repair_links_distinguish_explicit_absence_and_incomplete_declarations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            successor = Path(tmp) / "child.jsonl"
+            _, _, child = declared_checked_repair_journals()
+            cases = [
+                ("missing_prior", "not_observed"), ("null_prior", "no_checked_repair_declared"),
+                ("missing_transition", "not_observed"), ("null_transition", "no_checked_repair_declared"),
+                ("missing_state", "not_observed"), ("other_state", "not_observed"),
+                ("missing_kind", "not_observed"), ("other_kind", "not_observed"),
+            ]
+            cases += [(f"{operation}:{key}", "not_observed") for operation in ("missing", "null") for key in (
+                "outer_genesis", "outer_chain", "source_genesis_digest", "failure_digest",
+                "diagnosis_digest", "classification_digest", "repair_genesis_digest", "repair_accepted_commit",
+            )]
+            for variant, expected in cases:
+                with self.subTest(variant=variant):
+                    current = copy.deepcopy(child)
+                    initial = current["genesis"]
+                    prior = initial["prior_execution"]
+                    if variant == "missing_prior":
+                        del initial["prior_execution"]
+                    elif variant == "null_prior":
+                        initial["prior_execution"] = None
+                    elif variant == "null_transition":
+                        prior["transition"] = None
+                    elif variant in {"missing_transition", "missing_state"}:
+                        del prior[variant.removeprefix("missing_")]
+                    elif variant == "other_state":
+                        prior["state"] = "repair_required"
+                    elif variant == "missing_kind":
+                        del prior["transition"]["kind"]
+                    elif variant == "other_kind":
+                        prior["transition"]["kind"] = "unknown_future_transition"
+                    else:
+                        operation, key = variant.split(":")
+                        container = prior if key.startswith("outer_") else prior["transition"]
+                        key = {"outer_genesis": "genesis_digest", "outer_chain": "event_chain_digest"}.get(key, key)
+                        if operation == "missing":
+                            del container[key]
+                        else:
+                            container[key] = None
+                    successor.write_text(json.dumps(current) + "\n")
+                    result = run_summary("--execution-journal", str(successor),
+                                         "--checked-repair-links", "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    link = json.loads(result.stdout)["execution_journals"]["checked_repair_links"][0]
+                    self.assertEqual(link["declaration"], expected)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+            for ignored in (None, ["PRIVATE_IGNORED_PATH"], {"path": "../PRIVATE_IGNORED_PATH"},
+                            "../PRIVATE_\x00_PATH"):
+                current = copy.deepcopy(child)
+                current["genesis"]["prior_execution"]["transition"]["checked_repair"] = ignored
+                successor.write_text(json.dumps(current) + "\n")
+                result = run_summary("--execution-journal", str(successor),
+                                     "--checked-repair-links", "--format", "json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                link = json.loads(result.stdout)["execution_journals"]["checked_repair_links"][0]
+                self.assertEqual(link["declaration"], "checked_repair_resume")
+                self.assertEqual([link[role]["correspondence"] for role in (
+                    "failure", "diagnosis", "classification", "repair",
+                )], ["source_not_supplied"] * 4)
+                self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+            refused = run_summary("--checked-repair-links")
+            self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+
+    def test_checked_repair_links_refuse_known_bad_ids_before_missing_qualifiers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            successor = Path(tmp) / "child.jsonl"
+            _, _, child = declared_checked_repair_journals()
+            cases = ["prior_type", "transition_type", "outer_self_missing_transition",
+                     "source_self", "repair_self", "source_equals_repair", "outer_inner_conflict"]
+            cases += ["bad:" + key for key in (
+                "outer_genesis", "outer_chain", "source_genesis_digest", "failure_digest",
+                "diagnosis_digest", "classification_digest", "repair_genesis_digest", "repair_accepted_commit",
+            )]
+            for variant in cases:
+                with self.subTest(variant=variant):
+                    current = copy.deepcopy(child)
+                    initial = current["genesis"]
+                    prior = initial["prior_execution"]
+                    transition = prior["transition"]
+                    del prior["state"]
+                    if variant == "prior_type":
+                        initial["prior_execution"] = ["PRIVATE_INVALID_PRIOR"]
+                    elif variant == "transition_type":
+                        prior["transition"] = ["PRIVATE_INVALID_TRANSITION"]
+                    elif variant == "outer_self_missing_transition":
+                        prior["genesis_digest"] = initial["genesis_digest"]
+                        del prior["transition"]
+                    elif variant == "source_self":
+                        transition["source_genesis_digest"] = initial["genesis_digest"]
+                    elif variant == "repair_self":
+                        transition["repair_genesis_digest"] = initial["genesis_digest"]
+                    elif variant == "source_equals_repair":
+                        transition["source_genesis_digest"] = prior["genesis_digest"]
+                    elif variant == "outer_inner_conflict":
+                        transition["repair_genesis_digest"] = digest_bytes(b"another repair")
+                    else:
+                        key = variant.removeprefix("bad:")
+                        container = prior if key.startswith("outer_") else transition
+                        key = {"outer_genesis": "genesis_digest", "outer_chain": "event_chain_digest"}.get(key, key)
+                        container[key] = True
+                    successor.write_text(json.dumps(current) + "\n")
+                    baseline = run_summary("--execution-journal", str(successor), "--format", "json")
+                    self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                    refused = run_summary("--execution-journal", str(successor), "--checked-repair-links")
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_", refused.stdout + refused.stderr)
+
+    def test_checked_repair_links_separate_record_types_commits_and_missing_prefixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, repair, successor = [root / name for name in ("source.jsonl", "repair.jsonl", "child.jsonl")]
+            cases = [
+                ("authoritative", {2: {"event_type": "authoritative_validation"}}, {}, "failure", "matching_metadata",
+                 "matching_metadata"),
+                ("wrong_failure", {2: {"event_type": "failure_diagnosis"}}, {}, "failure", "conflicting_metadata",
+                 "matching_metadata"),
+                ("wrong_diagnosis", {3: {"event_type": "elapsed_checkpoint"}}, {}, "diagnosis", "conflicting_metadata",
+                 "matching_metadata"),
+                ("wrong_classification", {4: {"event_type": "elapsed_checkpoint"}}, {}, "classification",
+                 "conflicting_metadata", "matching_metadata"),
+                ("wrong_repair", {}, {6: {"event_type": "elapsed_checkpoint"}}, "repair", "conflicting_metadata",
+                 "not_observed"),
+                ("other_commit", {}, {6: {"evidence": {"accepted_source_head": "2" * 40}}}, "repair",
+                 "matching_metadata", "conflicting_metadata"),
+                ("missing_commit", {}, {6: {"evidence": {"private": "PRIVATE_IGNORED_BODY"}}}, "repair",
+                 "matching_metadata", "not_observed"),
+                ("null_commit", {}, {6: {"evidence": {"accepted_source_head": None}}}, "repair",
+                 "matching_metadata", "not_observed"),
+            ]
+            for name, source_changes, repair_changes, role, expected, commit_expected in cases:
+                with self.subTest(case=name):
+                    source_rows, repair_rows, child = declared_checked_repair_journals(
+                        source_overrides=source_changes, repair_overrides=repair_changes,
+                    )
+                    source.write_bytes(b"".join(source_rows))
+                    repair.write_bytes(b"".join(repair_rows))
+                    successor.write_text(json.dumps(child) + "\n")
+                    result = run_summary("--execution-journal", str(successor), "--execution-journal", str(source),
+                                         "--execution-journal", str(repair), "--checked-repair-links", "--format", "json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    link = json.loads(result.stdout)["execution_journals"]["checked_repair_links"][0]
+                    self.assertEqual(link[role]["correspondence"], expected)
+                    self.assertEqual(link["repair"]["commit_correspondence"], commit_expected)
+                    for other in {"failure", "diagnosis", "classification", "repair"} - {role}:
+                        self.assertEqual(link[other]["correspondence"], "matching_metadata")
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+            source_rows, repair_rows, child = declared_checked_repair_journals()
+            successor.write_text(json.dumps(child) + "\n")
+            for name, selected_source, selected_repair, expected, repair_expected, status in (
+                ("unselected_source", None, repair_rows, ["source_not_supplied"] * 3, "matching_metadata", 0),
+                ("unselected_repair", source_rows, None, ["matching_metadata"] * 3, "source_not_supplied", 0),
+                ("short_source", source_rows[:3], repair_rows,
+                 ["matching_metadata", "not_observed", "not_observed"], "matching_metadata", 0),
+                ("broken_source", source_rows[:5] + [b'{"broken":\n'], repair_rows,
+                 ["matching_metadata"] * 3, "matching_metadata", 1),
+                ("short_repair", source_rows, repair_rows[:6], ["matching_metadata"] * 3, "not_observed", 0),
+                ("broken_repair", source_rows, repair_rows + [b'{"broken":\n'],
+                 ["matching_metadata"] * 3, "matching_metadata", 1),
+            ):
+                with self.subTest(case=name):
+                    inputs = ["--execution-journal", str(successor)]
+                    for path, rows in ((source, selected_source), (repair, selected_repair)):
+                        if rows is not None:
+                            path.write_bytes(b"".join(rows))
+                            inputs += ["--execution-journal", str(path)]
+                    result = run_summary(*inputs, "--checked-repair-links", "--format", "json")
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    view = json.loads(result.stdout)["execution_journals"]
+                    link = view["checked_repair_links"][0]
+                    self.assertEqual([link[role]["correspondence"] for role in (
+                        "failure", "diagnosis", "classification",
+                    )], expected)
+                    self.assertEqual(link["repair"]["correspondence"], repair_expected)
+                    self.assertEqual(view["complete"], status == 0)
+            source.write_bytes(b"".join(source_rows))
+            repair.write_bytes(b"".join(repair_rows))
+            for role in ("failure", "diagnosis", "classification", "repair"):
+                for location in ("opaque", "genesis"):
+                    with self.subTest(role=role, location=location):
+                        current = copy.deepcopy(child)
+                        prior = current["genesis"]["prior_execution"]
+                        original_genesis = prior["transition"]["source_genesis_digest"]
+                        value = (digest_bytes(b"unselected event") if location == "opaque"
+                                 else prior["genesis_digest"] if role == "repair" else original_genesis)
+                        if role == "repair":
+                            prior["event_chain_digest"] = value
+                        else:
+                            prior["transition"][role + "_digest"] = value
+                        successor.write_text(json.dumps(current) + "\n")
+                        result = run_summary("--execution-journal", str(successor), "--execution-journal", str(source),
+                                             "--execution-journal", str(repair), "--checked-repair-links", "--format", "json")
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        link = json.loads(result.stdout)["execution_journals"]["checked_repair_links"][0]
+                        self.assertEqual(link[role]["correspondence"],
+                                         "not_observed" if location == "opaque" else "conflicting_metadata")
+
+    def test_checked_repair_links_do_not_treat_malformed_present_commit_as_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_rows, repair_rows, child = declared_checked_repair_journals(
+                repair_overrides={6: {"evidence": {"accepted_source_head": "PRIVATE_BAD_COMMIT"}}},
+            )
+            paths = [root / name for name in ("child.jsonl", "source.jsonl", "repair.jsonl")]
+            for path, raw in zip(paths, ((json.dumps(child) + "\n").encode(),
+                                         b"".join(source_rows), b"".join(repair_rows))):
+                path.write_bytes(raw)
+            inputs = [value for path in paths for value in ("--execution-journal", str(path))]
+            default = run_summary(*inputs, "--format", "json")
+            observed = run_summary(*inputs, "--checked-repair-links", "--format", "json")
+            self.assertEqual(default.returncode, 0, default.stderr)
+            self.assertEqual(observed.returncode, 1, observed.stderr)
+            view = json.loads(observed.stdout)["execution_journals"]
+            self.assertFalse(view["complete"])
+            self.assertEqual(view["journals"][2]["observed_event_count"], 5)
+            self.assertEqual(view["checked_repair_links"][0]["repair"]["correspondence"], "not_observed")
+            self.assertNotIn("PRIVATE_", default.stdout + observed.stdout + observed.stderr)
 
     def test_journal_preserves_producer_time_values_and_text_source_completeness(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

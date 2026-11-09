@@ -1931,6 +1931,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="relate declared parent-validation-timeout source metadata using only explicit journals",
     )
     parser.add_argument(
+        "--checked-repair-links", action="store_true",
+        help="relate declared checked-repair identities using only explicit journals, never repair verification",
+    )
+    parser.add_argument(
         "--review-request-links", action="store_true",
         help="relate declared review reservation digests within each explicit journal prefix, never review verification",
     )
@@ -1942,6 +1946,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--prior-execution-links requires --execution-journal")
     if args.parent_timeout_links and not args.execution_journal:
         parser.error("--parent-timeout-links requires --execution-journal")
+    if args.checked_repair_links and not args.execution_journal:
+        parser.error("--checked-repair-links requires --execution-journal")
     if args.review_request_links and not args.execution_journal:
         parser.error("--review-request-links requires --execution-journal")
     if not args.inputs and not args.omp_session and not args.execution_journal:
@@ -1993,6 +1999,7 @@ def main(argv: list[str] | None = None) -> int:
                 reconstruction_links=args.reconstruction_links,
                 prior_execution_links=args.prior_execution_links,
                 parent_timeout_links=args.parent_timeout_links,
+                checked_repair_links=args.checked_repair_links,
                 review_request_links=args.review_request_links,
                 review_request_byte_limit=MAX_OUTPUT_BYTES if args.review_request_links else None,
             )

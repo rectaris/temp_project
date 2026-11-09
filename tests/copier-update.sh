@@ -1173,6 +1173,91 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     assert request_journal.read_bytes() == b"".join(request_rows)
     assert source.read_bytes() == diagnosis_original
     assert omp_source.read_bytes() == omp_original
+    # Keep declared repair roles distinct in root, fresh and updated consumers.
+    def checked_rows(label, kinds, commit=None):
+        header = copy.deepcopy(initial)
+        header["genesis_digest"] = digest(label.encode())
+        header["prior_execution"] = None
+        rows = [encoded({"record_type": "prospective_execution_journal", "genesis": header})]
+        previous = header["genesis_digest"]
+        for sequence, kind in enumerate(kinds, 1):
+            event = {
+                "schema_version": 8, "sequence": sequence, "event_id": f"checked:{sequence}",
+                "event_type": kind, "target_digest": digest((label + "-patch").encode()),
+                "evidence": {"body": "PRIVATE_CHECKED_BODY", "path": "../PRIVATE_CHECKED_PATH"},
+                "elapsed_seconds": sequence / 2, "monotonic_ns": sequence * 1000,
+                "previous_event_digest": previous,
+            }
+            if kind == "implementation_accepted":
+                event["evidence"]["accepted_source_head"] = commit
+            event["event_digest"] = digest(encoded(event)[:-1])
+            previous = event["event_digest"]
+            rows.append(encoded(event))
+        return header, rows
+    checked_source, checked_source_rows = checked_rows(
+        "installed-failed-source",
+        ["focused_validation", "failure_diagnosis", "repair_classification"] + ["elapsed_checkpoint"] * 27)
+    checked_repair, checked_repair_rows = checked_rows(
+        "installed-accepted-repair", ["implementation_accepted"], "1" * 40)
+    checked_child = copy.deepcopy(initial)
+    checked_child["genesis_digest"] = digest(b"installed-checked-repair-child")
+    checked_child["prior_execution"] = {
+        "state": "accepted", "genesis_digest": checked_repair["genesis_digest"],
+        "event_chain_digest": json.loads(checked_repair_rows[1])["event_digest"],
+        "state_path": "../PRIVATE_REPAIR_STATE_PATH",
+        "transition": {
+            "kind": "checked_repair_resume", "source_genesis_digest": checked_source["genesis_digest"],
+            "failure_digest": json.loads(checked_source_rows[1])["event_digest"],
+            "diagnosis_digest": json.loads(checked_source_rows[2])["event_digest"],
+            "classification_digest": json.loads(checked_source_rows[3])["event_digest"],
+            "repair_genesis_digest": checked_repair["genesis_digest"], "repair_accepted_commit": "1" * 40,
+            "checked_repair": "../PRIVATE_CHECKED_PLAN_PATH",
+        },
+    }
+    checked_paths = [root / name for name in (
+        "checked-child.jsonl", "checked-source.jsonl", "checked-repair.jsonl")]
+    checked_bytes = [
+        encoded({"record_type": "prospective_execution_journal", "genesis": checked_child}),
+        b"".join(checked_source_rows), b"".join(checked_repair_rows)]
+    for path, raw in zip(checked_paths, checked_bytes):
+        path.write_bytes(raw)
+    def checked_run(fmt, selected=True):
+        args = [sys.executable, str(entrypoint), str(source), "--diagnosis-references",
+                "--reconstruction-links", "--prior-execution-links", "--parent-timeout-links",
+                "--review-request-links", "--omp-session", str(omp_source), "--format", fmt]
+        for path in checked_paths:
+            args += ["--execution-journal", str(path)]
+        if selected:
+            args.append("--checked-repair-links")
+        return subprocess.run(args, cwd=project, capture_output=True, text=True, check=False)
+    old_checked = checked_run("json", selected=False)
+    assert old_checked.returncode == 0, old_checked.stderr
+    for fmt in ("json", "text"):
+        result = checked_run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr and "checked:" not in result.stdout
+        if fmt == "json":
+            report = json.loads(result.stdout)
+            links = report["execution_journals"].pop("checked_repair_links")
+            assert report == json.loads(old_checked.stdout)
+            link = links[0]
+            assert link["declaration"] == "checked_repair_resume"
+            assert [link[role]["reference"]["sequence"] for role in (
+                "failure", "diagnosis", "classification", "repair")] == [1, 2, 3, 1]
+            assert [link[role]["correspondence"] for role in (
+                "failure", "diagnosis", "classification", "repair")] == ["matching_metadata"] * 4
+            assert link["repair"]["commit_correspondence"] == "matching_metadata"
+            assert link["repair"]["observed_accepted_commit"] == "1" * 40
+            assert link["failure"]["reference"]["target_digest"] != link["repair"]["reference"]["target_digest"]
+            assert report["execution_journals"]["journals"][1]["event_details_omitted"] == 10
+    assert [path.read_bytes() for path in checked_paths] == checked_bytes
+    checked_paths[1].write_bytes(b"".join(checked_source_rows[:4]) + b'{"broken":\n')
+    partial = checked_run("json")
+    assert partial.returncode == 1, partial.stderr
+    journals = json.loads(partial.stdout)["execution_journals"]
+    assert not journals["complete"]
+    assert journals["checked_repair_links"] == links
+    assert source.read_bytes() == diagnosis_original and omp_source.read_bytes() == omp_original
     omp_link = root / "omp-link"
     omp_link.symlink_to(omp_source)
     refused = subprocess.run(
