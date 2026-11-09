@@ -410,3 +410,4 @@ id	path
 549	docs/plan/checked/2026/11/01-15/549-deliver-bounded-parent-diagnosis-observations.md
 550	docs/plan/checked/2026/11/01-15/550-restore-native-review-test-cache-state.md
 548	docs/plan/checked/2026/11/01-15/548-add-opt-in-retained-native-review-source-references.md
+551	docs/plan/checked/2026/11/01-15/551-observe-declared-checked-repair-links.md
