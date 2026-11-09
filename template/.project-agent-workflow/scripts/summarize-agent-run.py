@@ -1962,6 +1962,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="explicit opaque bytes to compare with retained schema-8 command output digests",
     )
     parser.add_argument(
+        "--command-references", action="store_true",
+        help="project retained schema-8 command declarations without raw files, never execution verification",
+    )
+    parser.add_argument(
         "--omp-session", action="append", default=[], metavar="PATH",
         help="explicit local OMP version-3 JSONL; metadata-only observations, never authority",
     )
@@ -2021,7 +2025,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         records, inventory = load_records(
             list(args.inputs), include_review_receipt=bool(args.review_receipt),
-            include_command_outputs=bool(args.command_output),
+            include_command_outputs=bool(args.command_output) or args.command_references,
             include_diagnosis_references=args.diagnosis_references,
             include_accepted_source_references=args.accepted_source_references,
         )
@@ -2029,6 +2033,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SummaryError("--review-receipt requires an explicitly supplied schema-8 snapshot")
         if args.command_output and not any("projection" in record for record in records):
             raise SummaryError("--command-output requires an explicitly supplied schema-8 snapshot")
+        if args.command_references and not any("projection" in record for record in records):
+            raise SummaryError("--command-references requires an explicitly supplied schema-8 snapshot")
         if args.diagnosis_references and not any("projection" in record for record in records):
             raise SummaryError("--diagnosis-references requires an explicitly supplied schema-8 snapshot")
         if args.accepted_source_references and not any("projection" in record for record in records):

@@ -286,6 +286,19 @@ python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" --review-receipt "$RAW
 - Without the role, do not validate or project this additional digest or change default JSON/text/refusals. `--evidence` remains the separate run-manifest evidence role, including its existing refusal of an unbound supplied file; byte correspondence never replaces its verification.
 
 
+### Explicit Retained Command References
+
+`--command-references` requests retained schema8 command declarations without selecting any additional raw command-capture file. It requires at least one explicitly supplied schema8 snapshot.
+
+```sh
+python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" --command-references --format json
+```
+
+- Reuse the existing `command_outputs` projection described below for `focused`, `authoritative` and `failure`, preserving each reference's pointer, sequence, event/target digests and one-based command positions. JSON and text expose only `command_index`, nullable `output_digest` and declared `exit_status`, never command strings, bodies or declared paths.
+- Apply the same missing/null/empty, integer-status, known-malformed, same-event conflict and unique-key rules over the same already-read snapshot bytes. Keep the existing bounded positional reader's leaf-symlink refusal and identity checks; add no reader, discovery or controller invocation.
+- With no `--command-output`, add no `command_output_inputs`, `output_input_match` or `output_input_numbers`: no raw command bytes were selected for correspondence. A declared status, including zero, is not execution or validation verification; existing `declared_only` and `not_observed` authority/causality remain unchanged.
+- Combining both options preserves the existing raw-byte role and its output unchanged; that role already requests these declarations. Without either option, preserve default command-metadata decoding, output and refusals, all unrelated roles and the shared input/output/privacy/no-write/no-network bounds.
+
 ### Explicit Retained Command Output Byte Correspondence
 
 `--command-output` is a repeatable optional CLI input selecting explicit opaque command-capture file bytes for retained schema8 output-digest correspondence. It requires an explicitly selected schema8 snapshot.
@@ -301,7 +314,7 @@ python3 scripts/summarize-agent-run.py "$EXECUTION_STATE" --command-output "$RAW
 - `output_input_numbers` is a per-command attribute listing every role-local selected raw input number with equal bytes to the declared output digest. Keep all identical-byte copies/repeated paths and each retained reference pointer. Repeated slots for one event do not establish separate command executions. Independently known same-event command counts and per-position digests/statuses must agree; missing declarations do not erase known values or manufacture contradictions.
 - Require unique JSON keys throughout selected supported schema8 snapshots, including command fields and ancestors, through the same already-read bytes. This does not change unrelated legacy/manifest/candidate decoding or decode the opaque inputs.
 - Preserve32 total explicit inputs across all roles,8MiB per raw file,256KiB UTF-8 output, acquisition-change checks and no-write/no-network behavior. Unsafe/nonregular/oversized or observed-changing acquisition refuses before stdout without exposing private original paths or bodies; separate reads promise no atomic multi-file snapshot.
-- Without this role, do not validate/project command metadata or change any default JSON/text/refusal or existing evidence, receipt or journal meaning. `--evidence` remains the run-manifest source-verification role. A byte match never verifies command execution, validation, source authenticity, current permission, complete history, resolved findings or comparative effect; `verification` stays `declared_only` and `execution_authority`/`causal_attribution` stay `not_observed`. Use the adopted controller for actual workflow decisions.
+- Without either `--command-output` or `--command-references`, do not validate/project command metadata or change any default JSON/text/refusal or existing evidence, receipt or journal meaning. `--evidence` remains the run-manifest source-verification role. A byte match never verifies command execution, validation, source authenticity, current permission, complete history, resolved findings or comparative effect; `verification` stays `declared_only` and `execution_authority`/`causal_attribution` stay `not_observed`. Use the adopted controller for actual workflow decisions.
 
 ### Explicit Retained Diagnosis References
 

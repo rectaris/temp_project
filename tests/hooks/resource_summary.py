@@ -1397,6 +1397,166 @@ finally:
             self.assertEqual((retained["receipt_input_match"], retained["receipt_input_numbers"]),
                              ("matching_bytes", [1]))
 
+    def test_command_references_without_capture_and_composes_with_raw_role(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload, raw = command_output_projection()
+            state = write_json(root / "state.json", payload)
+            original = state.read_bytes()
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    baseline = run_summary(str(state), "--format", fmt, command=command)
+                    result = run_summary(str(state), "--command-references", "--format", fmt, command=command)
+                    self.assertEqual((baseline.returncode, result.returncode), (0, 0), result.stderr)
+                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    self.assertNotIn("output_input_match", result.stdout)
+                    self.assertNotIn("output_input_numbers", result.stdout)
+                    if fmt == "text":
+                        statuses, pointer = {}, None
+                        for line in result.stdout.splitlines():
+                            if line.strip().startswith("/current_work/"):
+                                pointer = line.strip().split(":", 1)[0]
+                            elif line.strip().startswith("command_outputs="):
+                                rows = json.loads(line.split("=", 1)[1])
+                                statuses[pointer] = [row["exit_status"] for row in rows]
+                        self.assertEqual(statuses, {"/current_work/failure": [143],
+                                                    "/current_work/focused": [0, -15, None],
+                                                    "/current_work/authoritative": [143]})
+                        stripped = "\n".join(line for line in result.stdout.splitlines()
+                                             if not line.strip().startswith("command_outputs=")) + "\n"
+                        self.assertEqual(stripped, baseline.stdout)
+                        continue
+                    report = json.loads(result.stdout)
+                    self.assertNotIn("command_output_inputs", report)
+                    view = report["execution_runs"][0]["projection"]
+                    self.assertEqual((view["verification"], view["execution_authority"]),
+                                     ("declared_only", "not_observed"))
+                    observed = {}
+                    for ref in view["retained_references"]:
+                        if "command_outputs" in ref:
+                            rows = ref.pop("command_outputs")
+                            observed[ref["pointer"]] = [row["exit_status"] for row in rows]
+                            self.assertTrue(all(set(row) == {"command_index", "output_digest", "exit_status"}
+                                                for row in rows))
+                            self.assertEqual([row["command_index"] for row in rows], list(range(1, len(rows) + 1)))
+                    self.assertEqual(observed, {"/current_work/failure": [143],
+                                                "/current_work/focused": [0, -15, None],
+                                                "/current_work/authoritative": [143]})
+                    self.assertEqual(report, json.loads(baseline.stdout))
+            # The declaration-only calls above had no raw capture file to select.
+            capture = root / "PRIVATE_RAW"
+            capture.write_bytes(raw)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for fmt in ("json", "text"):
+                    arguments = (str(state), "--command-output", str(capture), "--format", fmt)
+                    old = run_summary(*arguments, command=command)
+                    combined = run_summary(*arguments, "--command-references", command=command)
+                    self.assertEqual((old.returncode, combined.returncode), (0, 0), combined.stderr)
+                    self.assertEqual(combined.stdout, old.stdout)
+            self.assertEqual((state.read_bytes(), capture.read_bytes()), (original, raw))
+
+    def test_command_references_preserve_unknown_empty_and_absent_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, _ = command_output_projection()
+            for variant in ("missing", "null", "empty", "absent"):
+                payload = copy.deepcopy(base)
+                focused = payload["current_work"]["focused"]
+                if variant == "missing":
+                    focused["evidence"].pop("commands")
+                elif variant == "absent":
+                    payload["current_work"]["focused"] = None
+                else:
+                    focused["evidence"]["commands"] = [] if variant == "empty" else None
+                state = write_json(root / "state.json", payload)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    with self.subTest(variant=variant, command=command):
+                        result = run_summary(str(state), "--command-references", "--format", "json", command=command)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+                        refs = {ref["pointer"]: ref for ref in view["retained_references"]}
+                        if variant == "absent":
+                            self.assertNotIn("/current_work/focused", refs)
+                            self.assertIn("/current_work/focused", view["null_slots"])
+                        else:
+                            self.assertEqual(refs["/current_work/focused"]["command_outputs"],
+                                             [] if variant == "empty" else None)
+                        self.assertEqual(refs["/current_work/failure"]["command_outputs"][0]["exit_status"], 143)
+
+    def test_command_references_reject_known_invalid_and_alias_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, _ = command_output_projection()
+            for variant in ("array", "item", "digest", "status", "alias_digest", "alias_count", "partial_alias"):
+                payload = copy.deepcopy(base)
+                evidence = payload["current_work"]["focused"]["evidence"]
+                if variant == "array":
+                    evidence["commands"] = "PRIVATE_BAD_ARRAY"
+                elif variant == "item":
+                    evidence["commands"][0] = False
+                elif variant == "digest":
+                    evidence["commands"][0] = {"output_digest": "PRIVATE_BAD_DIGEST"}
+                elif variant == "status":
+                    evidence["commands"][0] = {"exit_status": True}
+                elif variant == "alias_digest":
+                    payload["current_work"]["failure"]["evidence"]["commands"][0]["output_digest"] = digest_bytes(b"other")
+                elif variant == "alias_count":
+                    payload["current_work"]["failure"]["evidence"]["commands"] = []
+                else:
+                    known = payload["current_work"]["authoritative"]
+                    payload["current_work"]["focused"] = copy.deepcopy(known)
+                    payload["current_work"]["focused"]["evidence"]["commands"][0].update(
+                        output_digest=None, exit_status=None)
+                    payload["current_work"]["failure"]["evidence"]["commands"][0]["exit_status"] = 0
+                state = write_json(root / "state.json", payload)
+                for command in (ROOT_SUMMARY, SUMMARY):
+                    with self.subTest(variant=variant, command=command):
+                        default = run_summary(str(state), command=command)
+                        self.assertEqual(default.returncode, 0, default.stderr)
+                        refused = run_summary(str(state), "--command-references", command=command)
+                        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                        self.assertNotIn("PRIVATE_", refused.stdout + refused.stderr)
+
+    def test_command_references_require_snapshot_and_strict_selected_decoding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload, _ = command_output_projection()
+            state = write_json(root / "state.json", payload)
+            legacy = execution_state()
+            legacy["run_id"] = "unrelated-legacy-command-run"
+            legacy_path = write_json(root / "legacy.json", legacy)
+            manifest = run_manifest("unrelated-manifest")
+            manifest["schema_version"] = 8
+            manifest_path = write_json(root / "manifest.json", manifest)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                for unselected in (legacy_path, manifest_path):
+                    refused = run_summary(str(unselected), "--command-references", command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                encoded = json.dumps(payload, sort_keys=True)
+                for ambiguous in (
+                    encoded.replace('"exit_status": 0', '"exit_status": 9, "exit_status": 0', 1),
+                    encoded.replace('"current_work": {', '"current_work": {}, "current_work": {', 1),
+                ):
+                    state.write_text(ambiguous, encoding="utf-8")
+                    self.assertEqual(run_summary(str(state), command=command).returncode, 0)
+                    refused = run_summary(str(state), "--command-references", command=command)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertNotIn("PRIVATE_", refused.stdout + refused.stderr)
+                write_json(state, payload)
+                legacy_entry = '"state": ' + json.dumps(legacy["state"])
+                legacy_path.write_text(json.dumps(legacy, sort_keys=True).replace(
+                    legacy_entry, '"state": "ignored", ' + legacy_entry, 1), encoding="utf-8")
+                manifest_path.write_text(json.dumps(manifest, sort_keys=True).replace(
+                    '"run_id": "unrelated-manifest"', '"run_id": "ignored", "run_id": "unrelated-manifest"', 1),
+                    encoding="utf-8")
+                result = run_summary(str(state), str(legacy_path), str(manifest_path),
+                                     "--command-references", "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["sessions"][0]["run_id"], "unrelated-manifest")
+                old_run = next(run for run in report["execution_runs"] if "projection" not in run)
+                self.assertEqual(old_run["state"], legacy["state"])
+
     def test_command_output_matches_opaque_aliases_and_preserves_declared_statuses(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

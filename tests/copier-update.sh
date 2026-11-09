@@ -1064,6 +1064,70 @@ with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as te
     assert "PRIVATE_" not in refused.stderr
     assert run("json").returncode == 0
     source.write_bytes(original)
+    # Declaration-only consumers need no extra raw capture in any delivery lane.
+    command_state = json.loads(original)
+    command_state["journal"]["event_count"] = 4
+    command_rows = [
+        {"command_index": 1, "output_digest": digest(b"unselected capture"), "exit_status": 1},
+        {"command_index": 2, "output_digest": None, "exit_status": -15},
+        {"command_index": 3, "output_digest": digest(b""), "exit_status": None},
+    ]
+    command_state["current_work"]["focused"] = {
+        "sequence": 3, "event_digest": digest(b"command-focus"), "target_digest": "sha256:" + "a" * 64,
+        "evidence": {"commands": [
+            {"command": "PRIVATE_COMMAND", "output_digest": row["output_digest"], "exit_status": row["exit_status"]}
+            for row in command_rows], "path": "PRIVATE_CAPTURE_REFERENCE"},
+    }
+    command_state["current_work"]["failure"] = copy.deepcopy(command_state["current_work"]["focused"])
+    command_state["current_work"]["authoritative"] = {
+        "sequence": 4, "event_digest": digest(b"command-authoritative"), "target_digest": "sha256:" + "a" * 64,
+        "evidence": {"commands": [{"command": "PRIVATE_COMMAND", "output_digest": None, "exit_status": 0}]},
+    }
+    expected_commands = {
+        "/current_work/focused": command_rows, "/current_work/failure": command_rows,
+        "/current_work/authoritative": [{"command_index": 1, "output_digest": None, "exit_status": 0}],
+    }
+    source.write_text(json.dumps(command_state))
+    command_original = source.read_bytes()
+    for fmt in ("json", "text"):
+        baseline = run(fmt)
+        result = subprocess.run(
+            [sys.executable, str(entrypoint), str(source), str(manifest_path),
+             "--command-references", "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+        assert baseline.returncode == result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr
+        assert "output_input_match" not in result.stdout and "output_input_numbers" not in result.stdout
+        if fmt == "text":
+            observed, pointer = {}, None
+            for line in result.stdout.splitlines():
+                if line.strip().startswith("/current_work/"):
+                    pointer = line.strip().split(":", 1)[0]
+                elif line.strip().startswith("command_outputs="):
+                    observed[pointer] = json.loads(line.split("=", 1)[1])
+            assert observed == expected_commands
+            stripped = "\n".join(line for line in result.stdout.splitlines()
+                                 if not line.strip().startswith("command_outputs=")) + "\n"
+            assert stripped == baseline.stdout
+        else:
+            report = json.loads(result.stdout)
+            assert "command_output_inputs" not in report
+            projection = report["execution_runs"][0]["projection"]
+            assert projection["verification"] == "declared_only"
+            assert projection["execution_authority"] == projection["causal_attribution"] == "not_observed"
+            observed = {row["pointer"]: row.pop("command_outputs")
+                        for row in projection["retained_references"] if "command_outputs" in row}
+            assert observed == expected_commands
+            assert report == json.loads(baseline.stdout)
+    assert source.read_bytes() == command_original
+    command_state["current_work"]["failure"]["evidence"]["commands"][0]["exit_status"] = 0
+    source.write_text(json.dumps(command_state))
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), str(source), "--command-references"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert "PRIVATE_" not in refused.stderr
+    assert run("json").returncode == 0
+    source.write_bytes(original)
     # Exercise the optional surface in the root, fresh copy and every update lane.
     diagnosis_state = json.loads(original)
     diagnosis_state["journal"]["event_count"] = 3
