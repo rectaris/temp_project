@@ -2,6 +2,11 @@
 
 ## 未リリース
 
+- Root用checkerのwitness照合を既存の`copier_plan_alignment.py`へ移し、同じ位置から元の`read`と`fail`を渡すようにした。
+  marker、検査順と失敗時の診断を維持し、module・import・inventory・生成側のコピーは追加しない。
+  実CLIの正常・欠落・競合5ケースは変更前後でstatus・stdout・stderrが一致し、キャッシュなし・あり・別cwdでは実行コードと元のcallbackを確認した。
+  検証権限を変更せず、依存グラフの完全性や保守負担の削減は判定しない。
+
 - 明示した実行journalに対して`--checked-repair-links`を選んだ場合だけ、修復前・修復・再開後の宣言を対応表示できるようにした。
   元の失敗・診断・分類と修復の受入記録を型と位置で照合し、宣言されたcommitと観測したcommitの一致は別に示す。
   欠損は未確認のまま扱い、後続行が壊れても既に読めた対応を維持する。

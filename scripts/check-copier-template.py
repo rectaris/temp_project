@@ -1911,27 +1911,7 @@ def require_sandboxed_plan_worker_alignment() -> None:
                 fail(f"{relative} missing sandboxed model fallback policy marker: {marker}")
         require_spark_named_only_as_retired(relative, text)
 
-    planlib = read("template/.project-agent-workflow/scripts/planlib.py")
-    for marker in (
-        '"validation_witness_schema"',
-        '"validation_witness_map"',
-        "def validate_validation_witness_map",
-        "def validate_legacy_witness_provenance",
-        "def validate_resolved_context_files",
-        "resolved-context-files",
-        "authoritative_only_reason",
-        "skips an available focused witness",
-    ):
-        if marker not in planlib:
-            fail(f"generated plan parser missing validation-witness marker: {marker}")
-    for relative in (
-        "scripts/plan_validation_commands.py",
-        "template/.project-agent-workflow/scripts/plan_validation_commands.py",
-    ):
-        text = read(relative)
-        for marker in ("def load_planlib", "validate_validation_witness_map"):
-            if marker not in text:
-                fail(f"{relative} missing validation-witness check marker: {marker}")
+    copier_plan_alignment.require_plan_validation_witness_alignment(read, fail)
 
 
 def require_orca_coordinator_alignment() -> None:

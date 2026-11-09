@@ -9,7 +9,7 @@
 
 ## Root-Only Plan Source Checks
 
-`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, repair-validation and execution-state source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
+`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, repair-validation, execution-state and validation-witness source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
 
 | Responsibility | Helper | Existing specification |
 | --- | --- | --- |
@@ -19,6 +19,7 @@
 | Repair-validation library byte and mode parity | `require_plan_repair_validation_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Independent Repair Prerequisite |
 | Authoring library and command markers | `require_plan_authoring_entrypoint_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
 | Later execution-state byte, mode and required-marker checks | `require_plan_execution_state_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Independent Repair Prerequisite; `references/orchestration.md`, reviewer registry and checkpoint migration |
+| Generated plan-parser and root/template validation-command witness markers | `require_plan_validation_witness_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input; `references/orchestration.md`, validation-witness migration guardian |
 
 The entrypoint calls each helper once at its former position. Byte/mode checks receive the existing root path and failure callback; command-marker checks receive the existing text reader and failure callback. The module has no implicit root, entrypoint import, target-script import or separate I/O implementation. It uses normal package imports and the standard library, not a discovery registry or custom loader.
 

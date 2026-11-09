@@ -97,3 +97,29 @@ def require_plan_execution_state_alignment(
     ):
         if marker not in execution_state_text:
             fail(f"plan execution state missing confirmed-diagnosis marker: {marker}")
+
+
+def require_plan_validation_witness_alignment(
+    read: Callable[[str], str], fail: Callable[[str], None]
+) -> None:
+    planlib = read("template/.project-agent-workflow/scripts/planlib.py")
+    for marker in (
+        '"validation_witness_schema"',
+        '"validation_witness_map"',
+        "def validate_validation_witness_map",
+        "def validate_legacy_witness_provenance",
+        "def validate_resolved_context_files",
+        "resolved-context-files",
+        "authoritative_only_reason",
+        "skips an available focused witness",
+    ):
+        if marker not in planlib:
+            fail(f"generated plan parser missing validation-witness marker: {marker}")
+    for relative in (
+        "scripts/plan_validation_commands.py",
+        "template/.project-agent-workflow/scripts/plan_validation_commands.py",
+    ):
+        text = read(relative)
+        for marker in ("def load_planlib", "validate_validation_witness_map"):
+            if marker not in text:
+                fail(f"{relative} missing validation-witness check marker: {marker}")
