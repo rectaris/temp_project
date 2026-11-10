@@ -1,6 +1,6 @@
 # Reject failed context producers in existing smoke lifecycle checks
 
-status: in_progress
+status: checked
 primary_invariant: Existing smoke must require successful context production and all original field assertions; POSIX behavior, full validation authority, generated product and external-effect boundaries remain unchanged.
 task_types:
   - template_workflow
@@ -67,9 +67,46 @@ checked_summary_ja: smokeのcontext出力を一度だけ取得し、正しい出
 
 ## Tasks
 
-- [ ] Implement only the existing smoke context consumer assertion with one acquisition, explicit producer failure propagation and the same field regexes; reuse it in normal lifecycle smoke and one meaningful same-script failure-after-valid-output regression.
-- [ ] Exercise actual owned normal, failed-after-output, missing/no-output and large-output cases with original source preservation and observed invocation counts; after actual smoke update only the scoped changelog.
-- [ ] Run parent preflight, fresh exact-target native independent clearing review and every unchanged declared focused/authoritative command with real captures; preserve any actual failure under its existing diagnosis gates.
-- [ ] Commit only the exact reviewed and validated product and record normal parent acceptance plus genuine evidence for the subsequent parent-owned completion, archival, publication and Issue reflection.
+- [x] Implement only the existing smoke context consumer assertion with one acquisition, explicit producer failure propagation and the same field regexes; reuse it in normal lifecycle smoke and one meaningful same-script failure-after-valid-output regression.
+- [x] Exercise actual owned normal, failed-after-output, missing/no-output and large-output cases with original source preservation and observed invocation counts; after actual smoke update only the scoped changelog.
+- [x] Run parent preflight, fresh exact-target native independent clearing review and every unchanged declared focused/authoritative command with real captures; preserve any actual failure under its existing diagnosis gates.
+- [x] Commit only the exact reviewed and validated product and record normal parent acceptance plus genuine evidence for the subsequent parent-owned completion, archival, publication and Issue reflection.
 
 ## Validation Notes
+
+- 製品は`193996b49077036936679d1205a36de1746cbf9d`。
+  変更は`tests/smoke.sh`と`CHANGELOG.md`の2ファイルだけで、元の3行のpipelineを同じassertionへの1呼出しへ置き換えた。
+  assertionはstdout全体を一度だけ取得し、出力元の非0を明示的に返してから元の3正規表現を検査する。
+  通常の生成lifecycleと、正しい出力の後に37で終わる恒久回帰確認が同じassertionを使う。
+- 所有fixtureの実行8ケースで、正常と1MiBの出力は0、必要な各fieldの欠落と空の正常出力は1、正しい出力後の失敗は37、出力なしの失敗は2となった。
+  条件式から呼び出した場合も終了値を保持し、各ケースの実際の出力元起動は1回だった。
+  根拠は`sha256:b04f9d3e4ac013f19b572fc3f4fc95e2476c63f1adbff19e9193d4abda96e625`。
+  元の失敗する消費方式の反例は保持し、555の元smokeや停止したnative操作は再送していない。
+- 変更した実smoke入口を実行して終了0を確認してから、変更履歴を追加した。
+  既存のearly診断3コマンドも終了0で、選択器の未確認2pathと元の正式検証を残した。
+  これらを正式なfocused・authoritativeのreceiptへ流用していない。
+- 正確な最終差分の新規read-only native独立レビューは`none`で、親が既存collectの返す正式コマンドから受領した。
+  元のELF・account・provider経路を使い、継承turnは0、sessionは`sha256:c7c4ccbae77b35a9ab08ecc418d78acfe4899ffbaa0ea147e6a63c01dd76a523`。
+  rawとnormalizedの全4 assistant message、実行された読取りコマンドとmanifestを確認した。
+  指定profileはSol/high/read-onlyであり、named-profile実行とprovider側の確定modelは`not_observed`を保持する。
+
+| Stage | 元の宣言コマンド | 終了値 | 実プロセス時間（秒） |
+| --- | --- | --- | --- |
+| focused | `tests/smoke.sh` | 0 | 141.377 |
+| authoritative | `scripts/lint-project-workflow.sh` | 0 | 2185.120 |
+| authoritative | `tests/smoke.sh` | 0 | 141.700 |
+
+- 全検証は当該taskの`uv run --locked`で実行した。
+  lintにはhooks299件、validation-tools772件、Copier verifier85件の成功が含まれる。
+  focusedのcaptureは`sha256:e0afacf11eec9da889f0431d05bfdd8a46119aef3279fce70b5aecfdbba19b9d`で、元のmandatory両コマンドの出力も保存し、正規の履歴へ登録した。
+  smokeはfallbackで、venv等の警告は保持し、無警告の実行とは扱わない。
+- 最終targetは`sha256:40a3349d778be2871bba63bb4fd17ab6fbec6e4d1457d7b6adee2a579452e38f`で、全検証後もplan・仕様・boundary・scopeとともに同じだった。
+  親は上の製品commitを通常の`implementation_accepted`へ登録した。
+  正規event8は`sha256:3cd04ba274b869999de16ca4cf4c329bd3fa5a4760532e57097ea1818c763e9d`。
+  製品受入れと、後続の完了・保管・管理されたローカル公開・退役・Issue反映は別操作として扱う。
+- 元555のBrokenPipeの正確な原因、一般的な効率・人の時間・費用・保守効果は未確認のまま保持する。
+  template製品、他の試験、宣言済み検証、controller採用、既存停止、権限と外部作用は変更していない。
+  push、PR、release、追加のGUI tabは行っていない。
+- 最初の完了gateの呼出しは、親が`check`に非対応の`--implementation-mode`を渡したため、argparse段階で終了2となった。
+  原出力`sha256:99bbf08077dcf99b20671285ee846c4022dc69839ba76c991f63a7ce07dde5f8`を保持し、実際の`check --help`で対応する引数を確認した。
+  製品やauthoritative検証の失敗には読み替えず、code・台帳・保証を変更して非対応flagを通していない。

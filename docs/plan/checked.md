@@ -415,3 +415,4 @@ id	path
 553	docs/plan/checked/2026/11/01-15/553-observe-declared-accepted-source-references.md
 554	docs/plan/checked/2026/11/01-15/554-observe-declared-command-references.md
 555	docs/plan/checked/2026/11/01-15/555-separate-parsed-execution-report-assembly.md
+556	docs/plan/checked/2026/11/01-15/556-reject-failed-smoke-context-producers.md
