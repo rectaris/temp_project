@@ -1,6 +1,6 @@
 # Preserve semantic-diff producer failure before generated smoke output checks
 
-status: in_progress
+status: checked
 primary_invariant: The generated semantic-diff smoke check cannot accept a failed producer after matching output; it observes one producer result before the original Smoke term predicate, preserves exact nonzero status even conditionally, and retains all original referent/context steps, validation authority and external-effect boundaries.
 task_types:
   - template_workflow
@@ -68,9 +68,40 @@ checked_summary_ja: 生成先semantic-diffの出力判定で、producerの失敗
 
 ## Tasks
 
-- [ ] Add only the scoped single-capture referent assertion, use it at the final generated semantic-diff check and retain one meaningful valid-output/exit37 same-script regression; preserve the existing marker, context guard and all other lifecycle steps.
-- [ ] Exercise fresh owned actual caller cases before/after, including exact nonzero, missing/empty marker, large output and conditional use; run the actual generated lifecycle smoke. Keep original sources/diagnostics and stopped runs unchanged. Only after real smoke update the changelog.
-- [ ] Record parent exact-target preflight, fresh native independent clearing review and all unchanged focused/mandatory commands with actual captures. Read the whole Copier migration guardian before relevant validation. Any actual authoritative failure enters the normal diagnosis gate first.
-- [ ] Commit only exact reviewed/validated product and record normal parent acceptance. Subsequent parent-owned steps complete/archive, commit lifecycle, publish exact local dev, verify published runtime/current-work and own task retirement, then fresh-gate the two Issue17 implementation checkboxes.
+- [x] Add only the scoped single-capture referent assertion, use it at the final generated semantic-diff check and retain one meaningful valid-output/exit37 same-script regression; preserve the existing marker, context guard and all other lifecycle steps.
+- [x] Exercise fresh owned actual caller cases before/after, including exact nonzero, missing/empty marker, large output and conditional use; run the actual generated lifecycle smoke. Keep original sources/diagnostics and stopped runs unchanged. Only after real smoke update the changelog.
+- [x] Record parent exact-target preflight, fresh native independent clearing review and all unchanged focused/mandatory commands with actual captures. Read the whole Copier migration guardian before relevant validation. Any actual authoritative failure enters the normal diagnosis gate first.
+- [x] Commit only exact reviewed/validated product and record normal parent acceptance. Subsequent parent-owned steps complete/archive, commit lifecycle, publish exact local dev, verify published runtime/current-work and own task retirement, then fresh-gate the two Issue17 implementation checkboxes.
 
 ## Validation Notes
+
+- Accepted product: `675eb8f5efa7f7b30c1f7259e4f32bfe2aff59cc`, exactly `tests/smoke.sh` and `CHANGELOG.md`. Normal parent acceptance is sequence 8, `sha256:04c618b45ad73fe9ca1160b9525b7bad0bee616a5bfaf1a6b98f308ac4b149b3`, for reviewed target `sha256:9b508748d2e4001ff0ca7af1c8650dd73ba792e49c65ef993f9c6bab3bdcbc23`. Original authoring was separately published as `94e9261b5e5d41aead635160ca7aa13250e2682a` after full authoring lint/smoke and own authoring retirement.
+- The actual selected source caller ran against eight fresh owned producer fixtures. Other setup commands in that probe were controlled zero-exit fixtures, not proof of real referent lifecycle behavior. Before evidence: `sha256:8bf76929535c99a255b7e1b0fc4ff1c614af96e218146aaf3ccd1d779b5f59fb`; after: `sha256:fdf06d4589ead729bff1c78c4ca8c4e6f667ebe541128f19a67fe1ed7f827d2a`. Each caller invoked semantic-diff once; producer/configuration bytes and each selected source identity were preserved during its probe.
+
+| Owned case | Direct producer exit | Caller before | Caller after |
+| --- | --- | --- | --- |
+| Normal marker | 0 | 0 | 0 |
+| Valid output then failure | 37 | 0 | 37 |
+| Missing marker | 0 | 1 | 1 |
+| Empty success | 0 | 1 | 1 |
+| Empty failure | 2 | 1 | 2 |
+| Conditional valid output then failure | 37 | 0 | 37 |
+| 1MiB successful output | 0 | 0 | 0 |
+| Conditional 1MiB output then failure | 37 | 0 | 37 |
+
+- After-fixture stderr is empty; before-fixture large-output diagnostics are retained. Separately, the existing context guard preserved a fresh owned producer's valid-output exit37 under conditional use in one call, proof `sha256:9d0bf448f5ded6b7f45fb29b04c471d56e1b4de82658188509032ed2dc3c3d4c`. The original557 smoke and its producer were not replayed; its actual producer exit and traceback cause remain unknown.
+- Real changed generated-lifecycle CLI completed in 138.841 seconds, exit 0, `backend=fallback`, output `sha256:e5249f3b877cbcf7c5e117be37cc947d1066da8abfdd8332dc4e7520a428d62b`. Both meaningful failed-producer regressions and the original generated referent/context steps ran through the actual smoke program before the changelog update.
+- Fresh native source review completed with `REVIEW-VERDICT: none`: 206.295 seconds, three raw and three matching normalized assistant messages read, 26 actual completed read commands all exit0 and no unsettled command IDs. Session `sha256:2e205de8015d06a59a031008d7908e2cc2a4585a19ecb71faa05e5f0a6d212b7`; packet `sha256:a058a35e14186502f425f95bbd0180c0bbc1d4f4ae37451cf2881bbdb3a93713`. The canonical reviewer admission is event234, chain `sha256:a336aff1d06675c9aaf7a0677146f712a477537c766e1fa3334fc62865183277`.
+- The manifest separately reports deterministic proxy tool_count27. A parent preparation assertion initially assumed that meant 27 completed raw commands and stopped before any assessment write, admission or validation. Original raw item types/IDs establish 26 completed commands and no unsettled IDs; the proxy mapping difference remains unknown, not normalized. Review was not rerun and no product/receipt/log was rewritten to satisfy that assumption.
+- Existing native preparation consumed original checked authoring bytes `sha256:593581986ed3e46cb0398f0216318be415c4d9c99361f4273be076cb32dd4291` and original before/after stdout captures. Rendered correspondence and retained references matched. Original authenticity, wording/grouping, file origin and semantic sufficiency are not inferred from formatting; main assessed actual behavior separately. Named-profile execution and provider-resolved model remain `not_observed`.
+
+| Unchanged declared command | Actual exit | Seconds |
+| --- | --- | --- |
+| Focused `tests/smoke.sh` | 0 | 139.601 |
+| Mandatory `scripts/lint-project-workflow.sh` | 0 | 2178.308 |
+| Mandatory `tests/smoke.sh` | 0 | 139.358 |
+
+- All commands used `uv run --locked` in this exact task checkout. Full lint completed hooks299, validation-tools772 and verifier85 cases. The whole Copier migration guardian was read directly before relevant validation. Actual smoke captures contain the expected fixture-environment/re-init notices; no global warning-free or all-possible-path claim is made. Existing context predicates, producer source/schema, template/policy/inventories, stderr and other pipelines were not changed.
+- After all declared validation the original four states/four journals retain device, inode, permission bits, links, size, mtime and bytes; frozen548 is unchanged. Original refused/stopped operations and original557 diagnostic smoke were not replayed. Custody proof: `sha256:42fd7d1e7b80e082a48bb4dd96ab5a9241f15dd248f129fda4df29bd1b3838f9`.
+- Required wrap-up feedback was checked and prepared only as ignored local draft `.agent-artifacts/template-feedback/smoke558-producer-status-before-predicate.json`. Exact reviewed record values match the input; template revision and attribution remain unknown. Eligibility `decision: record` is not persistence: no `record` command, tracked feedback file or network submission occurred. Any later persistence needs its own task binding.
+- Main owns evidence, edits, normal receipt/validation acceptance, commits, lifecycle, publication and Issue decisions; native helpers were read-only with no writes/tests/helpers. Subsequent parent-owned completion/archive/source publication and own task retirement remain separate close operations. No new GUI tab, push/PR/release/deployment, product-link change, control adoption, payment, permission or requirement change.
