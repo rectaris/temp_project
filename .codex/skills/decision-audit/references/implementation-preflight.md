@@ -174,7 +174,7 @@ an exemption from declared checks or authority to resume a stopped execution.
 ## Optional Mechanical Native Review Preparation
 
 After the existing parent-owned preflight and review reservation, an adopted
-serial schema-8 native parent-direct run can use mechanical preparation only
+serial native parent-direct run can use mechanical preparation only
 when the installed runner exposes `prepare-native-review`. An unavailable
 operation stays unavailable; it supplies no preparation or review evidence.
 For that installed operation, run `python3 scripts/run-sandboxed-plan-worker.py prepare-native-review`
@@ -196,6 +196,26 @@ Read the original requirements, specifications, current full diff and relevant
 evidence directly. The parent still checks the produced packet independently.
 Genuine independent runtime evidence, turn zero, reviewer uniqueness, verdict,
 all declared validation and final acceptance keep their existing owners/gates.
+
+For current source/range decisions, use the installed `--read-guidance` mode,
+optionally with one explicit owned `--previous-inputs "$prior"`. It emits the
+`reading_guidance` data in the ordinary request; preparation can instead select
+schema5 JSON with `--format json`. This mode includes diff/review references and
+compares explicit schema1/schema2/schema3/schema5 history, without authenticating
+that history or following its old locators.
+Match actual cached bytes to each candidate's named representation before
+reusing an extraction. Changed or unobserved extraction identities require
+current source reads; the policy, plan, specifications, selected authoring
+original and full current scoped diff always require direct reads. Keep unknown
+source ranges, unknown provenance and unresolved findings, and select necessary
+semantic context independently. A candidate is no read-skip or review authority.
+When dispatching, pass the same explicit mode and optional prior selector to
+`dispatch-native-review`; a preparer-only display is not the actual handoff.
+Collection uses the stored selectors and current canonical sources to regenerate
+the exact ordinary request. Keep the owned prior's bytes unchanged through
+collection; changed or missing input must refuse before a receipt candidate.
+Route probes cannot use this mode. The existing packet, source, runtime,
+reservation, verdict, validation and admission gates remain unchanged.
 
 When the installed runner also exposes `dispatch-native-review`, choose
 `--purpose route|review|diagnosis` explicitly and keep each existing phase gate.

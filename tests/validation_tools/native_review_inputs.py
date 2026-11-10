@@ -352,7 +352,8 @@ for line in sys.stdin:
 '''
 
     def dispatch_metadata(self, fixture, runner, *, purpose="route", diagnosis_observations=None,
-                          diagnosis_observations_digest=None, native_run_id="offline-metadata-fixture"):
+                          diagnosis_observations_digest=None, native_run_id="offline-metadata-fixture",
+                          read_guidance=False, previous_inputs=None):
         selected = shutil.which("bash", path=os.defpath)
         if selected is None:
             self.skipTest("The offline native CLI fixture requires an existing Bash ELF")
@@ -371,6 +372,10 @@ for line in sys.stdin:
                  if diagnosis_observations is not None else [])
         if diagnosis_observations_digest is not None:
             extra += ["--diagnosis-observations-digest", diagnosis_observations_digest]
+        if read_guidance:
+            extra += ["--read-guidance"]
+        if previous_inputs is not None:
+            extra += ["--previous-inputs", previous_inputs]
         if purpose != "route":
             extra += ["--lifecycle-state", fixture.lifecycle]
         result = self.command([
@@ -2068,3 +2073,113 @@ for line in sys.stdin:
                                         checker.GENERATED_REQUIRED = generated_members
                                         inventory.write_text(original_update)
                 checker.require_native_review_inputs()
+
+    def test_guidance_keeps_unchanged_hunks_but_requires_changed_and_normative_sources(self):
+        original = [f"line-{index}\n".encode() for index in range(80)]
+        first = original.copy()
+        first[5], first[50] = b"FIRST_PATCH\n", b"SECOND_PATCH\n"
+        changed = first.copy()
+        changed[50] = b"DIFFERENT_SECOND_PATCH\n"
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                previous, previous_runner, _ = self.fixture(generated=generated, products={
+                    "stable.txt": (b"before\n", b"STABLE_PATCH\n"),
+                    "ranges.txt": (b"".join(original), b"".join(first)),
+                })
+                previous.reserve_review()
+                prior_report = json.loads(self.prepare(
+                    previous, previous_runner, "--format", "json", "--diff-locations").stdout)
+                current, runner, _ = self.fixture(generated=generated, products={
+                    "stable.txt": (b"before\n", b"STABLE_PATCH\n"),
+                    "ranges.txt": (b"".join(original), b"".join(changed)),
+                })
+                current.reserve_review()
+                selected = current.file("selected-extraction-prior", prior_report)
+                before = self.snapshot(current)
+                report = json.loads(self.prepare(current, runner, "--format", "json", "--read-guidance",
+                                                 "--previous-inputs", selected).stdout)
+                guide = report["reading_guidance"]
+                self.assertEqual({(row["source"]["path"], row["source"]["before_start"])
+                                  for row in guide["extraction_candidates"]},
+                                 {("ranges.txt", 3), ("stable.txt", 1)})
+                self.assertEqual([(row["source"]["path"], row["source"]["before_start"])
+                                  for row in guide["reread_sources"]], [("ranges.txt", 48)])
+                originals = {row["key"]: row for row in guide["required_direct"]}
+                self.assertTrue({"code:target", "plan", "policy"} <= originals.keys())
+                self.assertEqual(originals["plan"]["path"], str(current.f.plan.relative_to(current.repo)))
+                self.assertEqual(originals["policy"]["path"], str(current.policy_file.relative_to(current.repo)))
+                self.assertTrue(guide["direct_reads_required"])
+                self.assertTrue(guide["cached_representation_check_required"])
+                self.assertTrue(guide["semantic_context_selection_required"])
+                self.assertFalse(guide["grants_authority"])
+                self.assertEqual(before, self.snapshot(current))
+
+    def test_guidance_prior_refuses_forged_ranges_boolean_types_and_comparison_identity(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(
+                    generated=generated, products={"probe.txt": (b"before\n", b"changed\n")})
+                fixture.reserve_review()
+                initial = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--read-guidance").stdout)
+                selected = fixture.file("selected-guidance-baseline", initial)
+                compared = json.loads(self.prepare(fixture, runner, "--format", "json", "--read-guidance",
+                                                  "--previous-inputs", selected).stdout)
+                malformed = {}
+                changed = copy.deepcopy(compared)
+                changed["reading_guidance"]["extraction_candidates"][0]["source"]["after_start"] += 1
+                malformed["forged-range"] = changed
+                changed = copy.deepcopy(compared)
+                changed["reading_guidance"]["cached_representation_check_required"] = 1
+                malformed["integer-is-not-boolean"] = changed
+                changed = copy.deepcopy(compared)
+                next(row for row in changed["comparison"]["references"]
+                     if row["key"] == "plan")["current_identity"] = "sha256:" + "0" * 64
+                malformed["incoherent-current-original"] = changed
+                changed = copy.deepcopy(compared)
+                changed["schema_version"] = 4
+                malformed["unsupported-schema"] = changed
+                for name, value in malformed.items():
+                    with self.subTest(boundary=name):
+                        prior = fixture.file(name, value)
+                        before = self.snapshot(fixture)
+                        refused = self.prepare(fixture, runner, "--format", "json", "--read-guidance",
+                                               "--previous-inputs", prior, check=False)
+                        self.assertNotEqual(0, refused.returncode)
+                        self.assertEqual("", refused.stdout)
+                        self.assertEqual(before, self.snapshot(fixture))
+
+    def test_guidance_collection_refuses_changed_prior_bytes_before_creating_receipt(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated), self.metadata_case(
+                    generated=generated) as (fixture, runner):
+                fixture.route()
+                fixture.reserve_review()
+                report = json.loads(self.prepare(
+                    fixture, runner, "--format", "json", "--read-guidance").stdout)
+                selected = fixture.file("dispatched-guidance-prior", report)
+                original = selected.read_bytes()
+                result, process, _, destination = self.dispatch_metadata(
+                    fixture, runner, purpose="review", read_guidance=True, previous_inputs=selected,
+                    native_run_id=f"review-{fixture.serial}")
+                self.assertEqual(0, result.returncode, result.stderr)
+                # Only the runtime/verdict are synthetic; actual dispatcher and collector run.
+                _, manifest = fixture.receipt(session="guidance-prior-offline-session")
+                process["manifest_path"] = str(manifest)
+                (destination / "process.json").write_text(json.dumps(process))
+                selected.write_bytes(b" \n" + original)  # Same parsed report, different selected bytes.
+                before = self.snapshot(fixture)
+                arguments = [sys.executable, runner, "collect-native-review",
+                             "--evidence-directory", destination, "--event-id", "offline-guidance"]
+                refused = self.command(arguments, fixture.repo, check=False)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                self.assertFalse((destination / "receipt.json").exists())
+                self.assertEqual(before, self.snapshot(fixture))
+                selected.write_bytes(original)  # Restore only the owned fixture input, never a real run.
+                state = fixture.snapshot()
+                collected = json.loads(self.command(arguments, fixture.repo).stdout)
+                self.assertEqual("review", collected["purpose"])
+                self.assertFalse(collected["receipt_admitted"])
+                self.assertFalse(collected["product_accepted"])
+                self.assertEqual(state, fixture.snapshot())

@@ -775,7 +775,8 @@ def _validate_review_locators(controller: ModuleType, keyed: dict[str, Any],
 
 
 def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
-                 diff_locations: bool = False, review_locations: bool = False) -> tuple[dict[str, Any], str]:
+                 diff_locations: bool = False, review_locations: bool = False,
+                 read_guidance: bool = False) -> tuple[dict[str, Any], str]:
     raw = evidence_bytes(reader, path, MAX_REQUEST_BYTES, "previous input report")
 
     def unique_object(pairs):
@@ -791,20 +792,27 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
 
     try:
         report = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
-        has_review_locations = isinstance(report, dict) and report.get("schema_version") == 3
+        has_guidance = isinstance(report, dict) and report.get("schema_version") == 5
+        has_review_locations = isinstance(report, dict) and report.get("schema_version") in (3, 5)
         expected = {"schema_version", "record_type", "purpose", "grants_authority",
                     "direct_reads_required", "unobserved", "review_packet", "references", "comparison"}
         if has_review_locations:
             expected |= {"review_locations", "diff_locations"}
+        if has_guidance:
+            expected |= {"read_guidance", "reading_guidance"}
+        versions = ((1, 2, 3, 5) if read_guidance else (1, 2, 3) if review_locations
+                    else (1, 2) if diff_locations else (1,))
         if (not isinstance(report, dict) or set(report) != expected
                 or type(report["schema_version"]) is not int
-                or report["schema_version"] not in ((1, 2, 3) if review_locations else (1, 2) if diff_locations else (1,))
+                or report["schema_version"] not in versions
                 or report["record_type"] != REPORT_KIND or report["purpose"] not in {"review", "diagnosis"}
                 or report["grants_authority"] is not False or report["direct_reads_required"] is not True
                 or report["unobserved"] != list(UNOBSERVED)):
             raise ValueError("incompatible report")
         if has_review_locations and (report["review_locations"] is not True or type(report["diff_locations"]) is not bool):
             raise ValueError("invalid retained-review mode")
+        if has_guidance and (report["read_guidance"] is not True or report["diff_locations"] is not True):
+            raise ValueError("invalid reading-guidance mode")
         has_diff_locations = report["diff_locations"] if has_review_locations else report["schema_version"] == 2
         packet = report["review_packet"]
         packet_keys = {"plan_digest", "review_target_digest", "admitted_diff_digest",
@@ -877,6 +885,11 @@ def prior_report(reader: ModuleType, controller: ModuleType, path: str, *,
                         or row["locator_changed"] is not None and type(row["locator_changed"]) is not bool):
                     raise ValueError("invalid comparison reference")
                 seen.add(row["key"])
+        if read_guidance:
+            _validate_guidance_comparison(keyed, comparison)
+        if has_guidance and controller.canonical_digest(report["reading_guidance"]) != controller.canonical_digest(
+                _reading_guidance(references, comparison)):
+            raise ValueError("reading guidance differs from its declared references and comparison")
         return keyed, controller.digest(raw)
     except (ValueError, KeyError, TypeError, UnicodeError, RecursionError) as exc:
         raise PreparationError("previous input report is malformed or incompatible; its origin is not verified") from exc
@@ -906,11 +919,98 @@ def compare_references(current: Sequence[dict[str, Any]], previous: dict[str, An
     return comparisons
 
 
+def _validate_guidance_comparison(keyed: dict[str, Any], comparison: dict[str, Any] | None) -> None:
+    """Check declared relationships, never authenticate a prior report's origin."""
+    if comparison is None:
+        return
+    rows = {row["key"]: row for row in comparison["references"]}
+    if not keyed.keys() <= rows.keys():
+        raise ValueError("comparison omits current references")
+    for key, row in rows.items():
+        current = keyed.get(key)
+        old, new = row["previous_identity"], row["current_identity"]
+        status, moved = row["status"], row["locator_changed"]
+        if current is None:
+            valid = new is None and status == ("removed" if old is not None else "unobserved") and moved is None
+        elif new != current["identity"]:
+            valid = False
+        elif old is not None and new is not None:
+            valid = status == ("equal" if old == new else "changed") and type(moved) is bool
+        elif old is None and new is not None:
+            valid = (status == "added" and moved is None or status == "unobserved" and moved is True)
+        elif old is None:
+            valid = status == "unobserved" and (moved is None or moved is False)
+        else:
+            valid = status == "unobserved" and moved is True
+        if not valid:
+            raise ValueError("comparison differs from its current references or identity relationship")
+
+
+def _reading_guidance(references: Sequence[dict[str, Any]],
+                      comparison: dict[str, Any] | None) -> dict[str, Any]:
+    """Organize verified current extraction units without granting reuse or reads."""
+    keyed = {row["key"]: row for row in references}
+    compared = {} if comparison is None else {row["key"]: row for row in comparison["references"]}
+    hunk_parents = {row["locator"]["file_key"] for row in references if row["key"].startswith(DIFF_HUNK_PREFIX)}
+    required, candidates, rereads, unavailable, unresolved = [], [], [], [], []
+
+    def status(key: str) -> str:
+        return compared[key]["status"] if key in compared else "not_compared"
+
+    for row in references:
+        key, identity, locator = row["key"], row["identity"], row["locator"]
+        if identity is None:
+            unavailable.append({"key": key, "comparison_status": status(key)})
+            continue
+        if key in {"code:target", "plan", "policy", "original:authoring"} or key.startswith("specification:"):
+            required.append({"key": key, "path": locator.get("path"), "comparison_status": status(key)})
+            continue
+        if key.startswith(DIFF_HUNK_PREFIX):
+            representation = "git-diff-hunk-bytes"
+            source = {field: locator[field] for field in (
+                "path", "before_start", "before_count", "after_start", "after_count")}
+        elif key.startswith(DIFF_FILE_PREFIX):
+            if key in hunk_parents:
+                continue
+            representation, source = "git-diff-file-block-bytes", {"path": locator["path"]}
+        elif key == REVIEW_SOURCE_KEYS[2]:
+            transcript = keyed[REVIEW_SOURCE_KEYS[0]]
+            location = transcript["locator"]
+            representation = "canonical-json-content-bytes"
+            source = {field: location[field] for field in ("manifest_reference", "manifest_digest", "path")}
+            source.update(transcript_digest=transcript["identity"],
+                          **{field: locator[field] for field in ("record_digest", "record_line", "pointer")})
+        elif key.startswith(("original:before:", "original:after:")):
+            representation, source = "raw-selected-file-bytes", {"path": locator["path"]}
+        else:
+            if key not in {"code:base", "execution:genesis", "retained:review", *REVIEW_SOURCE_KEYS}:
+                unresolved.append(key)
+            continue
+        unit = {"key": key, "identity": identity, "representation": representation, "source": source,
+                "comparison_status": status(key)}
+        relation = compared.get(key)
+        unchanged = (relation is not None and relation["status"] == "equal"
+                     and relation["previous_identity"] == relation["current_identity"] == identity)
+        (candidates if unchanged else rereads).append(unit)
+    for key, row in compared.items():
+        if key not in keyed:
+            unavailable.append({"key": key, "comparison_status": row["status"]})
+    return {"grants_authority": False, "direct_reads_required": True,
+            "cached_representation_check_required": True, "semantic_context_selection_required": True,
+            "previous_report_digest": None if comparison is None else comparison["previous_report_digest"],
+            "previous_origin": "not_observed", "required_direct": required,
+            "context_comparison": [{"key": key, "comparison_status": status(key)}
+                                   for key in ("code:base", "execution:genesis")],
+            "extraction_candidates": candidates, "reread_sources": rereads,
+            "unavailable_references": unavailable, "unresolved_source_ranges": unresolved}
+
+
 def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
             before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
             authoring_input: str | None = None, purpose: str | None = None,
             output_format: str = "text", previous_inputs: str | None = None,
             diff_locations: bool = False, review_locations: bool = False,
+            read_guidance: bool = False,
             diagnosis_observations: str | None = None,
             diagnosis_observations_digest: str | None = None) -> str:
     """Return ordinary instructions followed by the unchanged canonical packet."""
@@ -920,19 +1020,22 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         raise PreparationError("an expected diagnosis report digest requires its explicit report and SHA-256")
     if diagnosis_observations is not None and output_format != "text":
         raise PreparationError("diagnosis observations require text preparation")
-    if diff_locations and output_format != "json":
+    if diff_locations and output_format != "json" and not read_guidance:
         raise PreparationError("diff locations require explicit JSON preparation")
-    if review_locations and output_format != "json":
+    if review_locations and output_format != "json" and not read_guidance:
         raise PreparationError("review locations require explicit JSON preparation")
-    if output_format not in {"text", "json"} or previous_inputs is not None and output_format != "json":
+    if output_format not in {"text", "json"} or (
+            previous_inputs is not None and output_format != "json" and not read_guidance):
         raise PreparationError("previous input comparison requires JSON preparation")
+    if read_guidance:
+        diff_locations = review_locations = True
     with current_inputs(state_path=state_path, run_id=run_id,
                         lifecycle_state=lifecycle_state, purpose=purpose) as inputs:
         controller, state, target, specs, scope, kind = inputs
         if diagnosis_observations is not None and kind != "diagnosis":
             raise PreparationError("parent observations are available only for diagnosis")
         if kind == "route":
-            if output_format != "text" or previous_inputs is not None:
+            if output_format != "text" or previous_inputs is not None or read_guidance:
                 raise PreparationError("route preparation does not expose product input reports")
             if before_evidence or after_evidence or authoring_input:
                 raise PreparationError("route preparation uses no product or private evidence inputs")
@@ -1070,7 +1173,7 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         result = "\n".join(lines) + "\n"
         if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
             raise PreparationError("prepared request exceeds its output resource bound; no required source is omitted")
-        if output_format == "json":
+        if output_format == "json" or read_guidance:
             rows = report_references(controller, state, target, specs, scope, authoring_input,
                                      authoring_metadata, selected, before_evidence, after_evidence, references)
             if review_locations:
@@ -1083,7 +1186,7 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
             if previous_inputs is not None:
                 previous, previous_digest = prior_report(
                     reader, controller, previous_inputs, diff_locations=diff_locations,
-                    review_locations=review_locations)
+                    review_locations=review_locations, read_guidance=read_guidance)
                 comparison = {"previous_report_digest": previous_digest, "previous_origin": "not_observed",
                               "references": compare_references(rows, previous)}
             report = {"schema_version": 3 if review_locations else 2 if diff_locations else 1,
@@ -1093,7 +1196,18 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
                       "references": rows, "comparison": comparison}
             if review_locations:
                 report.update(review_locations=True, diff_locations=diff_locations)
-            result = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
-            if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
-                raise PreparationError("input report exceeds its output resource bound; no verified input is omitted")
+            if read_guidance:
+                report.update(schema_version=5, read_guidance=True,
+                              reading_guidance=_reading_guidance(rows, comparison))
+            if output_format == "json":
+                result = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+                if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
+                    raise PreparationError("input report exceeds its output resource bound; no verified input is omitted")
+            else:
+                lines[-3:-3] = ["", "Advisory data only. Verify actual cached representation bytes and select semantic context under existing permissions; required originals, unresolved findings and authority gates remain unchanged.",
+                                json.dumps({"reading_guidance": report["reading_guidance"]},
+                                           ensure_ascii=True, sort_keys=True, separators=(",", ":"))]
+                result = "\n".join(lines) + "\n"
+                if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
+                    raise PreparationError("prepared request exceeds its output resource bound; no required source is omitted")
         return result

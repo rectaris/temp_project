@@ -421,6 +421,8 @@ def dispatch(args: Any, inputs: Any) -> int:
         raise ExecutionError("existing provider configuration and task authorization must be explicit")
     if not NATIVE_RUN.fullmatch(args.native_run_id):
         raise ExecutionError("native run id must preserve the existing hook's exact identifier")
+    if args.previous_inputs is not None and not args.read_guidance:
+        raise ExecutionError("an explicit prior for native dispatch requires reading guidance")
     if args.diagnosis_observations is not None and args.diagnosis_observations_digest is None:
         raise ExecutionError("dispatch requires the parent-inspected diagnosis report SHA-256")
     environment = process_environment(args.native_run_id, args.native_account_home)
@@ -443,6 +445,7 @@ def dispatch(args: Any, inputs: Any) -> int:
                                       before_evidence=args.before_evidence,
                                       after_evidence=args.after_evidence,
                                       authoring_input=args.authoring_input,
+                                      read_guidance=args.read_guidance, previous_inputs=args.previous_inputs,
                                       diagnosis_observations=args.diagnosis_observations,
                                       diagnosis_observations_digest=args.diagnosis_observations_digest)
             prefix = ("Independent read-only native source task. Parent owns all execution, diagnosis, validation, acceptance and publication decisions. "
@@ -499,6 +502,8 @@ def dispatch(args: Any, inputs: Any) -> int:
             if args.diagnosis_observations is not None:
                 record["diagnosis_observations"] = args.diagnosis_observations
                 record["diagnosis_observations_digest"] = args.diagnosis_observations_digest
+            if args.read_guidance:
+                record.update(read_guidance=True, previous_inputs=args.previous_inputs)
             claim_path, claim_digest, run_directory = _claim_dispatch(reader, controller, state, record, destination)
             record.update(claim_path=str(claim_path), claim_digest=claim_digest)
         record.update(_run_native(reader, [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
@@ -540,6 +545,14 @@ def collect(args: Any, inputs: Any) -> int:
             raise ExecutionError("native process evidence bytes changed")
     if record.get("diagnosis_observations") is not None and record.get("diagnosis_observations_digest") is None:
         raise ExecutionError("selected diagnosis report has no parent-inspected digest")
+    read_guidance, previous_inputs = False, None
+    selection = {"read_guidance", "previous_inputs"} & record.keys()
+    if selection:
+        if (selection != {"read_guidance", "previous_inputs"} or record["read_guidance"] is not True
+                or record["previous_inputs"] is not None
+                and (not isinstance(record["previous_inputs"], str) or not record["previous_inputs"])):
+            raise ExecutionError("selected reading-guidance inputs are incomplete or invalid")
+        read_guidance, previous_inputs = True, record["previous_inputs"]
     with inputs.current_inputs(state_path=record["state_path"], run_id=record["run_id"],
                                lifecycle_state=record["lifecycle_state"], purpose=record["purpose"]) as current:
         controller, state, _, _, _, purpose = current
@@ -556,6 +569,7 @@ def collect(args: Any, inputs: Any) -> int:
                                   before_evidence=record["before_evidence"],
                                   after_evidence=record["after_evidence"],
                                   authoring_input=record["authoring_input"],
+                                  read_guidance=read_guidance, previous_inputs=previous_inputs,
                                   diagnosis_observations=record.get("diagnosis_observations"),
                                   diagnosis_observations_digest=record.get("diagnosis_observations_digest"))
         if (packet_from_request(controller, prepared) != packet
