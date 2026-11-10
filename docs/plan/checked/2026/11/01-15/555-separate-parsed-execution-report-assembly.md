@@ -1,6 +1,6 @@
 # Separate parsed execution-report assembly from CLI ownership
 
-status: in_progress
+status: checked
 primary_invariant: Only execution-row assembly ownership changes; original parsing, I/O, CLI metadata/refusals/privacy/bounds, delivered behavior and advisory authority stay unchanged.
 task_types:
   - template_workflow
@@ -75,9 +75,39 @@ checked_summary_ja: 解析済み実行情報から出力行を作る処理だけ
 
 ## Tasks
 
-- [ ] Move only parsed execution-row assembly into the existing observations module, migrate the known Main caller without compatibility code, and retain all original parser/error/reader/CLI contracts.
-- [ ] Exercise actual before/after Root/shared normal and refusal cases, JSON/text bytes, source identities and code owners; after smoke update paired ownership guidance, module explanation and changelog without widening the five product paths.
-- [ ] Run parent preflight and a fresh exact-target native independent clearing review using original context/registry, then every unchanged declared focused and authoritative command with genuine captures; preserve any failure for its existing diagnosis gates.
-- [ ] Accept and commit only the exact reviewed/validated product; complete/archive normally, commit lifecycle metadata, managed-publish locally with the original owner and retire the own checkout/branch; reflect only supported Issue progress through separate fresh public gates.
+- [x] Move only parsed execution-row assembly into the existing observations module, migrate the known Main caller without compatibility code, and retain all original parser/error/reader/CLI contracts.
+- [x] Exercise actual before/after Root/shared normal and refusal cases, JSON/text bytes, source identities and code owners; after smoke update paired ownership guidance, module explanation and changelog without widening the five product paths.
+- [x] Run parent preflight and a fresh exact-target native independent clearing review using original context/registry, then every unchanged declared focused and authoritative command with genuine captures; preserve any failure for its existing diagnosis gates.
+- [x] Accept and commit only the exact reviewed/validated product; complete/archive normally, commit lifecycle metadata, managed-publish locally with the original owner and retire the own checkout/branch; reflect only supported Issue progress through separate fresh public gates.
 
 ## Validation Notes
+
+- 元の55行は、定義名だけを正規化したModule ASTが移動後と一致した。
+  digestは`sha256:1b03a263a4109aa777224780e8dfd8d2dafa0ceb3a5e6a386eae350624d7b30b`。
+  受入済み別ソースの観測器で2ファイルをデータとして調べ、import記録と空のpotential-runtime-load記録の一致も確認した。
+  完全な動的依存や原本の真正性の保証にはしない。
+- Root／共有CLIの56ケースで変更前後のstdout・stderr・終了値が一致し、Root／共有間も一致した。
+  正常28件、拒否・部分結果28件を区別し、旧形式、既定・任意表示、原本対応、未知・空、重複、同一操作の矛盾、不正JSONとsymlinkを確認した。
+  その後の同じ呼出しの改行だけの整形は、最終ソースによる元4状態・4journalの両入口実行でも確認した。
+- 最終の両入口は終了0で、元8入力のJSON全体は`sha256:508f294331732f2a9e7f69889eab4778d2679cf0333af5381792f885f42c7424`のままだった。
+  各入口で新しい観測側builderが4回呼ばれ、元の状態・projection検査はMainで各4回呼ばれた。
+  別cwdのshadow moduleを使わず、同一processの既存module cacheを保つ追加4実行も同じ出力で終了0だった。
+  元8入力のbytes・inode・mode等と、凍結した旧548の状態・journalを保持した。
+- 実動作確認後に両logging仕様、module説明と変更履歴を更新し、既存journal moduleが解析済み旧形式の行も組み立てる責務を明記した。
+  親と独立レビューが新しい記述を確認し、既存template checkerを仕様全文の意味的一致の証明には使っていない。
+- 既存の早期検査7件はすべて終了0で、未カバー表示を残した。
+  正確な5製品pathの差分`sha256:c42a89e6b0b30c9d5f9723414ae52f246aa172dba3551fdb81fa606da7b3efff`を新しいnative sessionが読取り専用でレビューし、指摘なしだった。
+  元のcontextとregistryを使い、継承0のreceipt、9仕様、manifestと最終差分を正規に照合・登録した。
+  2件のbackend errorと1件の読取りprocess生成失敗は保存し、失敗した仕様範囲の取得成功も確認した。
+- 元のfocused3コマンドは順序を変えずすべて終了0だった。
+  hooks全299件、Root・新規生成・対応7更新先の実Copier検証とtemplate静的検査を含む。
+  正規captureは`sha256:b78886c283cd5a14f3e94b2ac369e7175298b4c2daacdebf2ea8bcc0febf38da`。
+- 元の必須lintは2190.624秒で終了0、hooks299件・validation-tools772件・verifier85件を通過した。
+  元のsmokeは138.003秒、`backend=fallback`で終了0だった。
+  smoke中の生成先lint-plan-docsのprint-contextでBrokenPipeError表示があり、原出力67–74行を保持した。
+  警告のない実行とは扱わず、正確な原因の確定、表示抑制、確認用再実行や対象外の検証修正は行っていない。
+  正規captureは`sha256:95d6e3d6f84ce8bd77b884e1e879d579e41583270d6fa1f5b12e150584d2c8d1`。
+- 親は同じ5pathだけの製品`424fd18255979a56795c1eb7595fe7b9dc49a2d2`をcommitし、元の外部ledgerで正規に受け入れた。
+  この履歴の保管と反映は既存の完了・archive・managed-publish経路と元のowner-idで行い、公開・退役後のIssue反映は別の新しいpublic gateを使う。
+  新module、import、alias、reader、parser、loader、controller採用、provider・権限変更、pushやGUI tab追加はない。
+  全Issueの完了、保守負担の改善、未知の履歴や元の停止の解除は示さない。
