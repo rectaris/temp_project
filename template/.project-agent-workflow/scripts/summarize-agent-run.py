@@ -1557,63 +1557,6 @@ def summarize_model_evidence(
     }
 
 
-def _execution_run_report(
-    record: dict[str, Any], manifests: set[str], *,
-    review_receipts: list[dict[str, Any]] | None = None,
-    command_output_numbers: dict[str, list[int]] | None = None,
-) -> dict[str, Any]:
-    run = {
-        "run_id": record["identity"], "source_digest": record["source_digest"],
-        "plan_path": record["plan_path"], "state": record["state"],
-        "event_count": record["event_count"], "counters": record["counters"],
-        "reason_codes": record["reason_codes"],
-    }
-    if "projection" in record:
-        projection = record["projection"]
-        references = []
-        for reference in projection["retained_references"]:
-            manifest = reference.get("manifest_digest")
-            row = {
-                **reference,
-                "manifest_input_match": (
-                    "not_observed" if manifest is None else
-                    "matching_bytes" if manifest in manifests else "no_matching_bytes"
-                ),
-            }
-            if review_receipts is not None and "receipt_digest" in reference:
-                receipt = reference["receipt_digest"]
-                numbers = [
-                    source["input_number"] for source in review_receipts
-                    if source["source_digest"] == receipt
-                ] if receipt is not None else []
-                row.update(
-                    receipt_input_match=(
-                        "not_observed" if receipt is None else
-                        "matching_bytes" if numbers else "no_matching_bytes"
-                    ),
-                    receipt_input_numbers=numbers,
-                )
-            if command_output_numbers is not None and reference.get("command_outputs") is not None:
-                outputs = []
-                for command in reference["command_outputs"]:
-                    output = command["output_digest"]
-                    numbers = command_output_numbers.get(output, []) if output is not None else []
-                    outputs.append({
-                        **command,
-                        "output_input_match": (
-                            "not_observed" if output is None else
-                            "matching_bytes" if numbers else "no_matching_bytes"
-                        ),
-                        "output_input_numbers": numbers,
-                    })
-                row["command_outputs"] = outputs
-            references.append(row)
-        run["projection"] = {**projection, "retained_references": references}
-        if review_receipts is not None:
-            run["projection"]["receipt_verified"] = "not_observed"
-    return run
-
-
 def build_report(
     records: list[dict[str, Any]],
     inventory: list[dict[str, Any]],
@@ -1664,8 +1607,10 @@ def build_report(
             if record["kind"] == "candidate_manifest"
         ],
         "execution_runs": [
-            _execution_run_report(record, manifests, review_receipts=review_receipts,
-                                  command_output_numbers=output_numbers)
+            execution_journal_observations.build_execution_run(
+                record, manifests, review_receipts=review_receipts,
+                command_output_numbers=output_numbers,
+            )
             for record in records
             if record["kind"] == "execution_state"
         ],
