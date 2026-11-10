@@ -2,6 +2,9 @@
 
 ## 未リリース
 
+- `tests/smoke.sh`の生成先`semantic-diff`検査で、出力元の成功を確認してから元の文字列を判定するようにした。
+  出力を一度だけ受け取り、有効な出力後の非0終了も元の終了値で返す。既存contextの3項目と他のreferent手順は維持する。
+
 - `summarize-agent-run.py`のresource項目名の重複定義を除き、既存のimport先`agent_log_manifest.py`の定義を直接参照するようにした。
   集計関数と元の項目・順序・検証・例外・入出力は維持し、新moduleやaliasは追加しない。
 

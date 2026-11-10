@@ -887,6 +887,35 @@ run_plan_fail_closed_smoke() {
   rm "$out/$replan_plan"
 }
 
+assert_generated_referent_diff() {
+  referent_diff_dir=$1
+  referent_diff_contract=$2
+  referent_diff=$(
+    cd "$referent_diff_dir" &&
+      python3 .project-agent-workflow/scripts/referent-contract.py semantic-diff "$referent_diff_contract"
+  ) || return "$?"
+  printf '%s\n' "$referent_diff" | grep 'Smoke term' >/dev/null || return "$?"
+}
+
+run_referent_producer_failure_smoke() {
+  referent_failure_dir="$tmp/referent-producer-failure"
+  mkdir -p "$referent_failure_dir/.project-agent-workflow/scripts"
+  cat >"$referent_failure_dir/.project-agent-workflow/scripts/referent-contract.py" <<'EOF_REFERENT_PRODUCER_FAILURE'
+print("Smoke term")
+raise SystemExit(37)
+EOF_REFERENT_PRODUCER_FAILURE
+  if assert_generated_referent_diff "$referent_failure_dir" .agent-artifacts/referent-contracts/smoke/contract.json; then
+    echo "smoke referent diff check accepted a failed producer after valid output" >&2
+    exit 1
+  else
+    referent_failure_status=$?
+  fi
+  if [ "$referent_failure_status" -ne 37 ]; then
+    echo "smoke referent diff check did not preserve the producer failure status" >&2
+    exit 1
+  fi
+}
+
 run_referent_contract_smoke() {
   out=$1
   contract=.agent-artifacts/referent-contracts/smoke/contract.json
@@ -901,7 +930,7 @@ run_referent_contract_smoke() {
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py record-draft "$contract" >/dev/null)
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py close-advisory "$contract" --reason 'generated smoke completed')
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py check "$contract" >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py semantic-diff "$contract" | grep -q 'Smoke term')
+  assert_generated_referent_diff "$out" "$contract"
 }
 
 run_human_report_smoke() {
@@ -1512,6 +1541,7 @@ Second line'
 assert_rejected_input multiline-purpose project_purpose "$multiline_purpose"
 
 run_context_producer_failure_smoke
+run_referent_producer_failure_smoke
 run_plan_lifecycle_smoke "$tmp/typescript"
 run_validation_witness_map_smoke "$tmp/typescript"
 run_plan_archive_compatibility_smoke "$tmp/typescript"
