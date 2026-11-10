@@ -377,14 +377,45 @@ assert_generated_whitespace_range() {
   fi
 }
 
+assert_generated_task_context() {
+  task_context_dir=$1
+  task_context_plan=$2
+  task_context=$(
+    cd "$task_context_dir" &&
+      .project-agent-workflow/scripts/select-task-context.sh "$task_context_plan"
+  ) || return "$?"
+  printf '%s\n' "$task_context" | grep '^TASK_TYPES=environment_data_flow$' >/dev/null || return "$?"
+  printf '%s\n' "$task_context" | grep '^WRITE_SCOPE=src/smoke-target.ts$' >/dev/null || return "$?"
+  printf '%s\n' "$task_context" | grep '^CONTEXT_FILES=$' >/dev/null || return "$?"
+}
+
+run_context_producer_failure_smoke() {
+  context_failure_dir="$tmp/context-producer-failure"
+  mkdir -p "$context_failure_dir/.project-agent-workflow/scripts"
+  cat >"$context_failure_dir/.project-agent-workflow/scripts/select-task-context.sh" <<'EOF_CONTEXT_PRODUCER_FAILURE'
+#!/bin/sh
+printf '%s\n' 'TASK_TYPES=environment_data_flow' 'WRITE_SCOPE=src/smoke-target.ts' 'CONTEXT_FILES='
+exit 37
+EOF_CONTEXT_PRODUCER_FAILURE
+  chmod +x "$context_failure_dir/.project-agent-workflow/scripts/select-task-context.sh"
+  if assert_generated_task_context "$context_failure_dir" docs/plan/active/001-sample.md; then
+    echo "smoke context check accepted a failed producer after valid output" >&2
+    exit 1
+  else
+    context_failure_status=$?
+  fi
+  if [ "$context_failure_status" -ne 37 ]; then
+    echo "smoke context check did not preserve the producer failure status" >&2
+    exit 1
+  fi
+}
+
 run_plan_lifecycle_smoke() {
   out=$1
   (cd "$out" && create_admitted_plan active sample --summary "Sample work." --summary-ja "サンプル作業を行う。" >/dev/null)
   (cd "$out" && test -f docs/plan/active/001-sample.md)
   (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^TASK_TYPES=environment_data_flow$')
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^WRITE_SCOPE=src/smoke-target.ts$')
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^CONTEXT_FILES=$')
+  assert_generated_task_context "$out" docs/plan/active/001-sample.md
   if grep -q '^expected_output:' "$out/docs/plan/active/001-sample.md"; then
     echo "create-plan emitted removed expected_output field" >&2
     exit 1
@@ -1480,6 +1511,7 @@ multiline_purpose='First line
 Second line'
 assert_rejected_input multiline-purpose project_purpose "$multiline_purpose"
 
+run_context_producer_failure_smoke
 run_plan_lifecycle_smoke "$tmp/typescript"
 run_validation_witness_map_smoke "$tmp/typescript"
 run_plan_archive_compatibility_smoke "$tmp/typescript"
