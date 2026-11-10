@@ -1,6 +1,6 @@
 # Add opt-in retained event source locations to native preparation
 
-status: in_progress
+status: backlog
 primary_invariant: Optional native event locations identify only retained events in the already verified current journal, preserving defaults, packet, privacy, unknowns and every source, review, validation and authority gate.
 task_types:
   - template_workflow

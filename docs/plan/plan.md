@@ -9,4 +9,4 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-559	docs/plan/active/559-add-opt-in-retained-event-source-locations.md	in_progress
+562	docs/plan/active/562-connect-verified-extraction-and-reread-guidance-to-reviews.md	in_progress
