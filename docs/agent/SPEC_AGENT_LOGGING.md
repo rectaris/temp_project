@@ -241,6 +241,7 @@ The shared input primitives have one canonical owner; OMP interpretation is not 
 
 | Module | Responsibility |
 | --- | --- |
+| `agent_log_manifest.py` | Resource metric names and model-observation schema/source interpretation |
 | `observation_inputs.py` | Anchored acquisition, post-read source identity, acquisition errors, duplicate-key rejection and numeric JSON hooks |
 | `omp_session_observations.py` | OMP record interpretation, response timing, statistics and OMP-specific bounds |
 | `execution_journal_observations.py` | Journal schema, checked-prefix decoding, digest checks, reference lookup and execution-run assembly from parsed records |
@@ -248,6 +249,9 @@ The shared input primitives have one canonical owner; OMP interpretation is not 
 
 Execution-run assembly consumes already parsed legacy/schema8 records and the caller's explicitly selected digest indexes without opening files or validating records.
 Snapshot validation, original exceptions and input-role/decoder boundaries remain in the shared summary implementation.
+
+The summary takes its ordered resource metric names from the already imported producer rather than maintaining a second field list.
+The metric-unit helper and metric, duration and explicit billed-cost aggregation stay in the summary, along with the original schema, provenance, missingness and refusal checks.
 
 The three consumers import shared primitives directly from `observation_inputs.py`, not through the OMP reader.
 The root entrypoint delegates to the same installed summary and shared module rather than maintaining another copy.

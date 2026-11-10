@@ -43,16 +43,6 @@ EXECUTION_STATE_SCHEMA_VERSION = 6
 
 TELEMETRY_MAX_DURATION_SECONDS = 31_536_000.0
 
-RESOURCE_METRICS = (
-    "provider_input_tokens",
-    "provider_cached_input_tokens",
-    "provider_output_tokens",
-    "provider_reasoning_tokens",
-    "model_response_count",
-    "compaction_count",
-    "helper_turn_count",
-    "tool_call_count",
-)
 EVIDENCE_SOURCES = ("external_transcript", "codex_hooks")
 # The model contract is owned by agent_log_manifest, which produces every
 # summary this command reports. Sourcing the constants and the source scan from
@@ -644,10 +634,10 @@ def parse_run_manifest(payload: dict[str, Any], path: str, source_digest: str) -
     }
 
     raw_metrics = observations["metrics"]
-    if not isinstance(raw_metrics, dict) or set(raw_metrics) != set(RESOURCE_METRICS):
+    if not isinstance(raw_metrics, dict) or set(raw_metrics) != set(agent_log_manifest.RESOURCE_METRICS):
         raise SummaryError("resource observation metrics have an invalid exact field shape")
     metrics: dict[str, dict[str, Any]] = {}
-    for metric in RESOURCE_METRICS:
+    for metric in agent_log_manifest.RESOURCE_METRICS:
         observation = raw_metrics[metric]
         if not isinstance(observation, dict) or set(observation) != {"status", "value", "provenance"}:
             raise SummaryError(f"resource metric {metric} has an invalid exact field shape")
@@ -1093,7 +1083,7 @@ def verify_evidence(
 def summarize_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     manifests = [record for record in records if record["kind"] == "run_manifest"]
     summary: dict[str, Any] = {}
-    for metric in RESOURCE_METRICS:
+    for metric in agent_log_manifest.RESOURCE_METRICS:
         buckets: dict[str, dict[str, Any]] = {}
         observed = 0
         for record in manifests:

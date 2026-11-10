@@ -2,6 +2,9 @@
 
 ## 未リリース
 
+- `summarize-agent-run.py`のresource項目名の重複定義を除き、既存のimport先`agent_log_manifest.py`の定義を直接参照するようにした。
+  集計関数と元の項目・順序・検証・例外・入出力は維持し、新moduleやaliasは追加しない。
+
 - `tests/smoke.sh`のcontext検査で、出力元を一度だけ実行し、必要な行が出ていても非0終了を失敗として返すようにした。
   元の3項目の検査を維持し、出力全体を受け取ってから確認する。
 
