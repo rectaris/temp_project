@@ -419,3 +419,4 @@ id	path
 557	docs/plan/checked/2026/11/01-15/557-reuse-producer-resource-metric-contract.md
 558	docs/plan/checked/2026/11/01-15/558-reject-failed-smoke-referent-producers.md
 562	docs/plan/checked/2026/11/01-15/562-connect-verified-extraction-and-reread-guidance-to-reviews.md
+563	docs/plan/checked/2026/11/01-15/563-complete-issue16-shared-validation-responsibilities.md
