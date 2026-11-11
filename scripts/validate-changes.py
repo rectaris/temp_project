@@ -303,22 +303,28 @@ def regular_command_files(command: list[str]) -> bool:
 
 
 def normative_registrations() -> set[str]:
-    """Read existing literal registrations without importing checker code."""
-    source = "scripts/check-root-agent-policy.py"
-    if not regular_check(source):
-        return set()
-    names = {"REQUIRED_ROOT_FILES", "DECISION_REUSE_REFERENCE", "DECISION_REUSE_GENERATED_REFERENCE"}
+    """Read the two fixed declaration owners without importing their code."""
+    sources = (
+        ("scripts/check-root-agent-policy.py", {"REQUIRED_ROOT_FILES"}),
+        (
+            "scripts/project_workflow/decision_reuse_contract.py",
+            {"DECISION_REUSE_REFERENCE", "DECISION_REUSE_GENERATED_REFERENCE"},
+        ),
+    )
     values: dict[str, object] = {}
     try:
-        tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
-        for node in tree.body:
-            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-                continue
-            target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in names:
-                if target.id in values:
-                    return set()
-                values[target.id] = ast.literal_eval(node.value)
+        for source, names in sources:
+            if not regular_check(source):
+                return set()
+            tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                    continue
+                target = node.targets[0]
+                if isinstance(target, ast.Name) and target.id in names:
+                    if target.id in values:
+                        return set()
+                    values[target.id] = ast.literal_eval(node.value)
     except (OSError, UnicodeError, SyntaxError, ValueError):
         return set()
     required = values.get("REQUIRED_ROOT_FILES")
@@ -360,7 +366,7 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
     choose(
         ["python3", "scripts/check-root-agent-policy.py", "--include-holdout"],
         normative, "Existing normative, routing and preflight-reference prose checks.",
-        "scripts/check-root-agent-policy.py:literal path registrations",
+        "Root policy and shared decision-reuse contract:literal path registrations",
     )
     distribution = [
         path for path in paths if path.startswith("template/") or path in {

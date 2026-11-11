@@ -79,6 +79,8 @@ SOURCE_REQUIRED = [
     "scripts/project_workflow/__init__.py",
     "scripts/project_workflow/copier_inventory.py",
     "scripts/project_workflow/copier_plan_alignment.py",
+    "scripts/project_workflow/decision_reuse_contract.py",
+    "scripts/project_workflow/mcp_scenarios.py",
     "scripts/parent-authority.py",
     "scripts/member-snapshots.py",
     "scripts/project_workflow/member_snapshots.py",

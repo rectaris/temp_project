@@ -266,6 +266,63 @@ class ValidateChangesTest(unittest.TestCase):
         self.assertEqual([], uncovered)
         module.validate_selected_commands(commands)
 
+    def test_registration_selection_does_not_execute_declared_owners(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "inert_registration_selection")
+        reference = ".codex/skills/decision-audit/references/implementation-preflight.md"
+        stale_reference = "references/stale-entrypoint-registration.md"
+        foreign_required = "docs/agent/foreign-shared-registration.md"
+        command = ["python3", "scripts/check-root-agent-policy.py", "--include-holdout"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "registration-source-executed"
+            canary = (
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n"
+            )
+            entrypoint = root / "scripts/check-root-agent-policy.py"
+            entrypoint.parent.mkdir(parents=True)
+            entrypoint.write_text(
+                "REQUIRED_ROOT_FILES = ['docs/agent/existing-policy.md']\n"
+                f"DECISION_REUSE_REFERENCE = {stale_reference!r}\n"
+                "DECISION_REUSE_GENERATED_REFERENCE = 'references/stale-generated.md'\n"
+                + canary,
+                encoding="utf-8",
+            )
+            shared = root / "scripts/project_workflow/decision_reuse_contract.py"
+            shared.parent.mkdir()
+            declarations = (
+                f"DECISION_REUSE_REFERENCE = {reference!r}\n"
+                "DECISION_REUSE_GENERATED_REFERENCE = "
+                "'.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md'\n"
+                f"REQUIRED_ROOT_FILES = [{foreign_required!r}]\n"
+            )
+            shared.write_text(declarations + canary, encoding="utf-8")
+            module.ROOT = root
+            commands, _, uncovered = module.early_commands(
+                [reference, stale_reference, foreign_required], "all"
+            )
+            self.assertIn(command, commands)
+            self.assertNotIn(reference, uncovered)
+            self.assertIn(stale_reference, uncovered)
+            self.assertIn(foreign_required, uncovered)
+            self.assertFalse(marker.exists(), "selection executed a declaration owner")
+            for name, source in (
+                ("duplicate", declarations + f"DECISION_REUSE_REFERENCE = {reference!r}\n" + canary),
+                ("syntax", "import (\n"),
+                ("missing", None),
+            ):
+                with self.subTest(source=name):
+                    if source is None:
+                        shared.unlink()
+                    else:
+                        shared.write_text(source, encoding="utf-8")
+                    commands, _, uncovered = module.early_commands([reference], "all")
+                    self.assertNotIn(command, commands)
+                    self.assertIn(reference, uncovered)
+                    self.assertFalse(marker.exists(), "refused selection executed its input")
+
     def test_early_actual_reference_violation_stops_before_broad_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

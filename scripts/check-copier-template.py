@@ -48,6 +48,59 @@ def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+def _require_shared_contract_origin(module: object, source: Path) -> None:
+    filename = getattr(module, "__file__", None)
+    origin = getattr(getattr(module, "__spec__", None), "origin", None)
+    if (
+        not isinstance(filename, str)
+        or not isinstance(origin, str)
+        or Path(filename).resolve() != source
+        or Path(origin).resolve() != source
+    ):
+        fail(f"shared validation contract origin differs from this checkout: {source.name}")
+
+
+def _checked_shared_contracts():
+    import project_workflow
+
+    directory = (Path(__file__).resolve().parent / "project_workflow").resolve()
+    package_source = getattr(project_workflow, "__file__", None)
+    if (
+        not isinstance(package_source, str)
+        or Path(package_source).resolve() != directory / "__init__.py"
+        or tuple(Path(path).resolve() for path in project_workflow.__path__) != (directory,)
+    ):
+        fail("shared validation package origin differs from this checkout")
+    decision_cached = "project_workflow.decision_reuse_contract" in sys.modules
+    mcp_cached = "project_workflow.mcp_scenarios" in sys.modules
+    from project_workflow import decision_reuse_contract
+    from project_workflow import mcp_scenarios
+
+    for module, filename, cached in (
+        (decision_reuse_contract, "decision_reuse_contract.py", decision_cached),
+        (mcp_scenarios, "mcp_scenarios.py", mcp_cached),
+    ):
+        source = (directory / filename).resolve()
+        _require_shared_contract_origin(module, source)
+        if cached:
+            # reload retains removed globals; these stateless contracts must not.
+            for name in tuple(vars(module)):
+                if name not in (
+                    "__name__", "__loader__", "__package__", "__spec__",
+                    "__file__", "__cached__", "__builtins__",
+                ):
+                    del vars(module)[name]
+            importlib.reload(module)
+            _require_shared_contract_origin(module, source)
+    return decision_reuse_contract, mcp_scenarios
+
+
+def _ensure_shared_contracts() -> None:
+    global decision_reuse_contract, mcp_scenarios
+    if "decision_reuse_contract" not in globals():
+        decision_reuse_contract, mcp_scenarios = _checked_shared_contracts()
+
+
 def normalized_template_core(path: str) -> str:
     return (
         read(path)
@@ -1160,16 +1213,6 @@ def require_development_direction_alignment() -> None:
     if 'REQUIRE_COPIER=1 python3 "$root/tests/test-template-feedback-pipeline.py"' not in lint:
         fail("required lint must demand a real Copier round trip")
 
-def load_root_policy_module():
-    spec = importlib.util.spec_from_file_location(
-        "decision_reuse_root_policy", ROOT / "scripts/check-root-agent-policy.py"
-    )
-    if spec is None or spec.loader is None:
-        fail("could not load the root agent policy module")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 def require_decision_reuse_alignment() -> None:
     pairs = (
@@ -1192,20 +1235,20 @@ def require_decision_reuse_alignment() -> None:
 
     # The generated skills must carry the routed instruction itself, as whole
     # lines, so a negated or reworded route cannot pass on path presence alone.
-    policy = load_root_policy_module()
-    for root_skill in sorted(policy.DECISION_REUSE_SKILL_INSTRUCTIONS):
+    _ensure_shared_contracts()
+    for root_skill in sorted(decision_reuse_contract.DECISION_REUSE_SKILL_INSTRUCTIONS):
         generated_skill = "template/" + root_skill.replace(
             ".codex/skills/", ".project-agent-workflow/skills/", 1
         )
         generated_text = read(generated_skill)
-        for defect in policy.markdown_prose_defects(generated_text):
+        for defect in decision_reuse_contract.markdown_prose_defects(generated_text):
             fail(
                 f"{generated_skill} must stay plain Markdown prose to carry a routed "
                 f"instruction: {defect}"
             )
-        lines = policy.markdown_prose_lines(generated_text)
-        for expected in policy.decision_reuse_instruction_lines(
-            root_skill, policy.DECISION_REUSE_GENERATED_REFERENCE
+        lines = decision_reuse_contract.markdown_prose_lines(generated_text)
+        for expected in decision_reuse_contract.decision_reuse_instruction_lines(
+            root_skill, decision_reuse_contract.DECISION_REUSE_GENERATED_REFERENCE
         ):
             if expected not in lines:
                 fail(
@@ -1213,7 +1256,7 @@ def require_decision_reuse_alignment() -> None:
                     f"{expected}"
                 )
 
-    for root_path, instructions in policy.ASSUMPTION_GUIDANCE_LINES.items():
+    for root_path, instructions in decision_reuse_contract.ASSUMPTION_GUIDANCE_LINES.items():
         if root_path.startswith("tests/"):
             continue
         template_path = "template/.project-agent-workflow/" + root_path.removeprefix(".codex/")
@@ -3558,24 +3601,18 @@ Read `.project-agent-workflow/skills/mcp-ops/SKILL.md` completely and follow it.
     scenarios = fixture.get("scenarios", [])
     if not requirements or any(item.get("critical") is not True for item in requirements):
         fail("mcp-ops scenarios must keep every declared requirement critical")
-    evaluator_spec = importlib.util.spec_from_file_location(
-        "mcp_root_policy_evaluator", ROOT / "scripts/check-root-agent-policy.py"
-    )
-    if evaluator_spec is None or evaluator_spec.loader is None:
-        fail("could not load the independent mcp scenario evaluator")
-    evaluator = importlib.util.module_from_spec(evaluator_spec)
-    evaluator_spec.loader.exec_module(evaluator)
+    _ensure_shared_contracts()
     try:
         observed_ids = [item["id"] for item in scenarios]
         if (
             len(observed_ids) != len(set(observed_ids))
-            or set(observed_ids) != evaluator.MCP_SCENARIO_IDS
+            or set(observed_ids) != mcp_scenarios.MCP_SCENARIO_IDS
         ):
             raise ValueError("mcp scenario identifiers differ from the accepted set")
         for item in scenarios:
-            if evaluator.evaluate_mcp_scenario(item) != item["expected"]:
+            if mcp_scenarios.evaluate_mcp_scenario(item) != item["expected"]:
                 raise ValueError(f"incorrect condition-to-action mapping: {item['id']}")
-        evaluator.validate_mcp_blank_binding_mutations(scenarios)
+        mcp_scenarios.validate_mcp_blank_binding_mutations(scenarios)
     except (KeyError, TypeError, ValueError) as exc:
         fail(f"mcp-ops scenario evaluation failed: {exc}")
     if {item.get("class") for item in scenarios} != {"median", "edge", "negative", "holdout"}:
