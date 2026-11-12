@@ -421,3 +421,4 @@ id	path
 562	docs/plan/checked/2026/11/01-15/562-connect-verified-extraction-and-reread-guidance-to-reviews.md
 563	docs/plan/checked/2026/11/01-15/563-complete-issue16-shared-validation-responsibilities.md
 564	docs/plan/checked/2026/11/01-15/564-connect-review-trace-to-evaluation-classes.md
+560	docs/plan/checked/2026/11/01-15/560-add-version-bound-reviewer-evaluation-inputs.md
