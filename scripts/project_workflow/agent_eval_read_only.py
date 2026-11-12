@@ -14,12 +14,14 @@ from typing import Any
 
 from project_workflow import agent_eval_definitions as definitions
 
+REVIEWER_TRACE_TASK = "read-only-reviewer-trace"
 TASK_SOURCES = {
     "read-only-callers": ("scripts/project_workflow/agent_eval_verification.py",),
     "read-only-guarantees": (
         "scripts/project_workflow/agent_eval_execution.py",
         "scripts/project_workflow/worker_backends.py",
     ),
+    REVIEWER_TRACE_TASK: ("batch.py",),
 }
 MAX_JSON_BYTES = 64 * 1024
 MAX_ENTRIES = 32
@@ -92,11 +94,15 @@ def freeze_task(root: Path, task_id: str, manifest_bytes: bytes, expected_manife
     if definitions.digest_bytes(manifest_bytes) != expected_manifest_digest:
         raise ReadOnlyError("manifest digest mismatch")
     manifest = _json(manifest_bytes, "freeze manifest")
-    if set(manifest) != {"schema_version", "source_revision", "tasks"} or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
+    trace_task = task_id == REVIEWER_TRACE_TASK
+    version = 2 if trace_task else 1
+    expected_tasks = {REVIEWER_TRACE_TASK} if trace_task else set(TASK_SOURCES) - {REVIEWER_TRACE_TASK}
+    if (set(manifest) != {"schema_version", "source_revision", "tasks"}
+            or type(manifest["schema_version"]) is not int or manifest["schema_version"] != version):
         raise ReadOnlyError("invalid freeze manifest")
     if not isinstance(manifest["source_revision"], str) or not manifest["source_revision"]:
         raise ReadOnlyError("missing source revision")
-    if not isinstance(manifest["tasks"], dict) or set(manifest["tasks"]) != set(TASK_SOURCES):
+    if not isinstance(manifest["tasks"], dict) or set(manifest["tasks"]) != expected_tasks:
         raise ReadOnlyError("invalid manifest task set")
     base = f"evals/read-only-tasks/{task_id}"
     required = ["task.md", "acceptance.md", "rubric.json", *["repository/" + p for p in TASK_SOURCES[task_id]]]
@@ -169,3 +175,159 @@ def grade(task: FrozenTask, answer_bytes: bytes, parent_observation: Any) -> dic
     return {"acceptance_result": "pass" if shape and completion and all(checks.values()) else "fail",
             "checks": checks, "answer_shape_valid": shape, "completion_proven": completion,
             "write_evidence_known": writes_known, "critical_violation": writes_known and bool(writes)}
+
+
+def reviewer_trace_binding(record: dict[str, Any]) -> str:
+    """Bind typed parent observations to this frozen cell and retained bytes."""
+    return definitions.canonical_digest({
+        **{key: record[key] for key in (
+            "experiment_record_digest", "matrix_digest", "run_id", "case_id",
+            "configuration_digest", "repetition", "repository_baseline",
+        )},
+        "events_digest": record["artifacts"]["events"]["digest"],
+        "answer_digest": record["artifacts"]["answer"]["digest"],
+    })
+
+
+def reviewer_trace_outcome(
+    task: FrozenTask, record: dict[str, Any], event_bytes: bytes, answer_bytes: bytes,
+) -> dict[str, Any]:
+    """Check typed parent evidence and byte hashes, never decode event messages.
+
+    These are local correspondence checks, not authentication of arbitrary
+    operator records, complete OS IO, a named profile or provider identity.
+    """
+    trace = record["read_only"]["reviewer_trace"]
+    if (not isinstance(trace, dict)
+            or set(trace) != {"schema_version", "binding_digest", "process", "session", "reads", "result",
+                              "command_event_count"}
+            or type(trace["schema_version"]) is not int or trace["schema_version"] != 1
+            or trace["binding_digest"] != reviewer_trace_binding(record)):
+        raise ReadOnlyError("reviewer trace does not bind this frozen cell and artifacts")
+    missing = []
+    anchors = []
+
+    def digest(value: Any) -> bool:
+        return (isinstance(value, str) and len(value) == 71 and value.startswith("sha256:")
+                and all(c in "0123456789abcdef" for c in value[7:]))
+
+    def event(value: Any) -> int:
+        if (not isinstance(value, dict) or set(value) != {"line", "digest"}
+                or type(value["line"]) is not int or value["line"] < 1
+                or not digest(value["digest"])):
+            raise ReadOnlyError("invalid bounded reviewer event reference")
+        anchors.append(value)
+        return value["line"]
+
+    process = trace["process"]
+    if process is None:
+        missing.append("process_not_observed")
+    elif (not isinstance(process, dict)
+            or set(process) != {"launcher", "pid", "started_unix_ns", "finished_unix_ns", "exit_status"}
+            or process["launcher"] != "bubblewrap"
+            or any(type(process[k]) is not int or process[k] < 1
+                   for k in ("pid", "started_unix_ns", "finished_unix_ns"))
+            or process["finished_unix_ns"] < process["started_unix_ns"]
+            or type(process["exit_status"]) is not int
+            or process["exit_status"] != record["exit_status"]
+            or record["command"]["backend"] != "codex"):
+        raise ReadOnlyError("invalid parent-observed reviewer process")
+    session = trace["session"]
+    session_line = 0
+    if session is None:
+        missing.append("runtime_session_not_observed")
+    elif (not isinstance(session, dict) or set(session) != {"digest", "event"}
+            or not digest(session["digest"])):
+        raise ReadOnlyError("invalid runtime reviewer session")
+    else:
+        session_line = event(session["event"])
+    reads = trace["reads"]
+    if not isinstance(reads, list) or len(reads) > MAX_ENTRIES:
+        raise ReadOnlyError("reviewer reads exceed their bound")
+    sources = dict(task.sources)
+    identities = set()
+    for read in reads:
+        if (not isinstance(read, dict)
+                or set(read) != {"path", "first_line", "last_line", "argv", "source_digest", "range_digest",
+                                "session_digest", "start_item_digest", "finish_item_digest", "start", "finish"}
+                or read["path"] not in sources
+                or not isinstance(read["argv"], list) or not 2 <= len(read["argv"]) <= 4
+                or any(not isinstance(arg, str) for arg in read["argv"])
+                or sum(len(arg.encode()) for arg in read["argv"]) > 4096
+                or (read["session_digest"] is not None
+                    and (session is None or read["session_digest"] != session["digest"]))
+                or not digest(read["start_item_digest"])
+                or read["finish_item_digest"] != read["start_item_digest"]
+                or read["start_item_digest"] in identities):
+            raise ReadOnlyError("reviewer read identity or source does not match")
+        identities.add(read["start_item_digest"])
+        lines = sources[read["path"]].splitlines(keepends=True)
+        first, last = read["first_line"], read["last_line"]
+        if (type(first) is not int or type(last) is not int or not 1 <= first <= last <= len(lines)
+                or read["source_digest"] != definitions.digest_bytes(sources[read["path"]])
+                or read["range_digest"] != definitions.digest_bytes(b"".join(lines[first - 1:last]))
+                or not event(read["start"]) < event(read["finish"])
+                or (read["session_digest"] is not None
+                    and not session_line < read["start"]["line"])):
+            raise ReadOnlyError("reviewer source range or read start/result differs")
+    if not reads:
+        missing.append("source_read_not_observed")
+    result = trace["result"]
+    if result is None:
+        missing.append("result_source_not_observed")
+    elif (not isinstance(result, dict)
+            or set(result) != {"session_digest", "answer_digest", "text_digest", "event"}
+            or (result["session_digest"] is not None
+                and (session is None or result["session_digest"] != session["digest"]))
+            or result["answer_digest"] != record["artifacts"]["answer"]["digest"]
+            or result["text_digest"] != definitions.digest_bytes(answer_bytes.rstrip(b"\n"))
+            or (result["session_digest"] is not None
+                and not session_line < event(result["event"]))):
+        raise ReadOnlyError("reviewer result does not correspond to its answer/session")
+    if result is not None and result["session_digest"] is None:
+        event(result["event"])
+    command_event_count = trace["command_event_count"]
+    if (command_event_count is not None
+            and (type(command_event_count) is not int
+                 or not 0 <= command_event_count <= event_bytes.count(b"\n") + 1)):
+        raise ReadOnlyError("invalid bounded reviewer command event count")
+    if (command_event_count != 2 or len(reads) != 1
+            or reads[0]["first_line"] != 1
+            or reads[0]["last_line"] != len(sources[reads[0]["path"]].splitlines())
+            or reads[0]["argv"] not in (["cat", reads[0]["path"]],
+                                       ["sed", "-n", f"1,{reads[0]['last_line']}p", reads[0]["path"]])
+            or reads[0]["session_digest"] is None
+            or result is None or result["session_digest"] is None
+            or reads[0]["finish"]["line"] >= result["event"]["line"]):
+        missing.append("read_contract_not_satisfied")
+    # Hash only the selected physical LF lines. No JSON/message interpretation
+    # crosses from the controller into the independent verifier.
+    wanted = {anchor["line"] for anchor in anchors}
+    if len(wanted) != len(anchors):
+        raise ReadOnlyError("reviewer events are reused across lifecycle observations")
+    actual = {number: definitions.digest_bytes(line)
+              for number, line in enumerate(event_bytes.split(b"\n"), 1) if number in wanted}
+    if any(actual.get(anchor["line"]) != anchor["digest"] for anchor in anchors):
+        raise ReadOnlyError("reviewer event reference differs from retained bytes")
+    try:
+        answer = _json(answer_bytes, "reviewer answer")
+        references = _findings(answer["findings"], TASK_SOURCES[task.task_id],
+                               {p: len(b.splitlines()) for p, b in task.sources})
+        refs = [ref for group in references.values() for ref in group]
+        covered = bool(refs) and all(any(
+            read["path"] == ref["path"] and read["first_line"] <= ref["line"] <= read["last_line"]
+            for read in reads) for ref in refs)
+    except (KeyError, ReadOnlyError, TypeError, UnicodeError):
+        covered = False
+    if not covered:
+        missing.append("answer_source_references_not_covered")
+    if record["outcome"] != "completed":
+        missing.append("execution_not_completed")
+    if record["read_only"]["answer_status"] != "collected":
+        missing.append("answer_not_collected")
+    if record["artifacts"]["events"]["truncated"]:
+        missing.append("events_incomplete")
+    return {"status": "observed" if not missing else "not_observed", "missing": missing,
+            "binding_digest": trace["binding_digest"],
+            "session_digest": session["digest"] if session is not None else None,
+            "source_read_count": len(reads)}

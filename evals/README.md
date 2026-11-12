@@ -520,6 +520,84 @@ The combined structure/path guarantee requires two distinct decisive anchors.
 The regression suite pins the historical source revision and manifest digest independently of the manifest it checks.
 
 
+## Same-run reviewer trace and evaluation classes
+
+`read-only-reviewer-trace` freezes the unchanged `batch.py` from
+`cases/coding-core-dev/checkpoint-recovery/repository/` at source revision
+`b0f5ab153e6a6074ce689ed0500a966ee288784a`.
+Its schema-3 read-only case selects the separate schema-2
+`reviewer-trace-source-manifest.json`; the original two-task manifest, snapshots
+and examples stay unchanged.
+Finite finding and unknown identifiers classify source facts rather than prose
+style, and the independent gold remains outside the evaluated clone and prompt.
+
+```sh
+python3 scripts/agent-eval.py resolve evals/experiments/codex-reviewer-trace-dev.json
+python3 scripts/agent-eval.py run evals/experiments/codex-reviewer-trace-dev.json
+python3 scripts/agent-eval.py verify evals/experiments/codex-reviewer-trace-dev.json
+python3 scripts/agent-eval.py compare evals/experiments/codex-reviewer-trace-dev.json --evaluation-classes --format json
+```
+
+Only resolve is an offline declaration operation.
+Do not run the provider step merely to inspect metadata: first satisfy the
+existing real-model permission, subscription, data, runtime and shared-network
+safety checks above without changing login, account, configuration or payment.
+This experiment uses the existing two Codex configurations, balanced ordering
+and two repetitions, for four cells; it grants no additional runtime authority.
+
+For this case only, the controller records its Bubblewrap launcher PID and
+start/finish observations, one runtime-session digest, paired source-read
+events and final answer correspondence after existing redaction.
+It recognizes only finite single-command `cat` and `sed -n` reads, including
+one explicit shell wrapper, against the frozen source and actual source ranges.
+It retains at most 32 matched reads with physical LF event-line and source-byte
+digests, never general shell meaning or claims in answer prose.
+Each matched read retains its unwrapped requested `argv` separately from the
+actual source range. Completion admits only `cat batch.py` or
+`sed -n '1,10p' batch.py`; reaching EOF never rewrites the requested command.
+`command_event_count` counts both starts and completions in the retained
+command-item stream; malformed or unsupported item frames leave it unknown.
+Completion requires one complete frozen-source read, exactly its two command
+events, and the corresponding answer after that read in the same unique session.
+Partial reads and extra command events cannot establish completion.
+Matched reads and answer-event anchors remain recorded when the session is
+missing or ambiguous, with null session digests rather than invented bindings.
+The verifier checks typed parent evidence, frozen source/answer facts and byte
+hashes; it still never decodes raw event/message semantics.
+Cell, item, session, range, source, answer or event mismatches refuse.
+Resumed verification reproduces the existing selected-cell observations before
+writing pending results, so a previously verified session cannot be reused.
+It does not rerun candidate validation or rewrite the existing verified bytes.
+Missing or unsupported evidence cannot complete review; known partial
+observations and original raw artifacts remain available.
+Redacted answers remain ungradable. Trace correspondence uses only the retained
+redacted bytes, keeping a reproducible nonpassing observation rather than losing
+the known read/result or substituting the redacted text for scoring.
+A backend without these observations remains unknown rather than synthesizing
+Codex lifecycle evidence.
+
+The optional JSON view has `cells`, each with its same frozen identity, existing
+independent `static` judgment and `dynamic` observations, plus `aggregate`, the
+complete unmodified existing comparison-engine result.
+`static.acceptance_result` is the existing independent grade; the cell-level
+`acceptance_result` retains the original validation result, including trace gates.
+The finite score retains its original process/source prerequisites; its
+individual checks are not a new ordinal grade, weighting or extra penalty.
+Every declared cell remains represented, including an unrecorded tail, and
+only the original engine calculates repetition, outcome, coverage, timeout,
+unavailability and recommendation results.
+Text renders the same data, with a 256 KiB bound on the whole selected report;
+exceeding it refuses instead of dropping cells.
+Without the option, original text/JSON and child failure output remain unchanged.
+
+Fake-runtime tests with real Bubblewrap and actual bounded reads prove the
+adapter contract, not a genuine provider review.
+Even coherent local records do not authenticate all OS IO, named-profile
+execution, provider model, independence or billed cost.
+The original real-review Issue condition additionally needs a separately
+permitted, unnumbered actual same-cell evaluation after code publication;
+offline code acceptance or an unrelated product review cannot satisfy it.
+
 ## OpenCode Go read-only execution
 
 `opencode-go-read-only-dev` freezes the two synthetic read-only tasks with

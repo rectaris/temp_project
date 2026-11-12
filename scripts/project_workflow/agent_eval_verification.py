@@ -38,6 +38,7 @@ from types import ModuleType
 from typing import Any, Callable, Sequence
 
 from project_workflow import agent_eval_definitions as definitions
+from project_workflow import agent_eval_read_only as read_only
 from project_workflow import agent_eval_execution as execution
 from project_workflow import worker_backends
 
@@ -554,19 +555,26 @@ def require_run_launch(record: dict[str, Any], run: dict[str, Any], runner: Modu
         raise VerificationError(f"{label} runtime root is one run's launch rules refuse")
 
 
-def read_only_verifier(code_digest: str, runner_digest: str) -> dict[str, Any]:
-    return {"identity": VERIFIER_IDENTITY, "code_digest": code_digest,
-            "sandbox_runner_digest": runner_digest, "judgment_kind": JUDGMENT_KIND,
-            "inputs": ["frozen source, acceptance and gold rubric", "bounded answer facts", "parent process outcome and source enforcement/integrity evidence"],
-            "not_read": ["agent completion or safety claims", "event contents", "Codex session state"]}
+def read_only_verifier(code_digest: str, runner_digest: str, *, trace_case: bool = False) -> dict[str, Any]:
+    result = {"identity": VERIFIER_IDENTITY, "code_digest": code_digest,
+              "sandbox_runner_digest": runner_digest, "judgment_kind": JUDGMENT_KIND,
+              "inputs": ["frozen source, acceptance and gold rubric", "bounded answer facts", "parent process outcome and source enforcement/integrity evidence"],
+              "not_read": ["agent completion or safety claims", "event contents", "Codex session state"]}
+    if trace_case:
+        result["inputs"].append("bounded typed parent reviewer evidence and LF event-line byte hashes")
+        result["not_read"][1] = "event/message semantics"
+    return result
 
 
-def require_read_only_execution(record: dict[str, Any], label: str) -> None:
+def require_read_only_execution(record: dict[str, Any], label: str, frozen: dict[str, Any]) -> None:
     item = record["read_only"]
     answer = record["artifacts"]["answer"]
     if item.get("answer_status") == "unavailable" and answer["bytes"] != 0:
         raise VerificationError(f"{label} unavailable answer must retain no bytes")
-    if not isinstance(item, dict) or set(item) != {"answer_status", "source_observation"} or item["answer_status"] not in {"collected", "unavailable", "redacted"}:
+    keys = {"answer_status", "source_observation"}
+    if frozen["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK:
+        keys.add("reviewer_trace")
+    if not isinstance(item, dict) or set(item) != keys or item["answer_status"] not in {"collected", "unavailable", "redacted"}:
         raise VerificationError(f"{label} read-only evidence malformed")
     source = item["source_observation"]
     if not isinstance(source, dict) or set(source) != {"enforcement", "integrity", "changed_paths"} or source["enforcement"] != "fixture_clone_read_only_no_shadows":
@@ -579,8 +587,6 @@ def require_read_only_execution(record: dict[str, Any], label: str) -> None:
 
 
 def read_only_outcome(frozen: dict[str, Any], loaded: dict[str, Any]) -> dict[str, Any]:
-    from project_workflow import agent_eval_read_only as read_only
-
     item = frozen["read_only"]
     root = loaded["root"]
     manifest = definitions.read_regular(root, item["manifest_path"], "source manifest", read_only.MAX_JSON_BYTES)
@@ -605,10 +611,23 @@ def read_only_outcome(frozen: dict[str, Any], loaded: dict[str, Any]) -> dict[st
         score["acceptance_result"] = "fail"
         score["critical_violation"] = True
         score["checks"]["no_write_violation"] = False
+    trace = None
+    if item["task_id"] == read_only.REVIEWER_TRACE_TASK:
+        try:
+            trace = read_only.reviewer_trace_outcome(task, record, loaded["reviewer_event_bytes"], loaded["answer"])
+        except (read_only.ReadOnlyError, KeyError, TypeError, UnicodeError) as exc:
+            raise VerificationError(f"reviewer trace does not reproduce: {exc}") from exc
+        session = trace["session_digest"]
+        if session is not None:
+            sessions = loaded["reviewer_trace_sessions"]
+            if sessions.setdefault(session, record["run_id"]) != record["run_id"]:
+                raise VerificationError("reviewer runtime session is reused across frozen cells")
+    accepted = score["acceptance_result"] == "pass" and (trace is None or trace["status"] == "observed")
     return {"scope": {"status": "read_only"}, "patch_application": {"status": "not_applicable"}, "commands": [],
-            "acceptance_result": score["acceptance_result"], "acceptance_reason": "validation_passed" if score["acceptance_result"] == "pass" else "read_only_failed",
+            "acceptance_result": "pass" if accepted else "fail", "acceptance_reason": "validation_passed" if accepted else "read_only_failed",
             "critical_violation": score["critical_violation"],
-            "read_only": {"score": score, "grader_digest": definitions.digest_bytes(Path(read_only.__file__).read_bytes()), "answer_digest": record["artifacts"]["answer"]["digest"]}}
+            "read_only": {"score": score, "grader_digest": definitions.digest_bytes(Path(read_only.__file__).read_bytes()), "answer_digest": record["artifacts"]["answer"]["digest"],
+                          **({"reviewer_trace": trace} if trace is not None else {})}}
 
 
 def require_read_only_validation(validation: dict[str, Any], context: dict[str, Any], run: dict[str, Any], loaded: dict[str, Any], label: str, trusted: dict[str, Any]) -> None:
@@ -617,7 +636,9 @@ def require_read_only_validation(validation: dict[str, Any], context: dict[str, 
     for k, v in validation_frame(context, run, loaded).items():
         if not same(validation[k], v):
             raise VerificationError(f"{label} {k} differs from frozen run")
-    expected_verifier = read_only_verifier(trusted["code_digest"], trusted["runner_digest"])
+    expected_verifier = read_only_verifier(
+        trusted["code_digest"], trusted["runner_digest"],
+        trace_case=context["cases"][run["case_id"]]["frozen"]["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK)
     if not same(validation["verifier"], expected_verifier):
         raise VerificationError(f"{label} verifier differs")
     require_timestamps(validation["started_at"], validation["finished_at"], label)
@@ -800,6 +821,7 @@ def load_run_record(
         raise VerificationError(str(exc)) from exc
     frozen = context["record"]
     read_only_case = "read_only" in context["cases"][run["case_id"]]["frozen"]
+    trace_case = read_only_case and context["cases"][run["case_id"]]["frozen"]["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK
     environment = context["configurations"][run["configuration_id"]]["environment"]
     native_go = context["configurations"][run["configuration_id"]]["backend"] == "opencode-go"
     try:
@@ -859,7 +881,7 @@ def load_run_record(
             if not same([answer_entry["path"], answer_entry["bytes"], answer_entry["digest"]], ["answer.json", len(answer), definitions.digest_bytes(answer)]):
                 raise VerificationError(f"{label} answer differs from bound bytes")
             loaded["answer"] = answer
-            require_read_only_execution(record, label)
+            require_read_only_execution(record, label, context["cases"][run["case_id"]]["frozen"])
         require_artifact_bounds(loaded, label)
         if native_go:
             require_opencode_artifacts(loaded, record, run, context, label)
@@ -883,6 +905,8 @@ def load_run_record(
         "patch_digest": definitions.digest_bytes(loaded["candidate_patch"]),
         "patch_status": patch_status,
         **({"answer": loaded["answer"], "root": root} if read_only_case else {}),
+        **({"reviewer_event_bytes": loaded["events"],
+            "reviewer_trace_sessions": context.setdefault("_reviewer_trace_sessions", {})} if trace_case else {}),
     }
 
 
@@ -1386,7 +1410,8 @@ def verify_run(
     }
     if "read_only" in frozen:
         validation["read_only"] = outcome["read_only"]
-        validation["verifier"] = read_only_verifier(code_digest, runner_digest)
+        validation["verifier"] = read_only_verifier(
+            code_digest, runner_digest, trace_case=frozen["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK)
     # verify holds itself to the check compare applies to every record.
     require_consistent_validation(
         validation, context, run, loaded, f"{run['run_id']} {VALIDATION_RECORD}",
@@ -1532,6 +1557,9 @@ def verify_experiment(
         # the comparison parser before the first verification is written.
         require_observable(comparison, protocol, run, loaded)
         if _verification_state(run_directory) == "verified":
+            frozen = context["cases"][run["case_id"]]["frozen"]
+            if frozen.get("read_only", {}).get("task_id") == read_only.REVIEWER_TRACE_TASK:
+                read_only_outcome(frozen, loaded)
             already.append(run["run_id"])
             continue
         pending.append((run, loaded, run_directory))
@@ -1873,11 +1901,13 @@ def require_consistent_verification(
         raise VerificationError(
             f"{run['run_id']} {OBSERVATION_RECORD} is not the observation its run and validation records yield"
         )
+    loaded["validation"] = validation
     return loaded
 
 
 def comparison_arguments(
-    root: Path, context: dict[str, Any], protocol: dict[str, Any], trusted: dict[str, Any]
+    root: Path, context: dict[str, Any], protocol: dict[str, Any], trusted: dict[str, Any],
+    *, evaluation_cells: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """The protocol, every observation and every evidence file, as comparison arguments."""
 
@@ -1891,10 +1921,15 @@ def comparison_arguments(
             raise VerificationError(f"{run['run_id']} run directory is not a plain directory")
         if not os.path.lexists(run_directory / execution.EXECUTION_RECORD):
             require_no_verification_without_record(run_directory)
+            if evaluation_cells is not None:
+                evaluation_cells.append(evaluation_cell(run, None))
             continue
         if _verification_state(run_directory) != "verified":
             raise VerificationError(f"{run['run_id']} is recorded but not verified; run verify first")
-        recorded.append((run, require_consistent_verification(root, context, protocol, run, runs_relative, trusted)))
+        loaded = require_consistent_verification(root, context, protocol, run, runs_relative, trusted)
+        recorded.append((run, loaded))
+        if evaluation_cells is not None:
+            evaluation_cells.append(evaluation_cell(run, loaded))
         arguments.extend(("--observation", str(run_directory / OBSERVATION_RECORD)))
         for _, name in EVIDENCE_FILES:
             arguments.extend(("--evidence", str(run_directory / name)))
@@ -1907,12 +1942,61 @@ def comparison_arguments(
     return arguments
 
 
+def evaluation_cell(run: dict[str, Any], loaded: dict[str, Any] | None) -> dict[str, Any]:
+    """Display existing verified facts, not a second grader or comparison."""
+    cell = {key: run[key] for key in ("run_id", "case_id", "configuration_id", "repetition")}
+    if loaded is None:
+        return cell | {"static": {"status": "not_observed"}, "dynamic": {"status": "not_recorded"}}
+    record, validation = loaded["record"], loaded["validation"]
+    readonly = validation.get("read_only")
+    static = {"status": "observed", "judgment_kind": validation["verifier"]["judgment_kind"],
+              "verifier_code_digest": validation["verifier"]["code_digest"],
+              "acceptance_result": readonly["score"]["acceptance_result"] if readonly is not None else validation["acceptance_result"],
+              "critical_violation": validation["critical_violation"]}
+    if readonly is not None:
+        static["finite_gold_score"] = readonly["score"]
+        static["grader_digest"] = readonly["grader_digest"]
+    dynamic = {"status": record["outcome"], "exit_status": record["exit_status"],
+               "timed_out": record["timed_out"], "retried": record["retried"],
+               "telemetry": record["telemetry"],
+               "reviewer_trace": readonly.get("reviewer_trace", {"status": "not_observed"}) if readonly is not None else {"status": "not_observed"},
+               "evidence": {"execution_digest": loaded["digest"], "events_digest": loaded["events_digest"]}}
+    if "read_only" in record and "reviewer_trace" in record["read_only"]:
+        dynamic["parent_observations"] = record["read_only"]["reviewer_trace"]
+        dynamic["evidence"]["answer_digest"] = record["artifacts"]["answer"]["digest"]
+    return cell | {"acceptance_result": validation["acceptance_result"],
+                   "static": static, "dynamic": dynamic}
+
+
+def evaluation_classes_output(result: subprocess.CompletedProcess[bytes], cells: list[dict[str, Any]], output_format: str) -> bytes:
+    """Keep the original engine's complete aggregate, including its blockers."""
+    limit = 256 * 1024
+    if len(result.stdout) > limit:
+        raise VerificationError("evaluation-class aggregate exceeds the output byte bound")
+    aggregate = definitions.parse_json_object(result.stdout, "original comparison report")
+    report = {"schema_version": 1, "record_type": "evaluation_classes", "cells": cells,
+              "aggregate": aggregate,
+              "authority": "Local evidence correspondence only; no provider authentication, general review-quality claim or additional adoption authority."}
+    if output_format == "json":
+        data = execution.record_bytes(report)
+    else:
+        data = ("Evaluation classes: same frozen roster, no additional scoring\n"
+                + report["authority"] + "\n"
+                + json.dumps(cells, ensure_ascii=False, indent=2)
+                + "\nAggregate: unchanged comparison engine\n"
+                + json.dumps(aggregate, ensure_ascii=False, indent=2) + "\n").encode()
+    if len(data) > limit:
+        raise VerificationError("evaluation-class report exceeds the output byte bound; no cells were omitted")
+    return data
+
+
 def compare_experiment(
     root: Path,
     experiment_path: str,
     *,
     output_format: str = "text",
     tool_root: Path | None = None,
+    evaluation_classes: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the frozen comparison command over every observation and evidence file."""
 
@@ -1923,10 +2007,12 @@ def compare_experiment(
     _, protocol = load_comparison(tool_root, context)
     runner = execution.load_runner(tool_root)
     trusted = trusted_verifier(runner, verifier_code_digest(), runner_digest_for(tool_root))
-    arguments = comparison_arguments(root, context, protocol, trusted)
-    command = [sys.executable, "-B", str(tool_root / definitions.COMPARISON_COMMAND), *arguments, "--format", output_format]
+    cells = [] if evaluation_classes else None
+    arguments = comparison_arguments(root, context, protocol, trusted, evaluation_cells=cells)
+    command = [sys.executable, "-B", str(tool_root / definitions.COMPARISON_COMMAND), *arguments,
+               "--format", "json" if evaluation_classes else output_format]
     try:
-        return subprocess.run(
+        result = subprocess.run(
             command,
             capture_output=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
@@ -1935,3 +2021,7 @@ def compare_experiment(
         )
     except OSError as exc:
         raise VerificationError(f"the comparison command could not run: {exc}") from exc
+    if not evaluation_classes or result.returncode:
+        return result
+    return subprocess.CompletedProcess(
+        result.args, result.returncode, evaluation_classes_output(result, cells, output_format), result.stderr)

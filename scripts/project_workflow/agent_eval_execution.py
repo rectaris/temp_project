@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -31,6 +32,7 @@ from types import ModuleType
 from typing import Any, Callable, Sequence
 
 from project_workflow import agent_eval_definitions as definitions
+from project_workflow import agent_eval_read_only as read_only
 from project_workflow import worker_backends
 
 
@@ -335,6 +337,7 @@ def run_bounded_process(
     stdout_limit: int,
     stderr_limit: int,
     cwd: Path | None = None,
+    capture_lifecycle: bool = False,
 ) -> dict[str, Any]:
     """Run one command with stdin under a hard time bound and output bounds.
 
@@ -353,6 +356,7 @@ def run_bounded_process(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+    process_started_ns = time.time_ns() if capture_lifecycle else None
     lock = threading.Lock()
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     limits = {"stdout": max(0, int(stdout_limit)), "stderr": max(0, int(stderr_limit))}
@@ -435,6 +439,9 @@ def run_bounded_process(
         "timed_out": timed_out,
         "elapsed_seconds": elapsed,
         "read_failures": read_failures,
+        **({"process": {"launcher": "bubblewrap", "pid": process.pid,
+                        "started_unix_ns": process_started_ns, "finished_unix_ns": time.time_ns(),
+                        "exit_status": process.returncode}} if capture_lifecycle else {}),
     }
 
 
@@ -1280,6 +1287,152 @@ def read_only_source_observation(clone: Path, files: list[tuple[str, bytes]]) ->
         return {"enforcement": "fixture_clone_read_only_no_shadows", "integrity": "unknown", "changed_paths": None}
 
 
+def empty_reviewer_trace(record: dict[str, Any]) -> dict[str, Any]:
+    return {"schema_version": 1, "binding_digest": read_only.reviewer_trace_binding(record),
+            "process": None, "session": None, "reads": [], "result": None,
+            "command_event_count": None}
+
+
+def bounded_source_read(command: Any, clone: Path, files: dict[str, bytes]) -> tuple[str, int, int, list[str]] | None:
+    """Retain finite cat/sed argv and actual ranges, never general shell meaning."""
+    if not isinstance(command, str):
+        return None
+    try:
+        if len(command.encode()) > 4096:
+            return None
+        argv = shlex.split(command)
+        if len(argv) == 3 and argv[0] in ("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh") and argv[1] in ("-c", "-lc"):
+            argv = shlex.split(argv[2])
+    except (ValueError, UnicodeError):
+        return None
+    first, requested_last = 1, None
+    if argv and argv[0] in ("cat", "/bin/cat", "/usr/bin/cat"):
+        if len(argv) == 3 and argv[1] == "--":
+            path = argv[2]
+        elif len(argv) == 2:
+            path = argv[1]
+        else:
+            return None
+    elif len(argv) == 4 and argv[0] in ("sed", "/bin/sed", "/usr/bin/sed") and argv[1] == "-n":
+        selection = re.fullmatch(r"([1-9][0-9]{0,5})(?:,([1-9][0-9]{0,5}))?p", argv[2])
+        if selection is None:
+            return None
+        first = int(selection[1])
+        requested_last = int(selection[2] or selection[1])
+        path = argv[3]
+    else:
+        return None
+    for relative, content in files.items():
+        if path not in (relative, "./" + relative, str(clone / relative)):
+            continue
+        line_count = len(content.splitlines())
+        last = min(requested_last or line_count, line_count)
+        if 1 <= first <= last:
+            return relative, first, last, argv
+    return None
+
+
+def observe_reviewer_trace(
+    record: dict[str, Any], files: list[tuple[str, bytes]], clone: Path,
+    event_bytes: bytes, answer: bytes, process: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Derive bounded typed evidence only from the controller's retained events."""
+    trace = empty_reviewer_trace(record)
+    trace["process"] = process
+    trace["command_event_count"] = 0
+    sources = dict(files)
+    session = None
+    session_count = 0
+    pending = {}
+    reads = []
+    result = None
+    for number, raw in enumerate(event_bytes.split(b"\n"), 1):
+        if not raw:
+            continue
+        try:
+            row = definitions.parse_json_object(raw, "bounded reviewer event")
+        except (ValueError, UnicodeError, RecursionError):
+            trace["command_event_count"] = None
+            continue
+        anchor = {"line": number, "digest": definitions.digest_bytes(raw)}
+        kind = row.get("type")
+        if kind == "thread.started":
+            session_count += 1
+            session = None
+            identity = row.get("thread_id")
+            if session_count == 1 and isinstance(identity, str) and identity.isascii() and 0 < len(identity) <= 128:
+                session = {"digest": definitions.digest_bytes(identity.encode()), "event": anchor}
+        item = row.get("item")
+        if not isinstance(item, dict):
+            if "item" in row or (isinstance(kind, str) and kind.startswith("item.")):
+                trace["command_event_count"] = None
+            continue
+        if item.get("type") not in ("agent_message", "command_execution", "reasoning"):
+            trace["command_event_count"] = None
+        if kind == "item.completed" and item.get("type") == "agent_message":
+            result = None
+            text = item.get("text")
+            try:
+                payload = text.encode() if isinstance(text, str) and len(text) <= read_only.MAX_JSON_BYTES else None
+            except UnicodeError:
+                payload = None
+            if answer and payload is not None and len(payload) <= read_only.MAX_JSON_BYTES and payload.rstrip(b"\n") == answer.rstrip(b"\n"):
+                result = {"answer_digest": record["artifacts"]["answer"]["digest"],
+                          "text_digest": definitions.digest_bytes(payload.rstrip(b"\n")), "event": anchor}
+        if item.get("type") != "command_execution":
+            continue
+        if trace["command_event_count"] is not None:
+            trace["command_event_count"] += 1
+        identity = item.get("id")
+        if not isinstance(identity, str) or not identity.isascii() or not 0 < len(identity) <= 128:
+            continue
+        selection = bounded_source_read(item.get("command"), clone, sources)
+        if selection is None:
+            continue
+        if kind == "item.started":
+            if identity in pending:
+                pending[identity] = None
+            elif len(pending) < read_only.MAX_ENTRIES:
+                pending[identity] = (item.get("command"), anchor, selection)
+            continue
+        start = pending.pop(identity, None)
+        if (kind != "item.completed" or start is None or start[0] != item.get("command")
+                or type(item.get("exit_code")) is not int or item["exit_code"] != 0
+                or item.get("status") != "completed" or len(reads) >= read_only.MAX_ENTRIES):
+            continue
+        path, first, last, argv = selection
+        content = b"".join(sources[path].splitlines(keepends=True)[first - 1:last])
+        output = item.get("aggregated_output")
+        if not isinstance(output, str) or len(output) > len(content):
+            continue
+        try:
+            if output.encode() != content:
+                continue
+        except UnicodeError:
+            continue
+        item_digest = definitions.digest_bytes(identity.encode())
+        reads.append({"path": path, "first_line": first, "last_line": last, "argv": argv,
+                      "source_digest": definitions.digest_bytes(sources[path]),
+                      "range_digest": definitions.digest_bytes(content),
+                      "start_item_digest": item_digest, "finish_item_digest": item_digest,
+                      "start": start[1], "finish": anchor})
+    if session_count != 1:
+        session = None
+    trace["session"] = session
+    session_line = session["event"]["line"] if session is not None else 0
+    trace["reads"] = [
+        read | {"session_digest": session["digest"]
+                if session is not None and session_line < read["start"]["line"] else None}
+        for read in reads
+    ]
+    if result is not None:
+        trace["result"] = result | {
+            "session_digest": session["digest"]
+            if session is not None and session_line < result["event"]["line"] else None
+        }
+    return trace
+
+
 def execute_run(
     *,
     context: dict[str, Any],
@@ -1301,6 +1454,7 @@ def execute_run(
     work = base / "work"
     started_at = utc_now()
     read_only_case = "read_only" in frozen_case
+    trace_case = read_only_case and frozen_case["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK
     answer = b""
     answer_status = "missing"
     source_observation = None
@@ -1332,6 +1486,7 @@ def execute_run(
             bwrap_argv, env={"PATH": os.environ.get("PATH", runner.DEFAULT_PATH)}, stdin=prompt,
             timeout_seconds=frozen_case["timeout_seconds"], stdout_limit=EVENTS_CAPTURE_BYTES,
             stderr_limit=STDERR_CAPTURE_BYTES,
+            capture_lifecycle=trace_case,
         )
         credential_changed = redactor.add_refreshed(scratch)
         # Every event ends with a newline, so an unterminated tail is a cut
@@ -1468,6 +1623,9 @@ def execute_run(
         }
         if read_only_case:
             execution["artifacts"]["answer"] = write_artifact(run_directory / "answer.json", answer)
+        if trace_case:
+            execution["read_only"]["reviewer_trace"] = observe_reviewer_trace(
+                execution, case["files"], clone, events_bytes, answer, result.get("process"))
         write_artifact(run_directory / EXECUTION_RECORD, record_bytes(execution))
     except OSError as exc:
         raise ExecutionError(f"{run['run_id']} evidence could not be written: {exc}") from exc
@@ -1572,6 +1730,8 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
             cache_policy="warm_snapshot", cache_snapshot=definitions.initial_cache_record(environment["cache_snapshot"])
         )
     record["artifacts"] = {"events": write_artifact(run_directory / EVENTS_RECORD, events) | {"truncated": False}, "stderr": write_artifact(run_directory / STDERR_RECORD, b"") | {"truncated": False}, "candidate_patch": write_artifact(run_directory / PATCH_RECORD, patch) | ({"status": "collected"} if patch_reason is None else {"status": "not_collected", "reason": patch_reason}), "redaction_report": write_artifact(run_directory / REDACTION_REPORT, record_bytes(report)), "answer": write_artifact(run_directory / "answer.json", answer)}
+    if case["frozen"]["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK:
+        record["read_only"]["reviewer_trace"] = empty_reviewer_trace(record)
     write_artifact(run_directory / EXECUTION_RECORD, record_bytes(record))
     return record
 

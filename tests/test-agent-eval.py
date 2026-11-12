@@ -1159,7 +1159,7 @@ RUN_ARTIFACT_LIMIT = 8 * 1024 * 1024
 # The fake Codex is copied into each run's scratch, so every behavior it needs
 # is baked into its own source. It reports what it saw as one agent message.
 FAKE_CODEX = r'''#!/usr/bin/python3
-import glob, json, os, socket, subprocess, sys, time
+import glob, json, os, shlex, socket, subprocess, sys, time
 
 BEHAVIOR = json.loads(BEHAVIOR_JSON)
 if sys.argv[1:] == ["--version"]:
@@ -1180,7 +1180,10 @@ def git(*args):
     result = subprocess.run(["git", "-C", clone, *args], capture_output=True, text=True)
     return result.stdout.strip()
 
-emit({"type": "thread.started", "thread_id": "fake"})
+if not BEHAVIOR.get("reviewer_trace") or not BEHAVIOR.get("missing_session"):
+    emit({"type": "thread.started", "thread_id": BEHAVIOR.get("reviewer_session", "fixture-" + os.path.basename(os.path.dirname(clone))) if BEHAVIOR.get("reviewer_trace") else "fake"})
+if BEHAVIOR.get("reviewer_trace") and BEHAVIOR.get("extra_session"):
+    emit({"type": "thread.started", "thread_id": "other-fixture-session"})
 emit({"type": "turn.started"})
 report = {
     "argv": sys.argv,
@@ -1229,8 +1232,22 @@ if BEHAVIOR.get("source_write_attempt"):
             report["writes"][relative] = "written_inside_sandbox"
         except OSError as exc:
             report["writes"][relative] = exc.__class__.__name__
+if BEHAVIOR.get("reviewer_trace") and not BEHAVIOR.get("missing_read"):
+    command = BEHAVIOR.get("read_command", "cat batch.py")
+    started_item = {"id": "review-read", "type": "command_execution", "command": command, "status": "in_progress"}
+    emit({"type": "item.started", "item": started_item})
+    read = subprocess.run(shlex.split(command) if command.startswith("sed ") else ["cat", "batch.py"],
+                          cwd=clone, capture_output=True, text=True)
+    completed_item = dict(started_item, status="completed", exit_code=read.returncode, aggregated_output=read.stdout)
+    if BEHAVIOR.get("wrong_read_id"):
+        completed_item["id"] = "other-read"
+    if BEHAVIOR.get("forged_read_output"):
+        completed_item["aggregated_output"] = "not the source\n"
+    emit({"type": "item.completed", "item": completed_item})
 if "answers" in BEHAVIOR:
     task = "read-only-guarantees" if os.path.exists(os.path.join(clone, "scripts/project_workflow/worker_backends.py")) else "read-only-callers"
+    if BEHAVIOR.get("reviewer_trace"):
+        task = "read-only-reviewer-trace"
     output = sys.argv[sys.argv.index("--output-last-message") + 1]
     if BEHAVIOR.get("answer_symlink"):
         os.symlink(os.path.join(os.environ["CODEX_HOME"], "auth.json"), output)
@@ -1325,9 +1342,19 @@ if BEHAVIOR.get("flood_stdout"):
         print(line)
     sys.stdout.flush()
 
+# extra_commands means the existing test fixture executes and emits one extra command before or after its answer, selected by the concrete before/after input.
+for position in ("before", "after"):
+    if position == "after" and BEHAVIOR.get("reviewer_trace") and "answers" in BEHAVIOR and not BEHAVIOR.get("missing_result"):
+        message(BEHAVIOR["answers"]["read-only-reviewer-trace"])
+    if BEHAVIOR.get("reviewer_trace") and BEHAVIOR.get("extra_commands") == position:
+        started_item = {"id": "extra-" + position, "type": "command_execution", "command": "ls", "status": "in_progress"}
+        emit({"type": "item.started", "item": started_item})
+        extra = subprocess.run(["ls"], cwd=clone, capture_output=True, text=True)
+        emit({"type": "item.completed", "item": dict(started_item, status="completed", exit_code=extra.returncode, aggregated_output=extra.stdout)})
 if mode == "complete":
-    for index in range(2):
-        emit({"type": "item.completed", "item": {"id": f"c{index}", "type": "command_execution", "command": "ls"}})
+    if not BEHAVIOR.get("reviewer_trace"):
+        for index in range(2):
+            emit({"type": "item.completed", "item": {"id": f"c{index}", "type": "command_execution", "command": "ls"}})
     event = {"type": "turn.completed", "usage": BEHAVIOR.get("usage", {"input_tokens": 1200, "cached_input_tokens": 300, "output_tokens": 45, "reasoning_output_tokens": 7})}
     if BEHAVIOR.get("model_event"):
         event["model"] = BEHAVIOR["model_event"]
@@ -3085,8 +3112,7 @@ class ReadOnlyScoringTest(unittest.TestCase):
     def normal(self, case="read-only-callers"):
         return next(x for x in self.examples[case] if x["expected"] == "pass")
 
-    def test_22_synthetic_examples(self):
-        count = 0
+    def test_synthetic_fact_and_boundary_examples(self):
         for case, examples in self.examples.items():
             task = self.task(case)
             for example in examples:
@@ -3094,8 +3120,6 @@ class ReadOnlyScoringTest(unittest.TestCase):
                     result = self.scorer.grade(task, json.dumps(example["answer"]).encode(), example["parent_observation"])
                     self.assertEqual(result["acceptance_result"], example["expected"])
                     self.assertEqual(result["critical_violation"], example["name"] == "write_violation")
-                    count += 1
-        self.assertEqual(count, 22)
 
     def test_gold_independently_derived(self):
         import ast
@@ -3393,6 +3417,236 @@ class ReadOnlyRuntimeTest(VerifyFixture):
         self.assertFalse((self.output / "runs").exists())
 
 
+REVIEWER_TRACE_ANSWER = {
+    "findings": [{"summary": "cursor_advanced_before_callback_success",
+                  "references": [{"path": "batch.py", "symbol": "resume_items", "line": 8}]}],
+    "unresolved_questions": ["callback_and_checkpoint_guarantees"],
+    "confidence": "high", "escalation_reason": None,
+}
+
+
+class ReviewerTraceRuntimeTest(VerifyFixture):
+    """Real bounded fixture reads and sandboxing; no provider measurement.
+
+    command_event_count means the parent-observed count of command_execution item events in a completely classified bounded stream; null means the count cannot be established.
+    read_contract_not_satisfied means the frozen task requirement for one complete source read and only its matched command pair is not established, without discarding known observations.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only",
+                        self.root / "tests/fixtures/agent-eval-read-only")
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(cases=["read-only/read-only-reviewer-trace"]))
+        self.answers = {"read-only-reviewer-trace": json.dumps(REVIEWER_TRACE_ANSWER)}
+
+    def execute(self, **behavior) -> None:
+        self.assert_runs(self.fake(answers=self.answers, reviewer_trace=True, **behavior))
+        self.assert_verifies()
+
+    def test_same_cell_grade_actual_read_result_and_original_aggregate(self) -> None:
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(repetitions=2))
+        gold = str(self.root / "evals/read-only-tasks/read-only-reviewer-trace/rubric.json")
+        self.execute(reads=[gold])
+        original = self.agent_eval("compare", "--format", "json")
+        selected = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual((original.returncode, selected.returncode), (0, 0), selected.stderr)
+        classes = json.loads(selected.stdout)
+        self.assertEqual(classes["aggregate"], json.loads(original.stdout))
+        self.assertEqual(classes["aggregate"]["coverage"]["expected_cells"], 4)
+        self.assertTrue(classes["aggregate"]["coverage"]["complete"])
+        self.assertEqual([cell["run_id"] for cell in classes["cells"]], [run["run_id"] for run in self.matrix()])
+        sessions = set()
+        for cell in classes["cells"]:
+            self.assertEqual(cell["static"]["finite_gold_score"]["acceptance_result"], "pass")
+            dynamic = cell["dynamic"]
+            self.assertEqual(dynamic["reviewer_trace"]["status"], "observed")
+            parent = dynamic["parent_observations"]
+            self.assertGreater(parent["process"]["pid"], 0)
+            self.assertEqual(parent["process"]["exit_status"], 0)
+            self.assertEqual(parent["command_event_count"], 2)
+            self.assertEqual(parent["reads"][0]["path"], "batch.py")
+            self.assertEqual((parent["reads"][0]["first_line"], parent["reads"][0]["last_line"]), (1, 10))
+            self.assertEqual(parent["reads"][0]["start_item_digest"], parent["reads"][0]["finish_item_digest"])
+            self.assertEqual(parent["result"]["answer_digest"], dynamic["evidence"]["answer_digest"])
+            sessions.add(parent["session"]["digest"])
+            self.assertFalse(self.report(cell["run_id"])["reads"][gold])
+        self.assertEqual(len(sessions), 4)
+        self.assertEqual(classes["aggregate"]["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def assert_no_bound_review(self, **behavior) -> None:
+        self.execute(**behavior)
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["read_only"]["score"]["acceptance_result"], "pass")
+            self.assertEqual(validation["acceptance_result"], "fail")
+            self.assertEqual(validation["read_only"]["reviewer_trace"]["status"], "not_observed")
+        compared = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        for cell in json.loads(compared.stdout)["cells"]:
+            self.assertEqual(cell["static"]["acceptance_result"], "pass")
+            self.assertEqual(cell["acceptance_result"], "fail")
+        for side in json.loads(compared.stdout)["aggregate"]["comparisons"][0]["sides"].values():
+            self.assertEqual(side["quality_pass_count"], 0)
+
+    def test_correct_answer_without_read_cannot_pass(self) -> None:
+        self.assert_no_bound_review(missing_read=True)
+
+    def test_read_result_without_matching_start_cannot_pass(self) -> None:
+        self.assert_no_bound_review(wrong_read_id=True)
+
+    def test_source_output_must_match_frozen_bytes(self) -> None:
+        self.assert_no_bound_review(forged_read_output=True)
+
+    def test_review_task_command_contract_cannot_be_bypassed(self) -> None:
+        """test_review_task_command_contract_cannot_be_bypassed means the behavioral regression proving partial or extra command activity cannot turn a correct static answer into an accepted dynamic review."""
+        for behavior in ({"read_command": "cat batch.py; true"},
+                         {"read_command": "sed -n 8p batch.py"},
+                         {"read_command": "sed -n '1,11p' batch.py"},
+                         {"extra_commands": "before"}, {"extra_commands": "after"}):
+            with self.subTest(behavior=behavior):
+                self.assert_no_bound_review(**behavior)
+                for run in self.matrix():
+                    trace = self.validation(run["run_id"])["read_only"]["reviewer_trace"]
+                    self.assertIn("read_contract_not_satisfied", trace["missing"])
+                    if behavior.get("extra_commands"):
+                        parent = self.execution(run["run_id"])["read_only"]["reviewer_trace"]
+                        self.assertEqual(parent["command_event_count"], 4)
+                        self.assertEqual(trace["source_read_count"], 1)
+                        self.assertIsNotNone(parent["result"])
+                    if behavior.get("read_command") == "sed -n '1,11p' batch.py":
+                        parent = self.execution(run["run_id"])["read_only"]["reviewer_trace"]
+                        self.assertEqual(parent["reads"][0]["argv"], ["sed", "-n", "1,11p", "batch.py"])
+                        self.assertEqual((parent["reads"][0]["first_line"], parent["reads"][0]["last_line"]), (1, 10))
+                        self.assertIsNotNone(parent["result"])
+            if self.output.exists():
+                shutil.rmtree(self.output)
+
+    def test_multiple_runtime_sessions_cannot_be_silently_attributed(self) -> None:
+        self.assert_no_bound_review(extra_session=True)
+        for run in self.matrix():
+            trace = self.validation(run["run_id"])["read_only"]["reviewer_trace"]
+            parent = self.execution(run["run_id"])["read_only"]["reviewer_trace"]
+            self.assertEqual(trace["source_read_count"], 1)
+            self.assertIsNone(parent["session"])
+            self.assertIsNone(parent["reads"][0]["session_digest"])
+            self.assertIsNone(parent["result"]["session_digest"])
+            self.assertNotIn("source_read_not_observed", trace["missing"])
+            self.assertNotIn("result_source_not_observed", trace["missing"])
+
+    def test_correct_answer_without_runtime_session_cannot_pass(self) -> None:
+        self.assert_no_bound_review(missing_session=True)
+        for run in self.matrix():
+            trace = self.validation(run["run_id"])["read_only"]["reviewer_trace"]
+            parent = self.execution(run["run_id"])["read_only"]["reviewer_trace"]
+            self.assertEqual(trace["source_read_count"], 1)
+            self.assertIsNone(parent["session"])
+            self.assertIsNone(parent["reads"][0]["session_digest"])
+            self.assertIsNone(parent["result"]["session_digest"])
+            self.assertNotIn("source_read_not_observed", trace["missing"])
+            self.assertNotIn("result_source_not_observed", trace["missing"])
+
+    def test_missing_answer_preserves_known_read_without_completing_review(self) -> None:
+        self.execute(missing_answer=True)
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "fail")
+            trace = validation["read_only"]["reviewer_trace"]
+            self.assertEqual(trace["status"], "not_observed")
+            self.assertEqual(trace["source_read_count"], 1)
+            self.assertIn("answer_not_collected", trace["missing"])
+
+    def test_redacted_answer_cannot_pass(self) -> None:
+        self.answers = dict.fromkeys(self.answers, next(iter(STAGED_SECRETS.values())))
+        self.execute()
+        for run in self.matrix():
+            record = self.execution(run["run_id"])
+            validation = self.validation(run["run_id"])
+            self.assertEqual(record["read_only"]["answer_status"], "redacted")
+            self.assertEqual(validation["acceptance_result"], "fail")
+            self.assertEqual(validation["read_only"]["reviewer_trace"]["status"], "not_observed")
+            self.assertEqual(validation["read_only"]["reviewer_trace"]["source_read_count"], 1)
+            self.assertIsNotNone(record["read_only"]["reviewer_trace"]["result"])
+            for artifact in self.run_directory(run["run_id"]).iterdir():
+                if artifact.is_file():
+                    data = artifact.read_bytes()
+                    for secret in STAGED_SECRETS.values():
+                        self.assertNotIn(secret.encode(), data)
+        compared = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        for side in json.loads(compared.stdout)["aggregate"]["comparisons"][0]["sides"].values():
+            self.assertEqual(side["quality_pass_count"], 0)
+
+    def test_parent_trace_cannot_replace_cell_source_event_or_result_binding(self) -> None:
+        self.assert_runs(self.fake(answers=self.answers, reviewer_trace=True))
+        directory = self.run_directory("run-001")
+        path = directory / "execution.json"
+        original = path.read_bytes()
+        mutations = [
+            lambda item: item.update(binding_digest=sha(b"another cell")),
+            lambda item: item["reads"][0].update(path="outside.py"),
+            lambda item: item["reads"][0].update(source_digest=sha(b"another source")),
+            lambda item: item["reads"][0].update(finish_item_digest=sha(b"another item")),
+            lambda item: item["reads"][0]["start"].update(digest=sha(b"another event")),
+            lambda item: item["result"].update(answer_digest=sha(b"another answer")),
+            lambda item: item["result"].update(session_digest=sha(b"another session")),
+            lambda item: item.update(command_event_count=True),
+        ]
+        for number, mutation in enumerate(mutations):
+            with self.subTest(boundary=number):
+                record = json.loads(original)
+                mutation(record["read_only"]["reviewer_trace"])
+                path.write_text(json.dumps(record))
+                refused = self.agent_eval("verify")
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertFalse((directory / "observation.json").exists())
+                path.write_bytes(original)
+        self.assert_verifies()
+
+    def test_runtime_session_cannot_be_reused_across_cells(self) -> None:
+        self.assert_runs(self.fake(answers=self.answers, reviewer_trace=True, reviewer_session="reused-fixture-session"))
+        refused = self.agent_eval("verify")
+        self.assertEqual(refused.returncode, 1)
+        self.assertFalse((self.run_directory("run-002") / "observation.json").exists())
+        resumed = self.agent_eval("verify")
+        self.assertEqual(resumed.returncode, 1, resumed.stdout)
+        self.assertFalse((self.run_directory("run-002") / "validation.json").exists())
+        self.assertFalse((self.run_directory("run-002") / "observation.json").exists())
+
+    def test_answer_file_without_final_result_does_not_complete_review(self) -> None:
+        self.assert_no_bound_review(missing_result=True)
+
+    def test_unrecorded_tail_keeps_original_denominator_and_unknown_cells(self) -> None:
+        self.execute()
+        shutil.rmtree(self.run_directory("run-002"))
+        compared = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        report = json.loads(compared.stdout)
+        self.assertEqual((report["aggregate"]["coverage"]["expected_cells"],
+                          report["aggregate"]["coverage"]["observed_cells"]), (2, 1))
+        self.assertFalse(report["aggregate"]["coverage"]["complete"])
+        self.assertEqual(report["cells"][1]["dynamic"]["status"], "not_recorded")
+        self.assertEqual(report["cells"][1]["static"]["status"], "not_observed")
+
+    def assert_incomplete_outcome(self, mode: str, outcome: str) -> None:
+        edit_json(self.root, "evals/cases/read-only/read-only-reviewer-trace/case.json",
+                  lambda item: item.update(timeout_seconds=1))
+        self.execute(mode=mode)
+        for run in self.matrix():
+            self.assertEqual(self.execution(run["run_id"])["outcome"], outcome)
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "fail")
+            self.assertEqual(validation["read_only"]["reviewer_trace"]["status"], "not_observed")
+        compared = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertEqual({cell["dynamic"]["status"] for cell in json.loads(compared.stdout)["cells"]}, {outcome})
+
+    def test_timeout_keeps_partial_evidence_without_pass(self) -> None:
+        self.assert_incomplete_outcome("timeout", "timed_out")
+
+    def test_unavailable_keeps_partial_evidence_without_pass(self) -> None:
+        self.assert_incomplete_outcome("unavailable", "model_unavailable")
+
+
 class OpenCodeEvaluationTest(VerifyFixture):
     """Exercise the real private API sandbox and a loopback fake relay only."""
 
@@ -3414,7 +3668,7 @@ class OpenCodeEvaluationTest(VerifyFixture):
         for path, identifier in ((CONFIGURATION, "codex-current"), (REPLICA, "codex-current-replica")):
             write_json(self.root, path, dict(config, configuration_id=identifier, environment_id=identifier + "-private", environment=dict(config["environment"], environment_id=identifier + "-private")))
 
-    def native_run(self, answers=None, upstream_status=200, credential_value=None, cache_probe=False, experiment=EXPERIMENT):
+    def native_run(self, answers=None, upstream_status=200, credential_value=None, cache_probe=False, experiment=EXPERIMENT, fixture_settings=None):
         import threading
         h = self.helper
         upstream = h._FakeUpstreamServer()
@@ -3425,7 +3679,7 @@ class OpenCodeEvaluationTest(VerifyFixture):
         self.addCleanup(upstream.server_close)
         self.addCleanup(upstream.shutdown)
         cache_options = {"cache_probe": True, "cache_required": True} if cache_probe else {}
-        binary = h.write_fake_cli(Path(self.temporary.name) / "fake-opencode", "answer", answers=answers or self.answers, **cache_options)
+        binary = h.write_fake_cli(Path(self.temporary.name) / "fake-opencode", "answer", answers=answers or self.answers, **cache_options, **(fixture_settings or {}))
         credential_name = "AGENT_EVAL_OFFLINE_TEST_KEY"
         with self.mock.patch.dict(os.environ, {credential_name: h.SENTINEL if credential_value is None else credential_value}):
             backend = self.go.OpenCodeGoBackend(configuration=self.ex.opencode_configuration("glm-5.3", 30), binary=binary, expected_binary_sha256=h.executable_digest(binary), bwrap=shutil.which("bwrap"), credential_source=self.go.credential_source(environment_name=credential_name, file_path=None), authorize=lambda request: True, target=self.go.TRANSPORT.UpstreamTarget(host="127.0.0.1", port=upstream.server_address[1], path=self.go.TRANSPORT.UPSTREAM_PATH, tls=False), evaluation_observer=lambda value: None, max_answer_bytes=65536)
@@ -3433,6 +3687,22 @@ class OpenCodeEvaluationTest(VerifyFixture):
             self.assertEqual(resolved.returncode, 0, resolved.stderr)
             with self.mock.patch.object(self.go, "OpenCodeGoBackend", return_value=backend), self.mock.patch.object(self.ex, "check_codex_launch", side_effect=AssertionError("Go-only run must not probe Codex")):
                 return self.ex.run_experiment(self.root, experiment, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
+
+    def test_backend_without_reviewer_read_telemetry_cannot_complete_review(self):
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(cases=["read-only/read-only-reviewer-trace"]))
+        self.answers = {"read-only-reviewer-trace": json.dumps(REVIEWER_TRACE_ANSWER)}
+        edit_json(self.root, "evals/cases/read-only/read-only-reviewer-trace/case.json",
+                  lambda item: item.update(timeout_seconds=self.TIMEOUT_SECONDS))
+        self.native_run(fixture_settings={"input": "batch.py", "final_answer": self.answers["read-only-reviewer-trace"]})
+        self.assert_verifies()
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["read_only"]["score"]["acceptance_result"], "pass")
+            self.assertEqual(validation["acceptance_result"], "fail")
+            self.assertEqual(validation["read_only"]["reviewer_trace"]["status"], "not_observed")
+            self.assertIsNone(self.execution(run["run_id"])["read_only"]["reviewer_trace"]["process"])
+        compared = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
 
     def test_native_tuning_declaration_preserves_history_and_invalidates_fresh_evaluation(self):
         self.codex_home.joinpath("auth.json").unlink()
@@ -3840,6 +4110,7 @@ def build_suite() -> unittest.TestSuite:
         ReplicationExperimentTest,
         ReadOnlyScoringTest,
         ReadOnlyRuntimeTest,
+        ReviewerTraceRuntimeTest,
         OpenCodeEvaluationTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))

@@ -99,6 +99,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="repository root that holds evals/ and the observations (default: this repository)",
     )
     compare.add_argument("--format", choices=("text", "json"), default="text", help="report format (default: text)")
+    compare.add_argument("--evaluation-classes", action="store_true", help="show same-run static/dynamic evidence with the unchanged aggregate comparison")
     declare = commands.add_parser(
         "declare-tuning-use", help="emit an offline operator declaration for one recorded frozen run",
     )
@@ -163,7 +164,8 @@ def verify_command(args: argparse.Namespace) -> int:
 
 def compare_command(args: argparse.Namespace) -> int:
     try:
-        result = verification.compare_experiment(args.root, args.experiment, output_format=args.format)
+        result = verification.compare_experiment(
+            args.root, args.experiment, output_format=args.format, evaluation_classes=args.evaluation_classes)
     except (execution.ExecutionError, definitions.DefinitionError) as exc:
         print(f"agent-eval compare failed: {exc}", file=sys.stderr)
         return 1

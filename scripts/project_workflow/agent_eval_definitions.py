@@ -647,7 +647,7 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
     definition_path = f"{directory}/case.json"
     payload, data = read_definition(root, definition_path, "benchmark case")
     label = f"benchmark case {reference}"
-    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] == 2:
+    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] in (2, 3):
         return parse_read_only_case(root, reference, payload, data)
     require_exact_keys(payload, CASE_KEYS, label)
     require_schema_version(payload, label)
@@ -755,7 +755,12 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
         raise DefinitionError(f"{label} identity or task kind differs")
     if payload["fixture_kind"] != "synthetic":
         raise DefinitionError(f"{label} fixed historical task must remain synthetic")
+    trace_task = case_id == read_only.REVIEWER_TRACE_TASK
+    if payload["schema_version"] != (3 if trace_task else 2):
+        raise DefinitionError(f"{label} schema does not match its frozen task bundle")
     manifest_path = "tests/fixtures/agent-eval-read-only/source-manifest.json"
+    if trace_task:
+        manifest_path = "tests/fixtures/agent-eval-read-only/reviewer-trace-source-manifest.json"
     try:
         task = read_only.freeze_task(root, case_id, read_regular(root, manifest_path, label, read_only.MAX_JSON_BYTES), payload["manifest_digest"])
     except (read_only.ReadOnlyError, TypeError) as exc:
