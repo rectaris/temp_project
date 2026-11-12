@@ -59,7 +59,7 @@ acceptance:
 validation_witness_schema: 1
 validation_witness_map:
   - {"acceptance_sha256":"sha256:f60ed19e8231e10cfc9c78767d4153b41f09832b44b4b72085e1e35e7ee68f88","stage":"focused","witness":"python3 scripts/agent-eval.py resolve evals/experiments/codex-reviewer-trace-cli-0-164-0-dev.json"}
-checked_summary_ja: CLI0.164.0を宣言する別構成と4セル実験を追加し、旧定義と実評価の権限境界を維持した
+checked_summary_ja: 既存履歴を保持したCLI版付きレビュー評価入力を追加する
 
 ## Decisions
 
