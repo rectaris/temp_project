@@ -545,6 +545,40 @@ safety checks above without changing login, account, configuration or payment.
 This experiment uses the existing two Codex configurations, balanced ordering
 and two repetitions, for four cells; it grants no additional runtime authority.
 
+The separate `codex-cli-0-164-0` and `codex-cli-0-164-0-replica`
+configurations declare `codex-cli 0.164.0`.
+They preserve the original model, medium reasoning, instruction assets, tool and
+context policies, topology and environment. The version-qualified experiment
+uses the same case, balanced ordering, two repetitions and four-run budget:
+
+```sh
+python3 scripts/agent-eval.py resolve evals/experiments/codex-reviewer-trace-cli-0-164-0-dev.json
+```
+
+Keep `codex-current`, `codex-current-replica`,
+`codex-reviewer-trace-dev.json` and their artifacts unchanged; those original
+configurations still declare `codex-cli 0.157.1`.
+A CLI version declaration is not evidence of actual model execution or permission.
+The real `run` still needs a permitted execution context, data payload and current
+subscription and credit checks. Distinguish spending existing credits from buying
+more automatically: disabling auto-reload does not disable existing-credit use
+([OpenAI credit guidance](https://help.openai.com/en/articles/12642688-using-credits-for-flexible-usage-in-chatgpt-personal-plans)).
+Host account or model-list metadata does not authenticate a copied container
+context. A refused protected-container probe never authorizes weaker protections
+or credential copying; keep those unresolved conditions explicit.
+
+Only after those conditions are satisfied, run and retain this separate experiment:
+
+```sh
+python3 scripts/agent-eval.py run evals/experiments/codex-reviewer-trace-cli-0-164-0-dev.json
+python3 scripts/agent-eval.py verify evals/experiments/codex-reviewer-trace-cli-0-164-0-dev.json
+python3 scripts/agent-eval.py compare evals/experiments/codex-reviewer-trace-cli-0-164-0-dev.json --evaluation-classes --format json
+```
+
+Offline resolution or fake-runtime success does not complete the real-review Issue
+condition. Keep the original condition unchecked until actual same-cell evidence
+and its reproducible comparison satisfy it.
+
 For this case only, the controller records its Bubblewrap launcher PID and
 start/finish observations, one runtime-session digest, paired source-read
 events and final answer correspondence after existing redaction.
