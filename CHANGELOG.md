@@ -2,6 +2,12 @@
 
 ## 未リリース
 
+- Rootの新しい調整利用申告に、元の凍結入力4種のSHA-256を`case_content_identity`として付ける。
+  入力digest付きの既知の申告は、全4種が一致すればcase IDの変更後も引き継ぎ、既存比較器の採用拒否へ接続する。
+  固定read-only課題のcase IDとtask_idを分け、元の許可済みtask、manifest、書込みとレビュー証拠の境界を維持する。
+  旧申告と凍結記録を変更せず、欠けた履歴を補完しない。
+  実利用、履歴の完全性、独立holdoutの保護やIssue全体の完了を証明するものではない。
+
 - Go中継の固定接続先を、公式文書の`https://opencode.ai/inference/go/openai/v1/chat/completions`へ揃えた。
   既定経路の実HTTP境界の検査を、Rootと生成先、対応する更新先で共用する。
   旧経路と別の外部経路は拒否する。

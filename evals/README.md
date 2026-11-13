@@ -170,10 +170,20 @@ The file is at most 64 KiB and contains exactly:
 - `record_type`: `declared_tuning_use_manifest`;
 - `declared_only`: boolean `true`;
 - `uses`: one to 64 distinct assertions, each with `case_id`, `experiment_id`,
-  `run_id`, `experiment_record_digest` and `execution_record_digest`.
+  `run_id`, `experiment_record_digest` and `execution_record_digest`, plus an
+  optional `case_content_identity` object.
 
-Identifiers use the existing 1–64-character syntax; both digests are lowercase
-`sha256:` values.
+Identifiers use the existing 1–64-character syntax; the two source-record
+digests are lowercase `sha256:` values.
+When present, `case_content_identity` contains exactly `task_digest`,
+`acceptance_digest`, `fixture_tree_digest` and `validation_commands_digest`,
+all lowercase `sha256:` values. Partial, malformed or extra fields refuse.
+New declarations derive all four from the chosen run's original rechecked
+frozen case, not a future renamed case or an operator-maintained alias table.
+For fixed read-only tasks, `validation_commands_digest` retains its existing
+meaning: the frozen gold-rubric digest.
+Older assertions without this object remain readable and are copied without
+inventing missing input identities.
 Assertions contain only identifiers and content digests, not responses, prompts,
 provider settings or absolute paths.
 Input duplicates refuse; the producer preserves selected prior assertions,
@@ -182,11 +192,13 @@ union without timestamps, truncation or hidden history discovery.
 To extend an earlier version, pin it in the source experiment before freezing
 and running that experiment; a later declaration then includes those prior uses.
 
-If any selected `case_id` occurs in the pinned assertions, the fresh protocol
-and experiment record use `holdout_status: used_for_tuning`.
+If any assertion names a selected `case_id`, or all four of its recorded input
+digests equal a selected case's frozen inputs, the fresh protocol and experiment
+record use `holdout_status: used_for_tuning`.
 The original per-case declarations remain unchanged, as does refusal of mixed
 manual declarations.
-Assertions about unselected cases do not invalidate the selected roster.
+An assertion with neither a selected ID nor all four equal input digests does
+not invalidate the selected roster; this is not evidence of independent use.
 The experiment record freezes the selected path, raw digest and bounded
 declarations; the existing three-record rederivation checks them for `run`,
 `verify`, `compare` and the declaration action.
@@ -195,10 +207,14 @@ The unchanged comparator reports `holdout_used_for_tuning` and withholds adoptio
 These are **operator declarations**, not proof of actual tuning, authenticated
 execution, complete prior use, independent storage or absence of exposure.
 Within this project the same `case_id` conservatively carries the declaration
-across case versions; a rename or new identifier does not establish independent
-holdout status.
-No selected file means no added field or behavior, not evidence of zero prior
-use; the original cold and warm frozen bytes stay unchanged at the same time.
+across case versions even when their inputs differ.
+Complete equal input digests also carry a known declaration across metadata-only
+ID renaming; they prove neither semantic equivalence nor actual exposure.
+Legacy missing identities and unselected history remain unknown.
+A rename or new identifier does not establish independent holdout status.
+Without a selected declaration file, resolution adds no `tuning_use` record or
+declaration-driven holdout override; this is not evidence of zero prior use.
+Previously frozen cold and warm experiment bytes are not rewritten.
 This connection does not implement custody of an independently protected suite,
 automatic detection of tuning or requalification.
 
@@ -483,7 +499,12 @@ The existing `tests/test-agent-eval.py` suite covers the offline scorer and exis
 
 The bundles remain outside `evals/cases/`; the two schema-2 case definitions under
 `evals/cases/read-only/` reference them using `task_kind: read_only`, their fixed
-manifest digest and task identity. Schema-1 writable cases still require nonempty
+manifest digest and fixed `task_id`.
+The metadata `case_id` must match the definition location but may differ from
+`task_id`; only the existing allowlisted historical task bundles are admitted.
+The actual `task_id` still selects the original assets, manifest, protected
+sources and required schema. An alias cannot bypass reviewer-trace evidence.
+Schema-1 writable cases still require nonempty
 allowed write paths and validation commands with their existing meaning.
 
 Resolve pins task, acceptance, source bytes and the external gold rubric, which

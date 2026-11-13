@@ -734,10 +734,17 @@ def declare_tuning_use(
             if type(recorded.get(key)) is not type(value) or recorded[key] != value:
                 raise ExecutionError(f"declared tuning-use execution {key} differs from its frozen run")
         definitions.require_choice(recorded.get("outcome"), OUTCOMES, "declared tuning-use execution outcome")
+        frozen_case = context["cases"][run["case_id"]]["frozen"]
         entry = {
             "case_id": run["case_id"], "experiment_id": context["experiment_id"], "run_id": run_id,
             "experiment_record_digest": context["record_digest"],
             "execution_record_digest": definitions.digest_bytes(data),
+            "case_content_identity": {
+                "task_digest": frozen_case["task"]["digest"],
+                "acceptance_digest": frozen_case["acceptance"]["digest"],
+                "fixture_tree_digest": frozen_case["fixture_tree"]["digest"],
+                "validation_commands_digest": frozen_case["validation_commands_digest"],
+            },
         }
         uses = list(context["record"].get("tuning_use", {}).get("uses", []))
         if entry not in uses:

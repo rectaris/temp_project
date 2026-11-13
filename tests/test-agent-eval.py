@@ -644,8 +644,62 @@ class ResolveTest(ResolverFixture):
         self.assert_resolves()
         self.assertEqual(read_json(self.output, "protocol.json")["freeze"]["holdout_status"], "withheld")
 
+    def test_renamed_cases_require_all_four_declared_input_digests(self) -> None:
+        for reference in (SMALL_FIX, CROSS_FILE):
+            edit_json(self.root, f"{reference}/case.json", lambda case: case.update(holdout="withheld"))
+        original = self.assert_resolves()
+        frozen = next(case for case in original["cases"] if case["case_id"] == "small-fix")
+        content = {
+            "task_digest": frozen["task"]["digest"],
+            "acceptance_digest": frozen["acceptance"]["digest"],
+            "fixture_tree_digest": frozen["fixture_tree"]["digest"],
+            "validation_commands_digest": frozen["validation_commands_digest"],
+        }
+        original_artifacts = snapshot(self.output)
+        original_definition = read_json(self.root, EXPERIMENT)
+        reference = SMALL_FIX.removeprefix("evals/cases/")
+        renamed = f"{frozen['suite']}/small-fix-renamed"
+        shutil.copytree(self.root / SMALL_FIX, self.root / "evals/cases" / renamed)
+        edit_json(self.root, f"evals/cases/{renamed}/case.json", lambda case: case.update(case_id="small-fix-renamed"))
+        variants = [(None, False, True)]
+        variants.extend((field, False, False) for field in content)
+        variants.extend((("legacy", False, False), ("task_digest", True, True)))
+        for index, (changed, same_id, matches) in enumerate(variants):
+            with self.subTest(changed=changed, same_id=same_id):
+                entry = self.tuning_statement("small-fix")
+                if changed != "legacy":
+                    identity = dict(content)
+                    if changed is not None:
+                        identity[changed] = sha(f"other original {changed}".encode())
+                    entry["case_content_identity"] = identity
+                manifest_path = f"evals/tuning-use/content-{index}.json"
+                write_json(self.root, manifest_path, {
+                    "schema_version": 1, "record_type": "declared_tuning_use_manifest",
+                    "declared_only": True, "uses": [entry],
+                })
+                identifier = f"content-check-{index}"
+                experiment = f"evals/experiments/{identifier}.json"
+                write_json(self.root, experiment, dict(
+                    original_definition, experiment_id=identifier,
+                    cases=[renamed if item == reference and not same_id else item for item in original_definition["cases"]],
+                    tuning_use={"path": manifest_path, "digest": sha((self.root / manifest_path).read_bytes())},
+                ))
+                resolved = self.resolve(experiment)
+                self.assertEqual(resolved.returncode, 0, resolved.stderr)
+                output = self.root / ".agent-artifacts/evaluations" / identifier
+                record = read_json(output, "experiment.json")
+                expected = "used_for_tuning" if matches else "withheld"
+                self.assertEqual(record["holdout_status"], expected)
+                self.assertEqual(read_json(output, "protocol.json")["freeze"]["holdout_status"], expected)
+                self.assertTrue(record["tuning_use"]["declared_only"])
+        self.assertEqual(snapshot(self.output), original_artifacts)
+
     def test_invalid_declarations_refuse_before_any_frozen_output(self) -> None:
         entry = self.tuning_statement("small-fix")
+        content = {
+            field: sha(field.encode())
+            for field in ("task_digest", "acceptance_digest", "fixture_tree_digest", "validation_commands_digest")
+        }
         invalid = [
             ([], {}),
             ([entry] * 2, {}),
@@ -655,6 +709,14 @@ class ResolveTest(ResolverFixture):
             ([dict(entry, case_id="case/escape")], {}),
             ([dict(entry, execution_record_digest="sha256:" + "A" * 64)], {}),
         ]
+        invalid.append(([entry, dict(entry, case_content_identity=content)], {}))
+        for malformed in (
+            None, [], {}, {"task_digest": content["task_digest"]},
+            dict(content, extra=sha(b"extra")),
+            dict(content, task_digest="sha256:" + "A" * 64),
+            dict(content, validation_commands_digest=None),
+        ):
+            invalid.append(([dict(entry, case_content_identity=malformed)], {}))
         for uses, changes in invalid:
             with self.subTest(uses=uses, changes=changes):
                 self.pin_tuning_manifest(uses, **changes)
@@ -2111,7 +2173,9 @@ class VerifyFixture(RunFixture):
         self.assert_runs(fake)
         return self.assert_verifies()
 
-    def assert_tuning_use_round_trip(self, run_experiment, *, execution_schema: int) -> None:
+    def assert_tuning_use_round_trip(
+        self, run_experiment, *, execution_schema: int, answer_aliases: dict[str, str] | None = None,
+    ) -> None:
         definition = read_json(self.root, EXPERIMENT)
         original_cases = {}
         for reference in definition["cases"]:
@@ -2140,11 +2204,22 @@ class VerifyFixture(RunFixture):
         declared = self.agent_eval("declare-tuning-use", "--run-id", first_run["run_id"])
         self.assertEqual(declared.returncode, 0, declared.stderr)
         first = json.loads(declared.stdout)
+        first_case = next(
+            case for case in read_json(self.output, "experiment.json")["cases"]
+            if case["case_id"] == first_run["case_id"]
+        )
+        original_content = {
+            "task_digest": first_case["task"]["digest"],
+            "acceptance_digest": first_case["acceptance"]["digest"],
+            "fixture_tree_digest": first_case["fixture_tree"]["digest"],
+            "validation_commands_digest": first_case["validation_commands_digest"],
+        }
         expected_first = {
             "case_id": first_run["case_id"], "experiment_id": EXPERIMENT_ID,
             "run_id": first_run["run_id"],
             "experiment_record_digest": sha((self.output / "experiment.json").read_bytes()),
             "execution_record_digest": sha((self.run_directory(first_run["run_id"]) / "execution.json").read_bytes()),
+            "case_content_identity": original_content,
         }
         self.assertEqual(first["uses"], [expected_first])
         repeated = self.agent_eval("declare-tuning-use", "--run-id", first_run["run_id"])
@@ -2155,10 +2230,22 @@ class VerifyFixture(RunFixture):
         selected = self.root / manifest_path
         selected.parent.mkdir(parents=True)
         selected.write_bytes(declared.stdout.encode())
+        original_reference = f"{first_run['suite']}/{first_run['case_id']}"
+        renamed_id = first_run["case_id"] + "-renamed"
+        renamed_reference = f"{first_run['suite']}/{renamed_id}"
+        shutil.copytree(
+            self.root / "evals/cases" / original_reference,
+            self.root / "evals/cases" / renamed_reference,
+        )
+        edit_json(self.root, f"evals/cases/{renamed_reference}/case.json",
+                  lambda case: case.update(case_id=renamed_id))
+        if answer_aliases is not None:
+            answer_aliases[renamed_id] = answer_aliases[first_run["case_id"]]
         next_id = "declared-use-followup"
         next_experiment = f"evals/experiments/{next_id}.json"
         write_json(self.root, next_experiment, dict(
             definition, experiment_id=next_id,
+            cases=[renamed_reference if reference == original_reference else reference for reference in definition["cases"]],
             tuning_use={"path": manifest_path, "digest": sha(selected.read_bytes())},
         ))
         run_experiment(next_experiment)
@@ -2168,7 +2255,10 @@ class VerifyFixture(RunFixture):
         for entry in next_report["comparisons"]:
             self.assertIn("holdout_used_for_tuning", entry["evidence_blockers"])
             self.assertEqual(entry["recommendation"], "insufficient_evidence")
-        next_run = read_json(next_output, "matrix.json")["runs"][0]
+        next_run = next(
+            run for run in read_json(next_output, "matrix.json")["runs"]
+            if run["case_id"] == renamed_id
+        )
         extended = self.agent_eval(
             "declare-tuning-use", "--run-id", next_run["run_id"], experiment=next_experiment,
         )
@@ -2177,10 +2267,11 @@ class VerifyFixture(RunFixture):
             "case_id": next_run["case_id"], "experiment_id": next_id, "run_id": next_run["run_id"],
             "experiment_record_digest": sha((next_output / "experiment.json").read_bytes()),
             "execution_record_digest": sha((next_output / "runs" / next_run["run_id"] / "execution.json").read_bytes()),
+            "case_content_identity": original_content,
         }
         self.assertEqual(
-            {tuple(sorted(entry.items())) for entry in json.loads(extended.stdout)["uses"]},
-            {tuple(sorted(entry.items())) for entry in (expected_first, expected_next)},
+            {canonical(entry) for entry in json.loads(extended.stdout)["uses"]},
+            {canonical(entry) for entry in (expected_first, expected_next)},
         )
         self.assertEqual(selected.read_bytes(), declared.stdout.encode())
         self.assertEqual(snapshot(self.output), original_artifacts)
@@ -3277,6 +3368,24 @@ class ReadOnlyRuntimeTest(VerifyFixture):
         self.assert_runs(self.fake(answers=self.answers, **behavior))
         self.assert_verifies()
 
+    def test_metadata_alias_does_not_admit_unknown_task_or_trace_schema_downgrade(self) -> None:
+        reference = "read-only/metadata-alias"
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(cases=[reference]))
+        for original, changes in (
+            ("read-only-callers", {"task_id": "read-only-callers-renamed"}),
+            ("read-only-reviewer-trace", {"schema_version": 2}),
+        ):
+            with self.subTest(original=original):
+                case = read_json(self.root, f"evals/cases/read-only/{original}/case.json")
+                write_json(self.root, f"evals/cases/{reference}/case.json",
+                           dict(case, case_id="metadata-alias", **changes))
+                before = snapshot(self.root)
+                refused = self.resolve()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual(snapshot(self.root), before)
+                self.assertFalse(self.output.exists())
+
     def test_two_tasks_run_verify_compare_and_source_write_denial(self) -> None:
         self.execute(source_write_attempt=True)
         for run in self.matrix():
@@ -3689,11 +3798,16 @@ class OpenCodeEvaluationTest(VerifyFixture):
                 return self.ex.run_experiment(self.root, experiment, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
 
     def test_backend_without_reviewer_read_telemetry_cannot_complete_review(self):
-        edit_json(self.root, EXPERIMENT, lambda item: item.update(cases=["read-only/read-only-reviewer-trace"]))
-        self.answers = {"read-only-reviewer-trace": json.dumps(REVIEWER_TRACE_ANSWER)}
-        edit_json(self.root, "evals/cases/read-only/read-only-reviewer-trace/case.json",
-                  lambda item: item.update(timeout_seconds=self.TIMEOUT_SECONDS))
-        self.native_run(fixture_settings={"input": "batch.py", "final_answer": self.answers["read-only-reviewer-trace"]})
+        original_reference = "read-only/read-only-reviewer-trace"
+        alias_id = "reviewer-trace-metadata-alias"
+        alias_reference = f"read-only/{alias_id}"
+        shutil.copytree(self.root / "evals/cases" / original_reference,
+                        self.root / "evals/cases" / alias_reference)
+        edit_json(self.root, EXPERIMENT, lambda item: item.update(cases=[alias_reference]))
+        self.answers = {alias_id: json.dumps(REVIEWER_TRACE_ANSWER)}
+        edit_json(self.root, f"evals/cases/{alias_reference}/case.json",
+                  lambda item: item.update(case_id=alias_id, timeout_seconds=self.TIMEOUT_SECONDS))
+        self.native_run(fixture_settings={"input": "batch.py", "final_answer": self.answers[alias_id]})
         self.assert_verifies()
         for run in self.matrix():
             validation = self.validation(run["run_id"])
@@ -3707,7 +3821,7 @@ class OpenCodeEvaluationTest(VerifyFixture):
     def test_native_tuning_declaration_preserves_history_and_invalidates_fresh_evaluation(self):
         self.codex_home.joinpath("auth.json").unlink()
         self.assert_tuning_use_round_trip(
-            lambda experiment: self.native_run(experiment=experiment), execution_schema=2,
+            lambda experiment: self.native_run(experiment=experiment), execution_schema=2, answer_aliases=self.answers,
         )
 
     def test_native_grading_sources_control_fixed_reference_comparability(self):

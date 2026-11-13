@@ -751,34 +751,35 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     label = f"read-only case {reference}"
     require_exact_keys(payload, {"schema_version", "task_kind", "case_id", "suite", "task_id", "manifest_digest", "fixture_kind", "holdout", "timeout_seconds"}, label)
     suite, case_id = reference.split("/")
-    if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id or payload["task_id"] != case_id:
+    if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id:
         raise DefinitionError(f"{label} identity or task kind differs")
+    task_id = require_id(payload["task_id"], f"{label} task_id")
     if payload["fixture_kind"] != "synthetic":
         raise DefinitionError(f"{label} fixed historical task must remain synthetic")
-    trace_task = case_id == read_only.REVIEWER_TRACE_TASK
+    trace_task = task_id == read_only.REVIEWER_TRACE_TASK
     if payload["schema_version"] != (3 if trace_task else 2):
         raise DefinitionError(f"{label} schema does not match its frozen task bundle")
     manifest_path = "tests/fixtures/agent-eval-read-only/source-manifest.json"
     if trace_task:
         manifest_path = "tests/fixtures/agent-eval-read-only/reviewer-trace-source-manifest.json"
     try:
-        task = read_only.freeze_task(root, case_id, read_regular(root, manifest_path, label, read_only.MAX_JSON_BYTES), payload["manifest_digest"])
+        task = read_only.freeze_task(root, task_id, read_regular(root, manifest_path, label, read_only.MAX_JSON_BYTES), payload["manifest_digest"])
     except (read_only.ReadOnlyError, TypeError) as exc:
         raise DefinitionError(f"{label} freeze refused: {exc}") from exc
-    base = f"evals/read-only-tasks/{case_id}"
+    base = f"evals/read-only-tasks/{task_id}"
     files = list(task.sources)
     manifest = fixture_tree_manifest(files)
     return {
         "reference": reference, "case_id": case_id, "suite": suite, "category": "read-only",
         "fixture_kind": "synthetic", "holdout": require_choice(payload["holdout"], HOLDOUT_STATES, label),
         "timeout_seconds": require_integer(payload["timeout_seconds"], label, minimum=1, maximum=MAX_TIMEOUT_SECONDS),
-        "allowed_write_paths": [], "protected_paths": list(read_only.TASK_SOURCES[case_id]), "validation_commands": [],
+        "allowed_write_paths": [], "protected_paths": list(read_only.TASK_SOURCES[task_id]), "validation_commands": [],
         "validation_commands_digest": digest_bytes(task.rubric_bytes),
         "definition": {"path": f"evals/cases/{reference}/case.json", "digest": digest_bytes(data)},
         "task": {"path": base + "/task.md", "digest": digest_bytes(read_text(root, base + "/task.md", label))},
         "acceptance": {"path": base + "/acceptance.md", "digest": digest_bytes(read_text(root, base + "/acceptance.md", label))},
         "fixture_tree": {"path": base + "/repository", "digest": canonical_digest(manifest), "file_count": len(manifest), "files": manifest},
-        "read_only": {"task_id": case_id, "manifest_path": manifest_path, "manifest_digest": task.manifest_digest},
+        "read_only": {"task_id": task_id, "manifest_path": manifest_path, "manifest_digest": task.manifest_digest},
         "_files": files,
     }
 
@@ -972,6 +973,9 @@ def require_experiment_path(value: Any) -> tuple[str, str]:
 TUNING_USE_FIELDS = (
     "case_id", "experiment_id", "run_id", "experiment_record_digest", "execution_record_digest",
 )
+_TUNING_USE_CONTENT_FIELDS = (
+    "task_digest", "acceptance_digest", "fixture_tree_digest", "validation_commands_digest",
+)
 MAX_TUNING_USES = 64
 
 
@@ -985,7 +989,8 @@ def validated_tuning_use_manifest(value: Any) -> dict[str, Any]:
     uses = []
     identities = set()
     for item in require_list(payload["uses"], f"{label} uses", minimum=1, maximum=MAX_TUNING_USES):
-        entry = require_exact_keys(item, set(TUNING_USE_FIELDS), f"{label} entry")
+        optional = {"case_content_identity"} & item.keys() if isinstance(item, dict) else set()
+        entry = require_exact_keys(item, set(TUNING_USE_FIELDS) | optional, f"{label} entry")
         checked = {}
         for key in TUNING_USE_FIELDS:
             field = entry[key]
@@ -998,6 +1003,16 @@ def validated_tuning_use_manifest(value: Any) -> dict[str, Any]:
                 except DefinitionError:
                     raise DefinitionError(f"{label} {key} must use the existing identifier syntax") from None
             checked[key] = field
+        if "case_content_identity" in entry:
+            content_label = f"{label} case_content_identity"
+            content = require_exact_keys(entry["case_content_identity"], set(_TUNING_USE_CONTENT_FIELDS), content_label)
+            checked_content = {}
+            for key in _TUNING_USE_CONTENT_FIELDS:
+                field = content[key]
+                if not isinstance(field, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", field) is None:
+                    raise DefinitionError(f"{content_label} {key} must be a lowercase SHA-256")
+                checked_content[key] = field
+            checked["case_content_identity"] = checked_content
         identity = tuple(checked[key] for key in TUNING_USE_FIELDS)
         if identity in identities:
             raise DefinitionError(f"{label} repeats an assertion")
@@ -1485,6 +1500,21 @@ def _write_resolved(
     declared_uses = experiment.get("tuning_use", {}).get("uses", [])
     selected_ids = {case["case_id"] for case in cases}
     has_declared_tuning_use = any(entry["case_id"] in selected_ids for entry in declared_uses)
+    if not has_declared_tuning_use:
+        declared_inputs = {
+            frozenset(entry["case_content_identity"].items())
+            for entry in declared_uses if "case_content_identity" in entry
+        }
+        if declared_inputs:
+            has_declared_tuning_use = any(
+                frozenset((
+                    ("task_digest", case["task"]["digest"]),
+                    ("acceptance_digest", case["acceptance"]["digest"]),
+                    ("fixture_tree_digest", case["fixture_tree"]["digest"]),
+                    ("validation_commands_digest", case["validation_commands_digest"]),
+                )) in declared_inputs
+                for case in cases
+            )
     holdout_status = "used_for_tuning" if has_declared_tuning_use else cases[0]["holdout"]
     work = output / WORK_DIRECTORY
     work.mkdir()
