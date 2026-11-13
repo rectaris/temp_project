@@ -290,7 +290,7 @@ class RootExternalServicePolicyTest(unittest.TestCase):
         policy_text = (ROOT / "docs/agent/external-services.yaml").read_text(encoding="utf-8")
         self.assertIn("  opencode_go:", policy_text)
         for model in ("glm-5.3", "qwen3-coder"):
-            target = f"https://opencode.ai/zen/go/v1/chat/completions#model={model}"
+            target = f"https://opencode.ai/inference/go/openai/v1/chat/completions#model={model}"
             with self.subTest(model=model):
                 self.assertEqual(
                     self.authorize(
@@ -301,7 +301,7 @@ class RootExternalServicePolicyTest(unittest.TestCase):
                     ).returncode,
                     0,
                 )
-        target = "https://opencode.ai/zen/go/v1/chat/completions#model=glm-5.3"
+        target = "https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3"
 
         def inference(**overrides: object) -> subprocess.CompletedProcess[str]:
             arguments: dict[str, object] = {
@@ -631,13 +631,13 @@ external_services:
                 "service": "opencode_go",
                 "access": "read",
                 "operation": "inference.chat_completions",
-                "target": "https://opencode.ai/zen/go/v1/chat/completions#model=glm-5.3",
+                "target": "https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3",
             },
             {
                 "service": "opencode_go",
                 "access": "read",
                 "operation": "inference.chat_completions",
-                "target": "https://opencode.ai/zen/go/v1/chat/completions#model=typesafe.ai/jev",
+                "target": "https://opencode.ai/inference/go/openai/v1/chat/completions#model=typesafe.ai/jev",
             },
             {
                 "service": "linear",

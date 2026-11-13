@@ -10055,7 +10055,6 @@ from opencode_go_transport import (  # noqa: E402
     OrdinaryInferencePathTests,
     ProcessLifetimeTests,
     RequestAdmissionTests,
-    RootAndGeneratedTransportIdentityTests,
     SandboxedCredentialIsolationTests,
     UpstreamOutcomeTests,
 )

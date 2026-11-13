@@ -875,6 +875,29 @@ _installed_accepted_base_case(Path(sys.argv[2]))
 PY_SOURCE_CASE
 }
 
+run_go_transport_case() {
+  python3 - "$root/tests" "$1/${2:-.project-agent-workflow/scripts/opencode_go_transport.py}" <<'PY_GO_TRANSPORT'
+import importlib.util
+import sys
+import unittest
+
+sys.path.insert(0, sys.argv[1])
+import opencode_go_transport as fixture
+
+spec = importlib.util.spec_from_file_location("copier_go_transport", sys.argv[2])
+transport = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = transport
+spec.loader.exec_module(transport)
+fixture.TRANSPORT = transport
+suite = unittest.defaultTestLoader.loadTestsFromName(
+    "OrdinaryInferencePathTests.test_one_admitted_request_reaches_the_fixed_upstream_with_the_parent_credential",
+    fixture,
+)
+result = unittest.TextTestRunner().run(suite)
+raise SystemExit(not result.wasSuccessful())
+PY_GO_TRANSPORT
+}
+
 run_execution_projection_case() {
   python3 - "$1" "${2:-.project-agent-workflow/scripts/summarize-agent-run.py}" <<'PY_EXECUTION_PROJECTION'
 import hashlib
@@ -2218,6 +2241,8 @@ validate_common_lane() {
   echo "updated installed custom tool transcript import passed: ${out##*/}" >&2
   run_execution_projection_case "$out"
   echo "updated installed execution projection observations passed: ${out##*/}" >&2
+  run_go_transport_case "$out"
+  echo "updated installed Go default-path HTTP boundary passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
@@ -2228,6 +2253,8 @@ run_custom_tool_import_case "$root" scripts/import-codex-transcript.py
 echo "root custom tool transcript import passed" >&2
 run_execution_projection_case "$root" scripts/summarize-agent-run.py
 echo "root execution projection observations passed" >&2
+run_go_transport_case "$root" scripts/project_workflow/opencode_go_transport.py
+echo "root Go default-path HTTP boundary passed" >&2
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   NecessityExecutionTest.test_parent_timeout_fresh_execution_contract \
   NecessityExecutionTest.test_parent_timeout_preparation_contract \
@@ -2261,6 +2288,8 @@ run_custom_tool_import_case "$fresh_refresh_out"
 echo "fresh installed custom tool transcript import passed" >&2
 run_execution_projection_case "$fresh_refresh_out"
 echo "fresh installed execution projection observations passed" >&2
+run_go_transport_case "$fresh_refresh_out"
+echo "fresh installed Go default-path HTTP boundary passed" >&2
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   --installed-scripts "$fresh_refresh_out/.project-agent-workflow/scripts" \
   NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
@@ -3023,7 +3052,7 @@ grep -q 'OpenCode Go Inference' "$opencode_go_out/.project-agent-workflow/docs/a
 (cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
 if (cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py \
     authorize opencode_go read inference.chat_completions --task-authorized \
-    --target 'https://opencode.ai/zen/go/v1/chat/completions#model=glm-5.3' \
+    --target 'https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3' \
     --effect ordinary >/dev/null 2>&1); then
   echo "generated version 2 policy authorized opencode_go without a configured provider" >&2
   exit 1

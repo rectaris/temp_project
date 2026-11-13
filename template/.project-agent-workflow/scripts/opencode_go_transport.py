@@ -49,7 +49,7 @@ from typing import Any
 UPSTREAM_SCHEME = "https"
 UPSTREAM_HOST = "opencode.ai"
 UPSTREAM_PORT = 443
-UPSTREAM_PATH = "/zen/go/v1/chat/completions"
+UPSTREAM_PATH = "/inference/go/openai/v1/chat/completions"
 UPSTREAM_URL = f"{UPSTREAM_SCHEME}://{UPSTREAM_HOST}{UPSTREAM_PATH}"
 
 SUPPORTED_PROTOCOL = "chat_completions"

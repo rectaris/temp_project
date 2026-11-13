@@ -37,7 +37,6 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts/project_workflow/opencode_go_transport.py"
-TEMPLATE_MODULE_PATH = ROOT / "template/.project-agent-workflow/scripts/opencode_go_transport.py"
 
 # The sandbox probe searches its own readable files, so the value it looks for
 # must never appear contiguously in any source it can read. It is stored in two
@@ -223,7 +222,6 @@ class TransportTestCase(unittest.TestCase):
         return TRANSPORT.UpstreamTarget(
             host="127.0.0.1",
             port=self.upstream.server_address[1],
-            path=TRANSPORT.UPSTREAM_PATH,
             tls=False,
         )
 
@@ -335,7 +333,7 @@ class OrdinaryInferencePathTests(TransportTestCase):
         self.assertEqual(headers["content-type"], "text/event-stream")
         self.assertEqual(self.upstream.count, 1)
         seen = self.upstream.requests[0]
-        self.assertEqual(seen["path"], TRANSPORT.UPSTREAM_PATH)
+        self.assertEqual(seen["path"], "/inference/go/openai/v1/chat/completions")
         self.assertEqual(seen["authorization"], f"Bearer {SENTINEL}")
         self.assertEqual(seen["user_agent"], TRANSPORT.FORWARDED_USER_AGENT)
         self.assertEqual(seen["session"], transport.session_id)
@@ -1070,8 +1068,14 @@ class BoundaryConfigurationTests(TransportTestCase):
             )
 
     def test_an_upstream_override_can_only_address_loopback(self) -> None:
-        self.assertTrue(TRANSPORT.UpstreamTarget().is_default)
-        self.assertEqual(TRANSPORT.UpstreamTarget().url, TRANSPORT.UPSTREAM_URL)
+        for path in (
+            "/zen/go/v1/chat/completions",
+            "/inference/openai/v1/chat/completions",
+            "/inference/go/openai/v1/responses",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(TRANSPORT.TransportError):
+                    TRANSPORT.UpstreamTarget(path=path)
         for host, tls in (
             ("elsewhere.invalid", False),
             ("opencode.ai", False),
@@ -1094,24 +1098,6 @@ class BoundaryConfigurationTests(TransportTestCase):
         self.assertNotIn(SENTINEL, joined)
         self.assertNotIn(self.environment_name, joined)
         self.assertNotIn("--api-key", joined)
-
-
-class RootAndGeneratedTransportIdentityTests(unittest.TestCase):
-    """The generated project must run the same transport as the root."""
-
-    def test_root_and_generated_transports_stay_identical(self) -> None:
-        self.assertTrue(TEMPLATE_MODULE_PATH.is_file())
-        self.assertEqual(MODULE_PATH.read_bytes(), TEMPLATE_MODULE_PATH.read_bytes())
-        self.assertEqual(
-            MODULE_PATH.stat().st_mode & 0o777,
-            TEMPLATE_MODULE_PATH.stat().st_mode & 0o777,
-        )
-
-    def test_the_fixed_upstream_route_is_the_documented_go_endpoint(self) -> None:
-        self.assertEqual(
-            TRANSPORT.UPSTREAM_URL, "https://opencode.ai/zen/go/v1/chat/completions"
-        )
-        self.assertEqual(TRANSPORT.SUPPORTED_PROTOCOLS, ("chat_completions",))
 
 
 class ProcessLifetimeTests(TransportTestCase):

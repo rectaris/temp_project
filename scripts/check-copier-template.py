@@ -863,7 +863,7 @@ def require_opencode_go_transport_alignment() -> None:
     module_text = read("scripts/project_workflow/opencode_go_transport.py")
     for marker in (
         'UPSTREAM_URL = f"{UPSTREAM_SCHEME}://{UPSTREAM_HOST}{UPSTREAM_PATH}"',
-        'UPSTREAM_PATH = "/zen/go/v1/chat/completions"',
+        'UPSTREAM_PATH = "/inference/go/openai/v1/chat/completions"',
         "STRIPPED_REQUEST_HEADERS",
         "DENIED_REQUEST_BODY_KEYS",
         "def validate_socket_path",
