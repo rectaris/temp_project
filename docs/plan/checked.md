@@ -422,3 +422,4 @@ id	path
 563	docs/plan/checked/2026/11/01-15/563-complete-issue16-shared-validation-responsibilities.md
 564	docs/plan/checked/2026/11/01-15/564-connect-review-trace-to-evaluation-classes.md
 560	docs/plan/checked/2026/11/01-15/560-add-version-bound-reviewer-evaluation-inputs.md
+565	docs/plan/checked/2026/11/01-15/565-align-fixed-go-chat-completions-endpoint.md
