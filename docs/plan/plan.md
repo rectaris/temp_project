@@ -9,4 +9,5 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-567	docs/plan/active/567-apply-owned-run-resource-controls-and-observations.md	in_progress
+567	docs/plan/active/567-apply-owned-run-resource-controls-and-observations.md	deferred
+568	docs/plan/active/568-preserve-refusal-behavior-without-diagnostic-pins.md	in_progress

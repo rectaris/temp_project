@@ -1,6 +1,9 @@
 # Apply frozen owned run resources through both runtimes and existing comparison
 
-status: in_progress
+status: deferred
+completion_deferred_reason: The original run is repair_required after the confirmed first focused failure and fresh independent Medium diagnosis. A separately checked refusal-test repair must preserve every source requirement and validation command before a fresh source execution; the original candidate and stopped history remain retained.
+predecessor_plans:
+  - docs/plan/active/568-preserve-refusal-behavior-without-diagnostic-pins.md
 primary_invariant: An explicitly frozen per-run resource configuration is applied only to its new owned payload subtree before the approved sandbox exec and agrees with parent-collected kernel/source/interval/teardown evidence; unavailable or inconsistent control never becomes controlled success, while legacy defaults, retained histories and authority stay unchanged.
 task_types:
   - planning_docs
@@ -112,3 +115,5 @@ checked_summary_ja: run専用の資源制限と実観測を両runtimeと既存�
 - Shared program/source/control readback and parent membership/descriptor boundaries are premises to re-prove through the implemented module and both consumers. Counter unavailability is explicit, metric peaks are not silently capped, sandbox namespace membership is not host membership, and resource window is not the full parent measured interval.
 - Ruff references provider already returned unsupported -32601 and was reported; do not rerun it to reconfirm. Existing actual callers, loaders, record and environment-digest projections are mapped by bounded literal references. All new required consumers and exact root/template/distribution files are included before admission.
 - This plan changes no original Issue15/44 requirement and does not assert live provider/model access, practical performance, full resource exclusivity or complete global cache control. Only fresh acceptance against the original entire Issue after actual product publication can justify checkbox/closure changes.
+- First actual focused attempt exited1 with177 tests and2 stale-diagnostic assertion failures; output SHA ba59441ab9b9f241fbca9fe2a4e5d0c5f992e4450966de8a0e29d1b01c3cbf93. Fresh native Medium receipt abd69ad5c0515c6a1a20062fba228094ec992e851b8e7dca698fe743fbe3b154 was formally admitted before parent cause confirmation and independent repair classification. No failing check was rerun.
+- The original run remains stopped as repair_required; its complete175664-byte candidate SHA f1bc2456b2b1c4180d781cd8ca955b050290c1923008442bdcf5cf5e078defe7 and all failures/findings/history are retained. Separate Plan568 must be checked before supported fresh source resumption. No-artifact assertions were not reached in the failed calls. Preserve this plan's entire acceptance, all15 paths, original3focused and2mandatory commands; auxiliary repair is not Issue44 completion.
