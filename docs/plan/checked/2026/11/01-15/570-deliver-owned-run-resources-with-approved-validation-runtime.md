@@ -108,7 +108,7 @@ validation_witness_map:
 integration_gates:
   - Finish the complete original567/569 resource acceptance and all four original conditions. Preserve exact current3focused and2mandatory commands, all original and expanded cases, strict immutable approved runtime identity, and every source failure/unknown. An execution-environment prerequisite is not Issue completion.
   - Publish only the verified schema4 lifecycle transition with the complete unchanged15 candidate retained. Admit fresh successor parent_direct lineage and original native route/gate before any product operation; select the unchanged already-approved private b8ed2.0.15 bin only in declared validation children.
-checked_summary_ja: run専用cgroup制御を実装し、両評価経路の観測・拒否・撤去と生成先の保持を検証した
+checked_summary_ja: 承認済みの実行物で、両runtimeのrun専用資源制御と観測を検証する
 
 ## Decisions
 
