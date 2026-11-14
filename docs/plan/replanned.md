@@ -99,3 +99,4 @@ id	path	contract
 534	docs/plan/replanned/2026/11/01-15/534-add-conditional-case-median-intervals.md	docs/plan/replanned/contracts/534-complete-conditional-case-median-intervals-with-governing-pins.json
 537	docs/plan/replanned/2026/11/01-15/537-run-evaluations-from-frozen-warm-cache-snapshots.md	docs/plan/replanned/contracts/537-complete-frozen-warm-cache-with-approved-runtime.json
 567	docs/plan/replanned/2026/11/01-15/567-apply-owned-run-resource-controls-and-observations.md	docs/plan/replanned/contracts/567-to-569-owned-run-resource-refusal-method.json
+569	docs/plan/replanned/2026/11/01-15/569-deliver-owned-run-resources-with-real-manager-refusal.md	docs/plan/replanned/contracts/569-to-570-owned-run-resource-approved-validation-runtime.json
