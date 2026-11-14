@@ -1,6 +1,6 @@
 # Deliver owned run resources with the approved validation runtime
 
-status: in_progress
+status: checked
 implementation_mode: parent_direct
 replan_sources:
   - docs/plan/active/569-deliver-owned-run-resources-with-real-manager-refusal.md
@@ -108,7 +108,7 @@ validation_witness_map:
 integration_gates:
   - Finish the complete original567/569 resource acceptance and all four original conditions. Preserve exact current3focused and2mandatory commands, all original and expanded cases, strict immutable approved runtime identity, and every source failure/unknown. An execution-environment prerequisite is not Issue completion.
   - Publish only the verified schema4 lifecycle transition with the complete unchanged15 candidate retained. Admit fresh successor parent_direct lineage and original native route/gate before any product operation; select the unchanged already-approved private b8ed2.0.15 bin only in declared validation children.
-checked_summary_ja: 承認済みの実行物で、両runtimeのrun専用資源制御と観測を検証する
+checked_summary_ja: run専用cgroup制御を実装し、両評価経路の観測・拒否・撤去と生成先の保持を検証した
 
 ## Decisions
 
@@ -130,10 +130,10 @@ checked_summary_ja: 承認済みの実行物で、両runtimeのrun専用資源�
 
 ## Tasks
 
-- [ ] Complete the schema4 full-dirty promotion and lifecycle-only journal publication, retaining original task worktree and full15 candidate; initialize the verified fresh parent_direct successor lineage with original registry/control/policy/history, genuine native route and execution gate before any product operation.
-- [ ] Complete the whole inherited resource implementation and all four conditions across actual Codex/offline-Go consumers, source pinning, kernel/FD/cleanup/default/private-cache behavior, strict verify and existing comparison. Preserve the corrected unavailable-manager fixture and resolve only evidenced in-scope product findings without expanding authority or replacing the implementation with an environment helper.
-- [ ] Use the already-approved private b8ed2.0.15 runtime only in each validation child. Run all unchanged focused commands, including every original36 and broader full-worker case, then actual Root/fresh/all-supported Copier consumers and preservation checks. Record failed prefixes and exact outcomes; a hash match alone proves no later runtime behavior.
-- [ ] Obtain genuine final exact-target full-scope independent clearance and both unchanged locked authoritative witnesses. Commit only the exact accepted15 product paths and record real implementation_accepted. Mandatory parent closure then completes/archive/local publication/retirement and original Issue effects; none is a future fact.
+- [x] Complete the schema4 full-dirty promotion and lifecycle-only journal publication, retaining original task worktree and full15 candidate; initialize the verified fresh parent_direct successor lineage with original registry/control/policy/history, genuine native route and execution gate before any product operation.
+- [x] Complete the whole inherited resource implementation and all four conditions across actual Codex/offline-Go consumers, source pinning, kernel/FD/cleanup/default/private-cache behavior, strict verify and existing comparison. Preserve the corrected unavailable-manager fixture and resolve only evidenced in-scope product findings without expanding authority or replacing the implementation with an environment helper.
+- [x] Use the already-approved private b8ed2.0.15 runtime only in each validation child. Run all unchanged focused commands, including every original36 and broader full-worker case, then actual Root/fresh/all-supported Copier consumers and preservation checks. Record failed prefixes and exact outcomes; a hash match alone proves no later runtime behavior.
+- [x] Obtain genuine final exact-target full-scope independent clearance and both unchanged locked authoritative witnesses. Commit only the exact accepted15 product paths and record real implementation_accepted. Mandatory parent closure then completes/archive/local publication/retirement and original Issue effects; none is a future fact.
 
 ## Validation Notes
 
@@ -147,3 +147,11 @@ checked_summary_ja: 承認済みの実行物で、両runtimeのrun専用資源�
 - ID570 is only the actual shared-lock reservation from input sha256:ad5d287a6187a0f0e9ea00b960ec25b8498970ddb8c12c8e2bc9fb66de2c2d27. Entire175950-byte4067 candidate remains private and unchanged through reconstruction; lifecycle publication is not product validation or acceptance.
 - Owner continuation source is this conversation: 事前に決めていた作業が終了したとき、Issueのチェックボックスをつけ、残っているIssueの未実装機能から今後の開発方針を再整理し、自律的に次の作業目標を作り開発作業をせよ。 Latest instruction: 続きの作業をせよ. User-message timestamp is unavailable and not invented. Reuse of an existing exact approved artifact adds no external account/payment/inference, new host installation or code push authority.
 - Before any v1.4.5 Copier migration directly read the entire references/orchestration.md guardian rule. Disposable actual updates must preserve project-owned code, policy, config, history and validation and refuse unsafe conflicts/rejection/deletion. No live downstream update, source authenticity, complete latency isolation, OS-global cache, actual provider/GPU observation, practical speedup or parent Issue completion is inferred.
+- 元の15ファイルの製品commitは`5bc61c5e0fa972a5af0d097d250fe6b6c004700a`。現在の全対象diffは`sha256:400e7daeacb43b136ba8ea6235553ef5578e6e829c03f40bc7af618e3467f92c`。全対象の実装受入れを記録し、実行stateは`accepted`になった。受入れ記録は`sha256:d127173e3d9c03a4b37f9278e3f1daf3bd341e04f954a04acc3e277938cf028f`。全indexをstageせず、レビュー済み15pathだけをcommitした。
+- 現行対象の元のfocusedは全件合格した。`python3 tests/test-agent-eval.py`は177件、`python3 tests/test-sandboxed-plan-worker.py`は348件で、ともに終了値0・skipなし。`tests/copier-update.sh --require-copier`も終了値0で、Root・fresh・全7種の対応update先の実consumerとproject-owned状態の保持を確認した。全outputのdigestを原本と照合して記録した。focused eventは`sha256:8ae6c38773509f2100b64b169948e22e7b0545a273bad355c2c2e5f1b306b1f2`、確認記録は`sha256:171c45ac33b30308def1d4bd9f295a008ef3fdec4725f504884c0964a33fde4d`。古い対象の合格を付け替えていない。
+- 同じ対象で元の`scripts/lint-project-workflow.sh`と`tests/smoke.sh`を自身のlocked環境から実行し、ともに終了値0だった。全outputのdigestを照合してauthoritative event `sha256:5c08170ba451791dd5229020d0fbe73ebbdc5d0a0dda3dd9972f81563b27d1cb`へ記録した。確認記録は`sha256:f3cb44775671691feb47ff440a1af6659a575c98a253f316026e1bea230811e7`。実行物は既存の承認済み2.0.15を検証childだけで選択し、host側のpinや設定を変更していない。
+- 元の判定文書Low、親と専用cgroupのuser rootの不整合、開始前の必須kill能力、終了未確認の観測返却を、同じ15scopeの計数済み4回の是正で解消した。最後の反例は、実childの所属確認後にpoll/waitの期限切れ状態を注入したもの。旧SDKはobserverへexitNoneを返し、producerは許容したが厳密verifyが拒否した。修正後はresources有効時だけ観測返却前に`BackendUnavailable`となり、observerへ結果を返さずunitも撤去した。通常の制御下4停止は実exit-9・厳密verify合格のまま、既定の停止も合格した。実kernelのuninterruptible状態を再現したとは主張しない。確認記録は`sha256:9ca5a8b9df71369d5242a0994787302c02ecba68ea52520927c5a7d5e8f0d1ca`。
+- native1/2/5/6は元の取込上限を超え、native3はcontext再設定後に割当役割を失って所定の末尾判定を出せなかった。これらは受領不可の原本として保持し、rawのnoneやMediumを正式なclearanceへ置き換えていない。原本の切詰め・再export、上限引上げ、account/profile/model/controllerの変更や消費のresetはしていない。原文の読取り配置は補助にとどまり、規範原文や全diffを要約で代替しない。
+- fresh native7の実処理・収集・返却された正確な親commandのadmissionはすべて終了値0。現行15pathへの正式判定は`none`で、review eventは`sha256:2e0bfe42b594d26d50170258fff780495bd61d930159d5b658f82ff20bfb4ce1`、receiptは`sha256:606c685738a976ed410c4ac22de736377987c4c9492151432ab9c87f8fe171f7`、manifestは`sha256:f40095099059fbaa02ec8e1725acbd315751753d5b04818a703447c07c08480b`。canonical reviewer registryを通し、現在runの正式review2・request7と全旧履歴を保持した。製品commit受入れ後の通常completion/archive gateもともに終了値0だった。
+- 親の広すぎるruntime投影などによるアカウント保存先の露出は、製品scope外の正規security auditへ記録し、値をここへ複写していない。選択した出力でcredential内容は観測されなかったが、広い影響範囲は未確定のまま。資源機能の検証合格をprivacy問題の解消とは扱わない。既存の根拠安全性規則を早く適用する運用上の改善案は、安全な提案bytesだけをcheck・local draftにした。template revisionと原因帰属は`unknown`で、tracked record保存・外部送信はしていない。
+- この追記時点で製品実装の受入れは完了している。公式complete/archive、closing commit、通常local dev公開、task checkoutと一時branchの退役、元のIssueへの外部反映は、これから親が実施する閉鎖処理であり、この記録から完了を先取りしない。コードpush、live-provider推論、OS-global cache・GPU・全RSS・完全なlatency分離・実運用速度向上や親Issue全体の完了も主張しない。

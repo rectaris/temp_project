@@ -425,3 +425,4 @@ id	path
 565	docs/plan/checked/2026/11/01-15/565-align-fixed-go-chat-completions-endpoint.md
 566	docs/plan/checked/2026/11/01-15/566-retain-declared-use-across-case-id-renames.md
 568	docs/plan/checked/2026/11/01-15/568-preserve-refusal-behavior-without-diagnostic-pins.md
+570	docs/plan/checked/2026/11/01-15/570-deliver-owned-run-resources-with-approved-validation-runtime.md
