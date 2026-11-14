@@ -18,7 +18,8 @@ evals/
   prompts/                               instruction assets named by run configurations
 ```
 
-Every definition is one JSON object with `schema_version` equal to the integer `1` and exactly the keys listed below.
+Every definition is one JSON object with exactly the keys for its definition kind listed below.
+Its `schema_version` must be the integer `1`, except for the environment and read-only benchmark variants documented below.
 An unknown or missing key, a repeated JSON key, a non-integer version, an id that differs from its file or directory name, and a file over its size bound are refused.
 Ids are 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
 A path is repository-relative, normalized and inside `evals/`; an absolute, traversing, symlinked or non-regular path is refused.
@@ -43,15 +44,66 @@ A run configuration declares `configuration_id`, `backend`, `runtime` (`cli_vers
 
 - `instruction_assets` lists one to sixteen files under `evals/`, each bound by its byte digest.
 - `harness_profile_selection` is null or `{"path": ...}` naming either the repository's `docs/agent/harness-profile.json` or a selection document under `evals/`. `scripts/check-harness-profile.py`'s own parser checks the selection and resolves it against `docs/agent/harness-instructions.json`, exactly as its `check` command does, so an invalid, unknown or drifted selection is refused. The resolved record binds the selection and catalog digests and the selected revisions, and every selected asset joins `instruction_asset_digests`. Harness Profile meaning stays with `docs/agent/SPEC_HARNESS_PROFILES.md`.
-- At resolve time the configuration becomes the schema-2 comparison `dimensions`, with the byte digest of `docs/agent/capability-registry.json` as `capability_registry_digest` and the byte digest of its environment file as `environment_configuration_digest`. Two configurations that differ only in `configuration_id` have identical dimensions and one `configuration_digest`.
+- At resolve time the configuration becomes the schema-2 comparison `dimensions`, with the byte digest of `docs/agent/capability-registry.json` as `capability_registry_digest`. Schema-1 environments retain their raw definition byte digest as `environment_configuration_digest`; schema-2 resource environments bind that digest together with the actual resource-controller source digest. The raw `definition.digest` still identifies only the input bytes. Two configurations that differ only in `configuration_id` have identical dimensions and one `configuration_digest`.
 
 ## Environment configuration
 
-An environment declares `environment_id`, `sandbox`, `network`, `cache_policy`, `cpu_limit` and `memory_limit`.
-Environments admit `bubblewrap`, the network modes `none` and `shared_for_provider`, the cache policies `cold` and `warm_snapshot`, and `uncontrolled` CPU and memory.
-`shared_for_provider` means the evaluated process shares the host network namespace so that it can reach its model provider; no other part of an evaluation, such as resolve or a verifier, is given network access. The run section states what sharing that namespace exposes.
-`uncontrolled` states that no limit is applied, rather than leaving the limit implied.
-Randomized ordering and cgroup limits remain unavailable.
+Schema 1 declares `environment_id`, `sandbox`, `network`, `cache_policy`, `cpu_limit` and `memory_limit`.
+It retains `bubblewrap`, network modes `none` and `shared_for_provider`, cache policies `cold` and `warm_snapshot`, and explicitly `uncontrolled` CPU and memory.
+`shared_for_provider` means the evaluated process shares the host network namespace so that it can reach its model provider; resolve and verification do not gain network access.
+Randomized ordering remains unavailable; existing `declared` and `balanced` ordering is unchanged.
+
+### Opt-in owned run resource controls
+
+Schema 2 replaces `cpu_limit` and `memory_limit` with `resource_limits` and `io_control`.
+All other fields, including optional `warm_snapshot` inputs, keep their meaning:
+
+```json
+{
+  "schema_version": 2,
+  "environment_id": "owned-local",
+  "sandbox": "bubblewrap",
+  "network": "none",
+  "cache_policy": "cold",
+  "resource_limits": {
+    "cpu_quota_us": 100000,
+    "cpu_period_us": 100000,
+    "memory_max_bytes": 536870912,
+    "memory_swap_max_bytes": 0,
+    "pids_max": 64
+  },
+  "io_control": "uncontrolled"
+}
+```
+
+The five limits are bounded integers, not booleans; only swap permits zero.
+Actual kernel write/readback must match: unsupported quota periods, page-rounded memory mismatches and missing permissions refuse execution, never silently run uncontrolled.
+Both evaluated Codex commands and read-only Go API sandboxes use a fresh owned cgroup-v2 leaf below a new, finite-lived delegated user service.
+This needs Linux, a non-root caller and an already-delegated systemd user root with CPU, memory and pids enabled.
+No existing scope, shared ancestor or caller membership is moved or reconfigured; there is no sudo or permission-changing fallback.
+The shared Go SDK exposes the data-only opt-in as `run(..., resource_limits=..., resource_controller_digest="sha256:...")` and requires its parent `evaluation_observer`.
+The caller freezes the expected digest of the installed sibling `cgroup_resources.py`; missing or changed pins refuse before controller execution or transport creation.
+Resolve reads controller bytes as data only. Execution loads exactly the bounded source bytes checked against that pin, not a subsequently reopened file.
+Its default `None` path neither loads the controller nor creates a unit.
+
+The private host gateway confirms the actual Popen PID's membership before exec and closes both authority and metadata descriptors before Bubblewrap.
+The gateway is a fixed string from that checked loaded code: it checks the controller file only as data and never imports or executes the mutable file.
+Teardown kills the owned subtree, including separate-session descendants, retains final counters while the leaf exists, then removes the leaf and only its identity-matched unit.
+Incomplete confinement or teardown stops evidence retention.
+The execution record binds requested limits, actual readback, controller source, configured ancestry, initial affinity/fair scheduler, counters, parent/shared-state preservation, interval and cleanup.
+Missing counter files are `not_available`, not zero; observed files retain only their actual keys.
+Verify rejects missing, changed or inconsistent resource evidence; verify and compare reject different observed configurations for one frozen resource declaration.
+`compare --evaluation-classes` displays those verified limits, counters, interval and uncontrolled dimensions without host cgroup paths, a second grader or a changed aggregate.
+The original whole-output byte bound remains enforced with every cell retained or the report refused.
+
+These limits cover the sandbox command and descendants, not version probes, parent harness, relay, verifier or external provider/model.
+Resource intervals run from fresh owned leaf to final empty subtree; `joined_monotonic_ns` identifies the pre-exec join.
+They do not replace Codex `process_start_to_exit` or Go `backend_call_start_to_return` elapsed boundaries and do not make end-to-end latency fully resource-controlled.
+`cpu.max` constrains fair-class bandwidth, not exclusive CPUs; later scheduler changes are unobserved.
+Memory limits govern cgroup charges, not whole RSS or already/shared pages charged elsewhere, including seeded cache pages, and peaks can temporarily exceed the limit.
+Pids limits count kernel tasks/threads; they are not a historical process count.
+I/O, exclusive cpusets, GPU, host load and global OS cache remain explicitly uncontrolled.
+Local synthetic kernel/CLI checks are not live provider, model, billing or performance evidence.
 
 ### Fixed initial XDG cache
 
@@ -338,7 +390,7 @@ The clone and the scratch holding the staged credential are removed before any e
 
 Telemetry keeps only what the run observed. Elapsed seconds run from process start to exit. Input, cached input, output and reasoning tokens come only from `turn.completed` usage with provenance `provider`, and are never derived from bytes. Agent-message and command counts come from `item.completed` events, the CLI version from `codex --version`, and the model only from an event that names it. Everything else, including the model when no event names it, reasoning settings, instruction loading, billed cost and human interventions, is `not_observed`.
 
-Isolation limits: the sandbox shares the host kernel and, with `shared_for_provider`, the host network, so the evaluated process can reach any network address, not only its provider, and any host abstract-namespace UNIX socket, such as a desktop X11 display socket; run shared-network experiments on a host without such sockets. CPU, memory and disk use are uncontrolled: the clone and scratch live in the host temporary directory, and the sandbox root is a memory-backed tmpfs. The Codex installation prefix, the nearest ancestor of the resolved executable that holds `bin/` and `lib/`, is mounted read-only. A prefix that contains HOME, the host `CODEX_HOME`, the repository, the run directories, the host XDG configuration, cache, state or data directory, or `.ssh`, `.gnupg`, `.aws`, `.docker` or `.kube` below HOME is refused before any run; an executable without such a prefix is copied into the run scratch instead. Credential shapes are recognized by pattern, so a secret that is neither staged nor shaped like a known credential is not redacted and the report stays `pending_review`. Events are what Codex writes to its standard output, and a process the agent starts runs as the same user in the same PID namespace, so it can write to that stream through `/proc`; token counts are read only from provider usage reported in those events, but the events themselves are not tamper-proof evidence.
+Isolation limits: the sandbox shares the host kernel and, with `shared_for_provider`, the host network, so the evaluated process can reach any network address, not only its provider, and any host abstract-namespace UNIX socket, such as a desktop X11 display socket; run shared-network experiments on a host without such sockets. Schema-1 CPU and memory use, and all disk I/O, remain uncontrolled; schema-2 limits have only the owned-cgroup scope described above. The clone and scratch live in the host temporary directory, and the sandbox root is a memory-backed tmpfs. The Codex installation prefix, the nearest ancestor of the resolved executable that holds `bin/` and `lib/`, is mounted read-only. A prefix that contains HOME, the host `CODEX_HOME`, the repository, the run directories, the host XDG configuration, cache, state or data directory, or `.ssh`, `.gnupg`, `.aws`, `.docker` or `.kube` below HOME is refused before any run; an executable without such a prefix is copied into the run scratch instead. Credential shapes are recognized by pattern, so a secret that is neither staged nor shaped like a known credential is not redacted and the report stays `pending_review`. Events are what Codex writes to its standard output, and a process the agent starts runs as the same user in the same PID namespace, so it can write to that stream through `/proc`; token counts are read only from provider usage reported in those events, but the events themselves are not tamper-proof evidence.
 
 ## Verify
 

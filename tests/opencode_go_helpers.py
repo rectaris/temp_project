@@ -358,6 +358,30 @@ def cache_observation():
 
 def generate(item):
     global FINAL_TEXT
+    if BEHAVIOR == "resource_probe":
+        kind = SETTINGS.get("resource_case", "normal")
+        allocation = bytearray(512 * 1024 * 1024 if kind == "memory" else 8 * 1024 * 1024)
+        for offset in range(0, len(allocation), 4096):
+            allocation[offset] = 1
+        if kind == "cpu":
+            until = time.monotonic() + 0.5
+            while time.monotonic() < until:
+                sum(range(10000))
+        if kind == "pids":
+            for _ in range(100):
+                try:
+                    subprocess.Popen([sys.executable, "-I", "-B", "-c", "import time; time.sleep(300)"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                except OSError:
+                    break
+        descriptors = []
+        for name in os.listdir("/proc/self/fd"):
+            try:
+                descriptors.append(os.readlink("/proc/self/fd/" + name))
+            except FileNotFoundError:
+                pass
+        FINAL_TEXT = answer(summary=json.dumps({"allocated_bytes": len(allocation), "fd_targets": descriptors}))
     if BEHAVIOR == "sleep":
         time.sleep(300)
         return
@@ -549,6 +573,39 @@ def require_bwrap() -> str:
     if probe.returncode != 0:
         raise RuntimeError("bwrap cannot create the namespaces the isolation cases require")
     return BWRAP
+
+
+def resource_environment_supported() -> bool:
+    """Read-only platform preflight; supported hosts must not swallow failures."""
+    if sys.platform != "linux" or os.getuid() == 0:
+        return False
+    systemctl, runner = shutil.which("systemctl"), shutil.which("systemd-run")
+    if systemctl is None or runner is None:
+        return False
+    try:
+        version = subprocess.run([systemctl, "--version"], capture_output=True, text=True, timeout=4, check=False)
+        if version.returncode or int(version.stdout.split()[1]) < 254:
+            return False
+        result = subprocess.run(
+            [systemctl, "--user", "show", "--property=ControlGroup", "--value", "--", "-.slice"],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        path = result.stdout.strip()
+        if result.returncode or not path.startswith("/") or ".." in Path(path).parts:
+            return False
+        root = Path("/sys/fs/cgroup") / path.lstrip("/")
+        return (root.stat().st_uid == os.getuid() and os.access(root, os.W_OK)
+                and (root / "cgroup.type").read_text().strip() == "domain"
+                and (root / "cgroup.kill").is_file()
+                and {"cpu", "memory", "pids"} <= set((root / "cgroup.subtree_control").read_text().split()))
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return False
+
+
+RESOURCE_LIMITS = {
+    "cpu_quota_us": 100000, "cpu_period_us": 100000, "memory_max_bytes": 536870912,
+    "memory_swap_max_bytes": 0, "pids_max": 64,
+}
 
 
 class RepositoryFixture(unittest.TestCase):
@@ -1097,6 +1154,250 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
                     if directory.is_dir() and not directory.is_symlink():
                         directory.chmod(0o700)
             shutil.rmtree(scratch)
+
+    def _resource_request(self, kind: str, *, limits: dict[str, int] | None = None, deadline: float = 15):
+        backend = self.backend("resource_probe", resource_case=kind, deadline=deadline)
+        observed = []
+        backend.evaluation_observer = observed.append
+        request = WB.ReadOnlyRequest("repository_exploration", "Read the guide.", MODEL)
+        snapshot = self.snapshot("docs/guide.md")
+        limits = RESOURCE_LIMITS if limits is None else limits
+        pin = executable_digest(Path(OGB.__file__).resolve().with_name("cgroup_resources.py"))
+        if not resource_environment_supported():
+            with self.assertRaises(OGB.BackendUnavailable):
+                backend.run(request, snapshot, resource_limits=limits, resource_controller_digest=pin)
+            self.assertEqual(self.authorizations, [])
+            self.assertEqual(self.upstream.requests, [])
+            self.assertEqual(observed, [])
+            return None, None
+        evidence = backend.run(request, snapshot, resource_limits=limits, resource_controller_digest=pin)
+        WB.validate_evidence(evidence)
+        self.assertEqual(len(observed), 1)
+        resource = observed[0]["resources"]
+        controller = OGB._load_sibling("cgroup_resources.py", "project_agent_workflow_cgroup_resources")
+        controller.validate_observation(resource, limits, controller.source_digest(), completed=True)
+        self.assertEqual(resource["parent"]["before"], resource["parent"]["after"])
+        self.assertEqual(resource["parent"]["shared_before"], resource["parent"]["shared_after"])
+        self.assertEqual(resource["cleanup"], {"populated": 0, "leaf_removed": True, "unit_removed": True})
+        self.assertFalse((Path("/sys/fs/cgroup") / resource["host_cgroup"].lstrip("/")).parent.exists())
+        self.assertNotIn(SENTINEL, json.dumps(resource))
+        return evidence, resource
+
+    def test_owned_resource_request_keeps_control_fds_out_of_the_real_runtime(self) -> None:
+        evidence, resource = self._resource_request("normal")
+        if resource is None:
+            return
+        self.assertEqual(evidence["status"], "completed", evidence["failure"])
+        actual = json.loads(evidence["findings"][0]["summary"])
+        self.assertEqual(actual["allocated_bytes"], 8 * 1024 * 1024)
+        self.assertFalse(any("cgroup.procs" in path or "cgroup.kill" in path for path in actual["fd_targets"]))
+        self.assertEqual(resource["counters"]["cpu.stat"]["status"], "observed")
+        self.assertGreater(resource["counters"]["cpu.stat"]["value"]["usage_usec"], 0)
+        self.assertEqual(resource["counters"]["memory.peak"]["status"], "observed")
+        self.assertGreaterEqual(resource["counters"]["memory.peak"]["value"], actual["allocated_bytes"])
+
+    def test_owned_cpu_bandwidth_throttles_actual_runtime_work(self) -> None:
+        evidence, resource = self._resource_request("cpu", limits={**RESOURCE_LIMITS, "cpu_quota_us": 10000})
+        if resource is not None:
+            self.assertEqual(evidence["status"], "completed", evidence["failure"])
+            self.assertGreater(resource["counters"]["cpu.stat"]["value"]["nr_throttled"], 0)
+
+    def test_owned_memory_cap_records_a_real_kernel_oom_without_success(self) -> None:
+        evidence, resource = self._resource_request("memory", limits={**RESOURCE_LIMITS, "memory_max_bytes": 67108864})
+        if resource is not None:
+            self.assertEqual(evidence["status"], "failed")
+            self.assertGreater(resource["counters"]["memory.events"]["value"]["oom_kill"], 0)
+
+    def test_owned_task_cap_refuses_real_descendants_and_removes_the_subtree(self) -> None:
+        _evidence, resource = self._resource_request("pids", limits={**RESOURCE_LIMITS, "pids_max": 16}, deadline=4)
+        if resource is not None:
+            self.assertGreater(resource["counters"]["pids.events"]["value"]["max"], 0)
+
+    def test_resource_requests_refuse_invalid_data_and_unavailable_manager_before_transport(self) -> None:
+        backend = self.backend("answer")
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Read the guide.", MODEL)
+        pin = executable_digest(Path(OGB.__file__).resolve().with_name("cgroup_resources.py"))
+        with self.assertRaises(OGB.ConfigurationError):
+            backend.run(request, snapshot, resource_limits=RESOURCE_LIMITS, resource_controller_digest=pin)
+        observed = []
+        backend.evaluation_observer = observed.append
+        with self.assertRaises(OGB.ConfigurationError):
+            backend.run(request, snapshot, resource_limits=RESOURCE_LIMITS)
+        for limits in ({}, {**RESOURCE_LIMITS, "pids_max": True}, {**RESOURCE_LIMITS, "memory_swap_max_bytes": -1}):
+            with self.assertRaises(OGB.ConfigurationError):
+                backend.run(request, snapshot, resource_limits=limits, resource_controller_digest=pin)
+        with mock.patch.dict(os.environ, {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(self.workspace / "absent-manager"),
+            "XDG_RUNTIME_DIR": str(self.workspace / "absent-runtime"),
+        }):
+            with self.assertRaises(OGB.BackendUnavailable):
+                backend.run(request, snapshot, resource_limits=RESOURCE_LIMITS, resource_controller_digest=pin)
+        if resource_environment_supported():
+            real_open = OGB.os.open
+            denied_units = []
+
+            def deny_first_kill(name, flags, *args, **kwargs):
+                if name == "cgroup.kill" and not denied_units:
+                    denied_units.append(Path(os.readlink(f"/proc/self/fd/{kwargs['dir_fd']}")).parent)
+                    raise PermissionError("the required owned cleanup primitive is unavailable")
+                return real_open(name, flags, *args, **kwargs)
+
+            with mock.patch.object(OGB.os, "open", side_effect=deny_first_kill):
+                with self.assertRaises(OGB.BackendUnavailable):
+                    backend.run(request, snapshot, resource_limits=RESOURCE_LIMITS, resource_controller_digest=pin)
+            self.assertFalse(denied_units[0].exists())
+        self.assertEqual(self.authorizations, [])
+        self.assertEqual(self.upstream.requests, [])
+        self.assertEqual(observed, [])
+
+    def test_frozen_controller_drift_cannot_execute_code_or_reach_transport(self) -> None:
+        scripts = self.workspace / "pinned-project/.project-agent-workflow/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("opencode_go_backend.py", "opencode_go_transport.py", "worker_backends.py", "cgroup_resources.py"):
+            shutil.copy2(Path(OGB.__file__).resolve().with_name(name), scripts / name)
+        registry = scripts.parent / "docs/agent/capability-registry.json"
+        registry.parent.mkdir(parents=True)
+        shutil.copy2(REGISTRY_PATH, registry)
+        names = ("project_agent_workflow_opencode_go_transport", "project_agent_workflow_worker_backends",
+                 "project_agent_workflow_cgroup_resources", "private_source_pin_backend")
+        previous = {name: sys.modules.get(name) for name in names}
+
+        def restore_modules():
+            for name, value in previous.items():
+                if value is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = value
+        self.addCleanup(restore_modules)
+        go = load(scripts / "opencode_go_backend.py", "private_source_pin_backend")
+        source = scripts / "cgroup_resources.py"
+        original = source.read_bytes()
+        pin = executable_digest(source)
+        marker = self.workspace / "changed-controller-executed"
+        changed = ("from pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('executed')\n").encode()
+        binary = write_fake_cli(self.workspace / "pin-runtime", "answer", input="docs/guide.md")
+        observed = []
+
+        def authorize(request):
+            self.authorizations.append(request.to_dict())
+            return True
+        backend = go.OpenCodeGoBackend(
+            configuration=go.parse_configuration(json.dumps(configuration_document()).encode()),
+            binary=binary, expected_binary_sha256=executable_digest(binary), bwrap=self.bwrap,
+            credential_source=go.credential_source(environment_name=CREDENTIAL_VARIABLE, file_path=None),
+            authorize=authorize, evaluation_observer=observed.append,
+            target=go.TRANSPORT.UpstreamTarget(host="127.0.0.1", port=self.upstream.server_address[1], path=go.TRANSPORT.UPSTREAM_PATH, tls=False),
+        )
+        self.addCleanup(backend.close)
+        destination = self.workspace / "pinned-snapshot"
+        destination.mkdir()
+        snapshot = go.BACKENDS.build_snapshot(self.repo, ["docs/guide.md"], destination)
+        self.addCleanup(go.BACKENDS.release_snapshot, destination)
+        request = go.BACKENDS.ReadOnlyRequest("repository_exploration", "Read the guide.", MODEL)
+        source.write_bytes(changed)
+        with self.assertRaises(go.ConfigurationError):
+            backend.run(request, snapshot, resource_limits=RESOURCE_LIMITS, resource_controller_digest=pin)
+        self.assertFalse(marker.exists())
+        # Replace the file after its hash check but before module construction.
+        # Executing the exact checked bytes must still prevent the canary.
+        source.write_bytes(original)
+        module_from_spec = go.importlib.util.module_from_spec
+
+        def replace_after_check(spec):
+            if Path(spec.origin) == source:
+                source.write_bytes(changed)
+            return module_from_spec(spec)
+        with mock.patch.object(go.importlib.util, "module_from_spec", side_effect=replace_after_check):
+            with self.assertRaises(go.BackendUnavailable):
+                backend.run(request, snapshot, resource_limits=RESOURCE_LIMITS, resource_controller_digest=pin)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.authorizations, [])
+        self.assertEqual(self.upstream.requests, [])
+        self.assertEqual(observed, [])
+
+    def test_owned_teardown_kills_a_separate_session_after_its_leader_has_exited(self) -> None:
+        if not resource_environment_supported():
+            self.skipTest("ordinary caller has no supported delegated user manager; API refusal is covered separately")
+        controller = OGB._load_sibling("cgroup_resources.py", "project_agent_workflow_cgroup_resources")
+        program = ("import os,time\n"
+                   "child=os.fork()\n"
+                   "if child==0:\n os.setsid()\n time.sleep(300)\n"
+                   "else:\n print(child,flush=True)\n")
+        scope = controller.RunCgroup(RESOURCE_LIMITS, 10)
+        process = None
+        try:
+            process = subprocess.Popen(
+                scope.command([sys.executable, "-I", "-B", "-c", program]),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                pass_fds=scope.pass_fds, start_new_session=True,
+            )
+            scope.confirm_process(process, 5)
+            child = int(process.stdout.readline())
+            process.wait(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertNotEqual(Path(f"/proc/{child}/stat").read_text().split(") ", 1)[1][0], "Z")
+        finally:
+            observation = scope.finish()
+            if process is not None:
+                process.communicate(timeout=5)
+        controller.validate_observation(observation, RESOURCE_LIMITS, controller.source_digest(), completed=True)
+        state = Path(f"/proc/{child}/stat")
+        self.assertTrue(not state.exists() or state.read_text().split(") ", 1)[1][0] == "Z")
+        self.assertEqual(observation["cleanup"], {"populated": 0, "leaf_removed": True, "unit_removed": True})
+
+    def test_unconfirmed_owned_exit_refuses_before_observer_evidence(self) -> None:
+        if not resource_environment_supported():
+            self.skipTest("ordinary caller has no supported delegated user manager; API refusal is covered separately")
+        backend = self.backend("answer")
+        observed = []
+        backend.evaluation_observer = observed.append
+        cancel = threading.Event()
+        supervise = backend._supervise
+        process = original_poll = original_wait = scope_leaf = None
+        wait_timeout_seen = False
+
+        def supervise_with_unconfirmed_wait(argv, transport, limits, cancel, *, resources=None):
+            confirm = resources.confirm_process
+
+            def confirm_then_expire_wait(child, deadline):
+                nonlocal process, original_poll, original_wait, scope_leaf
+                confirm(child, deadline)
+                process, original_poll, original_wait = child, child.poll, child.wait
+                scope_leaf = resources.leaf
+                # Model unavailable wait status only after real membership confirmation.
+                child.poll = lambda: None
+
+                def unavailable_wait(timeout=None):
+                    nonlocal wait_timeout_seen
+                    wait_timeout_seen = True
+                    raise subprocess.TimeoutExpired(child.args, timeout)
+
+                child.wait = unavailable_wait
+                cancel.set()
+
+            resources.confirm_process = confirm_then_expire_wait
+            return supervise(argv, transport, limits, cancel, resources=resources)
+
+        backend._supervise = supervise_with_unconfirmed_wait
+        try:
+            with self.assertRaises(OGB.BackendUnavailable):
+                backend.run(
+                    WB.ReadOnlyRequest("repository_exploration", "Read the guide.", MODEL),
+                    self.snapshot("docs/guide.md"), cancel=cancel,
+                    resource_limits=RESOURCE_LIMITS,
+                    resource_controller_digest=executable_digest(
+                        Path(OGB.__file__).resolve().with_name("cgroup_resources.py")
+                    ),
+                )
+            self.assertTrue(wait_timeout_seen)
+            self.assertEqual(observed, [])
+            self.assertIsNotNone(scope_leaf)
+            self.assertFalse(scope_leaf.parent.exists())
+        finally:
+            if process is not None:
+                process.poll, process.wait = original_poll, original_wait
+                process.wait(timeout=10)
 
     def test_cache_requests_get_independent_writable_copies_and_do_not_seed_later_cold_requests(self) -> None:
         backend = self.backend("cache_probe")

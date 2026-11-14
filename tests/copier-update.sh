@@ -898,6 +898,30 @@ raise SystemExit(not result.wasSuccessful())
 PY_GO_TRANSPORT
 }
 
+run_go_resource_case() {
+  python3 - "$root/tests" "$1/${2:-.project-agent-workflow/scripts/opencode_go_backend.py}" <<'PY_GO_RESOURCE'
+import importlib.util
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import opencode_go_helpers as fixture
+
+spec = importlib.util.spec_from_file_location("copier_go_resource_backend", sys.argv[2])
+backend = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = backend
+spec.loader.exec_module(backend)
+fixture.OGB, fixture.WB, fixture.T = backend, backend.BACKENDS, backend.TRANSPORT
+suite = unittest.defaultTestLoader.loadTestsFromNames([
+    "OpenCodeGoSandboxTests.test_owned_resource_request_keeps_control_fds_out_of_the_real_runtime",
+    "OpenCodeGoSandboxTests.test_resource_requests_refuse_invalid_data_and_unavailable_manager_before_transport",
+], fixture)
+result = unittest.TextTestRunner().run(suite)
+raise SystemExit(not result.wasSuccessful())
+PY_GO_RESOURCE
+}
+
 run_execution_projection_case() {
   python3 - "$1" "${2:-.project-agent-workflow/scripts/summarize-agent-run.py}" <<'PY_EXECUTION_PROJECTION'
 import hashlib
@@ -2243,6 +2267,8 @@ validate_common_lane() {
   echo "updated installed execution projection observations passed: ${out##*/}" >&2
   run_go_transport_case "$out"
   echo "updated installed Go default-path HTTP boundary passed: ${out##*/}" >&2
+  run_go_resource_case "$out"
+  echo "updated installed owned-resource request or explicit pre-transport refusal passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
@@ -2255,6 +2281,8 @@ run_execution_projection_case "$root" scripts/summarize-agent-run.py
 echo "root execution projection observations passed" >&2
 run_go_transport_case "$root" scripts/project_workflow/opencode_go_transport.py
 echo "root Go default-path HTTP boundary passed" >&2
+run_go_resource_case "$root" scripts/project_workflow/opencode_go_backend.py
+echo "root owned-resource request and explicit pre-transport refusal passed" >&2
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   NecessityExecutionTest.test_parent_timeout_fresh_execution_contract \
   NecessityExecutionTest.test_parent_timeout_preparation_contract \
@@ -2290,6 +2318,8 @@ run_execution_projection_case "$fresh_refresh_out"
 echo "fresh installed execution projection observations passed" >&2
 run_go_transport_case "$fresh_refresh_out"
 echo "fresh installed Go default-path HTTP boundary passed" >&2
+run_go_resource_case "$fresh_refresh_out"
+echo "fresh installed owned-resource request and explicit pre-transport refusal passed" >&2
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   --installed-scripts "$fresh_refresh_out/.project-agent-workflow/scripts" \
   NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \

@@ -206,17 +206,19 @@ def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, 
 
     expected = {
         "environment_id": environment["environment_id"],
-        "environment_configuration_digest": environment["definition"]["digest"],
+        "environment_configuration_digest": definitions.environment_configuration_digest(environment),
         "sandbox": "bubblewrap",
         "network": "shared" if environment["network"] == "shared_for_provider" else "none",
         "cache_policy": environment["cache_policy"],
-        "cpu_limit": environment["cpu_limit"],
-        "memory_limit": environment["memory_limit"],
+        **({key: environment[key] for key in ("resource_limits", "io_control", "resource_controller_digest")}
+           if "resource_limits" in environment else {"cpu_limit": environment["cpu_limit"], "memory_limit": environment["memory_limit"]}),
         "mounts": (["fixture_clone_read_only", *RUN_MOUNTS[1:]] if read_only_case else RUN_MOUNTS),
         "variables": RUN_VARIABLES,
         "credential": RUN_CREDENTIAL,
     }
     keys = ENVIRONMENT_KEYS
+    if "resource_limits" in environment:
+        keys = (keys - {"cpu_limit", "memory_limit"}) | {"resource_limits", "io_control", "resource_controller_digest"}
     if environment["cache_policy"] == "warm_snapshot":
         expected["cache_snapshot"] = definitions.initial_cache_record(environment["cache_snapshot"])
         keys = keys | {"cache_snapshot"}
@@ -228,6 +230,29 @@ def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, 
     roots = recorded["runtime_roots"]
     if not isinstance(roots, list) or not all(isinstance(item, str) and item.startswith("/") for item in roots):
         raise VerificationError(f"{label} environment runtime_roots is malformed")
+
+
+def require_run_resources(record: dict[str, Any], environment: dict[str, Any], label: str) -> None:
+    """Check source-bound local kernel evidence, never infer OS authentication."""
+    if "resource_limits" not in environment:
+        return
+    from project_workflow import opencode_go_backend as go
+    try:
+        cgroup_resources = go._load_sibling(
+            "cgroup_resources.py", "project_agent_workflow_cgroup_resources",
+            expected_digest=environment["resource_controller_digest"],
+        )
+    except (ImportError, OSError) as exc:
+        raise VerificationError(f"{label} frozen resource controller changed before verification") from exc
+    try:
+        observed = cgroup_resources.validate_observation(
+            record["resources"], environment["resource_limits"], environment["resource_controller_digest"],
+            completed=record["exit_status"] is not None,
+        )
+        if (observed["gateway"] is None) != (record["exit_status"] is None):
+            raise cgroup_resources.ResourceError("pre-exec membership and observed process exit disagree")
+    except (ValueError, KeyError, TypeError, cgroup_resources.ResourceError) as exc:
+        raise VerificationError(f"{label} resource controls or complete owned teardown do not reproduce: {exc}") from exc
 
 
 def require_consistent_outcome(record: dict[str, Any], label: str) -> None:
@@ -652,7 +677,9 @@ def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context
     configuration = context["configurations"][run["configuration_id"]]
     frozen = context["cases"][run["case_id"]]["frozen"]
     environment = configuration["environment"]
-    expected_environment = {"environment_id": environment["environment_id"], "environment_configuration_digest": environment["definition"]["digest"], "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}
+    expected_environment = {"environment_id": environment["environment_id"], "environment_configuration_digest": definitions.environment_configuration_digest(environment), "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}
+    if "resource_limits" in environment:
+        expected_environment.update({key: environment[key] for key in ("resource_limits", "io_control", "resource_controller_digest")})
     if environment["cache_policy"] == "warm_snapshot":
         expected_environment.update(
             cache_policy="warm_snapshot", cache_snapshot=definitions.initial_cache_record(environment["cache_snapshot"])
@@ -825,7 +852,7 @@ def load_run_record(
     environment = context["configurations"][run["configuration_id"]]["environment"]
     native_go = context["configurations"][run["configuration_id"]]["backend"] == "opencode-go"
     try:
-        if set(record) != EXECUTION_RECORD_KEYS | ({"read_only"} if read_only_case else set()) | ({"opencode_go"} if native_go and read_only_case else set()):
+        if set(record) != EXECUTION_RECORD_KEYS | ({"read_only"} if read_only_case else set()) | ({"opencode_go"} if native_go and read_only_case else set()) | ({"resources"} if "resource_limits" in environment else set()):
             raise VerificationError(f"{label} does not have exactly the fields run writes")
         if record["record_type"] != "evaluation_run_execution" or not same(record["schema_version"], 2 if read_only_case else execution.SCHEMA_VERSION):
             raise VerificationError(f"{label} is not an evaluation run execution record")
@@ -847,6 +874,7 @@ def load_run_record(
             require_run_launch(record, run, runner, root, label)
             require_run_telemetry(record["telemetry"], label)
             require_consistent_outcome(record, label)
+        require_run_resources(record, environment, label)
         if not same(record["teardown"], {"clone_removed": True, "scratch_removed": True}):
             raise VerificationError(f"{label} does not record a completed teardown")
         if type(record["credential_changed"]) is not bool:
@@ -1503,10 +1531,17 @@ def require_run_sequence(recorded: list[tuple[dict[str, Any], dict[str, Any]]], 
     names = [run["run_id"] for run, _ in recorded]
     if names != order[: len(names)]:
         raise VerificationError("the recorded runs are not the first runs of the frozen matrix in order")
+    resource_profiles: dict[str, Any] = {}
     for index, (run, loaded) in enumerate(recorded):
         record = loaded["record"]
         if record["credential_changed"] and index != len(recorded) - 1:
             raise VerificationError(f"{run['run_id']} records a replaced credential but later runs were recorded")
+        if "resources" in record:
+            profile = record["resources"]["configuration"]
+            if profile["status"] != "not_observed":
+                declaration = record["environment"]["environment_configuration_digest"]
+                if resource_profiles.setdefault(declaration, profile) != profile:
+                    raise VerificationError("one frozen resource declaration carries different observed hierarchy, affinity or scheduler conditions")
 
 
 def require_no_verification_without_record(run_directory: Path) -> None:
@@ -1961,6 +1996,18 @@ def evaluation_cell(run: dict[str, Any], loaded: dict[str, Any] | None) -> dict[
                "telemetry": record["telemetry"],
                "reviewer_trace": readonly.get("reviewer_trace", {"status": "not_observed"}) if readonly is not None else {"status": "not_observed"},
                "evidence": {"execution_digest": loaded["digest"], "events_digest": loaded["events_digest"]}}
+    if "resources" in record:
+        resource = record["resources"]
+        gateway = resource["gateway"]
+        dynamic["resources"] = {
+            "scope": resource["resource_scope"], "controller_digest": resource["controller_digest"],
+            "requested_limits": resource["limits"], "readback": resource["readback"],
+            "configuration": resource["configuration"], "counters": resource["counters"],
+            "interval": resource["interval"], "uncontrolled": resource["uncontrolled"],
+            "cleanup": resource["cleanup"],
+            "initial_gateway": ({"affinity": gateway["affinity"], "scheduler": gateway["scheduler"]}
+                                if gateway is not None else {"status": "not_observed"}),
+        }
     if "read_only" in record and "reviewer_trace" in record["read_only"]:
         dynamic["parent_observations"] = record["read_only"]["reviewer_trace"]
         dynamic["evidence"]["answer_digest"] = record["artifacts"]["answer"]["digest"]

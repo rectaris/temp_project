@@ -338,6 +338,7 @@ def run_bounded_process(
     stderr_limit: int,
     cwd: Path | None = None,
     capture_lifecycle: bool = False,
+    resource_scope: Any = None,
 ) -> dict[str, Any]:
     """Run one command with stdin under a hard time bound and output bounds.
 
@@ -348,15 +349,28 @@ def run_bounded_process(
 
     started = time.monotonic()
     process = subprocess.Popen(  # noqa: S603 - argv is parent-owned and fully resolved
-        list(argv),
+        list(argv) if resource_scope is None else resource_scope.command(list(argv)),
         cwd=cwd,
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
+        **({"pass_fds": resource_scope.pass_fds} if resource_scope is not None else {}),
     )
     process_started_ns = time.time_ns() if capture_lifecycle else None
+    if resource_scope is not None:
+        try:
+            resource_scope.confirm_process(process, timeout_seconds)
+        except BaseException:
+            try:
+                resource_scope.kill()
+            finally:
+                _kill_group(process)
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+            raise
     lock = threading.Lock()
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     limits = {"stdout": max(0, int(stdout_limit)), "stderr": max(0, int(stderr_limit))}
@@ -411,7 +425,8 @@ def run_bounded_process(
         thread.start()
     timed_out = False
     try:
-        process.wait(timeout=timeout_seconds)
+        remaining = timeout_seconds if resource_scope is None else max(0.0, timeout_seconds - (time.monotonic() - started))
+        process.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
         timed_out = True
         _kill_group(process)
@@ -422,6 +437,8 @@ def run_bounded_process(
         process.wait()
         raise
     elapsed = time.monotonic() - started
+    if resource_scope is not None:
+        resource_scope.kill()
     for thread in threads:
         thread.join(timeout=JOIN_SECONDS)
     if any(thread.is_alive() for thread in threads):
@@ -1465,10 +1482,20 @@ def execute_run(
     answer = b""
     answer_status = "missing"
     source_observation = None
+    resources = None
+    resource_scope = None
+    resource_observation = None
     try:
         work.mkdir(mode=0o700)
         scratch.mkdir(mode=0o700)
         bare = create_fixture_clone(case["files"], frozen_case["baseline_commit"], work, clone)
+        if "resource_limits" in environment:
+            from project_workflow import opencode_go_backend as go
+            resources = go._load_sibling(
+                "cgroup_resources.py", "project_agent_workflow_cgroup_resources",
+                expected_digest=environment["resource_controller_digest"],
+            )
+            resource_scope = resources.RunCgroup(environment["resource_limits"], frozen_case["timeout_seconds"])
         codex_home = runner.stage_codex_home(scratch)
         redactor = Redactor((codex_home / "auth.json").read_bytes())
         cli_version = read_cli_version(runner, bwrap_bin, codex_bin, root, work, redactor)
@@ -1494,7 +1521,10 @@ def execute_run(
             timeout_seconds=frozen_case["timeout_seconds"], stdout_limit=EVENTS_CAPTURE_BYTES,
             stderr_limit=STDERR_CAPTURE_BYTES,
             capture_lifecycle=trace_case,
+            resource_scope=resource_scope,
         )
+        if resource_scope is not None:
+            resource_observation = resource_scope.finish()
         credential_changed = redactor.add_refreshed(scratch)
         # Every event ends with a newline, so an unterminated tail is a cut
         # line that could hold the prefix of a secret. Outcome and telemetry
@@ -1523,14 +1553,24 @@ def execute_run(
         stderr_bytes, stderr_cut = fit_lines(stderr_bytes, STDERR_RETAINED_BYTES)
         if any(redactor.contains_credential(data) for data in (events_bytes, stderr_bytes, patch, answer)):
             raise ExecutionError(f"{run['run_id']} redaction left a credential; nothing was kept")
-    except (OSError, runner.RunnerError, definitions.DefinitionError) as exc:
+    except (ImportError, OSError, runner.RunnerError, definitions.DefinitionError) as exc:
         raise ExecutionError(f"{run['run_id']} could not be executed: {exc}") from exc
+    except Exception as exc:
+        if resources is not None and isinstance(exc, resources.ResourceError):
+            raise ExecutionError(f"{run['run_id']} requested resource confinement could not be proved") from exc
+        raise
     finally:
-        # The clone and the scratch holding the staged credential are each
-        # removed before any evidence is written, whatever happens to the run.
-        clone_removed = remove_tree(clone)
-        scratch_removed = remove_tree(scratch)
-        base_removed = remove_tree(base)
+        try:
+            if resource_scope is not None and resource_observation is None:
+                try:
+                    resource_observation = resource_scope.finish()
+                except resources.ResourceError as exc:
+                    raise ExecutionError("complete owned resource teardown could not be proved") from exc
+        finally:
+            # Remove staged credentials and the clone even after confinement fails.
+            clone_removed = remove_tree(clone)
+            scratch_removed = remove_tree(scratch)
+            base_removed = remove_tree(base)
     if not (clone_removed and scratch_removed and base_removed):
         raise ExecutionError(f"{run['run_id']} could not remove its clone or scratch, so nothing was kept: {base}")
 
@@ -1597,12 +1637,12 @@ def execute_run(
         },
         "environment": {
             "environment_id": environment["environment_id"],
-            "environment_configuration_digest": environment["definition"]["digest"],
+            "environment_configuration_digest": definitions.environment_configuration_digest(environment),
             "sandbox": "bubblewrap",
             "network": "shared" if network_enabled else "none",
             "cache_policy": environment["cache_policy"],
-            "cpu_limit": environment["cpu_limit"],
-            "memory_limit": environment["memory_limit"],
+            **({key: environment[key] for key in ("resource_limits", "io_control", "resource_controller_digest")}
+               if "resource_limits" in environment else {"cpu_limit": environment["cpu_limit"], "memory_limit": environment["memory_limit"]}),
             "mounts": ["fixture_clone_writable", "run_scratch_writable", "runtime_roots_read_only", "system_read_only"],
             "runtime_roots": [str(item) for item in roots],
             "variables": sorted(env_vars),
@@ -1612,6 +1652,8 @@ def execute_run(
         "credential_changed": credential_changed,
         "teardown": {"clone_removed": clone_removed, "scratch_removed": scratch_removed and base_removed},
     }
+    if resource_observation is not None:
+        execution["resources"] = resource_observation
     if environment["cache_policy"] == "warm_snapshot":
         execution["environment"]["cache_snapshot"] = definitions.initial_cache_record(environment["cache_snapshot"])
     if read_only_case:
@@ -1688,10 +1730,13 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
         backend.evaluation_observer = observed.append
         start = time.monotonic()
         request = go.BACKENDS.ReadOnlyRequest("repository_exploration", prompt.decode("utf-8"), configuration["model"])
+        options = {}
         if environment["cache_policy"] == "warm_snapshot":
-            evidence = backend.run(request, snapshot, cache_files=context["cache_files"][environment["environment_id"]])
-        else:
-            evidence = backend.run(request, snapshot)
+            options["cache_files"] = context["cache_files"][environment["environment_id"]]
+        if "resource_limits" in environment:
+            options["resource_limits"] = environment["resource_limits"]
+            options["resource_controller_digest"] = environment["resource_controller_digest"]
+        evidence = backend.run(request, snapshot, **options)
         elapsed = time.monotonic() - start
         source = read_only_source_observation(snapshot_path, case["files"])
         # Construct the parent-collected Git diff from the actual bounded source
@@ -1724,14 +1769,31 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
             raise ExecutionError("OpenCode evidence retains a credential")
         outcome, reason = opencode_outcome(evidence)
         native = {"runtime_sha256": backend.binary_sha256, "runtime_version": backend.probe().version, "forwarded_model": evidence["observed"]["forwarded_model"], "provider_model": "not_observed", "process_outcome": receipt["process_outcome"], "exit_status": receipt["exit_status"], "protocol": "chat_completions", "answer_limit_bytes": 65536}
+        if "resource_limits" in environment:
+            cgroup_resources = go._load_sibling(
+                "cgroup_resources.py", "project_agent_workflow_cgroup_resources",
+                expected_digest=environment["resource_controller_digest"],
+            )
+            if len(observed) != 1 or "resources" not in receipt:
+                raise ExecutionError("OpenCode did not retain its required resource observation")
+            try:
+                cgroup_resources.validate_observation(
+                    receipt["resources"], environment["resource_limits"], environment["resource_controller_digest"],
+                    completed=receipt["exit_status"] is not None,
+                )
+            except (ValueError, cgroup_resources.ResourceError) as exc:
+                raise ExecutionError("OpenCode resource evidence differs from its frozen controls") from exc
         report = {"schema_version": 1, "record_type": "opencode_evaluation_redaction", "run_id": run["run_id"], "answer_status": answer_status, "answer_redaction": counts, "credentials_absent_after_redaction": True, "redaction_status": "pending_review"}
-    except (OSError, go.BACKENDS.ReadOnlyInputError, go.ConfigurationError, go.BackendUnavailable) as exc:
+    except (ImportError, OSError, go.BACKENDS.ReadOnlyInputError, go.ConfigurationError, go.BackendUnavailable) as exc:
         raise ExecutionError("OpenCode evaluation refused before retaining evidence") from exc
     finally:
         removed = remove_tree(base)
     if not removed:
         raise ExecutionError("OpenCode evaluation scratch teardown failed")
-    record = {"schema_version": 2, "record_type": "evaluation_run_execution", "experiment_id": context["experiment_id"], "experiment_record_digest": context["record_digest"], "protocol_digest": context["record"]["protocol"]["digest"], "matrix_digest": context["record"]["matrix"]["digest"], **{key: run[key] for key in ("run_id", "order", "repetition", "case_id", "suite", "configuration_id", "configuration_digest", "repository_baseline", "timeout_seconds")}, "started_at": started_at, "finished_at": utc_now(), "outcome": outcome, "outcome_reason": reason, "exit_status": receipt["exit_status"], "timed_out": outcome == "timed_out", "retried": False, "command": {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(prompt)}, "environment": {"environment_id": environment["environment_id"], "environment_configuration_digest": environment["definition"]["digest"], "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}, "telemetry": opencode_telemetry(elapsed, native["runtime_version"]), "credential_changed": False, "teardown": {"clone_removed": True, "scratch_removed": True}, "read_only": {"source_observation": source, "answer_status": answer_status}, "opencode_go": native}
+    record = {"schema_version": 2, "record_type": "evaluation_run_execution", "experiment_id": context["experiment_id"], "experiment_record_digest": context["record_digest"], "protocol_digest": context["record"]["protocol"]["digest"], "matrix_digest": context["record"]["matrix"]["digest"], **{key: run[key] for key in ("run_id", "order", "repetition", "case_id", "suite", "configuration_id", "configuration_digest", "repository_baseline", "timeout_seconds")}, "started_at": started_at, "finished_at": utc_now(), "outcome": outcome, "outcome_reason": reason, "exit_status": receipt["exit_status"], "timed_out": outcome == "timed_out", "retried": False, "command": {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(prompt)}, "environment": {"environment_id": environment["environment_id"], "environment_configuration_digest": definitions.environment_configuration_digest(environment), "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}, "telemetry": opencode_telemetry(elapsed, native["runtime_version"]), "credential_changed": False, "teardown": {"clone_removed": True, "scratch_removed": True}, "read_only": {"source_observation": source, "answer_status": answer_status}, "opencode_go": native}
+    if "resource_limits" in environment:
+        record["environment"].update({key: environment[key] for key in ("resource_limits", "io_control", "resource_controller_digest")})
+        record["resources"] = receipt["resources"]
     if environment["cache_policy"] == "warm_snapshot":
         record["environment"].update(
             cache_policy="warm_snapshot", cache_snapshot=definitions.initial_cache_record(environment["cache_snapshot"])

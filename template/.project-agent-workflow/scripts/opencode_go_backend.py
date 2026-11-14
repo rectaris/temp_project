@@ -64,19 +64,36 @@ from types import ModuleType
 from typing import Any, Callable
 
 
-def _load_sibling(file_name: str, module_name: str) -> ModuleType:
-    """Load one sibling module by path, sharing it with any earlier loader."""
-
+def _load_sibling(file_name: str, module_name: str, *, expected_digest: str | None = None) -> ModuleType:
+    """Reuse ordinary siblings; execute pinned resource code from checked bytes."""
     path = Path(__file__).resolve().with_name(file_name)
+    source = None
+    if expected_digest is not None:
+        if not isinstance(expected_digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest) is None:
+            raise ImportError("the resource controller needs its frozen source digest")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 128 * 1024:
+                raise ImportError("the resource controller is not a bounded regular source file")
+            source = stream.read(128 * 1024 + 1)
+        if len(source) > 128 * 1024 or "sha256:" + hashlib.sha256(source).hexdigest() != expected_digest:
+            raise ImportError("the resource controller differs from its frozen source")
     existing = sys.modules.get(module_name)
-    if existing is not None and Path(getattr(existing, "__file__", "")).resolve() == path:
+    if (existing is not None and Path(getattr(existing, "__file__", "")).resolve() == path
+            and (source is None or getattr(existing, "LOADED_SOURCE_DIGEST", None) == expected_digest)):
         return existing
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {file_name} beside {Path(__file__).name}")
     module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
+    if source is None:
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+    else:
+        module._CHECKED_SOURCE_DIGEST = expected_digest
+        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+        sys.modules[module_name] = module
     return module
 
 
@@ -1349,6 +1366,8 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         *,
         cancel: threading.Event | None = None,
         cache_files: tuple[tuple[str, bytes], ...] | None = None,
+        resource_limits: dict[str, int] | None = None,
+        resource_controller_digest: str | None = None,
     ) -> dict[str, Any]:
         if request.capability not in self.configuration.enabled_capabilities:
             raise ConfigurationError(f"capability {request.capability!r} is not enabled for {BACKEND_ID}")
@@ -1367,9 +1386,25 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         except TRANSPORT.TransportError as exc:
             raise ConfigurationError(str(exc)) from exc
         cache_entries = None if cache_files is None else _validated_cache_files(cache_files)
+        resource_module = None
+        if resource_limits is None and resource_controller_digest is not None:
+            raise ConfigurationError("a resource source pin requires explicit resource limits")
+        if resource_limits is not None:
+            if self.evaluation_observer is None:
+                raise ConfigurationError("requested resource controls require a parent evaluation observer")
+            if not isinstance(resource_controller_digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", resource_controller_digest) is None:
+                raise ConfigurationError("requested resource controls require a frozen controller source digest")
+            try:
+                resource_module = _load_sibling("cgroup_resources.py", "project_agent_workflow_cgroup_resources", expected_digest=resource_controller_digest)
+                resource_limits = resource_module.parse_limits(resource_limits)
+            except (ImportError, OSError, ValueError) as exc:
+                raise ConfigurationError("requested resource controls are invalid or unavailable") from exc
         probe = self.probe()
         limits = self.configuration.limits
         private = Path(tempfile.mkdtemp(prefix="paw-opencode-go-"))
+        resource_scope = None
+        resource_record = None
+        relay_refused = False
         try:
             os.chmod(private, 0o700)
             if cache_entries is not None:
@@ -1411,6 +1446,8 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
                 # The fixed target receives this request's own writable copy.
                 separator = argv.index("--")
                 argv[separator:separator] = ["--bind", str(cache), f"{SANDBOX_HOME}/.cache"]
+            if resource_module is not None:
+                resource_scope = resource_module.RunCgroup(resource_limits, limits.wall_deadline_seconds)
             try:
                 transport = TRANSPORT.create_transport(
                     socket_path=socket_path,
@@ -1424,6 +1461,7 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
                     target=self.target,
                 )
             except (TRANSPORT.TransportError, OSError, UnicodeError) as exc:
+                relay_refused = True
                 return BACKENDS.evidence_record(
                     request=request, backend_id=self.backend_id, snapshot=snapshot,
                     observed=BACKENDS.observed_identity(
@@ -1434,14 +1472,30 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
                     failure_detail="the credential or relay could not be initialized",
                 )
             try:
-                outcome, returncode, stdout = self._supervise(argv, transport, limits, cancel)
+                if resource_scope is None:
+                    outcome, returncode, stdout = self._supervise(argv, transport, limits, cancel)
+                else:
+                    outcome, returncode, stdout = self._supervise(argv, transport, limits, cancel, resources=resource_scope)
             finally:
                 result = transport.close()
+        except Exception as exc:
+            if resource_module is not None and isinstance(exc, resource_module.ResourceError):
+                raise BackendUnavailable("requested resource confinement could not be proved") from exc
+            raise
         finally:
-            if cache_entries is None:
-                shutil.rmtree(private, ignore_errors=True)
-            elif not _remove_private_tree(private):
-                raise BackendUnavailable("the OpenCode cache scratch teardown failed")
+            try:
+                if resource_scope is not None:
+                    try:
+                        resource_record = resource_scope.finish()
+                    except resource_module.ResourceError as exc:
+                        raise BackendUnavailable("complete owned resource teardown could not be proved") from exc
+            finally:
+                if cache_entries is None and resource_scope is None:
+                    shutil.rmtree(private, ignore_errors=True)
+                elif not _remove_private_tree(private):
+                    raise BackendUnavailable("the OpenCode request scratch teardown failed")
+            if relay_refused and resource_record is not None:
+                self.evaluation_observer(self.evaluation_process_record("not_started", None, b"") | {"resources": resource_record})
         observed = BACKENDS.observed_identity(
             runtime_name="opencode",
             runtime_version=probe.version,
@@ -1450,7 +1504,10 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
             upstream_request_count=result.upstream_request_count,
         )
         if self.evaluation_observer is not None:
-            self.evaluation_observer(self.evaluation_process_record(outcome, returncode, stdout))
+            receipt = self.evaluation_process_record(outcome, returncode, stdout)
+            if resource_record is not None:
+                receipt["resources"] = resource_record
+            self.evaluation_observer(receipt)
         code, detail, answer = self._classify(outcome, returncode, stdout, result, snapshot)
         return BACKENDS.evidence_record(
             request=request,
@@ -1487,23 +1544,37 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         transport: Any,
         limits: Any,
         cancel: threading.Event | None,
+        *,
+        resources: Any = None,
     ) -> tuple[str | None, int | None, bytes]:
         """Run the sandbox once and stop it at the first terminal condition."""
 
         if cancel is not None and cancel.is_set():
             transport.cancel()
             return "cancelled", None, b""
+        started = time.monotonic() if resources is not None else None
         try:
             process = subprocess.Popen(
-                argv,
+                argv if resources is None else resources.command(argv),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=BWRAP_ENVIRONMENT,
                 start_new_session=True,
+                **({"pass_fds": resources.pass_fds} if resources is not None else {}),
             )
         except OSError:
             return "sandbox_failed", None, b""
+        if resources is not None:
+            try:
+                resources.confirm_process(process, limits.wall_deadline_seconds)
+            except BaseException:
+                try:
+                    resources.kill()
+                finally:
+                    _kill_group(process)
+                    _close_streams(process)
+                raise
         stdout = bytearray()
         stderr = bytearray()
         overflow = threading.Event()
@@ -1513,7 +1584,7 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
         ]
         for reader in readers:
             reader.start()
-        deadline = time.monotonic() + float(limits.wall_deadline_seconds)
+        deadline = (time.monotonic() if started is None else started) + float(limits.wall_deadline_seconds)
         outcome: str | None = None
         parsed_offset = 0
         try:
@@ -1543,11 +1614,17 @@ class OpenCodeGoBackend(BACKENDS.ReadOnlyBackend):
                     break
                 time.sleep(POLL_SECONDS)
         finally:
-            if process.poll() is None:
-                _kill_group(process)
-            for reader in readers:
-                reader.join(timeout=5)
-            _close_streams(process)
+            try:
+                if resources is not None:
+                    resources.kill()
+            finally:
+                if process.poll() is None:
+                    _kill_group(process)
+                for reader in readers:
+                    reader.join(timeout=5)
+                _close_streams(process)
+        if resources is not None and process.returncode is None:
+            raise BackendUnavailable("the owned workload exit could not be confirmed after termination")
         if outcome is None and cancel is not None and cancel.is_set():
             transport.cancel()
             outcome = "cancelled"

@@ -36,6 +36,10 @@ CHECKPOINT_EXPERIMENT = "evals/experiments/codex-checkpoint-recovery-dev.json"
 CONFIGURATION = "evals/configurations/codex-current.json"
 REPLICA = "evals/configurations/codex-current-replica.json"
 ENVIRONMENT = "evals/environments/bwrap-default.json"
+CONTROLLED_RESOURCE_LIMITS = {
+    "cpu_quota_us": 100000, "cpu_period_us": 100000, "memory_max_bytes": 268435456,
+    "memory_swap_max_bytes": 0, "pids_max": 64,
+}
 REGISTRY = "docs/agent/capability-registry.json"
 
 # The commit a fixed two-file tree must yield on every host, so a baseline can
@@ -165,6 +169,12 @@ def edit_json(root: Path, relative: str, change) -> None:
     write_json(root, relative, value)
 
 
+def make_controlled_environment(value: dict) -> None:
+    value.pop("cpu_limit")
+    value.pop("memory_limit")
+    value.update(schema_version=2, resource_limits=dict(CONTROLLED_RESOURCE_LIMITS), io_control="uncontrolled", network="none")
+
+
 def make_cache_snapshot(root: Path, files: dict[str, bytes] | None = None) -> dict[str, str]:
     files = {"seed": b"fixed-start\n", "compiler/object": b"\x00\x01"} if files is None else files
     relative = "evals/cache-snapshots/unit"
@@ -244,6 +254,24 @@ class ResolverFixture(unittest.TestCase):
 
 
 class DefinitionShapeTest(ResolverFixture):
+    def test_controlled_environments_refuse_invalid_limits_or_caller_source_claims_without_records(self) -> None:
+        original = read_json(self.root, ENVIRONMENT)
+        make_controlled_environment(original)
+        mutations = (
+            lambda item: item["resource_limits"].update(pids_max=True),
+            lambda item: item["resource_limits"].update(cpu_quota_us=0),
+            lambda item: item["resource_limits"].update(memory_swap_max_bytes=-1),
+            lambda item: item.update(io_control="controlled"),
+            lambda item: item.update(resource_controller_digest="sha256:" + "0" * 64),
+        )
+        for change in mutations:
+            value = json.loads(json.dumps(original))
+            change(value)
+            write_json(self.root, ENVIRONMENT, value)
+            refused = self.resolve()
+            self.assertEqual(refused.returncode, 1)
+            self.assertFalse((self.root / ".agent-artifacts").exists())
+
     def test_unknown_and_missing_keys_are_refused_in_every_definition(self) -> None:
         targets = (
             (f"{SMALL_FIX}/case.json", "benchmark case"),
@@ -1098,6 +1126,21 @@ with open(log, "w", encoding="utf-8") as stream:
 
 
 class NoExecutionBoundaryTest(ResolverFixture):
+    def test_resource_resolution_reads_controller_bytes_without_executing_them(self) -> None:
+        edit_json(self.root, ENVIRONMENT, make_controlled_environment)
+        for relative in TOOL_SOURCES:
+            (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, self.root / relative)
+        marker = Path(self.temporary.name) / "controller-imported-during-resolve"
+        controller = self.root / "scripts/project_workflow/cgroup_resources.py"
+        controller.write_text("from pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('executed')\n")
+        result = subprocess.run(
+            [sys.executable, str(self.root / "scripts/agent-eval.py"), "resolve", EXPERIMENT, "--root", str(self.root)],
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+
     def test_resolve_launches_no_model_opens_no_socket_and_writes_only_its_directory(self) -> None:
         sandbox = Path(self.temporary.name)
         for relative in TOOL_SOURCES:
@@ -2174,6 +2217,98 @@ class VerifyFixture(RunFixture):
         self.assert_runs(fake)
         return self.assert_verifies()
 
+    def assert_owned_resource_round_trip(self, run_experiment) -> None:
+        sys.path.insert(0, str(ROOT / "tests"))
+        try:
+            from opencode_go_helpers import resource_environment_supported
+        finally:
+            sys.path.remove(str(ROOT / "tests"))
+        if not resource_environment_supported():
+            self.skipTest("no delegated ordinary-user resource environment; fail-closed SDK path is covered separately")
+        run_experiment()
+        load_verification()
+        from project_workflow import cgroup_resources
+        matrix = self.matrix()
+        directory = self.run_directory(matrix[-1]["run_id"])
+        path = directory / "execution.json"
+        original = path.read_bytes()
+        mutations = (
+            lambda item: item.pop("resources"),
+            lambda item: item["resources"]["cleanup"].update(unit_removed=False),
+            lambda item: item["resources"].update(controller_digest="sha256:" + "0" * 64),
+        )
+        for change in mutations:
+            value = json.loads(original)
+            change(value)
+            write_json(directory, "execution.json", value)
+            refused = self.agent_eval("verify")
+            self.assertEqual(refused.returncode, 1)
+            self.assertFalse(any((self.run_directory(run["run_id"]) / "validation.json").exists() for run in matrix))
+            path.write_bytes(original)
+        # Recompute the fingerprint so only contradictory shared-path evidence,
+        # not a stale digest or the later across-run check, rejects this record.
+        resource = json.loads(original)["resources"]
+        shared_paths = {row["path"] for row in resource["parent"]["shared_before"]}
+        common = next(row for row in resource["hierarchy"]["before"]
+                      if row["path"] in shared_paths and row["controls"]["memory.max"]["status"] == "observed")
+        different = "max" if common["controls"]["memory.max"]["value"] != "max" else "134217728"
+        for stage in ("before", "after"):
+            row = next(row for row in resource["hierarchy"][stage] if row["path"] == common["path"])
+            row["controls"]["memory.max"] = {"status": "observed", "value": different}
+        resource["configuration"] = cgroup_resources._profile(resource["hierarchy"]["after"], resource["gateway"], resource["kernel_release"])
+        with self.assertRaises(cgroup_resources.ResourceError):
+            cgroup_resources.validate_observation(resource, CONTROLLED_RESOURCE_LIMITS, resource["controller_digest"], completed=True)
+        # An individually valid shared suffix can still place the parent above
+        # the checked user root that must contain caller and owned service.
+        value = json.loads(original)
+        resource = value["resources"]
+        user_root = Path(resource["host_cgroup"]).parent.parent
+        if user_root != Path("/"):
+            foreign_parent = str(user_root.parent)
+            parent = resource["parent"]
+            for stage in ("shared_before", "shared_after"):
+                chain = parent[stage]
+                start = next(index for index, row in enumerate(chain) if row["path"] == foreign_parent)
+                parent[stage] = chain[start:]
+            parent["before"] = parent["after"] = "0::" + foreign_parent
+            with self.assertRaises(cgroup_resources.ResourceError):
+                cgroup_resources.validate_observation(resource, CONTROLLED_RESOURCE_LIMITS, resource["controller_digest"], completed=True)
+            write_json(directory, "execution.json", value)
+            refused = self.agent_eval("verify")
+            self.assertEqual(refused.returncode, 1)
+            self.assertFalse(any((self.run_directory(run["run_id"]) / "validation.json").exists() for run in matrix))
+            path.write_bytes(original)
+        # Individually valid but different observed ancestry must not be pooled.
+        value = json.loads(original)
+        resource = value["resources"]
+        for stage in ("before", "after"):
+            resource["hierarchy"][stage][1]["controls"]["cpu.max"] = {"status": "observed", "value": "50000 100000"}
+        resource["configuration"] = cgroup_resources._profile(resource["hierarchy"]["after"], resource["gateway"], resource["kernel_release"])
+        cgroup_resources.validate_observation(resource, CONTROLLED_RESOURCE_LIMITS, resource["controller_digest"], completed=True)
+        write_json(directory, "execution.json", value)
+        refused = self.agent_eval("verify")
+        self.assertEqual(refused.returncode, 1)
+        self.assertFalse(any((self.run_directory(run["run_id"]) / "validation.json").exists() for run in matrix))
+        path.write_bytes(original)
+        self.assert_verifies()
+        original_compare = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(original_compare.returncode, 0, original_compare.stderr)
+        detailed = self.agent_eval("compare", "--format", "json", "--evaluation-classes")
+        self.assertEqual(detailed.returncode, 0, detailed.stderr)
+        report = json.loads(detailed.stdout)
+        self.assertEqual(report["aggregate"], json.loads(original_compare.stdout))
+        self.assertEqual([cell["run_id"] for cell in report["cells"]], [run["run_id"] for run in matrix])
+        for run, cell in zip(matrix, report["cells"], strict=True):
+            observed = self.execution(run["run_id"])["resources"]
+            self.assertEqual(observed["counters"]["cpu.stat"]["status"], "observed")
+            self.assertGreater(observed["counters"]["cpu.stat"]["value"]["usage_usec"], 0)
+            self.assertEqual(observed["parent"]["before"], observed["parent"]["after"])
+            self.assertEqual(observed["parent"]["shared_before"], observed["parent"]["shared_after"])
+            self.assertEqual(observed["cleanup"], {"populated": 0, "leaf_removed": True, "unit_removed": True})
+            self.assertNotIn("host_cgroup", cell["dynamic"]["resources"])
+            self.assertFalse(observed["interval"]["covers_parent_elapsed"])
+
+
     def assert_tuning_use_round_trip(
         self, run_experiment, *, execution_schema: int, answer_aliases: dict[str, str] | None = None,
     ) -> None:
@@ -2515,6 +2650,15 @@ class VerifyAcceptanceTest(VerifyFixture):
         self.assertEqual(refused.returncode, 1, refused.stdout)
         self.assertEqual(refused.stdout, "")
         self.assertEqual(snapshot(self.output), before)
+
+    def test_owned_codex_resources_preserve_warm_inputs_and_reject_missing_or_mixed_conditions(self) -> None:
+        cache = make_cache_snapshot(self.root)
+        edit_json(self.root, ENVIRONMENT, make_controlled_environment)
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        self.assert_owned_resource_round_trip(lambda: self.assert_runs(self.fake(mode="complete", fixes=ALL_FIXES, cache_probe=True)))
+        for run in self.matrix():
+            self.assertEqual(self.report(run["run_id"])["cache_before"], {"seed": b"fixed-start\n".hex(), "compiler/object": "0001"})
+        self.assertEqual((self.root / cache["path"] / "seed").read_bytes(), b"fixed-start\n")
 
     def test_warm_codex_runs_start_from_the_same_bytes_but_verification_stays_fresh(self) -> None:
         cache = make_cache_snapshot(self.root)
@@ -3797,6 +3941,11 @@ class OpenCodeEvaluationTest(VerifyFixture):
             self.assertEqual(resolved.returncode, 0, resolved.stderr)
             with self.mock.patch.object(self.go, "OpenCodeGoBackend", return_value=backend), self.mock.patch.object(self.ex, "check_codex_launch", side_effect=AssertionError("Go-only run must not probe Codex")):
                 return self.ex.run_experiment(self.root, experiment, tool_root=ROOT, opencode_bin=binary, opencode_sha256=h.executable_digest(binary), credential_env=credential_name, provider_configured=True, task_authorized=True)
+
+    def test_owned_native_resources_reject_missing_or_mixed_conditions_without_changing_the_aggregate(self):
+        for relative in (CONFIGURATION, REPLICA):
+            edit_json(self.root, relative, lambda item: make_controlled_environment(item["environment"]))
+        self.assert_owned_resource_round_trip(self.native_run)
 
     def test_backend_without_reviewer_read_telemetry_cannot_complete_review(self):
         original_reference = "read-only/read-only-reviewer-trace"

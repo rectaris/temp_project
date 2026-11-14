@@ -791,6 +791,7 @@ def require_worker_backend_alignment() -> None:
         ("scripts/project_workflow/worker_backends.py", "template/.project-agent-workflow/scripts/worker_backends.py"),
         ("docs/agent/capability-registry.json", "template/.project-agent-workflow/docs/agent/capability-registry.json"),
         ("scripts/project_workflow/opencode_go_backend.py", "template/.project-agent-workflow/scripts/opencode_go_backend.py"),
+        ("scripts/project_workflow/cgroup_resources.py", "template/.project-agent-workflow/scripts/cgroup_resources.py"),
         ("scripts/run-read-only-worker.py", "template/.project-agent-workflow/scripts/run-read-only-worker.py"),
     ):
         root_file = ROOT / root_relative
@@ -4039,6 +4040,7 @@ def require_capability_delegate_skill() -> None:
         "template/.project-agent-workflow/docs/agent/capability-registry.json",
         "template/.project-agent-workflow/scripts/worker_backends.py",
         "template/.project-agent-workflow/scripts/opencode_go_backend.py",
+        "template/.project-agent-workflow/scripts/cgroup_resources.py",
         "template/.project-agent-workflow/scripts/run-read-only-worker.py",
         "template/docs/agent/opencode-go.json.jinja",
     ):

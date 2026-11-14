@@ -114,6 +114,7 @@ ENVIRONMENT_KEYS = {
     "cpu_limit",
     "memory_limit",
 }
+CONTROLLED_ENVIRONMENT_KEYS = (ENVIRONMENT_KEYS - {"cpu_limit", "memory_limit"}) | {"resource_limits", "io_control"}
 EXPERIMENT_KEYS = {
     "schema_version",
     "experiment_id",
@@ -784,30 +785,69 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     }
 
 
-def parse_environment(root: Path, environment_id: str) -> dict[str, Any]:
-    definition_path = f"evals/environments/{environment_id}.json"
-    payload, data = read_definition(root, definition_path, "environment configuration")
-    label = f"environment configuration {environment_id}"
-    keys = ENVIRONMENT_KEYS | ({"cache_snapshot"} if payload.get("cache_policy") == "warm_snapshot" else set())
+def parse_environment_payload(
+    root: Path, payload: Any, *, definition_path: str, data: bytes,
+    label: str, network_modes: tuple[str, ...] = NETWORK_MODES,
+) -> dict[str, Any]:
+    """Keep schema 1 unchanged; schema 2 explicitly requests real run controls."""
+    controlled = isinstance(payload, dict) and type(payload.get("schema_version")) is int and payload["schema_version"] == 2
+    keys = CONTROLLED_ENVIRONMENT_KEYS if controlled else ENVIRONMENT_KEYS
+    if isinstance(payload, dict) and payload.get("cache_policy") == "warm_snapshot":
+        keys = keys | {"cache_snapshot"}
     require_exact_keys(payload, keys, label)
-    require_schema_version(payload, label)
-    if require_id(payload["environment_id"], f"{label} environment_id") != environment_id:
-        raise DefinitionError(f"{label} environment_id differs from its file name")
+    if not controlled:
+        require_schema_version(payload, label)
     environment = {
-        "environment_id": environment_id,
+        "environment_id": require_id(payload["environment_id"], f"{label} environment_id"),
         "definition": {"path": definition_path, "digest": digest_bytes(data)},
         "sandbox": require_choice(payload["sandbox"], SANDBOXES, f"{label} sandbox"),
-        "network": require_choice(payload["network"], NETWORK_MODES, f"{label} network"),
+        "network": require_choice(payload["network"], network_modes, f"{label} network"),
         "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, f"{label} cache_policy"),
-        "cpu_limit": require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, f"{label} cpu_limit"),
-        "memory_limit": require_choice(
-            payload["memory_limit"], RESOURCE_CONTROLS, f"{label} memory_limit"
-        ),
     }
+    if controlled:
+        limit_keys = {"cpu_quota_us", "cpu_period_us", "memory_max_bytes", "memory_swap_max_bytes", "pids_max"}
+        raw_limits = require_exact_keys(payload["resource_limits"], limit_keys, f"{label} resource_limits")
+        limits = {
+            key: require_integer(number, f"{label} {key}", minimum=0 if key == "memory_swap_max_bytes" else 1, maximum=(1 << 63) - 1)
+            for key, number in raw_limits.items()
+        }
+        # Resolution freezes bytes as data; it must not import a changed controller.
+        controller_digest = digest_bytes(read_regular(
+            Path(__file__).resolve().parent, "cgroup_resources.py", f"{label} resource controller", 128 * 1024,
+        ))
+        environment.update(
+            schema_version=2, resource_limits=limits, resource_controller_digest=controller_digest,
+            io_control=require_choice(payload["io_control"], ("uncontrolled",), f"{label} io_control"),
+        )
+    else:
+        environment.update(
+            cpu_limit=require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, f"{label} cpu_limit"),
+            memory_limit=require_choice(payload["memory_limit"], RESOURCE_CONTROLS, f"{label} memory_limit"),
+        )
     if environment["cache_policy"] == "warm_snapshot":
         snapshot = parse_cache_snapshot(root, payload["cache_snapshot"])
         snapshot.pop("_files")
         environment["cache_snapshot"] = snapshot
+    return environment
+
+
+def environment_configuration_digest(environment: dict[str, Any]) -> str:
+    """Bind opt-in control code without mislabelling the raw definition digest."""
+    if "resource_limits" not in environment:
+        return environment["definition"]["digest"]
+    return canonical_digest({
+        "definition_digest": environment["definition"]["digest"],
+        "resource_controller_digest": environment["resource_controller_digest"],
+    })
+
+
+def parse_environment(root: Path, environment_id: str) -> dict[str, Any]:
+    definition_path = f"evals/environments/{environment_id}.json"
+    payload, data = read_definition(root, definition_path, "environment configuration")
+    label = f"environment configuration {environment_id}"
+    environment = parse_environment_payload(root, payload, definition_path=definition_path, data=data, label=label)
+    if environment["environment_id"] != environment_id:
+        raise DefinitionError(f"{label} environment_id differs from its file name")
     return environment
 
 
@@ -947,18 +987,13 @@ def parse_configuration(
 
 def parse_inline_environment(root: Path, configuration: dict[str, Any], path: str, data: bytes) -> dict[str, Any]:
     """Bind a Go-only environment to its configuration without shadowing files."""
-    raw = configuration["environment"]
-    keys = ENVIRONMENT_KEYS | ({"cache_snapshot"} if isinstance(raw, dict) and raw.get("cache_policy") == "warm_snapshot" else set())
-    payload = require_exact_keys(raw, keys, "OpenCode inline environment")
-    require_schema_version(payload, "OpenCode inline environment")
-    identifier = require_id(payload["environment_id"], "OpenCode inline environment id")
+    environment = parse_environment_payload(
+        root, configuration["environment"], definition_path=path, data=data,
+        label="OpenCode inline environment", network_modes=("none",),
+    )
+    identifier = environment["environment_id"]
     if identifier != configuration["environment_id"] or os.path.lexists(root / f"evals/environments/{identifier}.json"):
         raise DefinitionError("OpenCode inline environment cannot shadow an existing environment or change its id")
-    environment = {"environment_id": identifier, "definition": {"path": path, "digest": digest_bytes(data)}, "sandbox": require_choice(payload["sandbox"], SANDBOXES, "inline sandbox"), "network": require_choice(payload["network"], ("none",), "inline network"), "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, "inline cache policy"), "cpu_limit": require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, "inline cpu limit"), "memory_limit": require_choice(payload["memory_limit"], RESOURCE_CONTROLS, "inline memory limit")}
-    if environment["cache_policy"] == "warm_snapshot":
-        snapshot = parse_cache_snapshot(root, payload["cache_snapshot"])
-        snapshot.pop("_files")
-        environment["cache_snapshot"] = snapshot
     return environment
 
 
@@ -1415,7 +1450,7 @@ def resolve_experiment(
     for configuration in configurations:
         environment = environments[configuration["environment_id"]]
         configuration["dimensions"] = configuration_dimensions(
-            configuration, registry["digest"], environment["definition"]["digest"]
+            configuration, registry["digest"], environment_configuration_digest(environment)
         )
         configuration["configuration_digest"] = comparison.canonical_digest(
             configuration["dimensions"]
