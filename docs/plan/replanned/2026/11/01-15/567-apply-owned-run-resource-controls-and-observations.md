@@ -1,9 +1,8 @@
 # Apply frozen owned run resources through both runtimes and existing comparison
 
-status: in_progress
+status: replanned
 predecessor_plans:
   - docs/plan/checked/2026/11/01-15/568-preserve-refusal-behavior-without-diagnostic-pins.md
-primary_invariant: An explicitly frozen per-run resource configuration is applied only to its new owned payload subtree before the approved sandbox exec and agrees with parent-collected kernel/source/interval/teardown evidence; unavailable or inconsistent control never becomes controlled success, while legacy defaults, retained histories and authority stay unchanged.
 task_types:
   - planning_docs
   - security
@@ -87,6 +86,16 @@ acceptance:
 validation_witness_schema: 1
 validation_witness_map:
   - {"acceptance_sha256":"sha256:25258297525af42086f0ba1329d8fa930c45138d9d41935f1f7a5e0252372363","stage":"focused","witness":"python3 tests/test-agent-eval.py"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/567-apply-owned-run-resource-controls-and-observations.md
+replan_contract: docs/plan/replanned/contracts/567-to-569-owned-run-resource-refusal-method.json
+integration_gates:
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/569-deliver-owned-run-resources-with-real-manager-refusal.md
+inherited_acceptance_digests:
+  - sha256:25258297525af42086f0ba1329d8fa930c45138d9d41935f1f7a5e0252372363
 checked_summary_ja: run専用の資源制限と実観測を両runtimeと既存比較へ接続する
 
 ## Decisions

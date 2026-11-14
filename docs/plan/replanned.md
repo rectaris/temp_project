@@ -98,3 +98,4 @@ id	path	contract
 522	docs/plan/replanned/2026/10/16-31/522-compare-verified-native-input-references.md	docs/plan/replanned/contracts/522-complete-native-input-comparison-under-existing-contracts.json
 534	docs/plan/replanned/2026/11/01-15/534-add-conditional-case-median-intervals.md	docs/plan/replanned/contracts/534-complete-conditional-case-median-intervals-with-governing-pins.json
 537	docs/plan/replanned/2026/11/01-15/537-run-evaluations-from-frozen-warm-cache-snapshots.md	docs/plan/replanned/contracts/537-complete-frozen-warm-cache-with-approved-runtime.json
+567	docs/plan/replanned/2026/11/01-15/567-apply-owned-run-resource-controls-and-observations.md	docs/plan/replanned/contracts/567-to-569-owned-run-resource-refusal-method.json
