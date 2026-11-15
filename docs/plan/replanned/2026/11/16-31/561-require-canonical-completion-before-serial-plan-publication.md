@@ -1,7 +1,6 @@
 # Require canonical completion before serial plan publication
 
-status: in_progress
-primary_invariant: An owned serial prospective plan may newly advance its source ref only while the published adopted controller, current accepted target and canonical task, review and validation evidence agree; refusal preserves source, producer and existing execution records.
+status: replanned
 task_types:
   - planning_docs
   - security
@@ -81,6 +80,20 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:2f05923c98177ab692565208045bd61b650667f11b4bc0adf59347bd8e3517fa","stage":"focused","witness":"python3 tests/test-plan-execution-state.py NecessityExecutionTest"}
   - {"acceptance_sha256":"sha256:53e73f752ac2141e41741799222890d4b792b9d217065f1cb7dc1702663667ab","stage":"focused","witness":"python3 tests/test-validation-tools.py TaskPublicationTest"}
   - {"acceptance_sha256":"sha256:303575a39de8877294a3926885f36b917c7365a948febc6a966c912c1bb2e028","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/561-require-canonical-completion-before-serial-plan-publication.md
+replan_contract: docs/plan/replanned/contracts/561-canonical-serial-publication-explicit-consumer-arguments.json
+integration_gates:
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/571-complete-canonical-serial-publication-with-explicit-consumer-arguments.md
+inherited_acceptance_digests:
+  - sha256:14f328fcc5a6a11a57423a886a0b7fb5195a92285a570e4184313b4685dce776
+  - sha256:670b7b32c92c41ce768e21c0b37712871f5992ff3929287f285503ffc733d2f7
+  - sha256:2f05923c98177ab692565208045bd61b650667f11b4bc0adf59347bd8e3517fa
+  - sha256:53e73f752ac2141e41741799222890d4b792b9d217065f1cb7dc1702663667ab
+  - sha256:303575a39de8877294a3926885f36b917c7365a948febc6a966c912c1bb2e028
 checked_summary_ja: 通常公開前の正式な受入れと候補内容の照合
 
 ## Decisions

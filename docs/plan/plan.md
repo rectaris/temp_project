@@ -9,4 +9,4 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-561	docs/plan/active/561-require-canonical-completion-before-serial-plan-publication.md	in_progress
+571	docs/plan/active/571-complete-canonical-serial-publication-with-explicit-consumer-arguments.md	in_progress
