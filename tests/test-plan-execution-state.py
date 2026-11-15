@@ -13969,11 +13969,9 @@ class NecessityExecutionTest(unittest.TestCase):
                 shutil.copy2(source_specs / name, managed_spec)
         if generated:
             prefix = ".project-agent-workflow/scripts/"
-            for name in ("plan-execution-state.py", "check-agent-log-manifest.py",
-                         "plan_validation_commands.py", "repair_validation.py", "agent_log_manifest.py", "worktree_guard.py", "restructure-plan.py", "parallel-plan-state.py"):
-                destination = self.repo / prefix / name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template" / prefix) / name, destination)
+            shutil.copytree(INSTALLED_SCRIPTS or ROOT / "template" / prefix,
+                            self.repo / prefix, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             self.driver = self.repo / prefix / "plan-execution-state.py"
             if INSTALLED_SCRIPTS:
                 shutil.copytree(source_specs, self.repo / ".project-agent-workflow/docs/agent", dirs_exist_ok=True)
@@ -13983,8 +13981,6 @@ class NecessityExecutionTest(unittest.TestCase):
             routing.parent.mkdir(parents=True, exist_ok=True)
             source_routing = INSTALLED_SCRIPTS.parent / "docs/agent/spec-index.yaml" if INSTALLED_SCRIPTS else ROOT / "docs/agent/spec-index.yaml"
             shutil.copy2(source_routing, routing)
-            for name in ("create-plan.sh", "plan_authoring.py", "lint-plan-docs.py", "planlib.py"):
-                shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template" / prefix) / name, self.repo / prefix / name)
             spec = importlib.util.spec_from_file_location("necessity_fixture_planlib", self.driver.with_name("planlib.py"))
             self.generated_planlib = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = self.generated_planlib
@@ -14584,9 +14580,23 @@ class NecessityExecutionTest(unittest.TestCase):
                 "execution_genesis_digest": self.snapshot()["genesis_digest"], "review_target_digest": self.target()}
 
     def governed_checkout(self):
-        manager = self.repo / "scripts/manage-plan-worktrees.py"
-        shutil.copy2(ROOT / "scripts/manage-plan-worktrees.py", manager)
-        self.source = self.commit("Publish actual task worktree manager")
+        self.publication_repo = self.repo
+        managed = (self.repo / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+        prefix = Path(".project-agent-workflow/scripts" if managed else "scripts")
+        sources = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if managed else "scripts")
+        manager = self.repo / prefix / "manage-plan-worktrees.py"
+        shutil.copy2(sources / manager.name, manager)
+        if managed:
+            hook = self.repo / ".githooks/pre-commit"
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            origin = (INSTALLED_SCRIPTS.parent.parent if INSTALLED_SCRIPTS else ROOT / "template")
+            shutil.copy2(origin / ".githooks/pre-commit", hook)
+            hook.chmod(hook.stat().st_mode | 0o111)
+        # A generated fixture already contains the installed manager.
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish actual task worktree manager", "--allow-empty"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         subprocess.run(["git", "remote", "add", "origin", "https://example.invalid/necessity/fixture.git"],
                        cwd=self.repo, check=True)
         allowed = self.base / "managed-tasks"
@@ -14602,11 +14612,14 @@ class NecessityExecutionTest(unittest.TestCase):
         self.f.plan = self.repo / "docs/plan/active/001-test.md"
         self.f.child_plan = self.repo / "docs/plan/active/002-child.md"
         self.policy_file = self.repo / "docs/agent/delegation-policy.json"
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / prefix / "plan-execution-state.py"
         self.ownership = Path(result["record"])
         from types import ModuleType
         guard = ModuleType("necessity_fixture_guard")
-        guard.__file__ = str(self.repo / "scripts/project_workflow/worktree_guard.py")
+        guard.__file__ = str(next(path for path in (
+            self.repo / prefix / "worktree_guard.py",
+            self.repo / prefix / "project_workflow/worktree_guard.py",
+        ) if path.is_file()))
         sys.modules[guard.__name__] = guard
         exec(compile(Path(guard.__file__).read_bytes(), guard.__file__, "exec"), guard.__dict__)
         record = json.loads(self.ownership.read_bytes())
@@ -14619,6 +14632,164 @@ class NecessityExecutionTest(unittest.TestCase):
         self.addCleanup(pointer.unlink, missing_ok=True)
         self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
         return guard
+
+    def prepare_serial_publication(self):
+        self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
+                          validation=["git diff --check"], single=True)
+        guard = self.governed_checkout()
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("accepted product\n")
+        self.route()
+        self.review()
+        archive = self.accept_and_archive("docs/plan/active/001-test.md")
+        record = json.loads(self.ownership.read_bytes())
+        paths = guard.metadata_paths(guard.repository_identity(self.repo), record["task"])
+        return archive, record, paths
+
+    def publish_serial_candidate(self, *, environment=None):
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        return subprocess.run(
+            [sys.executable, str(self.driver.with_name("manage-plan-worktrees.py")),
+             "publish", "docs/plan/active/001-test.md",
+             "--owner-id", "necessity-fixture-owner", "--accepted-commit", head],
+            cwd=self.publication_repo, text=True, capture_output=True,
+            env=environment if environment is not None else dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+    def assert_serial_publication_refusal(self, paths):
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                         cwd=self.publication_repo, text=True).strip()
+        tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        record = json.loads(self.ownership.read_bytes())
+        protected = {self.state: self.state.read_bytes(),
+                     Path(str(self.state) + ".events.jsonl"):
+                         Path(str(self.state) + ".events.jsonl").read_bytes()}
+        refused = self.publish_serial_candidate()
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"],
+                         cwd=self.publication_repo, text=True).strip(), source)
+        self.assertTrue(self.repo.is_dir())
+        self.assertEqual(subprocess.check_output(["git", "show-ref", "--hash", "--verify",
+                         record["branch_ref"]], cwd=self.publication_repo, text=True).strip(), tip)
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        self.assertFalse(paths["publication"].exists())
+
+    def test_serial_publication_refuses_stale_acceptance(self):
+        _archive, _record, paths = self.prepare_serial_publication()
+        (self.repo / "allowed.txt").write_text("later unreviewed product\n")
+        self.commit("Unreviewed product after accepted A")
+        self.assert_serial_publication_refusal(paths)
+
+    def test_serial_publication_refuses_changed_authority(self):
+        for mutation in ("protected-summary", "missing-pointer", "foreign-pointer", "physical-controller"):
+            with self.subTest(mutation=mutation):
+                case = NecessityExecutionTest()
+                case.setUp()
+                try:
+                    archive, _record, paths = case.prepare_serial_publication()
+                    with chdir(case.repo):
+                        pointer = STATE_MODULE.necessity_index(case.repo)
+                    marker = case.base / "untrusted-controller-executed"
+                    if mutation == "protected-summary":
+                        plan = case.repo / archive
+                        lines = plan.read_text().splitlines(keepends=True)
+                        position = next(i for i, line in enumerate(lines)
+                                        if line.startswith("checked_summary_ja:"))
+                        lines[position] = "checked_summary_ja: changed after acceptance\n"
+                        plan.write_text("".join(lines))
+                        case.commit("Change protected archived metadata")
+                    elif mutation == "missing-pointer":
+                        pointer.unlink()
+                    elif mutation == "foreign-pointer":
+                        value = json.loads(pointer.read_bytes())
+                        value["genesis_digest"] = "sha256:" + "1" * 64
+                        pointer.write_text(json.dumps(value))
+                    else:
+                        case.driver.write_text(
+                            "from pathlib import Path\n"
+                            f"Path({str(marker)!r}).write_text('untrusted execution')\n")
+                        case.commit("Replace physical controller without adoption")
+                    case.assert_serial_publication_refusal(paths)
+                    self.assertFalse(marker.exists())
+                finally:
+                    case.tearDown()
+                    case.doCleanups()
+
+    def test_serial_publication_holds_authority_through_source_advance(self):
+        import shlex
+
+        _archive, record, paths = self.prepare_serial_publication()
+        producer = self.repo
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=producer, text=True).strip()
+        with chdir(producer):
+            pointer = STATE_MODULE.necessity_index(producer)
+        locks = {"index": str(pointer.with_name(pointer.name + ".lock")),
+                 "state": str(self.state.with_name(self.state.name + ".lock")),
+                 "task": str(paths["lock"])}
+        observed = self.base / "source-effect-locks.json"
+        inputs = self.base / "source-effect-inputs.json"
+        inputs.write_text(json.dumps({"locks": locks, "output": str(observed)}))
+        probe = self.base / "source-effect-probe.py"
+        probe.write_text(
+            "import fcntl,json,sys\n"
+            "from pathlib import Path\n"
+            "data=json.loads(Path(sys.argv[1]).read_text())\n"
+            "result={}\n"
+            "for name,path in data['locks'].items():\n"
+            "    with open(path,'rb') as lock:\n"
+            "        try:\n"
+            "            fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+            "        except BlockingIOError:\n"
+            "            result[name]='blocked'\n"
+            "        else:\n"
+            "            result[name]='acquired'\n"
+            "Path(data['output']).write_text(json.dumps(result))\n")
+        hooks = self.base / "owned-source-effect-hooks"
+        hooks.mkdir()
+        hook = hooks / "post-merge"
+        hook.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
+                        + shlex.quote(str(probe)) + " " + shlex.quote(str(inputs)) + "\n")
+        hook.chmod(0o700)
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        launcher = self.base / "source-effect-git.py"
+        launcher.write_text(
+            "import os,sys\n"
+            "args=sys.argv[1:]\n"
+            f"expected=['merge','--ff-only',{head!r}]\n"
+            "if args[-3:]==expected:\n"
+            f"    assert '-C' in args and args[args.index('-C')+1]=={str(self.publication_repo)!r}\n"
+            f"    args=args[:-3]+['-c',{'core.hooksPath=' + str(hooks)!r}]+args[-3:]\n"
+            f"os.execv({real_git!r},[{real_git!r},*args])\n")
+        wrappers = self.base / "source-effect-bin"
+        wrappers.mkdir()
+        wrapped_git = wrappers / "git"
+        wrapped_git.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
+                               + shlex.quote(str(launcher)) + ' "$@"\n')
+        wrapped_git.chmod(0o700)
+        # The production guard suppresses repository hooks. Only this exact
+        # disposable merge selects our private observer; real Git still runs.
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+                           PATH=str(wrappers) + os.pathsep + os.environ["PATH"])
+        state_before = self.state.read_bytes()
+        journal = Path(str(self.state) + ".events.jsonl")
+        journal_before = journal.read_bytes()
+        published = self.publish_serial_candidate(environment=environment)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        self.assertEqual(json.loads(observed.read_text()),
+                         {"index": "blocked", "state": "blocked", "task": "blocked"})
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"],
+                         cwd=self.publication_repo, text=True).strip(), head)
+        self.assertEqual((self.publication_repo / "allowed.txt").read_text(), "accepted product\n")
+        self.assertFalse(producer.exists())
+        self.assertNotEqual(subprocess.run(["git", "show-ref", "--verify", "--quiet",
+                            record["branch_ref"]], cwd=self.publication_repo).returncode, 0)
+        self.assertEqual(self.state.read_bytes(), state_before)
+        self.assertEqual(journal.read_bytes(), journal_before)
+        restored = subprocess.run(
+            [sys.executable, str(self.publication_repo / self.driver.relative_to(producer)), "current-work"],
+            cwd=self.publication_repo, text=True, capture_output=True)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertIsNotNone(json.loads(restored.stdout)["current_work"]["accepted"])
 
     def test_invalid_run_identity_never_publishes_then_a_valid_start_succeeds(self):
         self.setup_policy()
@@ -15364,11 +15535,11 @@ class NecessityExecutionTest(unittest.TestCase):
         if "\n## Validation Notes\n" not in text:
             text += "\n## Validation Notes\n\n"
         plan.write_text(text + "- Actual declared validation and independent offline-fixture review passed.\n")
-        completed = subprocess.run(["scripts/complete-plan.sh", path], cwd=self.repo, capture_output=True, text=True,
+        completed = subprocess.run([str(self.driver.with_name("complete-plan.sh")), path], cwd=self.repo, capture_output=True, text=True,
                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.gate("archive", check=True)
-        archived = subprocess.run(["scripts/finalize-active-plan.sh", path], cwd=self.repo, capture_output=True, text=True,
+        archived = subprocess.run([str(self.driver.with_name("finalize-active-plan.sh")), path], cwd=self.repo, capture_output=True, text=True,
                                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(archived.returncode, 0, archived.stderr)
         archive = next(line for line in archived.stdout.splitlines() if line.startswith("docs/plan/checked/"))

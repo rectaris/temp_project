@@ -2422,6 +2422,29 @@ class TaskPublicationTest(unittest.TestCase):
         self.paths["publication"].write_text(json.dumps(value), encoding="utf-8")
         self.paths["publication"].chmod(0o600)
 
+    def test_already_published_cleanup_needs_no_new_execution_acceptance(self) -> None:
+        policy = self.repository / "docs/agent/delegation-policy.json"
+        policy.parent.mkdir(parents=True)
+        policy.write_text(json.dumps({"controller_adoption_commit": "f" * 40}))
+        git(self.repository, "add", ".")
+        git(self.repository, "commit", "-qm", "An unrelated adoption cannot authorize cleanup")
+        worktree = self.prepare()
+        accepted = self.commit_task_work(worktree)
+        record = json.loads(self.paths["record"].read_text())
+        # The source effect has already happened; this invocation only retires
+        # its exactly owned, reachable result and grants no new acceptance.
+        git(self.repository, "merge", "--ff-only", accepted)
+        result = self.run_command("publish", self.plan, "--allowed-root",
+                                  str(self.allowed_root), "--owner-id", "owner-a",
+                                  "--accepted-commit", accepted)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), accepted)
+        self.assertEqual((self.repository / "feature.txt").read_text(), "task work\n")
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["record"].exists())
+        self.assertNotEqual(git(self.repository, "show-ref", "--verify",
+                               record["branch_ref"], check=False).returncode, 0)
+
     def test_accepted_base_renewal_never_widens_default_history(self) -> None:
         worktree, base = self._accepted_base_history()
         pins = self._accepted_base_options(base)

@@ -14,6 +14,7 @@ a direct task can never impersonate a plan.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import os
 import json
@@ -24,8 +25,9 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, chdir, contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 
@@ -1913,6 +1915,111 @@ def retire_worktree(
         raise WorktreeError("temporary task branch remains after deletion")
 
 
+@contextmanager
+def canonical_serial_publication(
+    record: dict[str, Any], target: Path, checkout: Path,
+    source_tip: str, accepted_commit: str,
+):
+    """Keep adopted serial acceptance current through the source-ref advance."""
+    if record["task"]["kind"] != PLAN_TASK:
+        yield
+        return
+    policy_path = "docs/agent/delegation-policy.json"
+    entries = git(checkout, "ls-tree", "-z", source_tip, "--", policy_path).stdout
+    if not entries:
+        yield
+        return
+    rows = [row for row in entries.split(b"\0") if row]
+    if len(rows) != 1 or rows[0].split(b" ", 1)[0] not in {b"100644", b"100755"}:
+        raise WorktreeError("published execution policy is not a regular Git file")
+    try:
+        policy = json.loads(git(checkout, "show", f"{source_tip}:{policy_path}").stdout)
+    except (ValueError, UnicodeError) as exc:
+        raise WorktreeError("published execution policy is invalid") from exc
+    if not isinstance(policy, dict):
+        raise WorktreeError("published execution policy is not an object")
+    if "controller_adoption_commit" not in policy:
+        if policy.get("policy_version") == "necessity-1":
+            raise WorktreeError("published prospective policy omits controller adoption")
+        yield
+        return
+    control = policy["controller_adoption_commit"]
+    if control is None:
+        # Seed/legacy installation retains its existing protocol, not a new
+        # prospective acceptance guarantee.
+        yield
+        return
+    if not isinstance(control, str) or len(control) != 40 or any(
+        char not in "0123456789abcdef" for char in control
+    ):
+        raise WorktreeError("published controller adoption is not an exact commit")
+    physical = Path(__file__).resolve()
+    script_repository = Path(git_text(physical.parent, "rev-parse", "--show-toplevel"))
+    relative = physical.relative_to(script_repository).as_posix()
+    if relative not in {
+        "scripts/manage-plan-worktrees.py",
+        ".project-agent-workflow/scripts/manage-plan-worktrees.py",
+    }:
+        raise WorktreeError("publication has no supported physical script layout")
+    controller_path = str(PurePosixPath(relative).with_name("plan-execution-state.py"))
+    raw = git(checkout, "show", f"{control}:{controller_path}").stdout
+    name = "_task_publication_controller"
+    previous_module = sys.modules.get(name)
+    previous_bytecode = sys.dont_write_bytecode
+    controller = ModuleType(name)
+    # Never execute candidate C or place an old copy elsewhere to evade its
+    # physical-file pin. The approved Git bytes verify this actual path.
+    controller.__file__ = str(target / controller_path)
+    sys.modules[name] = controller
+    sys.dont_write_bytecode = True
+    try:
+        exec(compile(raw, controller.__file__, "exec"), controller.__dict__)
+        try:
+            with chdir(checkout):
+                published = controller.necessity_policy(policy_path, source_tip, adopted=True)
+                controller.necessity_verify_control(published)
+            with ExitStack() as locks:
+                with chdir(target):
+                    index_lock = locks.enter_context(
+                        controller.necessity_read_lock(controller.necessity_index(target))
+                    )
+                    fcntl.flock(index_lock.fileno(), fcntl.LOCK_SH)
+                    pointer = controller.necessity_pointer(target)
+                    state_path = Path(pointer["state_path"])
+                    state_lock = locks.enter_context(controller.necessity_read_lock(state_path))
+                    fcntl.flock(state_lock.fileno(), fcntl.LOCK_SH)
+                    state = controller.read_state(state_path)
+                    if state["execution_policy"]["digest"] != published["digest"]:
+                        raise controller.StateError("publication policy differs from the current execution")
+                    controller.necessity_operation(
+                        SimpleNamespace(command="check", state=str(state_path),
+                            run_id=state["run_id"], operation="completion", plan=None,
+                            implementation_mode="parent_direct"),
+                        state,
+                    )
+                    committed = controller.git_output(
+                        target, "diff", "--binary", "--full-index", state["source_head"],
+                        accepted_commit, "--", *controller.plan_write_scope(state),
+                    )
+                    if controller.digest(committed) != state["accepted_candidate_digest"]:
+                        raise controller.StateError("publication commit differs from the accepted product")
+                if (git_text(target, "rev-parse", "HEAD") != accepted_commit
+                        or exact_ref_tip(target, record["branch_ref"]) != accepted_commit
+                        or not worktree_is_clean(target)):
+                    raise WorktreeError("task candidate changed before its source advance")
+                # Leave the producer cwd before yielding; later retirement can
+                # remove that directory. Both canonical locks remain held.
+                yield
+        except controller.StateError as exc:
+            raise WorktreeError(f"canonical serial publication refused: {exc}") from exc
+    finally:
+        sys.dont_write_bytecode = previous_bytecode
+        if previous_module is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous_module
+
+
 def publish(args: argparse.Namespace) -> None:
     """Publish the accepted commit, then retire this exact task worktree.
 
@@ -2005,19 +2112,21 @@ def publish(args: argparse.Namespace) -> None:
                 )
             if git_text(checkout, "rev-parse", "HEAD") != source_tip:
                 raise WorktreeError("the source checkout drifted from its branch tip")
-            if resumed is None:
-                atomic_write(
-                    journal_path,
-                    add_content_digest(
-                        publication_journal(record, accepted_commit, source_tip, accepted_base)
-                    ),
-                )
-            if accepted_base is not None:
-                validate_accepted_base(
-                    repository, record["start_commit"], tip,
-                    accepted_base["ref"], accepted_base["commit"],
-                )
-            git(checkout, "merge", "--ff-only", accepted_commit)
+            with (nullcontext() if retaining_transition else canonical_serial_publication(
+                    record, target, checkout, source_tip, accepted_commit)):
+                if resumed is None:
+                    atomic_write(
+                        journal_path,
+                        add_content_digest(
+                            publication_journal(record, accepted_commit, source_tip, accepted_base)
+                        ),
+                    )
+                if accepted_base is not None:
+                    validate_accepted_base(
+                        repository, record["start_commit"], tip,
+                        accepted_base["ref"], accepted_base["commit"],
+                    )
+                git(checkout, "merge", "--ff-only", accepted_commit)
         observed = exact_ref_tip(repository, source_ref)
         if observed != accepted_commit and not (
             observed is not None and is_ancestor(repository, accepted_commit, observed)

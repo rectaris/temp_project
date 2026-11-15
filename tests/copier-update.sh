@@ -922,6 +922,21 @@ raise SystemExit(not result.wasSuccessful())
 PY_GO_RESOURCE
 }
 
+run_serial_publication_case() {
+  if [ "$1" = "$root" ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+      NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
+      NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
+      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance
+  else
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+      --installed-scripts "$1/.project-agent-workflow/scripts" \
+      NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
+      NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
+      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance
+  fi
+}
+
 run_execution_projection_case() {
   python3 - "$1" "${2:-.project-agent-workflow/scripts/summarize-agent-run.py}" <<'PY_EXECUTION_PROJECTION'
 import hashlib
@@ -2269,6 +2284,8 @@ validate_common_lane() {
   echo "updated installed Go default-path HTTP boundary passed: ${out##*/}" >&2
   run_go_resource_case "$out"
   echo "updated installed owned-resource request or explicit pre-transport refusal passed: ${out##*/}" >&2
+  run_serial_publication_case "$out"
+  echo "updated installed canonical serial publication checks passed: ${out##*/}" >&2
 }
 
 # The declared update witness also exercises a genuinely fresh copy, not only
@@ -2283,6 +2300,8 @@ run_go_transport_case "$root" scripts/project_workflow/opencode_go_transport.py
 echo "root Go default-path HTTP boundary passed" >&2
 run_go_resource_case "$root" scripts/project_workflow/opencode_go_backend.py
 echo "root owned-resource request and explicit pre-transport refusal passed" >&2
+run_serial_publication_case "$root"
+echo "root canonical serial publication checks passed" >&2
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   NecessityExecutionTest.test_parent_timeout_fresh_execution_contract \
   NecessityExecutionTest.test_parent_timeout_preparation_contract \
@@ -2320,6 +2339,8 @@ run_go_transport_case "$fresh_refresh_out"
 echo "fresh installed Go default-path HTTP boundary passed" >&2
 run_go_resource_case "$fresh_refresh_out"
 echo "fresh installed owned-resource request and explicit pre-transport refusal passed" >&2
+run_serial_publication_case "$fresh_refresh_out"
+echo "fresh installed canonical serial publication checks passed" >&2
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   --installed-scripts "$fresh_refresh_out/.project-agent-workflow/scripts" \
   NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
