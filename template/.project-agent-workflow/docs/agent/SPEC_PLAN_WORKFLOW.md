@@ -920,6 +920,34 @@ Local acceptance and managed publication do not authorize operational use of cha
 Keep production and execution-controller adoption reserved for a separate owner decision; an equivalent native read-mechanism maintenance delegation covers only its explicitly accepted scope.
 Grant no remote push, PR or Issue mutation, merge, payment, account/permission change, other-project update, fallback after a refusal, or permission to resend an unsettled effect.
 
+### Installing repair-prerequisite support for a contract successor
+
+An explicit owner instruction may authorize one named first-implementation transaction when the prescribed independent-repair deferral of a started contract successor is refused by the existing reconstruction lifecycle verifier.
+Bind that actual instruction and complete proposal, exact source commit and adopted control, original failed operation and independent diagnosis/classification, unchanged requirements, scope, safety, validation and retained candidate before effects; a general continuation request supplies no such authority.
+First publish the exact mirrored policy-only procedure through the existing owner-directed transaction, with independent read-only assessment, both unchanged mandatory suites and normal task publication/retirement.
+Generated projects inherit this conditional procedure, never the template repository owner's approval.
+
+Keep investigation and unresolved implementation feasibility outside numbered plans.
+Publish a normally checked, shared-identifier-allocated, exact-scope Tier 2 installation plan as non-runnable with the explicit bootstrap reason, and implement only in its bound managed task worktree.
+Use supported non-runnable authoring and lifecycle handling where needed; never create two `in_progress` rows, even provisionally, or relabel the started source as unstarted/backlog to bypass a stop.
+Preserve the original held checkout, plan/index, ownership, pointer, state, journal, candidate, failures, findings, reviewer registry, observed consumption and unknown effects; create no replacement execution ledger or synthetic admission/review receipt.
+
+Use existing rebind records only for exact document provenance, never as a second source of repair or continuation permission.
+Keep the canonical failed-operation, fresh independent diagnosis, classification, exact repair scope/validation, accepted checked-repair and fresh source-admission gates unchanged.
+Reject missing, forged, stale or wrong-source/target/invariant/scope/validation/custody evidence; unchanged requirements and stopped history must survive both prerequisite binding and checked-repair reactivation.
+Confine changed control to declared offline fixtures until exact independent clearance and every unchanged declared focused/full validation pass in the task's own locked environment; cover Root/generated, fresh and actual disposable-update consumers with all existing preservation assertions.
+Record actual source/diff, attempts, failures, review provenance and exit/output captures in existing parent-owned local evidence; requested model/profile or a parent report is not an observed identity, formal receipt or product clearance.
+
+For this named transaction only, parent-owned actual evidence supplies local implementation acceptance and completion/archive evidence rather than making changed control admit or accept itself.
+Use unchanged supported completion, finalization and managed publication commands, accepting only the exact independently cleared and validated product.
+Only a separately owner-authorized, one-use publication-only direct task may transport this installation's exact parent-accepted commit when normal plan publication requires the retained execution's acceptance.
+Keep implementation in its exact published checked Tier 2 plan checkout; bind the actual owner instruction, named installation, source, accepted commit, independent review, complete validation captures and both task identities before transport.
+Import only that exact commit through ordinary descendant history without edits and use the unchanged installed managed publisher; this exception grants no direct-task implementation authority and changes no normal C gate for the retained source, its separate repair or any other plan.
+If installation completion requires a published-source stop annotation, bind the owner's actual authority and the exact independently reviewed status/index/truthful-reason bytes before that effect; alter no source requirement, acceptance, scope, validation or held-checkout byte.
+Activate only the installation plan for its unpublished completion/archive transaction, keep every other published row non-runnable, then publish that exact accepted installation and retire its implementation checkout/branch and any explicitly authorized publication-only transport checkout/branch.
+Local acceptance still does not adopt execution controls: bind any separately authorized minimal adoption to the exact accepted revision and application scope before operational use.
+This procedure clears no source finding, repairs no source product by itself, resets no consumption and grants no old-run reopening, source retry, push, PR/Issue mutation, merge, payment, provider/account/permission change or refused-effect fallback.
+
 ### One owner-approved migration bootstrap
 
 When the owner explicitly approves a migration proposal, first record the approved procedure through the policy-document-only transaction above. Bind the verbatim approval and complete proposal to the source commit, exact policy diff and one named controller component. The migration contract must distinguish the unchanged template defaults, each historical task-specific exception, preserved consumption, the newly permitted increment and one absolute deadline. A cumulative exception changes no template default. An expired old deadline stays expired; the new deadline applies only to the expressly authorized prospective work.
