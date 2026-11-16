@@ -101,3 +101,4 @@ id	path	contract
 567	docs/plan/replanned/2026/11/01-15/567-apply-owned-run-resource-controls-and-observations.md	docs/plan/replanned/contracts/567-to-569-owned-run-resource-refusal-method.json
 569	docs/plan/replanned/2026/11/01-15/569-deliver-owned-run-resources-with-real-manager-refusal.md	docs/plan/replanned/contracts/569-to-570-owned-run-resource-approved-validation-runtime.json
 561	docs/plan/replanned/2026/11/16-31/561-require-canonical-completion-before-serial-plan-publication.md	docs/plan/replanned/contracts/561-canonical-serial-publication-explicit-consumer-arguments.json
+572	docs/plan/replanned/2026/11/16-31/572-enforce-current-serial-plan-scope-before-file-edits.md	docs/plan/replanned/contracts/572-serial-file-edit-installed-consumer-inputs.json

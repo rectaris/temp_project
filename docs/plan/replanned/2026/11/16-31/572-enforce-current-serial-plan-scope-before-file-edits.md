@@ -1,7 +1,6 @@
 # Enforce current serial plan scope in supported pre-tool file edits
 
-status: in_progress
-primary_invariant: Supported serial pre-tool product edits gain permission only when canonical current execution and exact original/promoted task custody bind every target to admitted scope; necessity or unpublished reconstruction is not authority, and existing lifecycle, direct and grouped authority remains unchanged.
+status: replanned
 task_types:
   - planning_docs
   - security
@@ -82,6 +81,20 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:ad3cc04a57ad7ac7848246f25d793bd7c44452c34850905043756b6d8ac0ead7","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
   - {"acceptance_sha256":"sha256:db727649fde4e2a0810796c7c929ae0afcf6ac45eb0b906d093da47f91d1daf6","stage":"focused","witness":"python3 scripts/check-copier-template.py"}
   - {"acceptance_sha256":"sha256:fdb99c9821fd763c04e1fcb5178e61fde8a3a8e6fe65238686fdf2dc57768151","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/572-enforce-current-serial-plan-scope-before-file-edits.md
+replan_contract: docs/plan/replanned/contracts/572-serial-file-edit-installed-consumer-inputs.json
+integration_gates:
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md
+inherited_acceptance_digests:
+  - sha256:23cb32ef4c51360a3a34cc648a2c524afa3c0add0480ce38d9857e5ee94ed682
+  - sha256:16b513f0bfe73de70c978d30fe03292d850ac2a17f795d282d440f2c6b67d42f
+  - sha256:ad3cc04a57ad7ac7848246f25d793bd7c44452c34850905043756b6d8ac0ead7
+  - sha256:db727649fde4e2a0810796c7c929ae0afcf6ac45eb0b906d093da47f91d1daf6
+  - sha256:fdb99c9821fd763c04e1fcb5178e61fde8a3a8e6fe65238686fdf2dc57768151
 checked_summary_ja: 逐次計画の編集前に正式な変更範囲を照合する
 
 ## Decisions

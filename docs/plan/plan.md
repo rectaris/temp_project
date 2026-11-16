@@ -9,4 +9,4 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-572	docs/plan/active/572-enforce-current-serial-plan-scope-before-file-edits.md	in_progress
+573	docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md	in_progress
