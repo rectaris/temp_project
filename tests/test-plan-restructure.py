@@ -93,6 +93,65 @@ class PlanRestructureTest(unittest.TestCase):
         self.temporary.cleanup()
         sys.dont_write_bytecode = self.original_dont_write_bytecode
 
+    def test_repair_projection_preserves_body_authority_and_predecessor_order(self) -> None:
+        module = self.load_restructure_module("repair_projection_contract")
+        original = (
+            "# Started source\n\nstatus: in_progress\n"
+            "primary_invariant: preserve the exact requested product behavior\n"
+            "predecessor_plans:\n  - docs/plan/active/003-first.md\n  - docs/plan/active/004-second.md\n"
+            "write_scope:\n  - src/product.py\npreservation_scope:\n  - config/product.yaml\n"
+            "focused_validation:\n  - python3 tests/test-product.py ProductCase.test_behavior\n"
+            "validation:\n  - tests/smoke.sh\nacceptance:\n  - Preserve user data.\n"
+            "\n## Tasks\n\n- [x] retain the observed implementation\n- [ ] complete the original requirement\n"
+            "\n## Validation Notes\n\nOriginal observation; `status: in_progress` here is body text.\n")
+        repair = "docs/plan/active/005-repair.md"
+        checked = "docs/plan/checked/2026/11/16-30/005-repair.md"
+        deferred = module.repair_metadata_content(original, repair, checked=False,
+                                                   reason="the confirmed defect needs its classified repair")
+        resumed = module.repair_metadata_content(deferred, checked, checked=True)
+        original_manifest = module.parse_manifest(original)
+        protected = {key: value for key, value in original_manifest.items()
+                     if key not in {"status", "completion_deferred_reason", "predecessor_plans"}}
+        for content, status, last in ((deferred, "deferred", repair), (resumed, "in_progress", checked)):
+            manifest = module.parse_manifest(content)
+            self.assertEqual(module.scalar(manifest, "status"), status)
+            self.assertEqual(module.items(manifest, "predecessor_plans"),
+                             module.items(original_manifest, "predecessor_plans") + [last])
+            self.assertEqual({key: value for key, value in manifest.items()
+                              if key not in {"status", "completion_deferred_reason", "predecessor_plans"}}, protected)
+            self.assertEqual(content[module.manifest_body_offset(content):],
+                             original[module.manifest_body_offset(original):])
+        self.assertEqual(module.scalar(module.parse_manifest(resumed), "completion_deferred_reason"), "")
+
+    def test_repair_deferral_rejects_manifest_injection_and_unbounded_reasons(self) -> None:
+        module = self.load_restructure_module("repair_reason_contract")
+        original = "# Source\n\nstatus: in_progress\nprimary_invariant: retain the original requirement\n\n## Tasks\n\n- [ ] finish\n"
+        for reason in ("", " ", "reason\nwrite_scope:\n  - secrets/", "reason\x00suffix", "reason\tsuffix", "x" * 401, None):
+            with self.subTest(reason=repr(reason)):
+                with self.assertRaises(module.RestructureError):
+                    module.repair_metadata_content(original, "docs/plan/active/005-repair.md", checked=False, reason=reason)
+
+    def test_duplicate_repair_request_is_refused_before_plan_effects(self) -> None:
+        original = {relative: (self.repo / relative).read_bytes()
+                    for relative in (self.source_path, "docs/plan/plan.md")}
+        self.spec_path.write_text('{"schema_version":3,"operation":"reconstruct","operation":"bind_independent_repair"}')
+        result = self.run_command()
+        self.assertNotEqual(result.returncode, 0)
+        for relative, content in original.items():
+            self.assertEqual((self.repo / relative).read_bytes(), content)
+        self.assertFalse(self.journal_directory().exists())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO input needs Unix")
+    def test_repair_input_fifo_is_refused_without_waiting_for_a_writer(self) -> None:
+        fifo = self.base / "repair-input.fifo"
+        os.mkfifo(fifo, 0o600)
+        original = (self.repo / self.source_path).read_bytes()
+        result = subprocess.run([sys.executable, "scripts/restructure-plan.py", str(fifo)],
+                                cwd=self.repo, text=True, capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.repo / self.source_path).read_bytes(), original)
+        self.assertFalse(self.journal_directory().exists())
+
     def test_repository_active_predecessors_are_valid(self) -> None:
         old_cwd = Path.cwd()
         try:
@@ -1907,6 +1966,8 @@ class PlanRestructureTest(unittest.TestCase):
         self,
         value: dict[str, object],
         name: str,
+        *,
+        script: Path = Path("scripts/restructure-plan.py"),
     ) -> subprocess.CompletedProcess[str]:
         path = self.base / name
         path.write_text(
@@ -1914,7 +1975,7 @@ class PlanRestructureTest(unittest.TestCase):
             encoding="utf-8",
         )
         return subprocess.run(
-            [sys.executable, "scripts/restructure-plan.py", str(path)],
+            [sys.executable, str(script), str(path)],
             cwd=self.repo,
             check=False,
             text=True,
@@ -6552,45 +6613,43 @@ class PlanRestructureTest(unittest.TestCase):
         self,
     ) -> None:
         module = self.load_restructure_module("schema_four_promotion_module")
+        guard_path = self.repo / "scripts/project_workflow/worktree_guard.py"
+        guard_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/project_workflow/worktree_guard.py", guard_path)
         source_paths = self.prepare_direct_active_sources()
         spec = self.schema_four_spec(module, source_paths)
         promoted = "coupled/existing.py"
         promoted_path = self.repo / promoted
         promoted_path.parent.mkdir(parents=True, exist_ok=True)
         promoted_path.write_text("candidate = True\n", encoding="utf-8")
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(self.repo)
+            guard = module.load_worktree_guard_module()
+            allocated = guard.reserve_plan_id(
+                self.repo,
+                input_digest=digest("successor reservation"),
+                lifecycle="active",
+                slug="bound-promotion",
+            )
+        finally:
+            os.chdir(old_cwd)
         successor = spec["successors"][0]
+        old_path = successor["path"]
+        successor["id"] = allocated["plan_id"]
+        successor["path"] = allocated["relative_path"]
+        successor["content"] = successor["content"].replace(
+            old_path, successor["path"]
+        )
         reservation = {
-            "id": successor["id"],
-            "path": successor["path"],
-            "input_digest": digest("successor reservation"),
+            "id": allocated["plan_id"],
+            "path": allocated["relative_path"],
+            "input_digest": allocated["input_digest"],
         }
         spec["dirty_product_paths"] = [promoted]
         spec["promoted_dirty_paths"] = [promoted]
         spec["successor_id_reservations"] = [reservation]
 
-        marked: list[tuple[str, str]] = []
-
-        class Guard:
-            @staticmethod
-            def require_plan_id_reservation(*args, **kwargs) -> None:
-                return None
-
-            @staticmethod
-            def claim_plan_id_reservations(
-                repository: Path, *, reservations: list[dict[str, str]]
-            ) -> None:
-                marked.extend(
-                    (record["input_digest"], record["id"])
-                    for record in reservations
-                )
-
-            @staticmethod
-            def release_plan_id_reservations(
-                repository: Path, *, reservations: list[dict[str, str]]
-            ) -> None:
-                return None
-
-        module.load_worktree_guard_module = lambda: Guard
         spec_path = self.base / "schema-four-promotion.json"
         spec_path.write_text(
             json.dumps(spec, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
@@ -6608,9 +6667,11 @@ class PlanRestructureTest(unittest.TestCase):
         )
         self.assertEqual(contract["promoted_dirty_paths"], [promoted])
         self.assertEqual(contract["successor_id_reservations"], [reservation])
+        recorded = guard.read_reservations(guard.reservation_ledger_path(self.repo))
         self.assertEqual(
-            marked,
-            [(reservation["input_digest"], reservation["id"])],
+            [entry["written"] for entry in recorded
+             if entry["plan_id"] == reservation["id"]],
+            [True],
         )
         self.assertEqual(promoted_path.read_text(encoding="utf-8"), "candidate = True\n")
         self.assertEqual(self.run_verify().returncode, 0)
@@ -7102,6 +7163,37 @@ class PlanRestructureTest(unittest.TestCase):
         journals = list(directory.glob("*.json"))
         self.assertEqual(len(journals), 1)
         return journals[0]
+
+    def test_journal_admission_reserves_replacement_growth_before_any_plan_effect(self) -> None:
+        module = self.load_restructure_module("bounded_journal_admission")
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(self.repo)
+            with self.assertRaises(module.SimulatedCrash):
+                module.execute(self.spec_path, crash_phase="after_journal")
+            journal = self.journal_path()
+            prepared = json.loads(journal.read_bytes())
+            initial_size = journal.stat().st_size
+            module.recover_transaction(journal, prepared["journal_identity"])
+            journal.unlink()
+            before = {relative: (self.repo / relative).read_bytes()
+                      for relative in (self.source_path, "docs/plan/plan.md", "docs/plan/replanned.md")}
+            recovery_bound = module.MAX_REPAIR_JOURNAL_BYTES
+            try:
+                # Initial null identities fit; genuine later stat identities must also fit.
+                module.MAX_REPAIR_JOURNAL_BYTES = initial_size + 1
+                with self.assertRaises(module.RestructureError):
+                    module.execute(self.spec_path)
+            finally:
+                module.MAX_REPAIR_JOURNAL_BYTES = recovery_bound
+            self.assertEqual(list(self.journal_directory().glob("*.json")), [])
+            for relative, content in before.items():
+                self.assertEqual((self.repo / relative).read_bytes(), content)
+            for destination, _content in module.validate_spec(copy.deepcopy(self.spec))["destinations"]:
+                self.assertFalse((self.repo / destination).exists())
+            self.assertEqual(self.run_verify().returncode, 0)
+        finally:
+            os.chdir(old_cwd)
 
     def test_crash_recovery_rolls_back_each_precommit_phase_and_rolls_forward(self) -> None:
         module = self.load_restructure_module("crash_recovery_module")

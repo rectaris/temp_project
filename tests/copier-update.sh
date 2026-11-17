@@ -927,13 +927,15 @@ run_serial_publication_case() {
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
       NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
-      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance
+      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
+      NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition
   else
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
       --installed-scripts "$1/.project-agent-workflow/scripts" \
       NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
-      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance
+      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
+      NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition
   fi
 }
 

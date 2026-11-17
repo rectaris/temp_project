@@ -347,7 +347,38 @@ def effective(api: ModuleType, source: dict[str, Any]) -> tuple[list[str], list[
 def verify_transition(api: ModuleType, transition: dict[str, Any], source: dict[str, Any], child: dict[str, Any]) -> None:
     reference = transition.get(CORRECTION_TYPE)
     if reference is None:
-        raise api.StateError("changed controller policy has no explicit corrected-repair transition")
+        if CORRECTION_TYPE in transition:
+            raise api.StateError("changed controller policy has no explicit corrected-repair transition")
+        value = classification(api, source)
+        if (child.get("schema_version") != api.NECESSITY_SCHEMA_VERSION
+                or child.get("plan_path") == source["plan_path"]
+                or transition != {
+                    "kind": "independent_repair",
+                    "source_genesis_digest": source["genesis_digest"],
+                    "classification_digest": value["event_digest"],
+                }):
+            raise api.StateError("maintenance pin transition requires the exact distinct classified repair")
+        if any(path.exists() or path.is_symlink() for path in paths(api, source)[1:]):
+            raise api.StateError("independent repair omits immutable diagnostic correction evidence")
+        evidence = value["evidence"]
+        check_authoritative(api, evidence["repair_validation"])
+        root = api.repository_root()
+        current = api.necessity_policy(
+            "docs/agent/delegation-policy.json", api.current_head(root), adopted=True,
+        )
+        # Authenticate both retained publications; continuity is not adoption.
+        historical_policy(api, child, current)
+        historical_policy(api, source, child["execution_policy"])
+        if (source["execution_policy"]["value"]["controller_adoption_commit"]
+                == child["execution_policy"]["value"]["controller_adoption_commit"]):
+            raise api.StateError("pin continuity requires a changed controller adoption")
+        original = api.git_output(root, "show", f"{child['source_head']}:{child['plan_path']}")
+        if api.digest(original) != child["plan_digest"]:
+            raise api.StateError("independent repair's admitted plan differs from its bound digest")
+        if (api.plan_write_scope(child) != evidence["repair_write_scope"]
+                or api.plan_list_field(child, "validation") != evidence["repair_validation"]):
+            raise api.StateError("maintenance pin transition changed classified repair scope or validation")
+        return
     result = verify_reference(api, reference, source)
     if (transition.get("source_genesis_digest") != source["genesis_digest"]
             or transition.get("classification_digest") != source["current_work"]["classification"]["event_digest"]):

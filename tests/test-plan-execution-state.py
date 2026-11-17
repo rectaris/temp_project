@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import chdir
+import ast
 import hashlib
 import fcntl
 import importlib.util
@@ -13933,7 +13934,26 @@ class NecessityExecutionTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def setup_policy(self, *, generated=False, owner=True, adopted=True, validation=None, single=False):
+    def seed_legacy_repair_control(self, scripts):
+        """An executable offline compatibility baseline, not a released-version claim."""
+        fixture_api = load_state_module(scripts / "plan-execution-state.py")
+        helper = next(path for _relative, path in fixture_api.necessity_control_paths(self.repo)
+                      if path.name == "repair_validation.py")
+        replacements = {
+            scripts / "restructure-plan.py": ("validate_schema_three_spec", "operation in REPAIR_OPERATIONS",
+                                              "RestructureError", "Published fixture control does not support repair metadata yet"),
+            helper: ("verify_transition", "reference is None", "api.StateError",
+                     "changed controller policy has no explicit corrected-repair transition"),
+        }
+        for path, (function, condition, error_type, message) in replacements.items():
+            tree = ast.parse(path.read_bytes())
+            selected = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == function)
+            branch = next(node for node in selected.body if isinstance(node, ast.If) and ast.unparse(node.test) == condition)
+            branch.body = ast.parse(f"raise {error_type}({message!r})").body
+            path.write_text(ast.unparse(ast.fix_missing_locations(tree)) + "\n")
+
+    def setup_policy(self, *, generated=False, owner=True, adopted=True, validation=None, single=False,
+                     legacy_repair_control=False):
         self.f.child_plan.write_text(self.f.child_plan.read_text().replace("status: in_progress", "status: deferred"))
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nid\tpath\tstatus\n001\tdocs/plan/active/001-test.md\tin_progress\n"
@@ -14002,6 +14022,8 @@ class NecessityExecutionTest(unittest.TestCase):
                 shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical, destination)
             for relative in ("scripts/create-root-plan.py", "scripts/project_workflow/plan_authoring.py"):
                 shutil.copy2(ROOT / relative, self.repo / relative)
+        if legacy_repair_control:
+            self.seed_legacy_repair_control(self.repo / (".project-agent-workflow/scripts" if generated else "scripts"))
         policy_source = (INSTALLED_SCRIPTS.parent.parent / "docs/agent/delegation-policy.json"
                          if INSTALLED_SCRIPTS else ROOT / "template/docs/agent/delegation-policy.json.jinja")
         self.policy = json.loads(policy_source.read_text())
@@ -14929,8 +14951,12 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(self.snapshot()["state"], "replan_required")
         self.assertEqual(json.loads(self.cli("current-work").stdout)["next_action"], "preserve_requirements_and_reconstruct")
 
-    def promoted_worktree_fixture(self):
-        self.setup_policy(validation=["git diff --check"])
+    def promoted_worktree_fixture(self, *, generated=False, legacy_repair_control=False, large_repair_source=False):
+        self.setup_policy(generated=generated, validation=["git diff --check"],
+                          legacy_repair_control=legacy_repair_control)
+        if legacy_repair_control:
+            self.f.plan.write_text(self.f.plan.read_text() + "- Published offline compatibility baseline precedes source admission.\n")
+        self.repair_proposal_content = self.f.plan.read_text()
         guard = self.governed_checkout()
         self.initialize()
         old_state, old_lifecycle, old_run = self.state, self.lifecycle, self.run_id
@@ -14954,7 +14980,7 @@ class NecessityExecutionTest(unittest.TestCase):
         index.write_text(index.read_text().replace("\tin_progress\n", "\treplan_required\n"))
         request = self.file("actual-promotion-reservation", {"schema_version": 1, "source_plan": source_path,
             "lifecycle": "active", "slug": "promoted-successor", "owner": "necessity-fixture-owner"})
-        reserved = subprocess.run([sys.executable, str(self.repo / "scripts/restructure-plan.py"),
+        reserved = subprocess.run([sys.executable, str(self.driver.with_name("restructure-plan.py")),
             "--reserve-successor-id", str(request)], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(reserved.returncode, 0, reserved.stderr)
         reservation = json.loads(reserved.stdout)
@@ -14970,8 +14996,20 @@ class NecessityExecutionTest(unittest.TestCase):
             "write_scope:\n  - coupled/\n", "write_scope:\n  - allowed.txt\n").replace("focused_validation:\n",
             "implementation_mode: parent_direct\nimplementation_tier: 2\n" +
             builder.admission_block(["Preserve the exact source acceptance."], "git diff --check") + "focused_validation:\n", 1)
+        if generated:
+            routing = self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml"
+            required = sorted({"AGENTS.md", *self.generated_planlib.required_specs_for(["planning_docs"], routing)})
+            old_required = "required_specs:\n" + "".join("  - " + path + "\n" for path in module.items(
+                module.parse_manifest(successor["content"]), "required_specs"))
+            successor["content"] = successor["content"].replace(old_required,
+                "required_specs:\n" + "".join("  - " + path + "\n" for path in required), 1)
+        if large_repair_source:
+            if "\n## Validation Notes\n" not in successor["content"]:
+                successor["content"] += "\n## Validation Notes\n\n"
+            successor["content"] += "Original source observation remains unchanged.\n" * 5400
         (self.repo / "allowed.txt").write_text("unaccepted product preserved through actual promotion\n")
-        result = builder.run_spec_data(specification, "actual-task-promotion.json")
+        result = builder.run_spec_data(specification, "actual-task-promotion.json",
+                                       script=self.driver.with_name("restructure-plan.py"))
         self.assertEqual(result.returncode, 0, result.stderr)
         with chdir(self.repo):
             journals = list(module.journal_directory().glob("*.json"))
@@ -14986,7 +15024,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertNotEqual(held.returncode, 0)
         self.assertFalse(self.state.exists())
         self.state, self.lifecycle, self.run_id = old_state, old_lifecycle, old_run
-        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-plan-worktrees.py"),
+        published = subprocess.run([sys.executable, str(self.driver.with_name("manage-plan-worktrees.py")),
             "publish", source_path, "--owner-id", "necessity-fixture-owner", "--accepted-commit", transition_tip,
             "--retain-worktree", "--transition-journal", str(journal)],
             cwd=self.repo, text=True, capture_output=True,
@@ -14999,7 +15037,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(retained.read_bytes(), retained_bytes)
         self.assertEqual((self.repo / "allowed.txt").read_text(), "unaccepted product preserved through actual promotion\n")
         return {"guard": guard, "source_path": source_path, "successor": successor,
-                "module": module, "builder": builder}
+                "module": module, "builder": builder, "predecessor_state": old_state}
 
     def test_archived_promoted_source_can_settle_only_its_matching_hold_under_original_custody(self):
         context = self.promoted_worktree_fixture()
@@ -15754,7 +15792,8 @@ class NecessityExecutionTest(unittest.TestCase):
 
     def confirm_current_repair_failure(self):
         (self.repo / "allowed.txt").write_text("broken \n")
-        self.route()
+        if self.snapshot()["current_work"]["route"] is None:
+            self.route()
         self.review()
         failed = self.capture("authoritative_validation")
         self.assertNotEqual(failed["commands"][0]["exit_status"], 0)
@@ -16452,6 +16491,357 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["acceptance"], ["Test acceptance."])
         self.assertEqual(recovered["observed_consumption"]["diagnosis_attempts"], 5)
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
+
+    def exercise_versioned_repair_metadata_composition(self, *, generated=False):
+        """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
+        global STATE_MODULE
+        original_api = STATE_MODULE
+        self.addCleanup(setattr, sys.modules[__name__], "STATE_MODULE", original_api)
+        runtime = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if generated else "scripts")
+        helper_relative = "repair_validation.py" if generated else "project_workflow/repair_validation.py"
+        installed = {relative: (runtime / relative).read_bytes()
+                     for relative in ("restructure-plan.py", helper_relative)}
+        context = self.promoted_worktree_fixture(generated=generated, legacy_repair_control=True,
+                                                 large_repair_source=True)
+        STATE_MODULE = load_state_module(self.driver)
+        source, publication = self.repo, self.publication_repo
+        source_path, task_path = context["successor"]["path"], context["source_path"]
+        repair_path = "docs/plan/active/002-child.md"
+        prefix = self.driver.parent.relative_to(source)
+        source_ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=publication, text=True).strip()
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        self.route()
+        self.review(["Medium"], session="versioned-source-before-bounded-correction")
+        self.assess("correct", label="preserve-one-versioned-source-invariant")
+        self.record("correction_started", {"assessment_digest": self.snapshot()["current_work"]["assessment"]["event_digest"]})
+        correction = self.snapshot()["current_work"]["open_correction"]["event_digest"]
+        (source / "allowed.txt").write_text("actual first bounded correction\n")
+        self.record("correction_completed", {"start_digest": correction, "change_evidence_digest": digest("actual correction bytes")})
+        self.confirm_current_repair_failure()
+        self.record("repair_classification", self.repair_classification())
+        stopped = self.snapshot()
+        source_state = self.state
+        with chdir(source):
+            source_pointer = STATE_MODULE.necessity_index(source)
+        source_owned = json.loads(self.ownership.read_bytes())
+        protected = {path: path.read_bytes() for path in (
+            source_state, Path(stopped["journal"]["path"]), self.ownership,
+            source / source_path, source / "docs/plan/plan.md", source / "allowed.txt")}
+        with chdir(source):
+            index = Path(STATE_MODULE.git_output(source, "rev-parse", "--git-path", "index").decode().strip())
+        if not index.is_absolute():
+            index = source / index
+        protected[index] = index.read_bytes()
+        pointer_before = source_pointer.read_bytes()
+        original_acceptance = json.loads(self.cli("current-work").stdout)["acceptance"]
+        self.assertGreater(stopped["current_work"]["formal_reviews"], 0)
+        self.assertGreater(stopped["current_work"]["corrections_completed"], 0)
+        with chdir(source):
+            self.assertIsNone(STATE_MODULE.necessity_repair_validation().read_correction(STATE_MODULE, stopped))
+
+        def prepare(task, owner, *, direct=False):
+            selector = ["--direct-task", task] if direct else [task]
+            process = subprocess.run([sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+                "prepare", *selector, "--source-ref", source_ref, "--allowed-root", str(self.base / "managed-tasks"),
+                "--owner-id", owner, "--purpose", "Exercise versioned separate-repair metadata with original stopped evidence."],
+                cwd=publication, text=True, capture_output=True, env=environment)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            prepared = json.loads(process.stdout)
+            checkout = Path(prepared["worktree"])
+            bound = json.loads(Path(prepared["record"]).read_bytes())
+            for label, path in context["guard"].metadata_paths(context["guard"].repository_identity(checkout), bound["task"]).items():
+                if label != "directory":
+                    self.addCleanup(path.unlink, missing_ok=True)
+            return checkout, prepared
+
+        def commit(checkout, message):
+            subprocess.run(["git", "add", "--all"], cwd=checkout, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", message], cwd=checkout, check=True, capture_output=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+
+        def publish(task, owner, checkout, prepared, *, direct=False):
+            tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+            selector = ["--direct-task", task] if direct else [task]
+            process = subprocess.run([sys.executable, "-B", str(checkout / prefix / "manage-plan-worktrees.py"),
+                "publish", *selector, "--owner-id", owner, "--accepted-commit", tip],
+                cwd=checkout, text=True, capture_output=True, env=environment)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertTrue(json.loads(process.stdout)["worktree_removed"])
+            self.assertTrue(json.loads(process.stdout)["branch_removed"])
+            self.assertFalse(checkout.exists())
+            self.assertNotEqual(subprocess.run(["git", "show-ref", "--verify", "--quiet", prepared["branch_ref"]],
+                                               cwd=publication, capture_output=True).returncode, 0)
+
+        def select(checkout):
+            global STATE_MODULE
+            self.repo = self.f.repo = checkout
+            self.driver = checkout / prefix / "plan-execution-state.py"
+            STATE_MODULE = load_state_module(self.driver)
+            self.policy_file = checkout / "docs/agent/delegation-policy.json"
+            self.f.plan, self.f.child_plan = checkout / source_path, checkout / repair_path
+
+        def assert_source_held():
+            for path, original in protected.items():
+                self.assertEqual(path.read_bytes(), original, str(path))
+
+        def exercise_metadata_recovery(reader, checkout, request_path, specification, unavailable, original_source):
+            pointer = source_pointer.read_bytes()
+            with chdir(checkout):
+                for phase in ("after_journal", "after_temps", "after_operation_1", "after_operation_2", "after_commit_point"):
+                    with self.subTest(repair_operation=specification["operation"], repair_recovery_phase=phase):
+                        request_path.write_text(json.dumps(specification))
+                        with self.assertRaises(reader.SimulatedCrash):
+                            reader.execute(request_path, crash_phase=phase)
+                        journals = list(reader.journal_directory().glob("*.json"))
+                        self.assertEqual(len(journals), 1)
+                        journal = journals[0]
+                        payload = json.loads(journal.read_bytes())
+                        self.assertGreater(journal.stat().st_size, 1_048_576)
+                        request_path.unlink()
+                        hidden = []
+                        unrelated = reader.repair_actor_record()[0].parent / (
+                            "unrelated-repair-recovery-" + digest(str(self.base)).split(":")[1] + ".json")
+                        with unrelated.open("x") as stream:
+                            os.chmod(unrelated, 0o600)
+                            stream.write("{not a custody record")
+                        try:
+                            for path in unavailable:
+                                destination = path.with_name(path.name + ".temporarily-unavailable")
+                                path.rename(destination)
+                                hidden.append((path, destination))
+                            interrupted = {"after_operation_2": "rollback_after_operation_1",
+                                           "after_commit_point": "replay_before_verify"}.get(phase)
+                            if interrupted:
+                                with self.assertRaises(reader.SimulatedCrash):
+                                    reader.recover_transaction(journal, payload["journal_identity"], crash_phase=interrupted)
+                            reader.recover_transaction(journal, payload["journal_identity"])
+                            reader.recover_transaction(journal, payload["journal_identity"])
+                        finally:
+                            unrelated.unlink(missing_ok=True)
+                            for path, destination in reversed(hidden):
+                                destination.rename(path)
+                        self.assertEqual(json.loads(journal.read_bytes())["phase"],
+                                         "complete" if phase == "after_commit_point" else "rolled_back")
+                        assert_source_held()
+                        self.assertEqual(source_pointer.read_bytes(), pointer)
+                        if phase != "after_commit_point":
+                            self.assertEqual((checkout / source_path).read_bytes(), original_source)
+                            journal.unlink()
+
+
+        declaration, declaration_record = prepare("versioned-repair-declaration", "versioned-declaration-owner", direct=True)
+        proposal = self.repair_proposal_content.replace("status: in_progress\n", "status: deferred\n"
+            "completion_deferred_reason: publish the classified source prerequisite before admitting this repair\n", 1)
+        (declaration / repair_path).write_text(proposal)
+        request = self.file("versioned-repair-metadata", {
+            "schema_version": 3, "operation": "bind_independent_repair",
+            "source_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=declaration, text=True).strip(),
+            "repair": {"plan_path": source_path, "source_execution_state": str(source_state),
+                       "source_worktree": str(source), "repair_plan_path": repair_path, "control_worktree": None,
+                       "completion_deferred_reason": "the confirmed single-invariant defect requires its classified separate repair"}})
+        before = (declaration / source_path).read_bytes()
+        rejected = subprocess.run([sys.executable, str(declaration / prefix / "restructure-plan.py"), str(request)],
+                                   cwd=declaration, text=True, capture_output=True, env=environment)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual((declaration / source_path).read_bytes(), before)
+        assert_source_held()
+        for relative, data in installed.items():
+            (declaration / prefix / relative).write_bytes(data)
+        code_commit = commit(declaration, "Install the actual repair-metadata and pin-inheritance implementation")
+        value = json.loads(request.read_bytes())
+        value["source_head"] = code_commit
+        value["repair"]["control_worktree"] = str(source)
+        request.write_text(json.dumps(value))
+        spec = importlib.util.spec_from_file_location("versioned_actual_repair_metadata", declaration / prefix / "restructure-plan.py")
+        reader = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = reader
+        with chdir(declaration):
+            spec.loader.exec_module(reader)
+            for label, change in (
+                ("wrong-source-canonical-stop", lambda data: data["repair"].update(source_execution_state=str(context["predecessor_state"]))),
+                ("wrong-frozen-source", lambda data: data["repair"].update(source_worktree=str(publication))),
+                ("invalid-schema-four-repair", lambda data: data.update(schema_version=4)),
+            ):
+                altered = json.loads(json.dumps(value))
+                change(altered)
+                bad_request = self.file("repair-refusal-" + label, altered)
+                refused = subprocess.run([sys.executable, str(declaration / prefix / "restructure-plan.py"), str(bad_request)],
+                                         cwd=declaration, text=True, capture_output=True, env=environment)
+                self.assertNotEqual(refused.returncode, 0, label)
+                self.assertEqual((declaration / source_path).read_bytes(), before)
+                self.assertEqual(source_pointer.read_bytes(), pointer_before)
+                assert_source_held()
+            candidate_path = source / "allowed.txt"
+            candidate_original = candidate_path.read_bytes()
+            candidate_path.write_text("unclassified source drift\n")
+            try:
+                refused = subprocess.run([sys.executable, str(declaration / prefix / "restructure-plan.py"), str(request)],
+                                         cwd=declaration, text=True, capture_output=True, env=environment)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual((declaration / source_path).read_bytes(), before)
+                self.assertEqual(source_pointer.read_bytes(), pointer_before)
+            finally:
+                candidate_path.write_bytes(candidate_original)
+            marker = self.base / "mutable-actor-guard-executed"
+            guard_path = next(declaration / relative for relative, physical in STATE_MODULE.necessity_control_paths(declaration)
+                              if physical.name == "worktree_guard.py")
+            guard_bytes = guard_path.read_bytes()
+            guard_path.write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('untrusted callback')\n")
+            try:
+                refused = subprocess.run([sys.executable, str(declaration / prefix / "restructure-plan.py"), str(request)],
+                                         cwd=declaration, text=True, capture_output=True, env=environment)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertFalse(marker.exists())
+                self.assertEqual((declaration / source_path).read_bytes(), before)
+                self.assertEqual(source_pointer.read_bytes(), pointer_before)
+            finally:
+                guard_path.write_bytes(guard_bytes)
+            assert_source_held()
+            exercise_metadata_recovery(reader, declaration, request, value, [source_state], before)
+        commit(declaration, "Publish the exact non-runnable classified repair prerequisite")
+        publish("versioned-repair-declaration", "versioned-declaration-owner", declaration, declaration_record, direct=True)
+        assert_source_held()
+
+        adoption, adoption_record = prepare("versioned-repair-control-adoption", "versioned-adoption-owner", direct=True)
+        policy_file = adoption / "docs/agent/delegation-policy.json"
+        policy = json.loads(policy_file.read_bytes())
+        policy["controller_adoption_commit"] = code_commit
+        policy_file.write_text(json.dumps(policy))
+        commit(adoption, "Adopt only the accepted descendant repair controller snapshot")
+        publish("versioned-repair-control-adoption", "versioned-adoption-owner", adoption, adoption_record, direct=True)
+        activation, activation_record = prepare("versioned-repair-plan-activation", "versioned-repair-activation-owner", direct=True)
+        (activation / repair_path).write_text(self.repair_proposal_content)
+        active = activation / "docs/plan/plan.md"
+        active.write_text(active.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+        commit(activation, "Admit only the separate repair after controller adoption")
+        publish("versioned-repair-plan-activation", "versioned-repair-activation-owner", activation, activation_record, direct=True)
+        assert_source_held()
+
+        repair, repair_record = prepare(repair_path, "versioned-repair-owner")
+        select(repair)
+        self.initialize_plan(repair_path, "versioned-actually-adopted-independent-repair")
+        linked = self.snapshot()
+        self.assertEqual(linked["prior_execution"]["transition"], {
+            "kind": "independent_repair", "source_genesis_digest": stopped["genesis_digest"],
+            "classification_digest": stopped["current_work"]["classification"]["event_digest"]})
+        self.assertNotEqual(linked["execution_policy"]["digest"], stopped["execution_policy"]["digest"])
+        self.assertEqual(linked["prior_execution"]["cumulative_known"]["corrections_completed"],
+                         stopped["current_work"]["corrections_completed"])
+        (repair / "allowed.txt").write_text("repaired\n")
+        self.route()
+        self.review(session="versioned-independent-repair-offline-clearing")
+        archive = self.accept_and_archive(repair_path)
+        accepted_repair = self.snapshot()
+        repair_state = self.state
+        protected[self.state] = self.state.read_bytes()
+        publish(repair_path, "versioned-repair-owner", repair, repair_record)
+        assert_source_held()
+
+        receiver, receiver_record = prepare("versioned-checked-repair-activation", "versioned-checked-activation-owner", direct=True)
+        spec_value = {"schema_version": 3, "operation": "activate_checked_repair",
+            "source_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=receiver, text=True).strip(),
+            "repair": {"plan_path": source_path, "source_execution_state": str(source_state), "source_worktree": str(source),
+                       "repair_plan_path": repair_path, "control_worktree": None, "repair_execution_state": str(self.state)}}
+        activation_request = self.file("versioned-checked-repair-metadata", spec_value)
+        activation_before = (receiver / source_path).read_bytes()
+        activation_spec = importlib.util.spec_from_file_location("actual_checked_repair_metadata", receiver / prefix / "restructure-plan.py")
+        activation_reader = importlib.util.module_from_spec(activation_spec)
+        sys.modules[activation_spec.name] = activation_reader
+        with chdir(receiver):
+            activation_spec.loader.exec_module(activation_reader)
+        exercise_metadata_recovery(activation_reader, receiver, activation_request, spec_value,
+                                   [source_state, repair_state], activation_before)
+        self.assertIn("  - " + archive + "\n", (receiver / source_path).read_text())
+        assert_source_held()
+        commit(receiver, "Bind actual checked repair without reopening the stopped source")
+        publish("versioned-checked-repair-activation", "versioned-checked-activation-owner", receiver, receiver_record, direct=True)
+        assert_source_held()
+
+        candidate = (source / "allowed.txt").read_bytes()
+        subprocess.run(["git", "stash", "push", "-m", "Preserve the classified original candidate", "--", "allowed.txt"],
+                       cwd=source, check=True, capture_output=True)
+        stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source, text=True).strip()
+        self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=source), candidate)
+        subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source, check=True, capture_output=True)
+        resumed = subprocess.run([sys.executable, str(source / prefix / "manage-plan-worktrees.py"), "resume", task_path,
+                                  "--owner-id", "necessity-fixture-owner"], cwd=source, text=True, capture_output=True, env=environment)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        select(source)
+        self.initialize_plan(source_path, "fresh-versioned-source-after-real-checked-repair")
+        transition = self.snapshot()["prior_execution"]["transition"]
+        self.assertEqual(transition["kind"], "checked_repair_resume")
+        self.assertEqual(transition["source_genesis_digest"], stopped["genesis_digest"])
+        self.assertEqual(transition["repair_genesis_digest"], accepted_repair["genesis_digest"])
+        (source / "allowed.txt").write_text("repaired\ncompleted source continuation\n")
+        self.route()
+        self.review(session="fresh-versioned-source-offline-clearing")
+        self.accept_and_archive(source_path)
+        protected[self.state] = self.state.read_bytes()
+        accepted_view = json.loads(self.cli("current-work").stdout)
+        source_prepared = {"branch_ref": source_owned["branch_ref"]}
+        publish(task_path, "necessity-fixture-owner", source, source_prepared)
+        # Source files legitimately advanced only after fresh admission; canonical old states never did.
+        for path in (source_state, Path(stopped["journal"]["path"])):
+            self.assertEqual(path.read_bytes(), protected[path])
+        observer, observer_record = prepare("versioned-repair-history-observer", "versioned-observer-owner", direct=True)
+        select(observer)
+        restored = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(restored["authority"], "advisory_only")
+        self.assertEqual(restored["acceptance"], original_acceptance)
+        self.assertEqual(restored["observed_consumption"], accepted_view["observed_consumption"])
+        self.assertEqual(restored["prior_execution"]["transition"], transition)
+        self.assertTrue(restored["unknown_historical_consumption"])
+        verified = subprocess.run([sys.executable, str(observer / prefix / "restructure-plan.py"), "--verify"],
+                                  cwd=observer, text=True, capture_output=True, env=environment)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=publication), candidate)
+        unavailable = [source_state, repair_state, self.state, source_pointer]
+        hidden = []
+        try:
+            for path in unavailable:
+                destination = path.with_name(path.name + ".history-verification-unavailable")
+                path.rename(destination)
+                hidden.append((path, destination))
+            historical = subprocess.run([sys.executable, str(observer / prefix / "restructure-plan.py"), "--verify"],
+                                        cwd=observer, text=True, capture_output=True, env=environment)
+            self.assertEqual(historical.returncode, 0, historical.stderr)
+        finally:
+            for path, destination in reversed(hidden):
+                destination.rename(path)
+        following_path = "docs/plan/active/004-following-work.md"
+        (observer / following_path).parent.mkdir(parents=True, exist_ok=True)
+        (observer / following_path).write_text(self.repair_proposal_content)
+        (observer / "docs/plan/plan.md").write_text(
+            "# Active Plan\n\nid\tpath\tstatus\n004\t" + following_path + "\tin_progress\n")
+        commit(observer, "Publish actual following work after checked source completion")
+        publish("versioned-repair-history-observer", "versioned-observer-owner", observer, observer_record, direct=True)
+        following, following_record = prepare(following_path, "versioned-following-owner")
+        select(following)
+        self.initialize_plan(following_path, "actual-work-after-versioned-repair-retirement")
+        (following / "allowed.txt").write_text("actual independently accepted following product\n")
+        self.route()
+        self.review(session="following-product-offline-clearing")
+        self.accept_and_archive(following_path)
+        following_view = json.loads(self.cli("current-work").stdout)
+        publish(following_path, "versioned-following-owner", following, following_record)
+        final_observer, _ = prepare("versioned-final-history-reader", "versioned-final-reader-owner", direct=True)
+        select(final_observer)
+        final_view = json.loads(self.cli("current-work").stdout)
+        self.assertEqual(final_view["observed_consumption"], following_view["observed_consumption"])
+        self.assertGreater(final_view["observed_consumption"]["formal_reviews"], accepted_view["observed_consumption"]["formal_reviews"])
+        self.assertTrue(final_view["unknown_historical_consumption"])
+        self.assertEqual(final_view["authority"], "advisory_only")
+        for path in (source_state, repair_state):
+            self.assertEqual(path.read_bytes(), protected[path])
+        verified = subprocess.run([sys.executable, str(final_observer / prefix / "restructure-plan.py"), "--verify"],
+                                  cwd=final_observer, text=True, capture_output=True, env=environment)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_versioned_repair_rebind_maintenance_pin_composition(self):
+        self.exercise_versioned_repair_metadata_composition(generated=INSTALLED_SCRIPTS is not None)
+
+    def test_generated_versioned_repair_rebind_maintenance_pin_composition(self):
+        self.exercise_versioned_repair_metadata_composition(generated=True)
 
     def test_checked_repair_resume_restores_after_managed_publication(self):
         """Actual managed history composition; receipts remain explicitly offline."""
