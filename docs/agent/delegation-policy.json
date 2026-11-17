@@ -5,7 +5,7 @@
   "execution_mode": "parent_direct",
   "owner_instruction": "旧回数制限は必要ないので新仕様で進めて良い。",
   "owner_source": "https://github.com/rectaris/temp_project/issues/18",
-  "controller_adoption_commit": "2b212a2ff731b0bae3eea870af819e6683b7043c",
+  "controller_adoption_commit": "d8f0a30ffbeb177444863114f0a624292c85b209",
   "safety": {
     "independent_review": true,
     "mandatory_validation": true,
