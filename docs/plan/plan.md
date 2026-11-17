@@ -9,6 +9,5 @@ id	path	status
 446	docs/plan/active/446-admit-one-owner-approved445-recovery.md	deferred
 448	docs/plan/active/448-implement-issue18-shared-execution-control.md	deferred
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
-573	docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md	in_progress
+573	docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md	deferred
 574	docs/plan/active/574-confine-immutable-guard-startup-to-adopted-file-edits.md	deferred
-575	docs/plan/active/575-bind-independent-repair-through-contract-successor-lifecycle.md	deferred

@@ -1,6 +1,9 @@
 # Complete serial file-edit scope with actual installed caller inputs
 
-status: in_progress
+status: deferred
+completion_deferred_reason: Retain the classified repair_required execution; await independently accepted Plan574 immutable-guard startup repair before fresh supported admission. No old-run reopening or validation credit.
+predecessor_plans:
+  - docs/plan/active/574-confine-immutable-guard-startup-to-adopted-file-edits.md
 primary_invariant: Supported serial pre-tool product edits gain permission only when canonical current execution and exact original/promoted task custody bind every target to admitted scope; necessity or unpublished reconstruction is not authority, and existing lifecycle, direct and grouped authority remains unchanged.
 task_types:
   - planning_docs

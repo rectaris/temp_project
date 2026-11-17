@@ -427,3 +427,4 @@ id	path
 568	docs/plan/checked/2026/11/01-15/568-preserve-refusal-behavior-without-diagnostic-pins.md
 570	docs/plan/checked/2026/11/01-15/570-deliver-owned-run-resources-with-approved-validation-runtime.md
 571	docs/plan/checked/2026/11/16-31/571-complete-canonical-serial-publication-with-explicit-consumer-arguments.md
+575	docs/plan/checked/2026/11/16-31/575-bind-independent-repair-through-contract-successor-lifecycle.md
