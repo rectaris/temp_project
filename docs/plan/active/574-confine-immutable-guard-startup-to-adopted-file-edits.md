@@ -1,0 +1,127 @@
+# Confine immutable guard startup to adopted serial file edits
+
+status: deferred
+completion_deferred_reason: Await the separately owner-authorized contract-successor repair-prerequisite compatibility installation; no execution is admitted and source573 requirements and stopped history remain unchanged.
+predecessor_plans:
+  - docs/plan/active/575-bind-independent-repair-through-contract-successor-lifecycle.md
+primary_invariant: Adopted serial file edits select immutable target guard/control from existing parent custody and the exact published source before candidate callbacks, while ordinary command, direct, legacy/unadopted, grouped and lifecycle authority retains its original protocol; the stopped source requirements and validation remain unchanged.
+task_types:
+  - planning_docs
+  - security
+  - task_worktrees
+  - template_workflow
+  - read_only_delegation
+review_class: A
+human_design_required: no
+human_approval_status: not_required
+implementation_tier: 2
+implementation_risk: high
+implementation_ambiguity: low
+plan_purpose: implementation
+feasibility_evidence:
+  - {"evidence":"Actual source36ef original hooks299 exited1 at legacy local-import diagnostic after checker0; remaining commands unrun. Output sha256:4886dca95dea0ec253e2cd1ac78aef6a300f03c9b5f400b3e46d7fd2aece8110. Published baseline guard replaced working-tree guard and caused primary refusal; no rerun.","kind":"reproduced_defect"}
+  - {"evidence":"Fresh genuine native High source diagnosis was admitted0; parent confirmed exact hooks1/one invariant, then existing classification repair_required. Observation sha256:500ec84a13a4138fd24786e4977726dcae4eec95f38bedab7eeac960f1c7e49b; source remains stopped, not cleared.","kind":"existing_mechanism"}
+  - {"evidence":"Root/fresh immutable-startup counterfactual4 each passed without skips, fake-kind/fake-Git/deleted-guard/non-primary-source cases and real protected bytes intact. Root observation2154f26129fa275ebe5a7cfb69c527711b92eab626e65e1dc425dfd97731d64e; installed081a1d2907704e39089ea6770301f2b7d0c459a219d43fc2d5aa37467060a6c6. Not repair clearance.","kind":"bounded_prototype"}
+  - {"evidence":"Accepted baseline retains the shared legacy guard loader and separate file-edit entry. A private adopted-file-only loader can reuse exact existing custody/source policy/Git code and C verification without changing frozen control. Source repair_plan gate0; classified six paths and original mandatory2 unchanged.","kind":"existing_mechanism"}
+  - {"evidence":"Original metadata plans-only1 exposed versioned source573 deferral rejection; full metadata lint/smoke unrun. Owner-authorized mirrored procedure c790c66a8f388b6c7bc7ea9eb4329afba029274a is independently assessed and validated0/0, normally published/retired. Existing source reader and owned two-role transport prove bounded feasibility, not this repair acceptance.","kind":"existing_mechanism"}
+completion_conditions:
+  - Root/template hook correspondence remains enforced by the existing registered checker without a new module, command matcher or validation allowlist.
+  - The original shared command loader and every existing direct/legacy/unadopted normal/refusal case retain their actual protocol; the original failed hook test stays unchanged and passes.
+  - Only adopted serial file edits use exact parent source custody and immutable published control before candidate guard/group callbacks; guard fake-kind/fake-Git/deletion refuses without candidate execution, valid targets and actual non-primary source remain supported.
+  - Actual Root, fresh generated and every supported real updated installed file-bootstrap consumer proves normal/refusal behavior while preserving project-owned product, policy, configuration, plan history and original validation.
+completion_witness_map:
+  - {"condition_sha256":"sha256:bd04e4c15d7453253bc3b2e6d73cfe6a86aa4cab17e4c8a7dddde6cedba8632c","witness":"python3 scripts/check-copier-template.py"}
+  - {"condition_sha256":"sha256:04da53d9c456096dc063884b03f78da2fba8f1dc3b8817085be793edc47a7ed6","witness":"python3 tests/test-hooks.py"}
+  - {"condition_sha256":"sha256:9605ebc51f0308ed25d1c5d0fba1ceb61fbcedbca19286d887829dfd7b8f5caf","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"condition_sha256":"sha256:b34a0ae6cdd61905a62b903a2d80d16d1447e56484a2fd53f40568016becc218","witness":"tests/copier-update.sh --require-copier"}
+write_scope:
+  - .project-agent-workflow/hooks/pre_tool_hardening_gate.py
+  - template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py
+  - tests/test-plan-execution-state.py
+  - tests/copier-update.sh
+  - CHANGELOG.md
+  - tests/fixtures/orchestration/copier-update-source-inventory.txt
+preservation_scope:
+  - none
+context_files:
+  - AGENTS.md
+  - docs/agent/spec-index.yaml
+  - docs/agent/delegation-policy.json
+  - docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md
+  - scripts/plan-execution-state.py
+  - scripts/project_workflow/worktree_guard.py
+  - scripts/parallel-plan-state.py
+  - scripts/manage-plan-worktrees.py
+  - scripts/run-sandboxed-plan-worker.py
+  - template/.project-agent-workflow/scripts/security_rules.py
+  - template/.project-agent-workflow/scripts/tool_command_context.py
+  - tests/test-hooks.py
+  - tests/hooks/gates.py
+  - tests/hooks/support.py
+required_specs:
+  - docs/agent/SPEC_PLAN_WORKFLOW.md
+  - docs/agent/SPEC_SECURITY.md
+  - docs/agent/SPEC_GIT_RETIREMENT.md
+  - docs/agent/SPEC_DECISION_AUDIT.md
+  - docs/agent/SPEC_USER_COMMUNICATION.md
+  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
+  - docs/agent/SPEC_REFERENT_FIRST.md
+  - docs/agent/SPEC_EXTERNAL_SERVICES.md
+  - docs/agent/SPEC_AGENT_LOGGING.md
+  - references/orchestration.md
+  - .agents/skills/capability-delegate/SKILL.md
+focused_validation:
+  - python3 scripts/check-copier-template.py
+  - python3 tests/test-hooks.py
+  - python3 tests/test-plan-execution-state.py
+  - tests/copier-update.sh --require-copier
+validation:
+  - scripts/lint-project-workflow.sh
+  - tests/smoke.sh
+acceptance:
+  - The existing checker proves Root/template hook correspondence; no new module, guard/controller, ledger, adoption/pin or matcher is introduced.
+  - Ordinary command, direct, legacy/unadopted, grouped/session and lifecycle authority preserves its original behavior; no failing test deletion, weaker assertion or error-string special case.
+  - Actual adopted serial file startup derives exact existing parent/source authority without executing mutable target guard/control first; drift rejects before candidate execution and correct non-primary/normal custody remains valid.
+  - Root/fresh/all real update consumers exercise the bounded bootstrap and all original preservation assertions. This accepted prerequisite does not accept source573 scope/revision/effect work, clear its stopped run or complete an Issue.
+validation_witness_schema: 1
+validation_witness_map:
+  - {"acceptance_sha256":"sha256:3d66422940ac998e2aa440236d3cfefe238a00141aafc52fce000ae00177f9f8","stage":"focused","witness":"python3 scripts/check-copier-template.py"}
+  - {"acceptance_sha256":"sha256:2f14bda1805a01c1c31a185ab05a8e1fac3ba72cdb0f643eb766c5d5bed9f30c","stage":"focused","witness":"python3 tests/test-hooks.py"}
+  - {"acceptance_sha256":"sha256:1eaf70d07253843b447645ae6aef029d73ba99e7fb308c8be6ff99252cc0787f","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
+  - {"acceptance_sha256":"sha256:b1a1e703e9d8acba790832c480d256063f36e01dad1e34ab61c47021a9017c1a","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+checked_summary_ja: 逐次ファイル編集の起動を分離し既存コマンドを保つ
+
+## Decisions
+
+- Tier2/classA/high-risk/low-ambiguity serial parent_direct independent repair only. Exact classified six paths and original authoritative2; no writable worker, frozen control/guard/policy/pin, owner/account/provider/payment/right or code push change.
+- Keep shared guard_module and ordinary command loading at their original protocol. Put immutable target bootstrap behind the separate adopted serial file-edit path only; do not make canonical origin alone imply adoption or change legacy direct/unbound behavior.
+- Reuse existing parent custody as data, exact source_ref and existing published policy/pin; do not infer bound source from candidate or primary HEAD, execute a mutable target guard to discover authority, add another ledger/source selector or manufacture defaults. Uncertain adopted authority refuses.
+- Verify existing adopted frozen control/dependencies before target guard/session/group callbacks; compile immutable Git bytes with their real physical paths, never rebind C ROOT. Preserve original target/envelope/session and nonserial/lifecycle behavior.
+- Implement the independently validatable bootstrap component against the accepted metadata baseline, not the whole retained source36ef scope-checker candidate. Reuse existing actual fixtures and add one meaningful registered guard-drift/non-primary regression for Root and installed consumers.
+- Keep tests/hooks/gates.py and support.py read-only. Preserve the original legacy failure test and all existing assertions, no deletion/weakening or diagnostic pin workaround. Keep strict Copier source inventory/copy/stage and every original preservation check; add only the required template hook source input and explicit bootstrap case argv.
+- Publish this unstarted repair and index as deferred while preserving source573 published bytes and canonical stopped execution. After the separate compatibility installation is accepted and operationally adopted within its actual owner scope, publish exact source573 deferral/predecessor and activate574 through supported provenance. Retire metadata authoring before the separate implementation checkout; require real schema8 independent_repair lineage, canonical registry and genuine original native route before product writes.
+- The compatibility installation and its separately authorized publication-only transport are not this repair. Keep574 on its normal plan-bound C admission, independent-review, validation, acceptance and publication path; no direct-task implementation, borrowed receipt, old-run reopening or budget reset.
+- Run unchanged static-first focused4, genuine exact-target independent clearing review/canonical registry admission, then original lint/smoke in the own locked environment. Retain every formal failure and diagnosis/classification; no count-only ceiling, history or unknown-consumption reset.
+- Accept and scope-commit only the reviewed/validated actual repair product, then normal complete/archive/local publication and exact task/branch retirement. Preserve the Japanese summary. This is prerequisite acceptance only, no source implementation acceptance or Issue checkbox/closure.
+- After checked repair publication, bind its exact accepted commit/archive and activate unchanged original573 only through supported checked-repair fresh admission. Keep stopped573/572/561/478 bytes, candidates, findings, counts and unknowns; source still owes original scope/revision/effect feature, full tests/review and normal publication. No stopped-run reopening.
+
+## Tasks
+
+- [ ] Publish this checked repair plan non-runnable with original source573 bytes/history retained; after the accepted compatibility prerequisite, normally publish the exact source573 deferral/link and574 activation, validate that metadata and retire its author task before repair implementation.
+- [ ] Prepare a separate exact task and real independent_repair execution/registry/native route; keep original shared command/legacy loader and introduce adopted-file-only immutable startup within the six paths, plus meaningful Root/installed guard-drift/source regression and bounded changelog.
+- [ ] Exercise the real registered changed case, unchanged focused4 and Root/fresh/all-seven updated consumer/preservation checks; obtain genuine exact-target independent clearance and both original mandatory commands unchanged in the own locked environment.
+- [ ] Scope-commit actual accepted repair product, record canonical implementation_accepted and normal completion/archive/local publication/retirement; leave source573 whole acceptance and original Issue conditions unfulfilled by the auxiliary component.
+- [ ] Report actual proof and preservation, with no code push or new operational adoption; parent subsequently resumes source573 only from exact checked repair proof through a fresh run and completes its original remaining requirements.
+
+## Validation Notes
+
+- Source36ef checker0/hooks1,299 tests/one legacy local-import failure; state/Copier and original authoritative2 were unrun. Original capture output4886dca95dea0ec253e2cd1ac78aef6a300f03c9b5f400b3e46d7fd2aece8110 retained; no old-test confirmation rerun.
+- Fresh original native High source diagnosis admitted0; parent confirmation dca5ffee54e4ac649461ce905583a55a88b2a8e5872fe613ebc932d50d051680 and unchanged-boundary classification500ec84a13a4138fd24786e4977726dcae4eec95f38bedab7eeac960f1c7e49b stop source573. Diagnosis did not execute repository code or inspect raw logs; no write bypass was observed.
+- Actual immutable startup Root/fresh counterfactual4 passed with synthetic/offline fixture authority and unchanged real state/journal/registry/owner bytes, not a provider review or this repair target proof. Prior registered source2 passed but missed legacy command behavior; preserve that limit.
+- Source actual binary six-path36ef candidate is preserved with matching canonical hash; stopped source573/572 ledgers/journals and all old receipt/knownunknown history remain immutable. This repair authoring uses a distinct exact direct task, own locked environment prepared once, and source repair_plan permission0.
+- Full parent decision audit remains outside active plans; this plan records executable accepted decisions only. Do not replace actual required sources/complete diff with summaries or load raw native runtime/account/private logs.
+- Read the whole migration guardian before any v1.4.5 Copier step. Use only task-owned uv run --locked validation; retained approved2.0.15 enters validation-child PATH only if existing immutable fixtures require it, never native/global PATH or host2.2.7.
+- Root source573 five completion/acceptance conditions, scope6, safety, focused4 and authoritative2 remain unchanged. Canonical repair_validation contains authoritative lint/smoke only; focused commands remain separately declared, never validation authority or auxiliary Issue completion.
+- Original authoring plans-only1 rejected the versioned573 in_progress-to-deferred transition; output sha256:d061f8aa506510c32f6d2bf1ed2fb7bf574fab220c7a038ff08ce08c02df01d1 and parent/independent source assessments remain retained. Do not rerun it to confirm failure, relabel573 as unstarted or relax the original validation.
+- Actual bounded owner approval and separate one-use publication-only transport approval are retained outside the repository. Mirrored conditional policy c790c66a8f388b6c7bc7ea9eb4329afba029274a passed original lint/smoke0/0 after independent exact-target assessment, then normally published with its own checkout/branch absent. It adopts no controller and accepts neither574 nor573.
+- Original three-file author draft is preserved at observation8cb7b74c64a7967a8258925a6187d5ecfce21e126b959e3d057705b341a177b0. Same task normally adopted c790 by fast-forward with all draft hashes intact; only its own provisional573 lifecycle fields are restored before deferred574/separate installation metadata admission. Original36ef source candidate/state/journal and all known/unknown consumption remain unchanged.
