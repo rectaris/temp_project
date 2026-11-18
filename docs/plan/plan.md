@@ -11,4 +11,3 @@ id	path	status
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 573	docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md	deferred
 574	docs/plan/active/574-confine-immutable-guard-startup-to-adopted-file-edits.md	deferred
-576	docs/plan/active/576-recognize-checked-resumed-independent-repairs.md	in_progress
