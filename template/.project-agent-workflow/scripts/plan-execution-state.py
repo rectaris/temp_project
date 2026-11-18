@@ -10999,11 +10999,24 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         child = previous
 
 
-def necessity_repair_source(source: dict[str, Any], repair_path: str, *, checked: bool) -> None:
+def necessity_repair_source(source: dict[str, Any], repair_path: str, *, checked: bool,
+                            admitted_resume: dict[str, Any] | None = None) -> None:
     root = repository_root()
     module = necessity_reconstruction_module()
     original = git_output(root, "show", f"{source['source_head']}:{source['plan_path']}").decode()
-    live = necessity_published(source["plan_path"]).decode()
+    if admitted_resume is None:
+        live = necessity_published(source["plan_path"]).decode()
+    else:
+        if (not checked or admitted_resume["plan_path"] != source["plan_path"]
+                or admitted_resume["primary_invariant_digest"] != source["primary_invariant_digest"]):
+            raise StateError("retained repair resumption changed its source plan or invariant")
+        try:
+            raw = module.repair_published_file(admitted_resume["source_head"], source["plan_path"])[1]
+        except module.RestructureError as exc:
+            raise StateError(str(exc)) from exc
+        if digest(raw) != admitted_resume["plan_digest"]:
+            raise StateError("retained repair resumption changed its admitted source snapshot")
+        live = raw.decode()
     before, after = module.parse_manifest(original), module.parse_manifest(live)
     expected_predecessors = module.items(before, "predecessor_plans") + [repair_path]
     if (module.items(after, "predecessor_plans") != expected_predecessors
@@ -11021,39 +11034,105 @@ def necessity_repair_source(source: dict[str, Any], repair_path: str, *, checked
         raise StateError(str(exc)) from exc
 
 
-def necessity_repair_resume(source: dict[str, Any], repair: dict[str, Any]) -> dict[str, Any]:
-    link = repair["prior_execution"]
+def _necessity_checked_repair_proof(
+    source: dict[str, Any], repair: dict[str, Any], original: dict[str, Any], *,
+    admitted_resume: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bytes, bytes]:
+    link = original["prior_execution"]
     if (source["state"] != "repair_required" or repair["state"] != "accepted" or not link
-            or not link["transition"] or link["transition"].get("kind") != "independent_repair"
+            or original["plan_path"] == source["plan_path"] or repair["plan_path"] != original["plan_path"]
+            or repair["primary_invariant_digest"] != original["primary_invariant_digest"]
             or link["genesis_digest"] != source["genesis_digest"]):
         raise StateError("source resumption lacks its independently accepted separate repair")
-    necessity_accepted_history(repair)
+    helper = necessity_repair_validation()
+    classification = helper.classification(sys.modules[__name__], source)
+    commands, focused, correction = helper.effective(sys.modules[__name__], source)
+    expected = {"kind": "independent_repair", "source_genesis_digest": source["genesis_digest"],
+                "classification_digest": classification["event_digest"],
+                **({"repair_validation_correction": correction} if correction is not None else {})}
+    if link["transition"] != expected:
+        raise StateError("accepted repair lost its original independently classified admission")
     root = repository_root()
+    original_plan = git_output(root, "show", f"{original['source_head']}:{original['plan_path']}")
+    if (digest(original_plan) != original["plan_digest"]
+            or plan_write_scope(original) != classification["evidence"]["repair_write_scope"]
+            or plan_list_field(original, "validation") != commands
+            or focused is not None and plan_list_field(original, "focused_validation") != focused):
+        raise StateError("original repair admission changed its classified scope or validation")
+    if correction is not None:
+        helper.verify_transition(sys.modules[__name__], link["transition"], source, original)
+    necessity_accepted_history(repair)
     accepted = repair["accepted_source_head"]
-    require_predecessor_ancestry(accepted, current_head(root))
+    if admitted_resume is not None:
+        require_predecessor_ancestry(accepted, admitted_resume["source_head"])
     patch = git_output(root, "diff", "--binary", "--full-index", repair["source_head"], accepted, "--", *plan_write_scope(repair))
     if digest(patch) != repair["accepted_candidate_digest"]:
         raise StateError("checked repair commit does not contain its exact reviewed product")
     necessity_require_completion(repair, repair["accepted_candidate_digest"])
     module = necessity_reconstruction_module()
+    head = None if admitted_resume is None else admitted_resume["source_head"]
     try:
-        archive = module.activation_checked_pairs().get(repair["plan_path"])
+        archive = module.activation_checked_pairs(source_head=head).get(repair["plan_path"])
+        if not archive:
+            raise StateError("separate repair is not uniquely checked and archived")
+        if head is None:
+            if (root / repair["plan_path"]).exists():
+                raise StateError("separate repair still has its active plan")
+            archive_bytes = necessity_published(archive)
+            checked_index = necessity_published("docs/plan/checked.md")
+        else:
+            if module.repair_published_file(head, repair["plan_path"], optional=True) is not None:
+                raise StateError("retained checked repair still had its active plan")
+            archive_bytes = module.repair_published_file(head, archive)[1]
+            checked_index = module.repair_published_file(head, "docs/plan/checked.md")[1]
     except module.RestructureError as exc:
         raise StateError(str(exc)) from exc
-    if not archive or (root / repair["plan_path"]).exists():
-        raise StateError("separate repair is not uniquely checked and archived")
-    necessity_published(archive)
-    necessity_published("docs/plan/checked.md")
-    necessity_repair_source(source, archive, checked=True)
-    correction = link["transition"].get("repair_validation_correction")
-    if correction is not None:
-        necessity_repair_validation().verify_transition(sys.modules[__name__], link["transition"], source, repair)
-    return {"kind": "checked_repair_resume", "source_genesis_digest": source["genesis_digest"],
-            "failure_digest": source["current_work"]["failure"]["event_digest"],
-            "diagnosis_digest": source["current_work"]["diagnosis"]["event_digest"],
-            "classification_digest": source["current_work"]["classification"]["event_digest"],
-            "repair_genesis_digest": repair["genesis_digest"], "repair_accepted_commit": accepted,
-            "checked_repair": archive, **({"repair_validation_correction": correction} if correction is not None else {})}
+    transition = {"kind": "checked_repair_resume", "source_genesis_digest": source["genesis_digest"],
+                  "failure_digest": source["current_work"]["failure"]["event_digest"],
+                  "diagnosis_digest": source["current_work"]["diagnosis"]["event_digest"],
+                  "classification_digest": source["current_work"]["classification"]["event_digest"],
+                  "repair_genesis_digest": repair["genesis_digest"], "repair_accepted_commit": accepted,
+                  "checked_repair": archive,
+                  **({"repair_validation_correction": correction} if correction is not None else {})}
+    return transition, archive_bytes, checked_index
+
+
+def necessity_checked_repair(
+    source: dict[str, Any], ancestors: list[dict[str, Any]], *, repair: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bytes, bytes]:
+    """Resolve original repair admission through verified same-plan resumptions."""
+    retained: dict[str, dict[str, Any]] = {}
+    originals: dict[str, dict[str, Any]] = {}
+    resumed_sources: set[str] = set()
+    for item in reversed(ancestors):
+        genesis = item["genesis_digest"]
+        if genesis in retained:
+            raise StateError("retained repair proof repeats an execution identity")
+        link = item["prior_execution"]
+        transition = None if not link else link["transition"]
+        if transition and transition.get("kind") == "independent_repair":
+            originals[genesis] = item
+        elif transition and transition.get("kind") == "checked_repair_resume":
+            stopped = retained.get(transition.get("source_genesis_digest"))
+            checked = retained.get(transition.get("repair_genesis_digest"))
+            original = None if checked is None else originals.get(checked["genesis_digest"])
+            if (stopped is None or checked is None or original is None
+                    or stopped["genesis_digest"] in resumed_sources):
+                raise StateError("retained repair resumption has missing, cyclic or forked proof")
+            expected, _, _ = _necessity_checked_repair_proof(stopped, checked, original, admitted_resume=item)
+            if transition != expected:
+                raise StateError("retained repair resumption changed its accepted checked evidence")
+            necessity_repair_source(stopped, expected["checked_repair"], checked=True, admitted_resume=item)
+            resumed_sources.add(stopped["genesis_digest"])
+            if stopped["genesis_digest"] in originals:
+                originals[genesis] = originals[stopped["genesis_digest"]]
+        retained[genesis] = item
+    repairs = [(item, originals[item["genesis_digest"]]) for item in ancestors
+               if item["state"] == "accepted" and item["genesis_digest"] in originals
+               and originals[item["genesis_digest"]]["prior_execution"]["genesis_digest"] == source["genesis_digest"]]
+    if len(repairs) != 1 or repair is not None and repairs[0][0]["genesis_digest"] != repair["genesis_digest"]:
+        raise StateError("source resumption has no unique accepted repair in retained history")
+    return _necessity_checked_repair_proof(source, repairs[0][0], repairs[0][1])
 
 
 def necessity_init(args: argparse.Namespace) -> None:
@@ -11148,13 +11227,8 @@ def necessity_init(args: argparse.Namespace) -> None:
             if previous_state["state"] != "accepted":
                 raise StateError("ancestor resumption cannot abandon the current unfinished execution")
             source = resumed[0]
-            repairs = [item for item in ancestors if item["state"] == "accepted" and item["prior_execution"]
-                       and item["prior_execution"]["genesis_digest"] == source["genesis_digest"]
-                       and item["prior_execution"]["transition"]
-                       and item["prior_execution"]["transition"].get("kind") == "independent_repair"]
-            if len(repairs) != 1:
-                raise StateError("source resumption has no unique accepted repair in retained history")
-            transition = necessity_repair_resume(source, repairs[0])
+            transition, _, _ = necessity_checked_repair(source, ancestors)
+            necessity_repair_source(source, transition["checked_repair"], checked=True)
         elif independent_input:
             authorization_path = necessity_private_destination(str(Path(independent_input).absolute()),
                                                                "independent-work authorization")

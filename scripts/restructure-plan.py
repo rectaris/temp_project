@@ -1462,12 +1462,19 @@ def replanned_rows(text: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def checked_rows() -> list[tuple[str, str]]:
-    index = ROOT / "docs/plan/checked.md"
-    if not index.is_file():
-        return []
+def checked_rows(*, source_head: str | None = None) -> list[tuple[str, str]]:
+    if source_head is None:
+        index = ROOT / "docs/plan/checked.md"
+        if not index.is_file():
+            return []
+        text = index.read_text(encoding="utf-8")
+    else:
+        published = repair_published_file(source_head, "docs/plan/checked.md", optional=True)
+        if published is None:
+            return []
+        text = published[1].decode("utf-8")
     rows: list[tuple[str, str]] = []
-    for line in index.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         if not re.match(r"^[0-9]{3}\t", line):
             continue
         parts = line.split("\t")
@@ -3645,28 +3652,16 @@ def validate_repair_metadata_spec(spec: dict[str, Any], context: dict[str, Any] 
         lock = locks.enter_context(api.necessity_read_lock(repair_state_path))
         fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
         repair, repair_digest = api.read_state_with_digest(repair_state_path, require_canonical=True)
-        link = repair["prior_execution"]
         if (pointer["state_path"] != str(repair_state_path) or pointer["genesis_digest"] != repair["genesis_digest"]
-                or repair["state"] != "accepted" or repair["plan_path"] != repair_path or not link
-                or link["genesis_digest"] != source["genesis_digest"] or not link["transition"]
-                or link["transition"].get("kind") != "independent_repair"
-                or link["transition"].get("classification_digest") != evidence["classification_digest"]):
+                or repair["state"] != "accepted" or repair["plan_path"] != repair_path):
             raise RestructureError("checked activation needs the exact actually accepted independent repair")
-        api.necessity_accepted_history(repair)
-        api.require_predecessor_ancestry(repair["accepted_source_head"], api.current_head(ROOT))
-        patch = api.git_output(ROOT, "diff", "--binary", "--full-index", repair["source_head"],
-                               repair["accepted_source_head"], "--", *api.plan_write_scope(repair))
-        if api.digest(patch) != repair["accepted_candidate_digest"]:
-            raise RestructureError("accepted repair commit differs from its reviewed product")
-        api.necessity_require_completion(repair, repair["accepted_candidate_digest"])
-        predecessor = activation_checked_pairs().get(repair_path)
-        if not predecessor or (ROOT / repair_path).exists():
-            raise RestructureError("accepted repair is not uniquely checked and archived")
-        archive = api.necessity_published(predecessor)
-        checked_index = api.necessity_published("docs/plan/checked.md")
-        correction = link["transition"].get("repair_validation_correction")
-        if correction is not None:
-            helper.verify_transition(api, link["transition"], source, repair)
+        try:
+            ancestors = [repair, *api.necessity_prior_states(repair)]
+            transition, archive, checked_index = api.necessity_checked_repair(source, ancestors, repair=repair)
+        except api.StateError as exc:
+            raise RestructureError(str(exc)) from exc
+        predecessor = transition["checked_repair"]
+        correction = transition.get("repair_validation_correction")
         accepted = {
             "genesis_digest": repair["genesis_digest"], "event_chain_digest": repair["event_chain_digest"],
             "canonical_evidence_digest": repair_digest, "state_file_digest": helper.hash_file(api, repair_state_path),
@@ -4197,7 +4192,7 @@ def validate_rebind_reference_transition(
             )
 
 
-def activation_checked_pairs(*, strict: bool = True) -> dict[str, str]:
+def activation_checked_pairs(*, strict: bool = True, source_head: str | None = None) -> dict[str, str]:
     """Map each activated plan's former active path to its checked archive.
 
     The strict form is the activation rule: every indexed archive must exist and
@@ -4210,7 +4205,7 @@ def activation_checked_pairs(*, strict: bool = True) -> dict[str, str]:
     """
 
     pairs: dict[str, str] = {}
-    for plan_id, checked_path in checked_rows():
+    for plan_id, checked_path in checked_rows(source_head=source_head):
         match = CHECKED_PATH_RE.fullmatch(checked_path)
         if match is None or match.group(1) != plan_id:
             continue
@@ -4219,10 +4214,13 @@ def activation_checked_pairs(*, strict: bool = True) -> dict[str, str]:
             raise RestructureError(
                 f"activation reference has multiple checked archives: {active_path}"
             )
-        target = ROOT / checked_path
-        if not target.is_file() or not archive_is_closed(
-            target.read_text(encoding="utf-8"), checked_path
-        ):
+        if source_head is None:
+            target = ROOT / checked_path
+            text = target.read_text(encoding="utf-8") if target.is_file() else None
+        else:
+            published = repair_published_file(source_head, checked_path, optional=True)
+            text = None if published is None else published[1].decode("utf-8")
+        if text is None or not archive_is_closed(text, checked_path):
             if not strict:
                 continue
             raise RestructureError(

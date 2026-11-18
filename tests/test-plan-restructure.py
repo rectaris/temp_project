@@ -123,6 +123,41 @@ class PlanRestructureTest(unittest.TestCase):
                              original[module.manifest_body_offset(original):])
         self.assertEqual(module.scalar(module.parse_manifest(resumed), "completion_deferred_reason"), "")
 
+    def test_checked_repair_snapshot_uses_exact_committed_archive_view(self) -> None:
+        module = self.load_restructure_module("historical_checked_repair")
+        checked = "docs/plan/checked/2026/11/16-31/005-repair.md"
+        future = "docs/plan/checked/2026/11/16-31/006-later.md"
+        archive, index = self.repo / checked, self.repo / "docs/plan/checked.md"
+        archive.parent.mkdir(parents=True)
+        archive.write_text("# Accepted repair\n\nstatus: checked\n")
+        index.write_text("# Checked Plan Index\n\nid\tpath\n005\t" + checked + "\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Publish the checked repair before resumption")
+        admitted = git(self.repo, "rev-parse", "HEAD")
+        archive.unlink()
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Publish an invalid missing checked archive")
+        missing = git(self.repo, "rev-parse", "HEAD")
+        archive.write_text("# Accepted repair\n\nstatus: checked\n")
+        (self.repo / future).write_text("# Later accepted repair\n\nstatus: checked\n")
+        index.write_text(index.read_text() + "006\t" + future + "\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Restore the archive and publish unrelated later history")
+        self.assertEqual(module.activation_checked_pairs(), {
+            "docs/plan/active/005-repair.md": checked, "docs/plan/active/006-later.md": future})
+        self.assertEqual(module.activation_checked_pairs(source_head=admitted), {
+            "docs/plan/active/005-repair.md": checked})
+        with self.assertRaises(module.RestructureError):
+            module.activation_checked_pairs(source_head=missing)
+        archive.unlink()
+        archive.symlink_to(Path(future).name)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "An archived symlink cannot supply a historical regular plan")
+        with self.assertRaises(module.RestructureError):
+            module.activation_checked_pairs(source_head=git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(module.activation_checked_pairs(source_head=admitted), {
+            "docs/plan/active/005-repair.md": checked})
+
     def test_repair_deferral_rejects_manifest_injection_and_unbounded_reasons(self) -> None:
         module = self.load_restructure_module("repair_reason_contract")
         original = "# Source\n\nstatus: in_progress\nprimary_invariant: retain the original requirement\n\n## Tasks\n\n- [ ] finish\n"

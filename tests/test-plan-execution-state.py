@@ -10,6 +10,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shutil
 import select
 import stat
@@ -15790,7 +15791,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
         self.confirm_current_repair_failure()
 
-    def confirm_current_repair_failure(self):
+    def confirm_current_repair_failure(self, *, diagnosis_session="independent-repair-diagnosis"):
         (self.repo / "allowed.txt").write_text("broken \n")
         if self.snapshot()["current_work"]["route"] is None:
             self.route()
@@ -15798,7 +15799,7 @@ class NecessityExecutionTest(unittest.TestCase):
         failed = self.capture("authoritative_validation")
         self.assertNotEqual(failed["commands"][0]["exit_status"], 0)
         self.record("authoritative_validation", failed)
-        self.review(session="independent-repair-diagnosis")
+        self.review(session=diagnosis_session)
         state = self.snapshot()
         self.record("failure_diagnosis", {
             "failure_digest": state["current_work"]["failure"]["event_digest"],
@@ -16492,7 +16493,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["observed_consumption"]["diagnosis_attempts"], 5)
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
-    def exercise_versioned_repair_metadata_composition(self, *, generated=False):
+    def exercise_versioned_repair_metadata_composition(self, *, generated=False, nested_repair=False):
         """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
         global STATE_MODULE
         original_api = STATE_MODULE
@@ -16503,6 +16504,11 @@ class NecessityExecutionTest(unittest.TestCase):
                      for relative in ("restructure-plan.py", helper_relative)}
         context = self.promoted_worktree_fixture(generated=generated, legacy_repair_control=True,
                                                  large_repair_source=True)
+        if nested_repair:
+            self.repair_proposal_content = re.sub(
+                r"(?m)^primary_invariant: .+$",
+                "primary_invariant: the separate repair restores its original source prerequisite",
+                self.repair_proposal_content, count=1)
         STATE_MODULE = load_state_module(self.driver)
         source, publication = self.repo, self.publication_repo
         source_path, task_path = context["successor"]["path"], context["source_path"]
@@ -16727,6 +16733,98 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertNotEqual(linked["execution_policy"]["digest"], stopped["execution_policy"]["digest"])
         self.assertEqual(linked["prior_execution"]["cumulative_known"]["corrections_completed"],
                          stopped["current_work"]["corrections_completed"])
+        if nested_repair:
+            self.confirm_current_repair_failure(diagnosis_session="nested-repair-independent-diagnosis")
+            self.record("repair_classification", self.repair_classification())
+            failed_repair = self.snapshot()
+            failed_repair_state = self.state
+            protected[failed_repair_state] = failed_repair_state.read_bytes()
+            protected[Path(failed_repair["journal"]["path"])] = Path(failed_repair["journal"]["path"]).read_bytes()
+            held_repair = {path: path.read_bytes() for path in (
+                repair / repair_path, repair / "docs/plan/plan.md", repair / "allowed.txt",
+                Path(repair_record["record"]))}
+            subrepair_path = "docs/plan/active/005-subrepair.md"
+            declaration, prepared = prepare("nested-subrepair-declaration", "nested-subrepair-author", direct=True)
+            (declaration / repair_path).write_text(reader.repair_metadata_content(
+                (declaration / repair_path).read_text(), subrepair_path, checked=False,
+                reason="the confirmed repair failure needs its independently classified subrepair"))
+            subrepair_text = re.sub(
+                r"(?m)^primary_invariant: .+$", "primary_invariant: the subrepair preserves its own distinct product condition",
+                self.repair_proposal_content, count=1)
+            (declaration / subrepair_path).write_text(subrepair_text)
+            active = declaration / "docs/plan/plan.md"
+            active.write_text(active.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
+                              + "005\t" + subrepair_path + "\tin_progress\n")
+            commit(declaration, "Publish the classified repair's own independent subrepair")
+            publish("nested-subrepair-declaration", "nested-subrepair-author", declaration, prepared, direct=True)
+            subrepair, prepared = prepare(subrepair_path, "nested-subrepair-owner")
+            select(subrepair)
+            self.initialize_plan(subrepair_path, "actual-nested-independent-subrepair")
+            self.assertEqual(self.snapshot()["prior_execution"]["transition"]["source_genesis_digest"],
+                             failed_repair["genesis_digest"])
+            (subrepair / "allowed.txt").write_text("the actual subrepair product\n")
+            self.route()
+            self.review(session="nested-subrepair-offline-clearing")
+            subrepair_archive = self.accept_and_archive(subrepair_path)
+            accepted_subrepair, subrepair_state = self.snapshot(), self.state
+            protected[subrepair_state] = subrepair_state.read_bytes()
+            publish(subrepair_path, "nested-subrepair-owner", subrepair, prepared)
+            for path, original in held_repair.items():
+                self.assertEqual(path.read_bytes(), original, str(path))
+            assert_source_held()
+            # A checked repair need not be the immediately preceding execution.
+            unrelated_path = "docs/plan/active/006-intervening.md"
+            declaration, prepared = prepare("nested-intervening-declaration", "nested-intervening-author", direct=True)
+            (declaration / repair_path).write_text(
+                (declaration / repair_path).read_text().replace(subrepair_path, subrepair_archive))
+            (declaration / unrelated_path).write_text(re.sub(
+                r"(?m)^primary_invariant: .+$", "primary_invariant: preserve independently accepted intervening work",
+                self.repair_proposal_content, count=1))
+            active = declaration / "docs/plan/plan.md"
+            active.write_text(active.read_text() + "006\t" + unrelated_path + "\tin_progress\n")
+            commit(declaration, "Publish unrelated work without reopening either stopped source")
+            publish("nested-intervening-declaration", "nested-intervening-author", declaration, prepared, direct=True)
+            unrelated, prepared = prepare(unrelated_path, "nested-intervening-owner")
+            select(unrelated)
+            self.initialize_plan(unrelated_path, "actual-intervening-accepted-work")
+            (unrelated / "allowed.txt").write_text("independently accepted intervening product\n")
+            self.route()
+            self.review(session="nested-intervening-offline-clearing")
+            self.accept_and_archive(unrelated_path)
+            accepted_unrelated = self.snapshot()
+            unrelated_state = self.state
+            publish(unrelated_path, "nested-intervening-owner", unrelated, prepared)
+            activation, prepared = prepare("nested-repair-activation", "nested-repair-activation-owner", direct=True)
+            (activation / repair_path).write_text(reader.repair_metadata_content(
+                (activation / repair_path).read_text(), subrepair_archive, checked=True))
+            active = activation / "docs/plan/plan.md"
+            active.write_text(active.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+            commit(activation, "Activate only the unchanged repair with its checked subrepair")
+            publish("nested-repair-activation", "nested-repair-activation-owner", activation, prepared, direct=True)
+            for path, original in held_repair.items():
+                self.assertEqual(path.read_bytes(), original, str(path))
+            failed_product = (repair / "allowed.txt").read_bytes()
+            subprocess.run(["git", "stash", "push", "-m", "Preserve the classified failed repair", "--", "allowed.txt"],
+                           cwd=repair, check=True, capture_output=True)
+            repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
+            self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
+            subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
+            resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
+                "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            select(repair)
+            self.initialize_plan(repair_path, "actual-fresh-same-repair-after-checked-subrepair")
+            fresh_repair = self.snapshot()
+            self.assertEqual(fresh_repair["prior_execution"]["genesis_digest"], accepted_unrelated["genesis_digest"])
+            self.assertEqual(fresh_repair["prior_execution"]["transition"]["source_genesis_digest"],
+                             failed_repair["genesis_digest"])
+            self.assertEqual(fresh_repair["prior_execution"]["transition"]["repair_genesis_digest"],
+                             accepted_subrepair["genesis_digest"])
+            self.assertNotEqual(fresh_repair["primary_invariant_digest"], stopped["primary_invariant_digest"])
+            self.assertNotEqual(fresh_repair["primary_invariant_digest"], accepted_subrepair["primary_invariant_digest"])
+            self.assertGreaterEqual(fresh_repair["prior_execution"]["cumulative_known"]["formal_reviews"],
+                                    failed_repair["current_work"]["formal_reviews"])
+            assert_source_held()
         (repair / "allowed.txt").write_text("repaired\n")
         self.route()
         self.review(session="versioned-independent-repair-offline-clearing")
@@ -16749,6 +16847,67 @@ class NecessityExecutionTest(unittest.TestCase):
         sys.modules[activation_spec.name] = activation_reader
         with chdir(receiver):
             activation_spec.loader.exec_module(activation_reader)
+        if nested_repair:
+            index_before = (receiver / "docs/plan/plan.md").read_bytes()
+            pointer_before_activation = source_pointer.read_bytes()
+            def refused_nested_proof(label, request_value):
+                bad = self.file("nested-proof-refusal-" + label, request_value)
+                result = subprocess.run([sys.executable, str(receiver / prefix / "restructure-plan.py"), str(bad)],
+                                        cwd=receiver, text=True, capture_output=True, env=environment)
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertEqual((receiver / "docs/plan/plan.md").read_bytes(), index_before)
+                self.assertEqual(source_pointer.read_bytes(), pointer_before_activation)
+                assert_source_held()
+            wrong = json.loads(json.dumps(spec_value))
+            wrong["repair"]["repair_execution_state"] = str(subrepair_state)
+            refused_nested_proof("accepted-descendant-is-not-the-required-repair", wrong)
+            for label, changed in (
+                ("source-invariant", re.sub(r"(?m)^primary_invariant: .+$",
+                                           "primary_invariant: an unauthorized replacement invariant",
+                                           activation_before.decode(), count=1)),
+                ("source-scope", activation_before.decode().replace(
+                    "write_scope:\n", "write_scope:\n  - unauthorized.txt\n", 1)),
+            ):
+                self.assertNotEqual(changed.encode(), activation_before)
+                (receiver / source_path).write_text(changed)
+                try:
+                    refused_nested_proof(label, spec_value)
+                    self.assertEqual((receiver / source_path).read_text(), changed)
+                finally:
+                    (receiver / source_path).write_bytes(activation_before)
+            hidden = failed_repair_state.with_name(failed_repair_state.name + ".unavailable-nested-proof")
+            failed_repair_state.rename(hidden)
+            try:
+                # The absent original admission cannot be replaced by the final accepted title or HEAD.
+                bad = self.file("nested-missing-original-admission", spec_value)
+                result = subprocess.run([sys.executable, str(receiver / prefix / "restructure-plan.py"), str(bad)],
+                                        cwd=receiver, text=True, capture_output=True, env=environment)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((receiver / source_path).read_bytes(), activation_before)
+                self.assertEqual((receiver / "docs/plan/plan.md").read_bytes(), index_before)
+                self.assertEqual(source_pointer.read_bytes(), pointer_before_activation)
+            finally:
+                hidden.rename(failed_repair_state)
+            registry = self.f.registry
+            original_registry = registry.with_name(registry.name + ".retained-original-registry")
+            registry.rename(original_registry)
+            try:
+                with chdir(receiver):
+                    STATE_MODULE.initialize_reviewer_registry(SimpleNamespace(output=registry))
+                refused_nested_proof("replaced-canonical-registry-identity", spec_value)
+            finally:
+                registry.unlink(missing_ok=True)
+                original_registry.rename(registry)
+            checked_subrepair = receiver / subrepair_archive
+            checked_bytes = checked_subrepair.read_bytes()
+            changed_checked = checked_bytes.replace(b"status: checked", b"status: in_progress", 1)
+            self.assertNotEqual(changed_checked, checked_bytes)
+            checked_subrepair.write_bytes(changed_checked)
+            try:
+                refused_nested_proof("changed-checked-subrepair-publication", spec_value)
+            finally:
+                checked_subrepair.write_bytes(checked_bytes)
+            assert_source_held()
         exercise_metadata_recovery(activation_reader, receiver, activation_request, spec_value,
                                    [source_state, repair_state], activation_before)
         self.assertIn("  - " + archive + "\n", (receiver / source_path).read_text())
@@ -16795,7 +16954,15 @@ class NecessityExecutionTest(unittest.TestCase):
                                   cwd=observer, text=True, capture_output=True, env=environment)
         self.assertEqual(verified.returncode, 0, verified.stderr)
         self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=publication), candidate)
-        unavailable = [source_state, repair_state, self.state, source_pointer]
+        runtime_states = [context["predecessor_state"], source_state, repair_state, self.state]
+        if nested_repair:
+            runtime_states.extend((failed_repair_state, subrepair_state, unrelated_state))
+        unavailable = [source_pointer, self.f.registry]
+        for state_path in runtime_states:
+            runtime = json.loads(state_path.read_bytes())
+            journal = Path(runtime["journal"]["path"])
+            unavailable.extend((state_path, journal, journal.with_name(journal.name + ".records")))
+        unavailable = list(dict.fromkeys(path for path in unavailable if path.exists()))
         hidden = []
         try:
             for path in unavailable:
@@ -16805,6 +16972,8 @@ class NecessityExecutionTest(unittest.TestCase):
             historical = subprocess.run([sys.executable, str(observer / prefix / "restructure-plan.py"), "--verify"],
                                         cwd=observer, text=True, capture_output=True, env=environment)
             self.assertEqual(historical.returncode, 0, historical.stderr)
+            for path, _ in hidden:
+                self.assertFalse(path.exists(), str(path))
         finally:
             for path, destination in reversed(hidden):
                 destination.rename(path)
@@ -16842,6 +17011,10 @@ class NecessityExecutionTest(unittest.TestCase):
 
     def test_generated_versioned_repair_rebind_maintenance_pin_composition(self):
         self.exercise_versioned_repair_metadata_composition(generated=True)
+
+    def test_versioned_checked_resumed_repair_preserves_original_source(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, nested_repair=True)
 
     def test_checked_repair_resume_restores_after_managed_publication(self):
         """Actual managed history composition; receipts remain explicitly offline."""
