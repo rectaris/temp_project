@@ -1,6 +1,6 @@
 # Preserve existing target and runtime evidence during serial startup refusal
 
-status: in_progress
+status: checked
 primary_invariant: A refused adopted serial file-edit startup must not execute changed guard callbacks or mutate the preexisting target bytes/mode and retained runtime evidence; existing command and custody protocols, original source requirements and validation authority remain unchanged.
 task_types:
   - planning_docs
@@ -110,11 +110,11 @@ checked_summary_ja: 起動拒否時に既存ファイルと実行証拠を保つ
 
 ## Tasks
 
-- [ ] Publish the checked exact repair plan and original574 deferred prerequisite metadata in its own author task; validate metadata unchanged and normally publish/retire that author before any product implementation.
-- [ ] Prepare the separate exact plan task and canonical current-adopted independent_repair execution against original574, retaining its original evidence and canonical reviewer registry; obtain the genuine existing native route and execution gate before writes.
-- [ ] Implement only classified Hook pair, existing-target bytes/mode regression and CHANGELOG, preserving current accepted576 tests and every original refusal/normal/runtime assertion.
-- [ ] Run all declared focused commands, genuine exact-target independent clearing review and both unchanged mandatory validations in the own locked environment; retain actual failures, provenance and unknowns.
-- [ ] Scope-commit only the exact accepted product and record its canonical implementation_accepted; report actual local proof and explicitly hand off still-required normal archival/publication/retirement, fresh574 integration, original573 and unmet Issue conditions without checking those future effects as already done.
+- [x] Publish the checked exact repair plan and original574 deferred prerequisite metadata in its own author task; validate metadata unchanged and normally publish/retire that author before any product implementation.
+- [x] Prepare the separate exact plan task and canonical current-adopted independent_repair execution against original574, retaining its original evidence and canonical reviewer registry; obtain the genuine existing native route and execution gate before writes.
+- [x] Implement only classified Hook pair, existing-target bytes/mode regression and CHANGELOG, preserving current accepted576 tests and every original refusal/normal/runtime assertion.
+- [x] Run all declared focused commands, genuine exact-target independent clearing review and both unchanged mandatory validations in the own locked environment; retain actual failures, provenance and unknowns.
+- [x] Scope-commit only the exact accepted product and record its canonical implementation_accepted; report actual local proof and explicitly hand off still-required normal archival/publication/retirement, fresh574 integration, original573 and unmet Issue conditions without checking those future effects as already done.
 
 ## Validation Notes
 
@@ -123,3 +123,10 @@ checked_summary_ja: 起動拒否時に既存ファイルと実行証拠を保つ
 - The root setup creates/commits allowed.txt original content before the new startup case. Its former absence assertion was wrong; preserving actual baseline bytes/mode is required. Source574 test must be selectively transplanted so the accepted576 case and existing closure isolation cannot be reverted.
 - Whole parent decision audit and raw/full captures remain in private existing execution artifacts, not this active plan. Use direct normative policy and complete applicable sources; never expose raw native/account/runtime evidence or claim provider/profile properties not established.
 - This four-path component leaves original574 explicit new startup consumer registration and strict source inventory integration untouched. Existing Copier consumers passing is not proof that the newly added startup case ran in every installed lane; that original source witness remains required. No Issue/link/remote push, generated owner approval, credential/account/provider/model/home/payment or permission effect is authorized.
+- Product commit `b56ce3b3043115166508eb401788ac1d497fbc5a` contains only the four declared product paths at reviewed target `sha256:22469e569444d6cc2b189d0e6b706df90c4e563193d356ba6c026137e0546bd9`.
+- Genuine original-native review4 reported no source findings and its real collector-returned receipt was canonically admitted; all earlier Medium findings, actual failed attempts and known/unknown consumption remain retained rather than reset.
+- All four declared focused commands and both unchanged authoritative commands passed in this task worktree through `uv run --locked`; both complete original stage reports were canonically admitted without old-target or sliced-test substitution.
+- Actual consumer proofs preserve existing target bytes/mode and protected runtime evidence, reject changed serial callbacks and lazy Git fetch effects, preserve valid non-primary custody and grouped/foreign-session behavior, and refuse malformed published target-ref/scope/partner bindings before callback after the same published snapshot reaches the disposable member.
+- Existing Root/template correspondence and Root/fresh/all-seven preservation consumers passed; new startup-method registration and both-Hook delivery through the strict update inventory remain required original574 work, not an inferred installed-lane success here.
+- Canonical `implementation_accepted` and the normal completion gate passed for the actual product commit; ordinary archive, exact-source publication and task worktree/branch retirement require their own normal receipts and are not established by local acceptance.
+- Original574 still requires its fresh checked-repair execution, selective remaining caller/inventory integration and full original acceptance; original573 then resumes in its held572 checkout with its unchanged scope-revision/refusal/effect conditions, and Issue55/57 remain unmet.
