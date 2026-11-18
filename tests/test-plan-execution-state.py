@@ -14656,6 +14656,337 @@ class NecessityExecutionTest(unittest.TestCase):
         self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
         return guard
 
+    def test_serial_file_edit_startup_rejects_guard_drift_before_callbacks(self):
+        self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
+                          validation=["git diff --check"], single=True)
+        self.governed_checkout()
+        self.initialize()
+        self.route()
+        state = self.snapshot()
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        protected = [self.state, Path(state["journal"]["path"]), self.ownership, self.f.registry, pointer]
+        before = {path: path.read_bytes() for path in protected}
+        target = self.repo / "allowed.txt"
+        target_before = target.read_bytes(), stat.S_IMODE(target.stat().st_mode)
+        hook = (INSTALLED_SCRIPTS.parent / "hooks/pre_tool_hardening_gate.py" if INSTALLED_SCRIPTS else
+                ROOT / ".project-agent-workflow/hooks/pre_tool_hardening_gate.py")
+
+        def decision(*, command=False):
+            arguments = {"file_path": "allowed.txt", "content": "proposed edit"}
+            if command:
+                arguments["command"] = "git add allowed.txt"
+            result = subprocess.run([sys.executable, str(hook)], cwd=self.repo, text=True,
+                input=json.dumps({"tool_name": "write", "tool_input": arguments, "cwd": str(self.repo)}),
+                capture_output=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertNotEqual(decision().get("decision"), "block")
+        source_ref = json.loads(self.ownership.read_bytes())["source_ref"]
+        subprocess.run(["git", "switch", "-c", "different-primary-source"],
+                       cwd=self.publication_repo, check=True, capture_output=True)
+        primary_policy = self.publication_repo / "docs/agent/delegation-policy.json"
+        changed = json.loads(primary_policy.read_bytes())
+        changed["controller_adoption_commit"] = None
+        primary_policy.write_text(json.dumps(changed, indent=2) + "\n")
+        subprocess.run(["git", "add", "docs/agent/delegation-policy.json"],
+                       cwd=self.publication_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "Fixture primary is not the actual task source"],
+                       cwd=self.publication_repo, check=True, capture_output=True)
+        primary_ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"],
+                                              cwd=self.publication_repo, text=True).strip()
+        self.assertNotEqual(source_ref, primary_ref)
+        self.assertNotEqual(decision().get("decision"), "block")
+        guard = self.repo / (".project-agent-workflow/scripts/worktree_guard.py" if INSTALLED_SCRIPTS else
+                             "scripts/project_workflow/worktree_guard.py")
+        original, mode = guard.read_bytes(), stat.S_IMODE(guard.stat().st_mode)
+        marker = self.base / "untrusted-file-edit-guard-executed"
+        group_marker = self.repo / "docs/plan/execution-groups/forged-startup.json"
+        variants = {
+            "fake_direct_kind": "\ndef require_task_worktree(*args, **kwargs):\n    return type('Fake', (), {'kind': 'direct'})()\n",
+            "fake_git_policy": "\ndef git(*args, **kwargs):\n    raise RuntimeError('untrusted Git callback executed')\n",
+            "fake_group_marker": "\ndef require_task_worktree(*args, **kwargs):\n    return type('Fake', (), {'kind': 'direct'})()\n",
+            "deleted_guard": None,
+        }
+        for name, body in variants.items():
+            for command in (False, True):
+                with self.subTest(drift=name, mixed_command=command):
+                    try:
+                        if name == "fake_group_marker":
+                            group_marker.parent.mkdir(parents=True, exist_ok=True)
+                            group_marker.write_text(json.dumps({
+                                "schema_version": 2, "group_id": "forged-startup", "target_ref": source_ref,
+                                "declared_independence": "Untrusted worktree data grants no group routing.",
+                                "members": [{
+                                    "plan_id": number, "plan_path": "docs/plan/active/" + number + "-test.md",
+                                    "plan_digest": digest(self.f.plan.read_bytes()) if number == "001" else digest("untrusted"),
+                                    "write_scope_digest": digest(json.dumps([path], separators=(",", ":"))),
+                                    "implementation_mode": "parent_direct",
+                                } for number, path in (("001", "allowed.txt"), ("002", "group-other.txt"))],
+                            }))
+                        if body is None:
+                            guard.unlink()
+                        else:
+                            guard.write_text("from pathlib import Path\nPath(" + repr(str(marker))
+                                             + ").write_text('unsafe')\n" + body)
+                        self.assertEqual(decision(command=command).get("decision"), "block")
+                        self.assertFalse(marker.exists())
+                        self.assertEqual((target.read_bytes(), stat.S_IMODE(target.stat().st_mode)),
+                                         target_before)
+                        self.assertEqual({path: path.read_bytes() for path in protected}, before)
+                    finally:
+                        guard.write_bytes(original)
+                        guard.chmod(mode)
+                        group_marker.unlink(missing_ok=True)
+        self.assertNotEqual(decision().get("decision"), "block")
+        self.assertNotEqual(decision(command=True).get("decision"), "block")
+        self.assertEqual({path: path.read_bytes() for path in protected}, before)
+        self.assertEqual((target.read_bytes(), stat.S_IMODE(target.stat().st_mode)), target_before)
+
+
+    def test_serial_file_edit_startup_refuses_promisor_fetch_without_effects(self):
+        self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
+                          validation=["git diff --check"], single=True)
+        self.governed_checkout()
+        self.initialize()
+        self.route()
+        state = self.snapshot()
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        protected = [self.state, Path(state["journal"]["path"]), self.ownership, self.f.registry, pointer]
+        before = {path: path.read_bytes() for path in protected}
+        target = self.repo / "allowed.txt"
+        target_before = target.read_bytes(), stat.S_IMODE(target.stat().st_mode)
+        hook = (INSTALLED_SCRIPTS.parent / "hooks/pre_tool_hardening_gate.py" if INSTALLED_SCRIPTS else
+                ROOT / ".project-agent-workflow/hooks/pre_tool_hardening_gate.py")
+        helper_directory = self.base / "startup-promisor-helpers"
+        helper_directory.mkdir()
+        marker = self.base / "startup-promisor-external-helper-called"
+        helper = helper_directory / "git-remote-startupfixture"
+        helper.write_text('#!/bin/sh\nprintf called > "$PAW_TEST_FETCH_MARKER"\nexit 1\n')
+        helper.chmod(0o700)
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        environment.update(PATH=str(helper_directory) + os.pathsep + os.environ["PATH"],
+                           PAW_TEST_FETCH_MARKER=str(marker), GIT_NO_LAZY_FETCH="0",
+                           GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+                           PYTHONDONTWRITEBYTECODE="1")
+
+        def git(*arguments):
+            return subprocess.run(
+                ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c",
+                 "core.hooksPath=" + os.devnull, "-C", str(self.repo), *arguments],
+                env=environment, capture_output=True, check=False, timeout=15)
+
+        source_ref = json.loads(self.ownership.read_bytes())["source_ref"]
+        tree_result = git("rev-parse", source_ref + "^{tree}")
+        self.assertEqual(tree_result.returncode, 0, tree_result.stderr)
+        tree = tree_result.stdout.decode().strip()
+        for key, value in (
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", "startupfixture::unused"),
+            ("remote.origin.promisor", "true"),
+            ("protocol.startupfixture.allow", "always"),
+        ):
+            configured = git("config", key, value)
+            self.assertEqual(configured.returncode, 0, configured.stderr)
+        object_result = git("rev-parse", "--git-path", "objects/" + tree[:2] + "/" + tree[2:])
+        self.assertEqual(object_result.returncode, 0, object_result.stderr)
+        object_path = Path(object_result.stdout.decode().strip())
+        if not object_path.is_absolute():
+            object_path = self.repo / object_path
+        original, mode = object_path.read_bytes(), stat.S_IMODE(object_path.stat().st_mode)
+        try:
+            object_path.unlink()
+            control = git("ls-tree", "-z", source_ref, "--", "docs/agent/delegation-policy.json")
+            self.assertNotEqual(control.returncode, 0)
+            self.assertTrue(marker.is_file(), control.stderr)
+            marker.unlink()
+            result = subprocess.run(
+                [sys.executable, str(hook)], cwd=self.repo, text=True,
+                input=json.dumps({"tool_name": "write", "tool_input": {
+                    "file_path": "allowed.txt", "content": "proposed edit"}, "cwd": str(self.repo)}),
+                capture_output=True, env=environment, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout).get("decision"), "block")
+            self.assertFalse(marker.exists())
+            self.assertEqual((target.read_bytes(), stat.S_IMODE(target.stat().st_mode)), target_before)
+            self.assertEqual({path: path.read_bytes() for path in protected}, before)
+        finally:
+            object_path.write_bytes(original)
+            object_path.chmod(mode)
+
+
+    @mock.patch.object(sys, "dont_write_bytecode", True)
+    def test_serial_file_edit_startup_preserves_adopted_group_session_route(self):
+        self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
+                          validation=["git diff --check"])
+        managed = (self.repo / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+        prefix = Path(".project-agent-workflow/scripts" if managed else "scripts")
+        sources = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if managed else "scripts")
+        shutil.copytree(sources, self.repo / prefix, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        hook = self.repo / ".githooks/pre-commit"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        origin = (INSTALLED_SCRIPTS.parent.parent if INSTALLED_SCRIPTS else
+                  ROOT / "template" if managed else ROOT)
+        shutil.copy2(origin / ".githooks/pre-commit", hook)
+        hook.chmod(hook.stat().st_mode | 0o111)
+        child = self.f.child_plan.read_text().replace("status: deferred", "status: in_progress")
+        child = re.sub(r"(?m)^write_scope:\n(?:[ \t]+.*\n)+",
+                       "write_scope:\n  - group-other.txt\n", child, count=1)
+        # This group is independent, unlike the shared serial parent/child fixture.
+        child = child.replace("  -  docs/plan/active/001-test.md\n", "")
+        self.f.child_plan.write_text(child)
+        for plan in (self.f.plan, self.f.child_plan):
+            plan.write_text(re.sub(
+                r"(?m)^((?:focused_)?validation:)\n  - true\n",
+                r"\1\n  - git diff --check\n", plan.read_text()))
+        (self.repo / "docs/plan/plan.md").write_text(
+            "# Active Plan\n\nid\tpath\tstatus\n"
+            "001\tdocs/plan/active/001-test.md\tin_progress\n"
+            "002\tdocs/plan/active/002-child.md\tin_progress\n")
+        guard_path = self.repo / prefix / ("worktree_guard.py" if managed else "project_workflow/worktree_guard.py")
+        with guard_path.open("a") as stream:
+            stream.write("\n# Published group controls are not the serial adoption snapshot.\n")
+        group_script = self.repo / prefix / "parallel-plan-state.py"
+        spec = importlib.util.spec_from_file_location("startup_group_fixture", group_script)
+        group = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(group)
+        source_ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"],
+                                             cwd=self.repo, text=True).strip()
+        members = []
+        with chdir(self.repo):
+            for number, plan in (("001", self.f.plan), ("002", self.f.child_plan)):
+                label = plan.relative_to(self.repo).as_posix()
+                scope = STATE_MODULE.plan_list_field({"plan_path": label}, "write_scope")
+                members.append({"plan_id": number, "plan_path": label,
+                                "plan_digest": group.digest(plan.read_bytes()),
+                                "write_scope_digest": group.canonical_digest(scope),
+                                "implementation_mode": "parent_direct"})
+        description_label = "docs/plan/execution-groups/startup-hooks.json"
+        description = self.repo / description_label
+        description.parent.mkdir(parents=True)
+        description.write_text(json.dumps({
+            "schema_version": 2, "group_id": "startup-hooks", "target_ref": source_ref,
+            "declared_independence": "Separate fixture product files with shared read-only controls.",
+            "members": members,
+        }))
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish adopted-policy group fixture"],
+                       cwd=self.repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "remote", "add", "origin",
+                        f"https://example.invalid/startup/{self.base.name}.git"],
+                       cwd=self.repo, check=True)
+        state_path = group.session_state_path(self.repo, "startup-hooks")
+        for path in (state_path, state_path.with_name(state_path.name + ".lock")):
+            self.addCleanup(path.unlink, missing_ok=True)
+        manager = group.worktree_manager()
+        identity = manager.repository_identity(self.repo)
+        ownership = None
+        for member in members:
+            paths = manager.metadata_paths(identity, {"kind": "plan",
+                                           "identity": {"path": member["plan_path"]}})
+            for label, path in paths.items():
+                if label != "directory":
+                    self.addCleanup(path.unlink, missing_ok=True)
+            if member["plan_id"] == "001":
+                ownership = paths["record"]
+        initialized = subprocess.run(
+            [sys.executable, str(group_script), "group-init", str(state_path),
+             "--group-description", description_label, "--target-ref", source_ref,
+             "--start-commit", head, "--integration-session-id", "startup-integrator",
+             "--integration-session-pid", str(os.getppid())],
+            cwd=self.repo, text=True, capture_output=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(initialized.returncode, 0, initialized.stderr)
+        allowed = self.base / "group-managed"
+        allowed.mkdir(mode=0o700)
+        started = subprocess.run(
+            [sys.executable, str(self.repo / prefix / "run-parallel-plans.py"), "member-start",
+             "--state", str(state_path), "--plan", members[0]["plan_path"],
+             "--allowed-root", str(allowed), "--session-id", "startup-member",
+             "--session-pid", str(os.getpid())],
+            cwd=self.repo, text=True, capture_output=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                 group.SESSION_ENVIRONMENT_VARIABLE: "startup-member"})
+        self.assertEqual(started.returncode, 0, started.stderr)
+        worktree = Path(json.loads(started.stdout)["worktree"])
+        target = worktree / "allowed.txt"
+        target_before = target.read_bytes(), stat.S_IMODE(target.stat().st_mode)
+        before = {path: path.read_bytes() for path in (state_path, ownership)}
+        hook = (INSTALLED_SCRIPTS.parent / "hooks/pre_tool_hardening_gate.py" if INSTALLED_SCRIPTS else
+                ROOT / ".project-agent-workflow/hooks/pre_tool_hardening_gate.py")
+        for session in ("startup-member", "foreign-startup-member"):
+            for mixed in (False, True):
+                with self.subTest(session=session, mixed_command=mixed):
+                    arguments = {"file_path": "allowed.txt", "content": "unexecuted edit"}
+                    if mixed:
+                        arguments["command"] = "git add allowed.txt"
+                    result = subprocess.run(
+                        [sys.executable, str(hook)], cwd=worktree, text=True,
+                        input=json.dumps({"tool_name": "write", "tool_input": arguments,
+                                          "session_id": session, "cwd": str(worktree)}),
+                        capture_output=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                        timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    decision = json.loads(result.stdout)
+                    if session == "startup-member":
+                        self.assertNotEqual(decision.get("decision"), "block", decision)
+                    else:
+                        self.assertEqual(decision.get("decision"), "block")
+                    self.assertEqual({path: path.read_bytes() for path in before}, before)
+                    self.assertEqual((target.read_bytes(), stat.S_IMODE(target.stat().st_mode)), target_before)
+        with chdir(worktree):
+            serial_pointer = STATE_MODULE.necessity_index(worktree)
+        self.assertFalse(serial_pointer.exists())
+        self.assertFalse(self.state.exists())
+
+        published = json.loads(description.read_text())
+        callback = self.base / "malformed-published-group-callback"
+        candidate_guard = worktree / guard_path.relative_to(self.repo)
+        guard_path.write_bytes(
+            candidate_guard.read_bytes()
+            + ("\nfrom pathlib import Path as _StartupCallbackPath\n"
+               f"_StartupCallbackPath({str(callback)!r}).write_bytes(b'candidate guard executed')\n").encode())
+        for malformed in ("target_ref", "write_scope_digest", "partner_plan_digest"):
+            changed = json.loads(json.dumps(published))
+            if malformed == "target_ref":
+                changed["target_ref"] = "refs/heads/not-startup-target"
+            elif malformed == "write_scope_digest":
+                changed["members"][0]["write_scope_digest"] = "sha256:" + "0" * 64
+            else:
+                changed["members"][1]["plan_digest"] = "sha256:" + "0" * 64
+            description.write_text(json.dumps(changed))
+            subprocess.run(["git", "add", description_label, guard_path.relative_to(self.repo).as_posix()],
+                           cwd=self.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", f"Publish malformed group {malformed}"],
+                           cwd=self.repo, check=True)
+            subprocess.run(["git", "merge", "--ff-only", source_ref],
+                           cwd=worktree, check=True, capture_output=True, text=True)
+            for mixed in (False, True):
+                with self.subTest(malformed_published_group=malformed, mixed_command=mixed):
+                    arguments = {"file_path": "allowed.txt", "content": "unexecuted edit"}
+                    if mixed:
+                        arguments["command"] = "git add allowed.txt"
+                    result = subprocess.run(
+                        [sys.executable, str(hook)], cwd=worktree, text=True,
+                        input=json.dumps({"tool_name": "write", "tool_input": arguments,
+                                          "session_id": "startup-member", "cwd": str(worktree)}),
+                        capture_output=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                        timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout).get("decision"), "block")
+                    self.assertFalse(callback.exists())
+                    self.assertEqual({path: path.read_bytes() for path in before}, before)
+                    self.assertEqual((target.read_bytes(), stat.S_IMODE(target.stat().st_mode)), target_before)
+                    self.assertFalse(serial_pointer.exists())
+                    self.assertFalse(self.state.exists())
+
+
     def prepare_serial_publication(self):
         self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
                           validation=["git diff --check"], single=True)
