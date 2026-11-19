@@ -1,9 +1,6 @@
 # Verify accepted repair history across descendant controller-pin adoption
 
-status: replan_required
-replan_reason_codes:
-  - spec_drift
-primary_invariant: Accepted repair history remains authenticated across an otherwise-identical descendant controller-pin adoption without granting present operational authority or changing stopped originals, complete history, custody, mandatory validation or current adopted-code verification.
+status: replanned
 task_types:
   - planning_docs
   - security
@@ -86,11 +83,19 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:a9f34a7962cfb442d3fa821629c1b50f95851e7900a5128bf911fa6f2aaef4a9","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
   - {"acceptance_sha256":"sha256:82322e7f2f7aab60741b391dcc66864a2f8e1ff604cb1286eee36dc8d2dd0534","stage":"focused","witness":"python3 tests/test-plan-restructure.py"}
   - {"acceptance_sha256":"sha256:e645eadc430f47456b92a404a71f8ee2475837068bed1169c18f7345867a2a29","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/578-verify-accepted-repair-history-across-controller-pin-adoption.md
+replan_contract: docs/plan/replanned/contracts/578-current-authority-successor.json
 integration_gates:
-  - Exact policy-only procedure c48f0b4551aafad2478d87afe20265c44d757589 is actually independently clear12d048ec, original lint/smoke0 proof9af2b371, normally published on dev and retired55216c0f. Preserve that actual owner-directed source and scope; no candidate self-admission.
-  - Keep this published installation plan and its index deferred with an explicit bootstrap reason until its unchanged supported completion/archive transaction. Every other retained source stays non-runnable.
-  - Use actual owner response64e56311 bound to proposal0613d337. The original stopped ledgers grant no implementation, correction, review or acceptance authority; create no replacement ledger or synthetic receipt.
-  - Changed control runs only in declared offline fixtures until exact independent review and every original declared focused/full check pass in this task own locked environment.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/579-admit-fresh-execution-with-authenticated-accepted-policy-history.md
+inherited_acceptance_digests:
+  - sha256:ce8e9ca95594e8b952b28596d75dc16758bee1e4194b26cade3d99dcd35326e2
+  - sha256:a9f34a7962cfb442d3fa821629c1b50f95851e7900a5128bf911fa6f2aaef4a9
+  - sha256:82322e7f2f7aab60741b391dcc66864a2f8e1ff604cb1286eee36dc8d2dd0534
+  - sha256:e645eadc430f47456b92a404a71f8ee2475837068bed1169c18f7345867a2a29
 checked_summary_ja: 採用pin更新後も過去の受入れ済み修復履歴を検証する
 
 ## Decisions

@@ -11,4 +11,4 @@ id	path	status
 449	docs/plan/active/449-connect-bounded-read-only-execution-evidence.md	deferred
 573	docs/plan/active/573-complete-serial-file-edit-scope-with-installed-caller-inputs.md	deferred
 574	docs/plan/active/574-confine-immutable-guard-startup-to-adopted-file-edits.md	deferred
-578	docs/plan/active/578-verify-accepted-repair-history-across-controller-pin-adoption.md	replan_required
+579	docs/plan/active/579-admit-fresh-execution-with-authenticated-accepted-policy-history.md	deferred
