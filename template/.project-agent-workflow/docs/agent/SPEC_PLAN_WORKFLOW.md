@@ -960,6 +960,31 @@ Activate only the installation plan for its unpublished completion/archive trans
 Local acceptance still does not adopt execution controls: bind any separately authorized minimal adoption to the exact accepted revision and application scope before operational use.
 This procedure clears no source finding, repairs no source product by itself, resets no consumption and grants no old-run reopening, source retry, push, PR/Issue mutation, merge, payment, provider/account/permission change or refused-effect fallback.
 
+### Verifying accepted repair history after an adopted-policy change
+
+An explicit owner instruction may extend the preceding named first-implementation procedure solely to repair the existing shared checked-repair proof when it rejects already accepted historical repair evidence because its authenticated admission policy differs from the currently adopted policy.
+Bind that fresh instruction and complete proposal, exact source and adopted controls, actual retained refusal, original stopped source and candidate, and enumerated implementation scope before effects; neither a general continuation request nor a consumed installation approval supplies this extension.
+First independently assess and publish this exact mirrored policy-only procedure through the existing owner-directed transaction, with both unchanged mandatory suites and normal managed publication and retirement.
+Generated projects inherit this conditional procedure, never the template repository owner's approval.
+
+Author and publish the normally checked, shared-identifier-allocated exact-scope Tier 2 installation plan as non-runnable with its explicit bootstrap reason; implement only in its bound managed task worktree.
+Preserve every original held plan/index, checkout, ownership, pointer, execution, journal, candidate, failure, finding, reviewer-registry prefix, observed consumption and historical unknown.
+Use existing parent-owned actual-evidence locations for implementation, independent assessment, validation and local acceptance, not a replacement execution ledger, synthetic admission or review receipt, or candidate self-authorization.
+Confine candidate control to declared offline fixtures until exact independent clearance and every unchanged declared focused and mandatory validation pass in that task's own locked environment.
+
+Keep historical evidence authentication separate from present operational authority.
+Verify an accepted historical record against its own unchanged immutable policy publication, values, digest and admitted source, while still verifying the current adopted executable closure before that historical read.
+Retain every existing accepted-status, source/commit ancestry, complete retained-history, canonical classification, exact repair scope/validation, review/evidence, registry and custody check; refuse missing, forged, stale, wrong-bound, forked or cyclic evidence.
+The policy-difference case is only for read-only authentication of already accepted history: it grants no current operation, write, retry, review slot, source admission or authority to an old accepted or stopped execution.
+Never rewrite old policies, accept an arbitrary historical flag, omit an ancestor, substitute an old operational controller or use a mutable current policy as proof of original acceptance.
+Reuse the existing shared proof and its C/R callers; add no replacement gate, ledger or matcher.
+
+Exercise real C/R consumers across an actual policy adoption and their tamper refusals, preserving current-control drift rejection and every existing Root/generated, fresh and actual disposable-update assertion.
+After exact independent clearance and all original validation pass, activate only the installation plan as required by unchanged completion/finalization, archive it before publication and retire its task checkout and branch; keep every retained source non-runnable.
+Only a freshly and separately owner-authorized one-use no-edit publication-only task may transport that exact independently accepted commit if ordinary publication actually refuses; bind the actual refusal, exact source branch, both task identities, review and full validation before transport, and never resend an unsettled effect.
+Operational adoption remains separately authorized and bound to the exact accepted, checked and normally published revision; generated projects inherit no project-owned adoption pin.
+This procedure clears no source finding or original Issue condition, changes no requirement, validation or independent-review guarantee, resets no history and grants no old-run reopening, push, payment, provider/account/permission change or refused-effect fallback.
+
 ### One owner-approved migration bootstrap
 
 When the owner explicitly approves a migration proposal, first record the approved procedure through the policy-document-only transaction above. Bind the verbatim approval and complete proposal to the source commit, exact policy diff and one named controller component. The migration contract must distinguish the unchanged template defaults, each historical task-specific exception, preserved consumption, the newly permitted increment and one absolute deadline. A cumulative exception changes no template default. An expired old deadline stays expired; the new deadline applies only to the expressly authorized prospective work.
