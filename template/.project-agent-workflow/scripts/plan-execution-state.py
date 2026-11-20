@@ -9955,7 +9955,10 @@ def necessity_context(state: dict[str, Any], *, target: bool = False, historical
                       != {key: value for key, value in policy.items() if key != "commit"})
     necessity_verify_control(current_policy)
     if changed_policy:
-        if not stopped_read or runnable or state["state"] != "repair_required":
+        accepted_history_read = (historical and state["state"] == "accepted"
+                                 and not (target or runnable or stopped_read))
+        if not accepted_history_read and (
+                not stopped_read or runnable or state["state"] != "repair_required"):
             raise StateError("adopted execution policy changed")
         necessity_repair_validation().historical_policy(sys.modules[__name__], state, current_policy)
     elif necessity_policy(policy["path"], policy["commit"], adopted=True) != policy:
@@ -10970,7 +10973,14 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
             necessity_parent_timeout_reference(transition, previous, child)
         correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
         if (changed_policy or correction) and not independent and not parent_timeout:
-            if not isinstance(transition, dict) or transition.get("kind") != "independent_repair":
+            if changed_policy and previous["state"] == "accepted":
+                if transition is not None and (
+                        not isinstance(transition, dict) or transition.get("kind") != "checked_repair_resume"):
+                    raise StateError("accepted history does not authorize this changed-policy transition")
+                necessity_repair_validation().historical_policy(sys.modules[__name__], previous, child["execution_policy"])
+                if correction:
+                    necessity_repair_validation().verify_resume_reference(sys.modules[__name__], transition)
+            elif not isinstance(transition, dict) or transition.get("kind") != "independent_repair":
                 if not correction or transition.get("kind") != "checked_repair_resume" or changed_policy:
                     raise StateError("retained continuation changed its adopted policy without a corrected repair")
                 necessity_repair_validation().verify_resume_reference(sys.modules[__name__], transition)

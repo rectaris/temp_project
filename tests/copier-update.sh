@@ -929,7 +929,8 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
-      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source
+      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
+      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin
   else
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
       --installed-scripts "$1/.project-agent-workflow/scripts" \
@@ -937,7 +938,8 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
-      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source
+      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
+      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin
   fi
 }
 

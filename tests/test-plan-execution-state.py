@@ -16824,7 +16824,8 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["observed_consumption"]["diagnosis_attempts"], 5)
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
-    def exercise_versioned_repair_metadata_composition(self, *, generated=False, nested_repair=False):
+    def exercise_versioned_repair_metadata_composition(
+            self, *, generated=False, nested_repair=False, readopt_accepted_history=False):
         """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
         global STATE_MODULE
         original_api = STATE_MODULE
@@ -17165,6 +17166,19 @@ class NecessityExecutionTest(unittest.TestCase):
         protected[self.state] = self.state.read_bytes()
         publish(repair_path, "versioned-repair-owner", repair, repair_record)
         assert_source_held()
+        if readopt_accepted_history:
+            adoption, adopted = prepare("accepted-history-pin-adoption", "accepted-history-pin-owner", direct=True)
+            adopted_head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=adoption, text=True).strip()
+            adopted_policy = adoption / "docs/agent/delegation-policy.json"
+            adopted_value = json.loads(adopted_policy.read_bytes())
+            self.assertNotEqual(adopted_head, adopted_value["controller_adoption_commit"])
+            adopted_value["controller_adoption_commit"] = adopted_head
+            adopted_policy.write_text(json.dumps(adopted_value))
+            self.assertNotEqual(digest(adopted_policy.read_bytes()), accepted_repair["execution_policy"]["digest"])
+            commit(adoption, "Adopt the accepted descendant snapshot without reopening the original source")
+            publish("accepted-history-pin-adoption", "accepted-history-pin-owner", adoption, adopted, direct=True)
+            assert_source_held()
 
         receiver, receiver_record = prepare("versioned-checked-repair-activation", "versioned-checked-activation-owner", direct=True)
         spec_value = {"schema_version": 3, "operation": "activate_checked_repair",
@@ -17178,6 +17192,66 @@ class NecessityExecutionTest(unittest.TestCase):
         sys.modules[activation_spec.name] = activation_reader
         with chdir(receiver):
             activation_spec.loader.exec_module(activation_reader)
+        if readopt_accepted_history:
+            select(receiver)
+            history_pointer = source_pointer.read_bytes()
+            history_index = (receiver / "docs/plan/plan.md").read_bytes()
+            with chdir(receiver):
+                for flags in (
+                        {"historical": False}, {"historical": True, "target": True},
+                        {"historical": True, "runnable": True}, {"historical": True, "stopped_read": True}):
+                    with self.subTest(accepted_history_flags=flags), self.assertRaises(STATE_MODULE.StateError):
+                        STATE_MODULE.necessity_context(accepted_repair, **flags)
+                for field in ("digest", "commit"):
+                    changed = json.loads(json.dumps(accepted_repair))
+                    changed["execution_policy"][field] = digest("wrong original policy") if field == "digest" else "f" * 40
+                    with self.subTest(accepted_policy_field=field), self.assertRaises(STATE_MODULE.StateError):
+                        STATE_MODULE.necessity_accepted_history(changed)
+                for field in ("owner_instruction", "owner_source", "safety", "historical_references"):
+                    changed = json.loads(json.dumps(accepted_repair))
+                    changed["execution_policy"]["value"][field] = None
+                    with self.subTest(accepted_owner_policy_field=field), self.assertRaises(STATE_MODULE.StateError):
+                        STATE_MODULE.necessity_accepted_history(changed)
+                changed = json.loads(json.dumps(accepted_repair))
+                changed["current_work"]["review"] = None
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.necessity_accepted_history(changed)
+                changed = json.loads(json.dumps(accepted_repair))
+                changed["accepted_source_head"] = "f" * 40
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.necessity_accepted_history(changed)
+                history_guard = next(physical for _relative, physical in STATE_MODULE.necessity_control_paths(receiver)
+                                     if physical.name == "worktree_guard.py")
+                guard_bytes = history_guard.read_bytes()
+                marker = self.base / "accepted-history-mutable-guard-callback"
+                history_guard.write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('executed')\n")
+                try:
+                    with self.assertRaises(STATE_MODULE.StateError):
+                        STATE_MODULE.necessity_accepted_history(accepted_repair)
+                    self.assertFalse(marker.exists())
+                finally:
+                    history_guard.write_bytes(guard_bytes)
+            self.assertEqual(source_pointer.read_bytes(), history_pointer)
+            self.assertEqual((receiver / "docs/plan/plan.md").read_bytes(), history_index)
+            self.assertEqual((receiver / source_path).read_bytes(), activation_before)
+            assert_source_held()
+            accepted_bytes = repair_state.read_bytes()
+            changed = json.loads(accepted_bytes)
+            changed["execution_policy"]["digest"] = digest("forged accepted history")
+            tampered = json.dumps(changed).encode()
+            repair_state.write_bytes(tampered)
+            try:
+                refused = subprocess.run(
+                    [sys.executable, str(receiver / prefix / "restructure-plan.py"), str(activation_request)],
+                    cwd=receiver, text=True, capture_output=True, env=environment)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(repair_state.read_bytes(), tampered)
+                self.assertEqual(source_pointer.read_bytes(), history_pointer)
+                self.assertEqual((receiver / "docs/plan/plan.md").read_bytes(), history_index)
+                self.assertEqual((receiver / source_path).read_bytes(), activation_before)
+            finally:
+                repair_state.write_bytes(accepted_bytes)
+            assert_source_held()
         if nested_repair:
             index_before = (receiver / "docs/plan/plan.md").read_bytes()
             pointer_before_activation = source_pointer.read_bytes()
@@ -17257,6 +17331,45 @@ class NecessityExecutionTest(unittest.TestCase):
                                   "--owner-id", "necessity-fixture-owner"], cwd=source, text=True, capture_output=True, env=environment)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         select(source)
+        if readopt_accepted_history:
+            before_init = {path: path.read_bytes() for path in (
+                source / source_path, source / "docs/plan/plan.md", source / "allowed.txt",
+                source_state, Path(stopped["journal"]["path"]), source_pointer)}
+            accepted_bytes = repair_state.read_bytes()
+            changed = json.loads(accepted_bytes)
+            changed["execution_policy"]["digest"] = digest("forged accepted history")
+            tampered = json.dumps(changed).encode()
+            repair_state.write_bytes(tampered)
+            try:
+                refused = self.initialize_plan(source_path, "refused-cross-adoption-source", check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(self.state.with_name(self.state.name + ".events.jsonl").exists())
+                self.assertFalse(self.lifecycle.exists())
+                self.assertEqual(repair_state.read_bytes(), tampered)
+                for path, original in before_init.items():
+                    self.assertEqual(path.read_bytes(), original, str(path))
+            finally:
+                repair_state.write_bytes(accepted_bytes)
+            before_owned_init = {**before_init, index: index.read_bytes(),
+                                 Path(self.f.registry): Path(self.f.registry).read_bytes(), repair_state: accepted_bytes}
+            current_owner_bytes = self.ownership.read_bytes()
+            unavailable_owner = self.ownership.with_name(self.ownership.name + ".unavailable-current-authority-probe")
+            self.ownership.rename(unavailable_owner)
+            try:
+                refused = self.initialize_plan(source_path, "refused-unowned-cross-adoption-source", check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertFalse(self.state.exists())
+                refused_journal = self.state.with_name(self.state.name + ".events.jsonl")
+                self.assertFalse(refused_journal.exists())
+                self.assertFalse(refused_journal.with_name(refused_journal.name + ".records").exists())
+                self.assertFalse(self.lifecycle.exists())
+                self.assertFalse(self.ownership.exists())
+                for path, original in before_owned_init.items():
+                    self.assertEqual(path.read_bytes(), original, str(path))
+            finally:
+                unavailable_owner.rename(self.ownership)
+            self.assertEqual(self.ownership.read_bytes(), current_owner_bytes)
         self.initialize_plan(source_path, "fresh-versioned-source-after-real-checked-repair")
         transition = self.snapshot()["prior_execution"]["transition"]
         self.assertEqual(transition["kind"], "checked_repair_resume")
@@ -17308,6 +17421,14 @@ class NecessityExecutionTest(unittest.TestCase):
         finally:
             for path, destination in reversed(hidden):
                 destination.rename(path)
+        if readopt_accepted_history:
+            following_policy_path = observer / "docs/agent/delegation-policy.json"
+            following_policy = json.loads(following_policy_path.read_bytes())
+            following_control = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=observer, text=True).strip()
+            self.assertNotEqual(following_control, following_policy["controller_adoption_commit"])
+            following_policy["controller_adoption_commit"] = following_control
+            following_policy_path.write_text(json.dumps(following_policy))
         following_path = "docs/plan/active/004-following-work.md"
         (observer / following_path).parent.mkdir(parents=True, exist_ok=True)
         (observer / following_path).write_text(self.repair_proposal_content)
@@ -17317,7 +17438,17 @@ class NecessityExecutionTest(unittest.TestCase):
         publish("versioned-repair-history-observer", "versioned-observer-owner", observer, observer_record, direct=True)
         following, following_record = prepare(following_path, "versioned-following-owner")
         select(following)
+        if readopt_accepted_history:
+            completed_source_state = self.state
+            completed_source_bytes = completed_source_state.read_bytes()
         self.initialize_plan(following_path, "actual-work-after-versioned-repair-retirement")
+        if readopt_accepted_history:
+            following_init = self.snapshot()
+            self.assertIsNone(following_init["prior_execution"]["transition"])
+            self.assertEqual(following_init["prior_execution"]["genesis_digest"],
+                             json.loads(completed_source_bytes)["genesis_digest"])
+            self.assertNotEqual(following_init["genesis_digest"], json.loads(completed_source_bytes)["genesis_digest"])
+            self.assertEqual(completed_source_state.read_bytes(), completed_source_bytes)
         (following / "allowed.txt").write_text("actual independently accepted following product\n")
         self.route()
         self.review(session="following-product-offline-clearing")
@@ -17346,6 +17477,10 @@ class NecessityExecutionTest(unittest.TestCase):
     def test_versioned_checked_resumed_repair_preserves_original_source(self):
         self.exercise_versioned_repair_metadata_composition(
             generated=INSTALLED_SCRIPTS is not None, nested_repair=True)
+
+    def test_versioned_accepted_history_survives_descendant_pin(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, nested_repair=True, readopt_accepted_history=True)
 
     def test_checked_repair_resume_restores_after_managed_publication(self):
         """Actual managed history composition; receipts remain explicitly offline."""
