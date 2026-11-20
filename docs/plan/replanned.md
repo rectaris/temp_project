@@ -103,3 +103,4 @@ id	path	contract
 561	docs/plan/replanned/2026/11/16-31/561-require-canonical-completion-before-serial-plan-publication.md	docs/plan/replanned/contracts/561-canonical-serial-publication-explicit-consumer-arguments.json
 572	docs/plan/replanned/2026/11/16-31/572-enforce-current-serial-plan-scope-before-file-edits.md	docs/plan/replanned/contracts/572-serial-file-edit-installed-consumer-inputs.json
 578	docs/plan/replanned/2026/11/16-31/578-verify-accepted-repair-history-across-controller-pin-adoption.md	docs/plan/replanned/contracts/578-current-authority-successor.json
+579	docs/plan/replanned/2026/11/16-31/579-admit-fresh-execution-with-authenticated-accepted-policy-history.md	docs/plan/replanned/contracts/579-existing-activation-successor.json

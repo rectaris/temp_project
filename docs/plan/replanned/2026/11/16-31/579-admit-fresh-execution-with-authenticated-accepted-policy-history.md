@@ -1,21 +1,6 @@
 # Authenticate accepted policy history while admitting only a genuinely fresh execution under current authority
 
-status: replan_required
-replan_reason_codes:
-  - post_authoritative_design_change
-replan_sources:
-  - docs/plan/active/578-verify-accepted-repair-history-across-controller-pin-adoption.md
-replan_contract: docs/plan/replanned/contracts/578-current-authority-successor.json
-successor_plans:
-  - docs/plan/active/579-admit-fresh-execution-with-authenticated-accepted-policy-history.md
-inherited_acceptance_digests:
-  - sha256:ce8e9ca95594e8b952b28596d75dc16758bee1e4194b26cade3d99dcd35326e2
-  - sha256:a9f34a7962cfb442d3fa821629c1b50f95851e7900a5128bf911fa6f2aaef4a9
-  - sha256:82322e7f2f7aab60741b391dcc66864a2f8e1ff604cb1286eee36dc8d2dd0534
-  - sha256:e645eadc430f47456b92a404a71f8ee2475837068bed1169c18f7345867a2a29
-integration_source_ids:
-  - 578
-primary_invariant: Accepted repair history remains authenticated across an otherwise-identical descendant controller-pin adoption without granting present operational authority or changing stopped originals, complete history, custody, mandatory validation or current adopted-code verification.
+status: replanned
 task_types:
   - planning_docs
   - security
@@ -100,11 +85,19 @@ validation_witness_map:
   - {"acceptance_sha256":"sha256:a9f34a7962cfb442d3fa821629c1b50f95851e7900a5128bf911fa6f2aaef4a9","stage":"focused","witness":"python3 tests/test-plan-execution-state.py"}
   - {"acceptance_sha256":"sha256:82322e7f2f7aab60741b391dcc66864a2f8e1ff604cb1286eee36dc8d2dd0534","stage":"focused","witness":"python3 tests/test-plan-restructure.py"}
   - {"acceptance_sha256":"sha256:e645eadc430f47456b92a404a71f8ee2475837068bed1169c18f7345867a2a29","stage":"focused","witness":"tests/copier-update.sh --require-copier"}
+primary_invariant: preserve the complete coupled source acceptance baseline
+replan_sources:
+  - docs/plan/active/579-admit-fresh-execution-with-authenticated-accepted-policy-history.md
+replan_contract: docs/plan/replanned/contracts/579-existing-activation-successor.json
 integration_gates:
-  - Governing paired current-authority procedure118d38183fd95a290b9c41ac9a934972b84978eb is actually independently clear599dcaf9, original unchanged parity/lint/smoke0 1eae0ff7 and normally published/retired7d19858f. Bind actual fresh ownera82b8970, exact source578 diagnosis/replan evidence and preserved candidate custody before normal successor publication or implementation; no candidate policy/code self-authorizes.
-  - Use only installed canonical stopped-lifecycle/schema4 reconstruction/shared-ID/checked authoring and managed worktree/publication/retirement. Bind the actual owner_continuation_authorization quotation in specification and contract. Preserve every source578 acceptance/completion digest and actual frozen candidate/failure/review/known-unknown; declare the metadata checkout actual dirty set, never fake transfer. Missing or refused normal operation remains stopped.
-  - Keep every original574/573 ledger/source/candidate/index/custody/registry non-runnable and unchanged. Source578 has no initialized execution ledger; use approved parent actual evidence, not a fabricated replacement. Prior worktree custody renewal is normal task ownership only33dcb817, never execution or review-budget restart.
-  - Candidate behavior is explicitly offline-fixture only until exact independent clearance and original focused4/full2 pass in the published successor bound checkout; all original Root/fresh/all7 delivery/preservation consumers remain required.
+  - combined successors must satisfy every mapped source acceptance item
+successor_plans:
+  - docs/plan/active/580-complete-accepted-history-installation-with-existing-activation.md
+inherited_acceptance_digests:
+  - sha256:ce8e9ca95594e8b952b28596d75dc16758bee1e4194b26cade3d99dcd35326e2
+  - sha256:a9f34a7962cfb442d3fa821629c1b50f95851e7900a5128bf911fa6f2aaef4a9
+  - sha256:82322e7f2f7aab60741b391dcc66864a2f8e1ff604cb1286eee36dc8d2dd0534
+  - sha256:e645eadc430f47456b92a404a71f8ee2475837068bed1169c18f7345867a2a29
 checked_summary_ja: 過去の受入れ履歴を照合し、現行の権限で新しい実行を開始する
 
 ## Decisions
