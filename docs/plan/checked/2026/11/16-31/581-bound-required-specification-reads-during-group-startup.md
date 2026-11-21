@@ -1,7 +1,6 @@
 # Bound intact required specification reads during group startup
 
-status: deferred
-completion_deferred_reason: Owner-approved fixed group-startup control maintenance remains offline until parent-owned exact independent clearance and all unchanged focused4/full2 succeed. Keep adopted4344, stopped574/573 and original histories unchanged; use only this plan own normal unpublished completion/archive and publication. Operational adoption is separately reserved.
+status: checked
 primary_invariant: Schema2 group initialization reads intact source-routed required specifications within existing finite safe-file bounds without weakening generic artifact limits, original group/session authority, retained source history, mandatory validation or separately reserved operational adoption.
 task_types:
   - planning_docs
@@ -109,11 +108,17 @@ checked_summary_ja: 必須仕様の読取り上限を並列起動の実データ
 
 ## Tasks
 
-- [ ] Bind actual fresh owner, checked published deferred plan and exact managed task; preserve all stopped source/candidate/index/owner/history and original known/unknown evidence before product writes.
-- [ ] Implement only the explicit finite required-spec read maximum in the existing Root/template group control; leave generic reader limits, safety and session/authority protocols untouched.
-- [ ] Strengthen the existing real group regression for intact Root and installed routed specs, unsafe/oversize ordinary and spec refusal/no-effect plus all original session/callback/target/history conditions.
-- [ ] Register the group case alongside original6serial selectors in both existing Copier branches and add exactly Root/template P to the sole strict inventory, preserving actual Root/fresh/all7 and every old assertion; update concrete changelog only.
-- [ ] Obtain genuine applicable original-profile independent exact-target read-only clearing assessment and all original focused4/full2 in this task own locked environment; retain actual failures and unknown provenance, never synthesize C receipts.
-- [ ] After actual clearance and all declared checks pass, perform only normal own-plan activation/completion/archive and scoped commit/managed exact-source publication/retirement. Keep source574/573 stopped and operational adoption separately reserved; no Issue condition is checked from this auxiliary maintenance.
+- [x] Bind actual fresh owner, checked published deferred plan and exact managed task; preserve all stopped source/candidate/index/owner/history and original known/unknown evidence before product writes.
+- [x] Implement only the explicit finite required-spec read maximum in the existing Root/template group control; leave generic reader limits, safety and session/authority protocols untouched.
+- [x] Strengthen the existing real group regression for intact Root and installed routed specs, unsafe/oversize ordinary and spec refusal/no-effect plus all original session/callback/target/history conditions.
+- [x] Register the group case alongside original6serial selectors in both existing Copier branches and add exactly Root/template P to the sole strict inventory, preserving actual Root/fresh/all7 and every old assertion; update concrete changelog only.
+- [x] Obtain genuine applicable original-profile independent exact-target read-only clearing assessment and all original focused4/full2 in this task own locked environment; retain actual failures and unknown provenance, never synthesize C receipts.
+- [x] After actual clearance and all declared checks pass, perform only normal own-plan activation/completion/archive and scoped commit/managed exact-source publication/retirement. Keep source574/573 stopped and operational adoption separately reserved; no Issue condition is checked from this auxiliary maintenance.
 
 ## Validation Notes
+
+- Parent accepted only exact six-path product target sha256:861a9cf7a2ce92a548ece061ac3594609bf1e7fa6fedde155196fdb9b206f490 after actual original focused4 exit0/0/0/0 (sha256:6712f69c9fff2052d96f72affcfd76ea1cc114a9d0a6a51f8c3c8e266e9650fb), actual original-runtime independent read-only REVIEW-VERDICT none with verified provenance (sha256:6fbd72e13e71a4173bb0c21110a88c27951f41db94ec366f72145e5324a23142), and own unchanged locked lint/smoke exit0/0 (sha256:c70115e23b5f536aa708ac03056616f059be15ef6578428cae463b0e88fcb51f). Reviewer did not reproduce tests; this is parent actual-evidence first implementation, not a canonical C receipt.
+- Actual original Copier command exercised the real group regression plus all original6serial selectors: Root, fresh and all seven update lanes each ran7 and passed. Existing strict inventory alone supplied the Root/template P pair; generic64KiB artifact bounds, safe-file checks and all original group/session and owned-preservation assertions remain. Narrow real group CLI smoke also passed (sha256:0d841a4439c5c54130af8eb73a3ab8eb1f2a9565b1351881c2d7167ecbaf737e).
+- Exact reviewed product was normally committed as 4772b0fa3d44446262cbc0bcfcdb1963ba5765ca. Original22 source/candidate/owner/index/journal/registry/pointer records were byte/mode/identity-identical after all checks (sha256:65bc1d0c972e308cd091190e02a0ede070e1cf641d3375d21b9a459d8731faf3); stopped Source574 target6e9a35b3 and immutable scope5 repair classification remain retained, Source574/573 stay stopped and adopted4344 stays unchanged.
+- This is only own-plan unpublished local completion/archive preparation after parent product acceptance (sha256:ccb7732702693c5c353835fed53dcb85a7ea4971c6ba6438eda19b8162c29aa8). Task6 checkbox records local completion readiness, NOT observed exact-source publication or retirement. The normal manager must still deliver the accepted closing commit to the exact bound source ref and remove this task checkout and temporary branch; if refused, retain the actual refusal and do not report whole-task success.
+- No genuine classified repair identity, source574/573 acceptance or restart, operational adoption, Issue55/57 checkbox/closure, push, link change or account/provider/runtime/permission/payment expansion is claimed. Exact-version operational adoption remains a separate owner decision. Independent helper was read-only with no write scope; main owns validation acceptance and delivery.
