@@ -7,6 +7,7 @@ scripts/project_workflow/process_runtime.py
 scripts/project_workflow/native_review_inputs.py
 scripts/project_workflow/native_review_execution.py
 scripts/project_workflow/parent_authority.py
+scripts/parallel-plan-state.py
 docs/agent/SPEC_HARNESS_EVALUATION.md
 docs/agent/harness-instructions.json
 template/AGENTS.md.jinja
@@ -18,6 +19,7 @@ template/.project-agent-workflow/scripts/lint-python.py
 template/.project-agent-workflow/scripts/compare-harness-runs.py
 template/.project-agent-workflow/scripts/import-codex-transcript.py
 template/.project-agent-workflow/scripts/plan-execution-state.py
+template/.project-agent-workflow/scripts/parallel-plan-state.py
 template/.project-agent-workflow/scripts/manage-plan-worktrees.py
 template/docs/agent/delegation-policy.json.jinja
 template/.project-agent-workflow/hooks/semantic_guard_advisory.py

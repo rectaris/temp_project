@@ -2264,7 +2264,8 @@ def group_init(args: argparse.Namespace) -> None:
             if manifest is None:
                 raise GroupError("session group initialization requires two live plans")
             specifications = {
-                relative: digest(read_bounded_bytes(root / relative, "required specification"))
+                relative: digest(read_bounded_bytes(
+                    root / relative, "required specification", MAX_BYTES * 8))
                 for relative in manifest["required_specs"] if relative != "none"
             }
             member["session_binding"] = None

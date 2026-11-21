@@ -14840,9 +14840,15 @@ class NecessityExecutionTest(unittest.TestCase):
         child = child.replace("  -  docs/plan/active/001-test.md\n", "")
         self.f.child_plan.write_text(child)
         for plan in (self.f.plan, self.f.child_plan):
-            plan.write_text(re.sub(
+            text = re.sub(
                 r"(?m)^((?:focused_)?validation:)\n  - true\n",
-                r"\1\n  - git diff --check\n", plan.read_text()))
+                r"\1\n  - git diff --check\n", plan.read_text())
+            if not managed:
+                text = text.replace(
+                    "required_specs:\n  - AGENTS.md\n",
+                    "required_specs:\n  - AGENTS.md\n"
+                    "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n", 1)
+            plan.write_text(text)
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nid\tpath\tstatus\n"
             "001\tdocs/plan/active/001-test.md\tin_progress\n"
@@ -14886,6 +14892,7 @@ class NecessityExecutionTest(unittest.TestCase):
             self.addCleanup(path.unlink, missing_ok=True)
         manager = group.worktree_manager()
         identity = manager.repository_identity(self.repo)
+        metadata_before = {}
         ownership = None
         for member in members:
             paths = manager.metadata_paths(identity, {"kind": "plan",
@@ -14893,13 +14900,74 @@ class NecessityExecutionTest(unittest.TestCase):
             for label, path in paths.items():
                 if label != "directory":
                     self.addCleanup(path.unlink, missing_ok=True)
+                    metadata_before[path] = (
+                        (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                        if path.exists() else None)
             if member["plan_id"] == "001":
                 ownership = paths["record"]
+        workflow = self.repo / (
+            ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md" if managed
+            else "docs/agent/SPEC_PLAN_WORKFLOW.md")
+        workflow_before = workflow.read_bytes(), stat.S_IMODE(workflow.stat().st_mode)
+        description_before = description.read_bytes()
+        source_target = self.repo / "allowed.txt"
+        source_target_before = source_target.read_bytes(), stat.S_IMODE(source_target.stat().st_mode)
+        alias = self.base / "unsafe-required-spec"
+        initialization_arguments = [
+            sys.executable, str(group_script), "group-init", str(state_path),
+            "--group-description", description_label, "--target-ref", source_ref,
+            "--integration-session-id", "startup-integrator",
+            "--integration-session-pid", str(os.getppid()),
+        ]
+        for invalid in ("oversized-description", "oversized-spec", "symlink-spec", "hardlinked-spec"):
+            with self.subTest(invalid_group_input=invalid):
+                try:
+                    if invalid == "oversized-description":
+                        description.write_bytes(description_before + b" " * (64 * 1024))
+                    elif invalid == "oversized-spec":
+                        workflow.write_bytes(workflow_before[0] + b" " * (512 * 1024))
+                    elif invalid == "symlink-spec":
+                        alias.write_bytes(workflow_before[0])
+                        workflow.unlink()
+                        workflow.symlink_to(alias)
+                    else:
+                        os.link(workflow, alias)
+                    subprocess.run(
+                        ["git", "add", "--", description_label, workflow.relative_to(self.repo).as_posix()],
+                        cwd=self.repo, check=True)
+                    subprocess.run(
+                        ["git", "commit", "--allow-empty", "-qm", f"Publish invalid group input {invalid}"],
+                        cwd=self.repo, check=True)
+                    invalid_head = subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+                    refused = subprocess.run(
+                        [*initialization_arguments, "--start-commit", invalid_head],
+                        cwd=self.repo, text=True, capture_output=True,
+                        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+                    self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                    self.assertFalse(state_path.exists())
+                    for path, original in metadata_before.items():
+                        observed = ((path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                                    if path.exists() else None)
+                        self.assertEqual(observed, original)
+                    self.assertEqual(
+                        (source_target.read_bytes(), stat.S_IMODE(source_target.stat().st_mode)),
+                        source_target_before)
+                finally:
+                    workflow.unlink(missing_ok=True)
+                    alias.unlink(missing_ok=True)
+                    workflow.write_bytes(workflow_before[0])
+                    workflow.chmod(workflow_before[1])
+                    description.write_bytes(description_before)
+                    subprocess.run(
+                        ["git", "add", "--", description_label, workflow.relative_to(self.repo).as_posix()],
+                        cwd=self.repo, check=True)
+                    subprocess.run(
+                        ["git", "commit", "--allow-empty", "-qm", "Restore valid group inputs"],
+                        cwd=self.repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         initialized = subprocess.run(
-            [sys.executable, str(group_script), "group-init", str(state_path),
-             "--group-description", description_label, "--target-ref", source_ref,
-             "--start-commit", head, "--integration-session-id", "startup-integrator",
-             "--integration-session-pid", str(os.getppid())],
+            [*initialization_arguments, "--start-commit", head],
             cwd=self.repo, text=True, capture_output=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
