@@ -1,7 +1,6 @@
 # Make public startup capture fixture mask independent
 
-status: deferred
-completion_deferred_reason: Owner591 authorizes this separate exact2 fixture prerequisite through the published parent-owned evidence procedure. Keep candidate offline and all source rows non-runnable until exact independent clearance, original validation and normal completion/publication/retirement. No controller adoption or574/573 resumption.
+status: checked
 primary_invariant: The public-startup-capture refusal fixture supplies an actual0644 file under either inherited creation mask and verifies rejection with unchanged bytes and mode, without changing the product reader, original source conditions or validation authority.
 task_types:
   - planning_docs
@@ -83,13 +82,21 @@ checked_summary_ja: 公開権限の拒否試験をumaskに依存させない
 
 ## Tasks
 
-- [ ] Bind actual owner, diagnosis, failed capture, checked published deferred plan and own exact repair task; retain author582 and all original sources unchanged.
-- [ ] Set explicit0644 on only the newly created synthetic public-capture fd in the existing test; preserve all original rejection/bytes/mode assertions and production readers, and update the concrete changelog.
-- [ ] Run the existing declared PublicationPreflightTest class through its aggregate entrypoint under0077 and0022, obtain genuine exact-target original-native independent clearance, and run both original authoritative commands in this task own locked environment under ordinary0077.
-- [ ] After actual clearance and all checks pass, use only normal own-plan completion/archive, scoped commits and exact-source managed publication/retirement; retain every refusal/failure and return to582 authoring only after checked repair. No original Issue, adoption or574/573 resumption is claimed.
+- [x] Bind actual owner, diagnosis, failed capture, checked published deferred plan and own exact repair task; retain author582 and all original sources unchanged.
+- [x] Set explicit0644 on only the newly created synthetic public-capture fd in the existing test; preserve all original rejection/bytes/mode assertions and production readers, and update the concrete changelog.
+- [x] Run the existing declared PublicationPreflightTest class through its aggregate entrypoint under0077 and0022, obtain genuine exact-target original-native independent clearance, and run both original authoritative commands in this task own locked environment under ordinary0077.
+- [x] After actual clearance and all checks pass, use only normal own-plan completion/archive, scoped commits and exact-source managed publication/retirement; retain every refusal/failure and return to582 authoring only after checked repair. No original Issue, adoption or574/573 resumption is claimed.
 
 ## Validation Notes
 
 - Authoring only: owner591 permits validation-child0022 while the private producer stays0077 with raw files0600 and directories0700. Actual argv, all original checks and failed author582 evidence remain unchanged.
 - Implementation is not started until normal publication of this checked deferred plan. Actual fixture proof then uses0077 and0022, and original lint/smoke use ordinary0077 after the correction.
 - This repair neither changes plan582 scope/acceptance nor fulfills an original Issue condition. Normal managed publication/retirement and actual refusals remain binding.
+- Owner591 authorized only this exact2 fixture prerequisite. Checked deferred plan publication at732bc93e and author checkout/ref retirement preceded product edits.
+- Exact product targetb6671287 was committed normally atf1ac91fb264fb5d18c6af7c526977511e84e769e after parent acceptance449fbf8e. Only the new synthetic fd mode and concrete changelog changed; production readers and all original assertions remain unchanged.
+- Actual focused command `python3 tests/test-validation-tools.py PublicationPreflightTest` passed26 tests under0077 and26 under0022 through the task's locked environment; proof7ae1f2a6. No new tests or assertion weakening.
+- Genuine original-native exact-target assessment found none, with full actual runtime/account/provider/profile/request/start/output/fresh-thread provenanceadb3d465. Named profile execution and provider-resolved model remain unobserved; no independent runtime reproduction or canonical C receipt is claimed.
+- Original `scripts/lint-project-workflow.sh` and `tests/smoke.sh` both returned0 under ordinary0077 through own `uv run --locked`, verified64a0a023. The authoring-only0022 producer was not used for implementation validation.
+- Original20 stopped-source bytes/full modes/device/inode, held582 metadata22a, failed lint1 and unrun smoke, original classification5, candidates, registries, pointer and adopted4344 remain retained. The old failure is not retroactively passed.
+- Delivery checkmarks attest local readiness after observed clearance, validation and the scoped product commit. Normal completion/archive, source publication and exact task/branch retirement are still unobserved and mandatory; they do not attest whole delivery success before those operations actually finish.
+- Activate only this own plan within the unpublished normal completion/archive transaction. No operational adoption, source574/573 resumption, original Issue checkbox, push or automatic transport is authorized. Return to582 authoring only after actual checked repair delivery.
