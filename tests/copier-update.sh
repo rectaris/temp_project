@@ -931,6 +931,10 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
       NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
+      PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
   else
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
@@ -941,6 +945,10 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
       NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
+      PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
   fi
 }

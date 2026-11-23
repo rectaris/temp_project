@@ -316,10 +316,11 @@ class PlanExecutionStateTest(unittest.TestCase):
         review_packet_digest: str | None = None,
         inherited_turns: int = 0,
         final_message: str | None = "REVIEW-VERDICT: none\nNo findings.",
+        hook_events: bytes | None = None,
     ) -> Path:
         run_dir = self.repo / ".agent-logs" / label
         raw_dir = run_dir / "raw"
-        raw_dir.mkdir(parents=True)
+        raw_dir.mkdir(parents=True, exist_ok=hook_events is not None)
         event_path = raw_dir / "events.jsonl"
         event = {
             "schema_version": 1,
@@ -342,10 +343,13 @@ class PlanExecutionStateTest(unittest.TestCase):
                     "inherited_turns": inherited_turns,
                 },
             })
-        event_path.write_text(
-            "".join(json.dumps(item, sort_keys=True) + "\n" for item in events),
-            encoding="utf-8",
-        )
+        if hook_events is None:
+            event_path.write_text(
+                "".join(json.dumps(item, sort_keys=True) + "\n" for item in events),
+                encoding="utf-8",
+            )
+        else:
+            event_path.write_bytes(hook_events)
         evidence_digest = "sha256:" + hashlib.sha256(event_path.read_bytes()).hexdigest()
         transcript_digest = None
         if (
@@ -4532,6 +4536,34 @@ class PlanExecutionStateTest(unittest.TestCase):
         )
         self.assertNotEqual(checkpoint.returncode, 0)
         self.assertIn("--reviewer-registry", checkpoint.stderr)
+
+    def test_maintenance_and_execution_reviews_share_global_session_uniqueness(self) -> None:
+        legacy = dict(reviewer_session_digest=digest("original-reviewer"), plan_digest=digest("original-plan"),
+            run_id="original-run", event_id="original-review", execution_genesis_digest=digest("original-genesis"),
+            review_receipt_digest=digest("original-receipt"), predecessor_reference=None)
+        STATE_MODULE.admit_reviewer_session(self.registry, **legacy)
+        original = self.registry.read_bytes()
+        prefix = STATE_MODULE.reviewer_registry_reference(STATE_MODULE.read_reviewer_registry(self.registry))
+        maintenance = dict(reviewer_session_digest=digest("fresh-maintenance-reviewer"),
+            source_genesis_digest=digest("retained-stopped-source"), maintenance_request_digest=digest("actual-request"),
+            maintenance_receipt_digest=digest("actual-maintenance-receipt"), predecessor_reference=prefix)
+        accepted = STATE_MODULE.admit_maintenance_reviewer_session(self.registry, **maintenance)
+        committed = self.registry.read_bytes()
+        self.assertTrue(committed.startswith(original))
+        registry = STATE_MODULE.read_reviewer_registry(self.registry)
+        STATE_MODULE.validate_reviewer_registry_reference(prefix, registry, exact=False)
+        self.assertEqual(STATE_MODULE.admit_maintenance_reviewer_session(self.registry, **maintenance), accepted)
+        self.assertEqual(self.registry.read_bytes(), committed)
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "cannot be reused"):
+            STATE_MODULE.admit_maintenance_reviewer_session(self.registry,
+                **dict(maintenance, reviewer_session_digest=legacy["reviewer_session_digest"]))
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "cannot be reused"):
+            STATE_MODULE.admit_reviewer_session(self.registry,
+                **dict(legacy, reviewer_session_digest=maintenance["reviewer_session_digest"]))
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "cannot be reused"):
+            STATE_MODULE.admit_maintenance_reviewer_session(self.registry,
+                **dict(maintenance, source_genesis_digest=digest("different-stopped-source")))
+        self.assertEqual(self.registry.read_bytes(), committed)
 
     def test_reviewer_registry_supports_long_chains_and_rejects_copies(self) -> None:
         for index in range(80):
@@ -13928,12 +13960,527 @@ class NecessityExecutionTest(unittest.TestCase):
     def tearDown(self):
         self.f.tearDown()
 
-    def cli(self, *arguments, check=True, timeout=None):
+    def cli(self, *arguments, check=True, timeout=None, env=None):
         result = subprocess.run([sys.executable, str(self.driver), *map(str, arguments)],
-                                cwd=self.repo, text=True, capture_output=True, timeout=timeout)
+                                cwd=self.repo, text=True, capture_output=True, timeout=timeout, env=env)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
+
+    def maintenance_private(self, path, raw):
+        path = Path(path)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
+        return {"path": str(path), "digest": digest(raw)}
+
+    def maintenance_json(self, label, value):
+        return self.maintenance_private(self.base / (label + ".json"),
+                                        (json.dumps(value, sort_keys=True, indent=2) + "\n").encode())
+
+    def maintenance_capture_commands(self, label, checkout, declarations, binding):
+        """Actual local commands in the original parent-capture format; no verdict is synthesized."""
+        import shlex
+        directory = self.base / label
+        directory.mkdir(mode=0o700)
+        request = {"schema_version": 1, "cwd": str(checkout), "output_directory": str(directory),
+                   "binding": binding, "commands": declarations}
+        input_ref = self.maintenance_json(label + "-input", request)
+        capture = {"schema_version": 1, "input_digest": input_ref["digest"], "cwd": str(checkout),
+                   "binding": binding, "started_unix_ns": time.time_ns(), "commands": [], "missing_sources": []}
+        environment = dict(os.environ)
+        for key in list(environment):
+            if key.startswith(("UV_", "VIRTUAL_ENV")) or key in {"CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY",
+                    "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_BASE_URL"}:
+                environment.pop(key)
+        for number, declaration in enumerate(declarations, 1):
+            argv = declaration["argv"]
+            actual = [shutil.which("uv"), *argv[1:]] if argv[0] == "uv" else argv
+            started = time.time_ns()
+            process = subprocess.run(actual, cwd=checkout, env=environment, capture_output=True)
+            row = {**declaration, "command": shlex.join(argv), "exit_status": process.returncode,
+                   "started_unix_ns": started, "finished_unix_ns": time.time_ns()}
+            for key, suffix, raw in (("stdout", "stdout", process.stdout), ("stderr", "stderr", process.stderr),
+                                     ("output", "log", process.stdout + process.stderr)):
+                path = directory / f"command-{number}.{suffix}"
+                self.maintenance_private(path, raw)
+                row[key], row[key + "_digest"] = str(path), digest(raw)
+            self.maintenance_private(directory / f"command-{number}.json",
+                                     (json.dumps(row, sort_keys=True, indent=2) + "\n").encode())
+            capture["commands"].append(row)
+            if process.returncode:
+                break
+        capture.update(finished_unix_ns=time.time_ns(), exit_status=capture["commands"][-1]["exit_status"])
+        capture_ref = self.maintenance_private(directory / "capture.json",
+                                              (json.dumps(capture, sort_keys=True, indent=2) + "\n").encode())
+        return {"input": input_ref, "capture": capture_ref}, capture
+
+    def maintenance_native_support(self, *, generated):
+        """Real Bash ELF and local synthetic peer; never an OpenAI service proof."""
+        import shlex
+        from validation_tools.native_review_inputs import NativeReviewInputsTest
+        support = self.base / "maintenance-local-runtime"
+        support.mkdir(mode=0o700)
+        account = support / "synthetic-original-account"
+        account.mkdir(mode=0o700)
+        self.maintenance_runtime = support
+        self.maintenance_account = account
+        self.maintenance_scenario = support / "scenario"
+        self.maintenance_scenario.write_text("notifications")
+        self.maintenance_runtime_config = support / "execution.json"
+        self.maintenance_runtime_config.write_text(json.dumps({"scenario": "normal", "session": None}))
+        self.maintenance_runtime_config.chmod(0o600)
+        (self.repo / "pyproject.toml").write_text(
+            '[project]\nname = "offline-maintenance-fixture"\nversion = "0.0.0"\nrequires-python = ">=3.11"\ndependencies = []\n'
+            '[tool.uv]\npackage = false\n')
+        locked = subprocess.run(["uv", "lock", "--offline", "--python", sys.executable],
+                                cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(locked.returncode, 0, locked.stderr)
+        prefix = ".project-agent-workflow/scripts" if generated else "scripts"
+        runtime = INSTALLED_SCRIPTS or ROOT / ("template/" + prefix if generated else prefix)
+        if generated:
+            shutil.copytree(runtime, self.repo / prefix, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        else:
+            spec = importlib.util.spec_from_file_location("maintenance_fixture_supply", ROOT / "scripts/project_workflow/copier_inventory.py")
+            inventory = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = inventory
+            spec.loader.exec_module(inventory)
+            for relative in inventory.SOURCE_REQUIRED:
+                if relative.startswith(("scripts/", "template/.project-agent-workflow/scripts/", "docs/agent/")):
+                    destination = self.repo / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / relative, destination)
+        # These are explicit fixture profile/policy inputs, not replacement C/R actors.
+        for relative in ("scripts/check-external-service-policy.py",
+                         ".codex/agents/change_reviewer.toml", "docs/agent/external-services.yaml"):
+            destination = self.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        hooks = (INSTALLED_SCRIPTS.parent / "hooks" if INSTALLED_SCRIPTS else
+                 ROOT / "template/.project-agent-workflow/hooks" if generated else ROOT / ".codex/hooks")
+        hook_relative = ".project-agent-workflow/hooks" if generated else ".codex/hooks"
+        shutil.copytree(hooks, self.repo / hook_relative, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if not generated:
+            shutil.copytree(ROOT / ".project-agent-workflow/hooks", self.repo / ".project-agent-workflow/hooks",
+                            dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        peer = NativeReviewInputsTest.metadata_peer_source().replace(
+            'Path("metadata-scenario.txt")', 'Path(' + repr(str(self.maintenance_scenario)) + ')')
+        (self.repo / "maintenance-peer.py").write_text(peer)
+        execution = r'''import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+payload = sys.stdin.read()
+configuration = json.loads(Path(CONFIGURATION).read_text())
+session = configuration.get("session") or str(uuid.uuid4())
+print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
+lines = payload.splitlines()
+if len(lines) > 1 and lines[-2].startswith("ReviewPacket: "):
+    run_id = os.environ["CODEX_AGENT_LOG_RUN_ID"]
+    hook = Path.cwd() / HOOK / "agent_log_event.py"
+    prompts = (["not a valid first packet", payload] if configuration["scenario"] == "invalid-first" else [payload])
+    for prompt in prompts:
+        result = subprocess.run([sys.executable, str(hook), "--event", "UserPromptSubmit"],
+            input=json.dumps({"prompt": prompt, "session_id": session}), text=True, capture_output=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+    # Actual harmless local queries accompany explicitly synthetic reviewer/verdict data.
+    for _ in range(3):
+        subprocess.run(["git", "rev-parse", "HEAD"], check=True, stdout=subprocess.DEVNULL)
+    events = Path(".agent-logs") / run_id / "raw/events.jsonl"
+    observed = events.read_bytes()
+    sys.argv = [TEST_FILE, "--installed-scripts", str(Path.cwd() / SCRIPTS)]
+    spec = importlib.util.spec_from_file_location("maintenance_runtime_fixture_data", TEST_FILE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    fixture = module.PlanExecutionStateTest()
+    fixture.repo = Path.cwd()
+    fixture.resource_manifest(run_id, session=session, review_packet_digest=lines[-2].split(": ", 1)[1],
+                              final_message="REVIEW-VERDICT: none\nOffline local fixture only.", hook_events=observed)
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
+      "text": "REVIEW-VERDICT: none\nOffline local fixture only."}}), flush=True)
+'''
+        execution = execution.replace("CONFIGURATION", repr(str(self.maintenance_runtime_config))).replace("HOOK", repr(hook_relative))
+        execution = execution.replace("TEST_FILE", repr(str(Path(__file__))))
+        execution = execution.replace("SCRIPTS", repr(prefix))
+        (self.repo / "maintenance-execution.py").write_text(execution)
+        python = shlex.quote(str(Path(sys.executable).resolve()))
+        # Resolve the current checkout at runtime; managed FF/copy never uses a Root actor instead.
+        for name, source in (("app-server", "maintenance-peer.py"), ("exec", "maintenance-execution.py")):
+            (self.repo / name).write_text(f'exec {python} -I -B "$(pwd)/{source}" "$@"\n')
+        with (self.repo / ".git/info/exclude").open("a") as excluded:
+            excluded.write(".venv/\n")
+
+
+    def maintenance_native_environment(self):
+        import pwd
+        environment = dict(os.environ)
+        for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
+            environment.pop(key, None)
+        environment.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, CODEX_HOME=str(self.maintenance_account),
+                           PYTHONDONTWRITEBYTECODE="1")
+        return environment
+
+    def maintenance_prior_capture(self, checkout, base, scope, target, plan):
+        binary = Path(shutil.which("bash", path=os.defpath)).resolve()
+        self.assertEqual(binary.read_bytes()[:4], b"\x7fELF")
+        directory = self.base / "actual-prior-maintenance-native"
+        prefix = self.driver.parent.relative_to(self.repo).as_posix()
+        request = {"schema_version": 1, "task_root": str(checkout), "source_head": base,
+                   "product_scope": scope, "product_diff_digest": target, "plan": plan,
+                   "output_directory": str(directory), "native_run_id": "offline-prior-maintenance",
+                   "native_executable": str(binary), "native_executable_digest": digest(binary.read_bytes()),
+                   "native_account_home": str(self.maintenance_account),
+                   "prompt": "Offline original noncanonical assessment fixture; no repository or external service execution.\n",
+                   "resolution": {"backend": "codex", "capability": "deep_review", "kind": "native_profile",
+                       "process_started": False, "profiles": ["change_reviewer"],
+                       "record_type": "read_only_resolution", "schema_version": 1}}
+        input_ref = self.maintenance_json("actual-prior-maintenance-input", request)
+        source = r'''import importlib.util
+import json
+from pathlib import Path
+import sys
+import time
+
+raw = Path(sys.argv[1]).read_bytes()
+request = json.loads(raw)
+sys.argv = [TEST_FILE, "--installed-scripts", str(Path.cwd() / SCRIPTS)]
+spec = importlib.util.spec_from_file_location("actual_prior_maintenance_actor", TEST_FILE)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+api = module.STATE_MODULE
+helper = api.necessity_repair_validation()
+reader, native, processes = helper.maintenance_native_modules(api)
+root = Path.cwd()
+directory = Path(request["output_directory"])
+environment = native.process_environment(request["native_run_id"], request["native_account_home"])
+with native._authorized_runtime(reader, request["native_executable"], request["native_executable_digest"]) as (descriptor, runtime):
+    runtime["account_home"] = native._account_identity(reader, environment["CODEX_HOME"])
+    profile, profile_digest = native.native_profile(reader, root, request["source_head"])
+    runtime["provider_route"] = native._configured_route(reader, descriptor, runtime, environment, root, profile["model"])
+    authorization = native._local_python(processes, [str(root / SCRIPTS / "check-external-service-policy.py"), "authorize",
+        "openai", "read", "inference.native_review", "--provider-configured", "--task-authorized",
+        "--target", "offline-prior-maintenance-only", "--effect", "ordinary"], root)
+    if authorization.returncode:
+        raise RuntimeError("Actual ordinary offline fixture policy refused: " + authorization.stderr.decode(errors="replace"))
+    directory.mkdir(mode=0o700)
+    payload = request["prompt"].encode()
+    reader.write_new(directory / "request.txt", payload)
+    reader.write_new(directory / "selection.json", reader.canonical(request["resolution"]))
+    reader.write_new(directory / "authorization.stdout", authorization.stdout)
+    reader.write_new(directory / "authorization.stderr", authorization.stderr or b"")
+    record = {"schema_version": 1, "record_type": "parent_owner_directed_independent_installation_review_process",
+              "input_digest": reader.digest(raw), "source_head": request["source_head"],
+              "product_diff_digest": request["product_diff_digest"], "request_digest": reader.digest(payload),
+              "runtime": runtime, "profile": profile, "profile_digest": profile_digest,
+              "started_unix_ns": time.time_ns(), "canonical_receipt": False,
+              "diagnosis_confirmed": False, "product_accepted": False,
+              "named_profile_execution": "not_observed", "provider_resolved_model": "not_observed"}
+    record.update(native._run_native(reader, [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
+        "--model", profile["model"], "-c", "model_reasoning_effort=" + json.dumps(profile["model_reasoning_effort"]),
+        "--json", "--cd", str(root), "-"], runtime_fd=descriptor, runtime=runtime, directory=directory,
+        claim_digest=reader.digest(raw), env=environment, payload=payload, cwd=root))
+    record["finished_unix_ns"] = time.time_ns()
+    reader.write_new(directory / "process.json", reader.canonical(record))
+    reader.sync_directory(directory)
+if record["outcome"] != "completed" or record["exit_status"] != 0:
+    raise RuntimeError("Actual prior offline native process failed")
+'''
+        source = source.replace("TEST_FILE", repr(str(Path(__file__)))).replace("SCRIPTS", repr(prefix))
+        script = self.base / "capture-actual-prior-maintenance.py"
+        self.maintenance_private(script, source.encode())
+        result = subprocess.run([sys.executable, "-I", "-B", str(script), input_ref["path"]],
+            cwd=checkout, env=self.maintenance_native_environment(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        process = directory / "process.json"
+        return {"input": input_ref, "process": {"path": str(process), "digest": digest(process.read_bytes())}}
+
+    def maintenance_nested_transaction(self, *, repair_path, failed_repair, failed_repair_state,
+            held_repair, source_ref, publication, prefix, environment, prepare, commit, publish,
+            select, assert_source_held, mode):
+        """Actual managed publication and local native protocol; all model semantics remain synthetic."""
+        source_checkout = self.repo
+        core_scope = failed_repair["current_work"]["classification"]["evidence"]["repair_write_scope"]
+        self.assertEqual(core_scope, ["allowed.txt"])
+        scope = [*core_scope, "maintenance-supply.txt"]
+        failed_patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", self.source,
+                                                "--", "allowed.txt"], cwd=source_checkout)
+        self.assertEqual(digest(failed_patch), failed_repair["current_work"]["failure"]["target_digest"])
+        candidate_ref = self.maintenance_private(self.base / "exact-original-failed-maintenance-source.patch", failed_patch)
+        source_ref_data = {"path": str(failed_repair_state), "digest": digest(failed_repair_state.read_bytes())}
+        journal_path = Path(failed_repair["journal"]["path"])
+        journal_ref = {"path": str(journal_path), "digest": digest(journal_path.read_bytes())}
+        main_owner = self.maintenance_json("maintenance-original-owner", {
+            "source": failed_repair["genesis_digest"], "scope": core_scope,
+            "instruction": "Approve only the classified offline fixture maintenance product.",
+            "proposal": "Preserve the exact stopped failure, requirements and original validation; no source retry or adoption.",
+            "answer": {"maintenance": "explicitly-approved-offline-fixture"}})
+        additional_owner = self.maintenance_json("maintenance-ancillary-owner", {
+            "scope": scope, "extra": "maintenance-supply.txt", "parent": main_owner,
+            "instruction": "Approve only the disclosed additional supply path in the same fixture transaction.",
+            "proposal": "Original classified scope remains unchanged; the additional path needs this separate explicit approval.",
+            "answer": {"ancillary": "explicitly-approved-offline-fixture"}})
+        def owner_binding(reference, *, ancillary=False):
+            return {"original": reference, "scope_field": ["scope"], "instruction_field": ["instruction"],
+                    "proposal_field": ["proposal"], "answer_field": ["answer"],
+                    "affirmative_answer": {"ancillary" if ancillary else "maintenance": "explicitly-approved-offline-fixture"},
+                    "source_genesis_field": None if ancillary else ["source"],
+                    "parent_field": ["parent"] if ancillary else None}
+        plan = "docs/plan/active/005-accepted-maintenance.md"
+        author, author_record = prepare("accepted-maintenance-author", "accepted-maintenance-author-owner", direct=True)
+        source_text = (author / repair_path).read_text()
+        self.assertIn("status: in_progress\n", source_text)
+        (author / repair_path).write_text(source_text.replace("status: in_progress\n", "status: deferred\n"
+            "completion_deferred_reason: hold the original classified failure during separately accepted maintenance\n", 1))
+        maintenance_text = self.repair_proposal_content.replace("status: in_progress\n", "status: deferred\n"
+            "completion_deferred_reason: offline parent-owned first implementation with original source evidence retained\n", 1)
+        maintenance_text = re.sub(r"(?m)^primary_invariant: .+$", "primary_invariant: repair only the classified whitespace prerequisite", maintenance_text, count=1)
+        self.assertIn("write_scope:\n  - allowed.txt\n", maintenance_text)
+        maintenance_text = maintenance_text.replace("write_scope:\n  - allowed.txt\n", "write_scope:\n  - maintenance-supply.txt\n  - allowed.txt\n", 1)
+        (author / plan).write_text(maintenance_text)
+        index = author / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
+                         + "005\t" + plan + "\tdeferred\n")
+        commit(author, "Publish only the exact deferred accepted-maintenance fixture plan")
+        publish("accepted-maintenance-author", "accepted-maintenance-author-owner", author, author_record, direct=True)
+        assert_source_held()
+        for path, original in held_repair.items():
+            self.assertEqual(path.read_bytes(), original)
+        maintenance, managed = prepare(plan, "accepted-maintenance-product-owner")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=maintenance, text=True).strip()
+        (maintenance / "allowed.txt").write_text("maintenance-safe intermediate\n")
+        (maintenance / "maintenance-supply.txt").write_text("explicitly approved fixture supply\n")
+        subprocess.run(["git", "add", "--intent-to-add", "--", *scope], cwd=maintenance, check=True, capture_output=True)
+        patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", base, "--", *scope], cwd=maintenance)
+        target = digest(patch)
+        prior = self.maintenance_prior_capture(maintenance, base, scope, target, plan)
+        # Read fixture declarations, not a Root controller substituted for the installed actor.
+        with chdir(maintenance):
+            actor = load_state_module(maintenance / prefix / "plan-execution-state.py")
+            reader = actor.necessity_reconstruction_module()
+            admitted = reader.parse_manifest((maintenance / plan).read_text())
+            focused_commands = reader.items(admitted, "focused_validation")
+            authoritative_commands = reader.items(admitted, "validation")
+        import shlex
+        def validation(label, commands):
+            declared = [{"argv": ["uv", "run", "--locked", *shlex.split(command)], "declared_command": command}
+                        for command in commands]
+            reference, capture = self.maintenance_capture_commands(label, maintenance, declared, {"target": target, "scope": scope})
+            self.assertEqual(capture["exit_status"], 0)
+            return {**reference, "target_field": ["target"], "scope_field": ["scope"]}
+        focused = validation("maintenance-original-focused", focused_commands)
+        authoritative = validation("maintenance-original-authoritative", authoritative_commands)
+        product_commit = commit(maintenance, "Commit only the actual scoped accepted-maintenance fixture product")
+        self.assertEqual(subprocess.check_output(["git", "diff", "--binary", "--full-index", base, product_commit,
+                                                 "--", *scope], cwd=maintenance), patch)
+        completed = (maintenance / plan).read_text().replace("- [ ] ", "- [x] ")
+        completed = completed.replace("status: deferred\n", "status: in_progress\n", 1)
+        completed = re.sub(r"(?m)^completion_deferred_reason:.*\n", "", completed)
+        (maintenance / plan).write_text(completed + "- Parent actual original native/capture evidence is complete; publication/retirement remain mandatory.\n")
+        index = maintenance / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace(plan + "\tdeferred", plan + "\tin_progress"))
+        for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+            process = subprocess.run([str(maintenance / prefix / name), plan],
+                cwd=maintenance, env=environment, text=True, capture_output=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
+        rows = (maintenance / "docs/plan/checked.md").read_text().splitlines()
+        archives = [line.split("\t")[1] for line in rows if "\t" in line and line.split("\t")[1].endswith(Path(plan).name)]
+        self.assertEqual(len(archives), 1)
+        archive = archives[0]
+        closing = commit(maintenance, "Close only the accepted-maintenance fixture lifecycle")
+        transport_owner = self.maintenance_json("maintenance-exact-transport-owner", {
+            "source": failed_repair["genesis_digest"], "commit": closing, "source_ref": source_ref,
+            "instruction": "Explicitly authorize this exact no-edit offline local publication transaction only.",
+            "proposal": {"commit": closing, "source_ref": source_ref, "no_new_commit": True,
+                         "no_source_restart_or_operational_permission": True},
+            "answer": {"transport": "explicitly-approved-offline-fixture"}})
+        transport, transported = prepare("accepted-maintenance-exact-transport", "accepted-maintenance-transport-owner", direct=True)
+        advanced = subprocess.run(["git", "merge", "--ff-only", closing], cwd=transport, capture_output=True, text=True)
+        self.assertEqual(advanced.returncode, 0, advanced.stderr)
+        declaration = [{"argv": [sys.executable, "-B", str(transport / prefix / "manage-plan-worktrees.py"),
+            "publish", "--direct-task", "accepted-maintenance-exact-transport", "--owner-id",
+            "accepted-maintenance-transport-owner", "--accepted-commit", closing],
+            "declared_command": "normal exact-owner offline no-edit publication and transport retirement"}]
+        publication_capture, publication_result = self.maintenance_capture_commands("maintenance-normal-publication", transport,
+            declaration, {"owner": transport_owner, "accepted_commit": closing})
+        self.assertEqual(publication_result["exit_status"], 0)
+        self.assertFalse(transport.exists())
+        declaration = [{"argv": [sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+            "retire", plan, "--owner-id", "accepted-maintenance-product-owner"],
+            "declared_command": "normal original accepted-maintenance implementation retirement"}]
+        retirement_capture, retirement_result = self.maintenance_capture_commands("maintenance-normal-retirement", publication,
+            declaration, {"owner": main_owner, "accepted_commit": closing})
+        self.assertEqual(retirement_result["exit_status"], 0)
+        self.assertFalse(maintenance.exists())
+        assert_source_held()
+        for path, original in held_repair.items():
+            self.assertEqual(path.read_bytes(), original)
+        record = {"schema_version": 1, "record_type": "accepted_maintenance_originals",
+            "source_state": source_ref_data, "source_journal": journal_ref, "failed_candidate": candidate_ref,
+            "product": {"base_commit": base, "product_commit": product_commit, "published_commit": closing,
+                        "plan": plan, "checked": archive, "scope": scope, "target_digest": target,
+                        "worktree": str(maintenance), "branch_ref": managed["branch_ref"]},
+            "approval": owner_binding(main_owner),
+            "ancillary_approvals": [{"approval": owner_binding(additional_owner, ancillary=True), "paths_field": ["extra"]}],
+            "focused_validation": focused, "authoritative_validation": authoritative, "prior_assessment": prior,
+            "publication": {"source_ref": source_ref,
+                "publish": {"capture": publication_capture, "cwd": str(transport), "row": 1, "actor_commit": closing},
+                "retire": {"capture": retirement_capture, "cwd": str(publication), "row": 1, "actor_commit": closing},
+                "transport": {"original": transport_owner, "commit_field": ["commit"], "source_ref_field": ["source_ref"],
+                    "source_genesis_field": ["source"], "instruction_field": ["instruction"], "proposal_field": ["proposal"],
+                    "answer_field": ["answer"], "affirmative_answer": {"transport": "explicitly-approved-offline-fixture"}}}}
+        originals = self.maintenance_json("actual-accepted-maintenance-originals", record)
+        select(publication)
+        protected = {path: path.read_bytes() for path in (failed_repair_state, journal_path, self.f.registry)}
+        with chdir(publication):
+            pointer = STATE_MODULE.necessity_index(publication)
+        protected[pointer] = pointer.read_bytes()
+        claim_key = canonical_digest({"source_genesis_digest": failed_repair["genesis_digest"],
+            "failure_digest": failed_repair["current_work"]["failure"]["event_digest"],
+            "classification_digest": failed_repair["current_work"]["classification"]["event_digest"]})
+        claim = failed_repair_state.parent / ("maintenance-native-" + claim_key[7:] + ".json")
+        checked = json.loads(self.cli("maintenance-originals-check", "--maintenance-originals", originals["path"],
+                                     "--maintenance-originals-digest", originals["digest"]).stdout)
+        self.assertTrue(checked["fresh_native_review_required"])
+        self.assertFalse(claim.exists())
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        unsafe_owner = self.maintenance_json("unsafe-maintenance-owner",
+                                             json.loads(Path(main_owner["path"]).read_bytes()))
+        Path(unsafe_owner["path"]).chmod(0o644)
+        for label, mutate in (
+            ("wrong-target", lambda item: item["product"].update(target_digest=digest("another target"))),
+            ("unapproved-path", lambda item: item["product"]["scope"].append("unapproved.txt")),
+            ("missing-ancillary", lambda item: item.update(ancillary_approvals=[])),
+            ("foreign-source", lambda item: item["source_state"].update(path=str(self.base / "foreign-source.json"))),
+            ("changed-validation", lambda item: item["authoritative_validation"].update(target_field=["missing-original-target"])),
+            ("wrong-publication", lambda item: item["publication"].update(source_ref="refs/heads/another-source")),
+            ("changed-runtime", lambda item: item["prior_assessment"]["process"].update(digest=digest("changed actual runtime evidence"))),
+            ("changed-retained-history", lambda item: item["source_journal"].update(digest=digest("changed source history"))),
+            ("unsafe-original", lambda item: item["approval"].update(original=unsafe_owner)),
+        ):
+            altered = json.loads(json.dumps(record)); mutate(altered)
+            rejected = self.maintenance_json("rejected-maintenance-" + label, altered)
+            process = self.cli("maintenance-originals-check", "--maintenance-originals", rejected["path"],
+                               "--maintenance-originals-digest", rejected["digest"], check=False)
+            self.assertNotEqual(process.returncode, 0, label)
+            self.assertFalse(claim.exists())
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        config = {"scenario": mode, "session": "nested-repair-independent-diagnosis" if mode == "reuse-session" else None}
+        self.maintenance_runtime_config.write_text(json.dumps(config))
+        binary = Path(shutil.which("bash", path=os.defpath)).resolve()
+        destination = self.base / "actual-fresh-maintenance-native"
+        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance",
+            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+            "--native-account-home", self.maintenance_account, "--evidence-directory", destination,
+            "--provider-configured", "--task-authorized"]
+        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+        diagnostics = {}
+        if dispatched.returncode:
+            for name in ("process.json", "stderr.txt", "stdout.jsonl"):
+                path = destination / name
+                if path.is_file():
+                    diagnostics[name] = path.read_text(errors="replace")
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr + "\n" + json.dumps(diagnostics, sort_keys=True))
+        self.assertTrue(claim.is_file())
+        actual_claim = claim.read_bytes()
+        if mode != "normal":
+            refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+            self.assertNotEqual(refusal.returncode, 0)
+            self.assertFalse((destination / "correspondence.json").exists())
+            self.assertFalse((destination / "retained-runtime").exists())
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+            redirected = self.base / "must-not-resend-maintenance"
+            retry = list(arguments); retry[retry.index("--evidence-directory") + 1] = redirected
+            self.assertNotEqual(self.cli(*retry, env=self.maintenance_native_environment(), check=False).returncode, 0)
+            self.assertFalse(redirected.exists())
+            self.assertEqual(claim.read_bytes(), actual_claim)
+            assert_source_held()
+            return False
+        accepted = json.loads(self.cli("maintenance-review-accept", "--evidence-directory", destination).stdout)["correspondence"]
+        self.maintenance_correspondence = accepted
+        with chdir(publication):
+            registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
+        correspondence = json.loads(Path(accepted["path"]).read_bytes())
+        entry = registry["reviewers"][correspondence["core"]["reviewer_session_digest"]]
+        self.assertEqual(entry["record_type"], "accepted_maintenance_review_admission")
+        self.assertNotIn("execution_genesis_digest", entry)
+        self.assertEqual({path: path.read_bytes() for path in protected if path != self.f.registry},
+                         {path: raw for path, raw in protected.items() if path != self.f.registry})
+        registry_after = self.f.registry.read_bytes()
+        self.cli("maintenance-review-accept", "--evidence-directory", destination)
+        self.assertEqual(self.f.registry.read_bytes(), registry_after)
+        activation, prepared = prepare("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", direct=True)
+        text = (activation / repair_path).read_text().replace("status: deferred\n", "status: in_progress\n", 1)
+        text = re.sub(r"(?m)^completion_deferred_reason:.*\n", "", text)
+        (activation / repair_path).write_text(text)
+        index = activation / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+        commit(activation, "Activate only the unchanged original repair with actual accepted-maintenance correspondence")
+        publish("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", activation, prepared, direct=True)
+        failed_product = (source_checkout / "allowed.txt").read_bytes()
+        subprocess.run(["git", "stash", "push", "-m", "Retain the exact classified maintenance-source candidate", "--", "allowed.txt"],
+                       cwd=source_checkout, check=True, capture_output=True)
+        retained = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source_checkout, text=True).strip()
+        self.assertEqual(subprocess.check_output(["git", "show", retained + ":allowed.txt"], cwd=source_checkout), failed_product)
+        advanced = subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source_checkout, capture_output=True, text=True)
+        self.assertEqual(advanced.returncode, 0, advanced.stderr)
+        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-plan-worktrees.py"),
+            "resume", repair_path, "--owner-id", "versioned-repair-owner"], cwd=source_checkout,
+            env=environment, capture_output=True, text=True)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        select(source_checkout)
+        self.state, self.lifecycle, self.run_id = self.base / "fresh-maintenance-source.json", self.base / "fresh-maintenance-lifecycle.json", "actual-fresh-maintenance-source"
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_checkout, text=True).strip()
+        init_arguments = ["init", self.state, "--run-id", self.run_id, "--plan", repair_path,
+            "--plan-digest", digest((source_checkout / repair_path).read_bytes()), "--source-head", self.source,
+            "--primary-invariant-digest", failed_repair["primary_invariant_digest"], "--lifecycle-state", self.lifecycle,
+            "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source,
+            "--maintenance-correspondence", accepted["path"], "--maintenance-correspondence-digest", accepted["digest"]]
+        plan_path = source_checkout / repair_path
+        plan_bytes = plan_path.read_bytes()
+        registry_before_resume = self.f.registry.read_bytes()
+        for label, changed in (
+            ("requirements", plan_bytes.replace(b"acceptance:\n", b"acceptance:\n  - Replace an original requirement without owner authority.\n", 1)),
+            ("validation", plan_bytes.replace(b"validation:\n", b"validation:\n  - false\n", 1)),
+            ("scope", plan_bytes.replace(b"write_scope:\n", b"write_scope:\n  - unauthorized.txt\n", 1)),
+        ):
+            self.assertNotEqual(changed, plan_bytes)
+            plan_path.write_bytes(changed)
+            try:
+                attempted = list(init_arguments)
+                attempted[attempted.index("--plan-digest") + 1] = digest(changed)
+                refusal = self.cli(*attempted, check=False)
+                self.assertNotEqual(refusal.returncode, 0, label)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(self.lifecycle.exists())
+                self.assertEqual(pointer.read_bytes(), protected[pointer])
+                self.assertEqual(failed_repair_state.read_bytes(), protected[failed_repair_state])
+                self.assertEqual(journal_path.read_bytes(), protected[journal_path])
+                self.assertEqual(self.f.registry.read_bytes(), registry_before_resume)
+            finally:
+                plan_path.write_bytes(plan_bytes)
+        self.cli(*init_arguments)
+        fresh = self.snapshot()
+        self.assertEqual(fresh["prior_execution"]["genesis_digest"], failed_repair["genesis_digest"])
+        self.assertEqual(fresh["prior_execution"]["transition"]["kind"], "accepted_maintenance_resume")
+        self.assertEqual(failed_repair_state.read_bytes(), protected[failed_repair_state])
+        self.assertEqual(journal_path.read_bytes(), protected[journal_path])
+        self.assertEqual(fresh["prior_execution"]["cumulative_known"]["formal_reviews"],
+            failed_repair["current_work"]["formal_reviews"] + failed_repair["prior_execution"]["cumulative_known"]["formal_reviews"] + 1)
+        self.assertEqual(fresh["execution_policy"]["value"]["unknown_historical_consumption"],
+                         failed_repair["execution_policy"]["value"]["unknown_historical_consumption"])
+        assert_source_held()
+        return True
 
     def seed_legacy_repair_control(self, scripts):
         """An executable offline compatibility baseline, not a released-version claim."""
@@ -16893,7 +17440,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
     def exercise_versioned_repair_metadata_composition(
-            self, *, generated=False, nested_repair=False, readopt_accepted_history=False):
+            self, *, generated=False, nested_repair=False, readopt_accepted_history=False, maintenance_mode=None):
         """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
         global STATE_MODULE
         original_api = STATE_MODULE
@@ -16902,6 +17449,9 @@ class NecessityExecutionTest(unittest.TestCase):
         helper_relative = "repair_validation.py" if generated else "project_workflow/repair_validation.py"
         installed = {relative: (runtime / relative).read_bytes()
                      for relative in ("restructure-plan.py", helper_relative)}
+        if maintenance_mode is not None:
+            nested_repair = True
+            self.maintenance_native_support(generated=generated)
         context = self.promoted_worktree_fixture(generated=generated, legacy_repair_control=True,
                                                  large_repair_source=True)
         if nested_repair:
@@ -17143,88 +17693,95 @@ class NecessityExecutionTest(unittest.TestCase):
             held_repair = {path: path.read_bytes() for path in (
                 repair / repair_path, repair / "docs/plan/plan.md", repair / "allowed.txt",
                 Path(repair_record["record"]))}
-            subrepair_path = "docs/plan/active/005-subrepair.md"
-            declaration, prepared = prepare("nested-subrepair-declaration", "nested-subrepair-author", direct=True)
-            (declaration / repair_path).write_text(reader.repair_metadata_content(
-                (declaration / repair_path).read_text(), subrepair_path, checked=False,
-                reason="the confirmed repair failure needs its independently classified subrepair"))
-            subrepair_text = re.sub(
-                r"(?m)^primary_invariant: .+$", "primary_invariant: the subrepair preserves its own distinct product condition",
-                self.repair_proposal_content, count=1)
-            (declaration / subrepair_path).write_text(subrepair_text)
-            active = declaration / "docs/plan/plan.md"
-            active.write_text(active.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
-                              + "005\t" + subrepair_path + "\tin_progress\n")
-            commit(declaration, "Publish the classified repair's own independent subrepair")
-            publish("nested-subrepair-declaration", "nested-subrepair-author", declaration, prepared, direct=True)
-            subrepair, prepared = prepare(subrepair_path, "nested-subrepair-owner")
-            select(subrepair)
-            self.initialize_plan(subrepair_path, "actual-nested-independent-subrepair")
-            self.assertEqual(self.snapshot()["prior_execution"]["transition"]["source_genesis_digest"],
-                             failed_repair["genesis_digest"])
-            (subrepair / "allowed.txt").write_text("the actual subrepair product\n")
-            self.route()
-            self.review(session="nested-subrepair-offline-clearing")
-            subrepair_archive = self.accept_and_archive(subrepair_path)
-            accepted_subrepair, subrepair_state = self.snapshot(), self.state
-            protected[subrepair_state] = subrepair_state.read_bytes()
-            publish(subrepair_path, "nested-subrepair-owner", subrepair, prepared)
-            for path, original in held_repair.items():
-                self.assertEqual(path.read_bytes(), original, str(path))
-            assert_source_held()
-            # A checked repair need not be the immediately preceding execution.
-            unrelated_path = "docs/plan/active/006-intervening.md"
-            declaration, prepared = prepare("nested-intervening-declaration", "nested-intervening-author", direct=True)
-            (declaration / repair_path).write_text(
-                (declaration / repair_path).read_text().replace(subrepair_path, subrepair_archive))
-            (declaration / unrelated_path).write_text(re.sub(
-                r"(?m)^primary_invariant: .+$", "primary_invariant: preserve independently accepted intervening work",
-                self.repair_proposal_content, count=1))
-            active = declaration / "docs/plan/plan.md"
-            active.write_text(active.read_text() + "006\t" + unrelated_path + "\tin_progress\n")
-            commit(declaration, "Publish unrelated work without reopening either stopped source")
-            publish("nested-intervening-declaration", "nested-intervening-author", declaration, prepared, direct=True)
-            unrelated, prepared = prepare(unrelated_path, "nested-intervening-owner")
-            select(unrelated)
-            self.initialize_plan(unrelated_path, "actual-intervening-accepted-work")
-            (unrelated / "allowed.txt").write_text("independently accepted intervening product\n")
-            self.route()
-            self.review(session="nested-intervening-offline-clearing")
-            self.accept_and_archive(unrelated_path)
-            accepted_unrelated = self.snapshot()
-            unrelated_state = self.state
-            publish(unrelated_path, "nested-intervening-owner", unrelated, prepared)
-            activation, prepared = prepare("nested-repair-activation", "nested-repair-activation-owner", direct=True)
-            (activation / repair_path).write_text(reader.repair_metadata_content(
-                (activation / repair_path).read_text(), subrepair_archive, checked=True))
-            active = activation / "docs/plan/plan.md"
-            active.write_text(active.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
-            commit(activation, "Activate only the unchanged repair with its checked subrepair")
-            publish("nested-repair-activation", "nested-repair-activation-owner", activation, prepared, direct=True)
-            for path, original in held_repair.items():
-                self.assertEqual(path.read_bytes(), original, str(path))
-            failed_product = (repair / "allowed.txt").read_bytes()
-            subprocess.run(["git", "stash", "push", "-m", "Preserve the classified failed repair", "--", "allowed.txt"],
-                           cwd=repair, check=True, capture_output=True)
-            repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
-            self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
-            subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
-            resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
-                "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
-            self.assertEqual(resumed.returncode, 0, resumed.stderr)
-            select(repair)
-            self.initialize_plan(repair_path, "actual-fresh-same-repair-after-checked-subrepair")
-            fresh_repair = self.snapshot()
-            self.assertEqual(fresh_repair["prior_execution"]["genesis_digest"], accepted_unrelated["genesis_digest"])
-            self.assertEqual(fresh_repair["prior_execution"]["transition"]["source_genesis_digest"],
-                             failed_repair["genesis_digest"])
-            self.assertEqual(fresh_repair["prior_execution"]["transition"]["repair_genesis_digest"],
-                             accepted_subrepair["genesis_digest"])
-            self.assertNotEqual(fresh_repair["primary_invariant_digest"], stopped["primary_invariant_digest"])
-            self.assertNotEqual(fresh_repair["primary_invariant_digest"], accepted_subrepair["primary_invariant_digest"])
-            self.assertGreaterEqual(fresh_repair["prior_execution"]["cumulative_known"]["formal_reviews"],
-                                    failed_repair["current_work"]["formal_reviews"])
-            assert_source_held()
+            if maintenance_mode is not None:
+                if not self.maintenance_nested_transaction(repair_path=repair_path, failed_repair=failed_repair,
+                        failed_repair_state=failed_repair_state, held_repair=held_repair, source_ref=source_ref,
+                        publication=publication, prefix=prefix, environment=environment, prepare=prepare, commit=commit,
+                        publish=publish, select=select, assert_source_held=assert_source_held, mode=maintenance_mode):
+                    return
+            else:
+                subrepair_path = "docs/plan/active/005-subrepair.md"
+                declaration, prepared = prepare("nested-subrepair-declaration", "nested-subrepair-author", direct=True)
+                (declaration / repair_path).write_text(reader.repair_metadata_content(
+                    (declaration / repair_path).read_text(), subrepair_path, checked=False,
+                    reason="the confirmed repair failure needs its independently classified subrepair"))
+                subrepair_text = re.sub(
+                    r"(?m)^primary_invariant: .+$", "primary_invariant: the subrepair preserves its own distinct product condition",
+                    self.repair_proposal_content, count=1)
+                (declaration / subrepair_path).write_text(subrepair_text)
+                active = declaration / "docs/plan/plan.md"
+                active.write_text(active.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
+                                  + "005\t" + subrepair_path + "\tin_progress\n")
+                commit(declaration, "Publish the classified repair's own independent subrepair")
+                publish("nested-subrepair-declaration", "nested-subrepair-author", declaration, prepared, direct=True)
+                subrepair, prepared = prepare(subrepair_path, "nested-subrepair-owner")
+                select(subrepair)
+                self.initialize_plan(subrepair_path, "actual-nested-independent-subrepair")
+                self.assertEqual(self.snapshot()["prior_execution"]["transition"]["source_genesis_digest"],
+                                 failed_repair["genesis_digest"])
+                (subrepair / "allowed.txt").write_text("the actual subrepair product\n")
+                self.route()
+                self.review(session="nested-subrepair-offline-clearing")
+                subrepair_archive = self.accept_and_archive(subrepair_path)
+                accepted_subrepair, subrepair_state = self.snapshot(), self.state
+                protected[subrepair_state] = subrepair_state.read_bytes()
+                publish(subrepair_path, "nested-subrepair-owner", subrepair, prepared)
+                for path, original in held_repair.items():
+                    self.assertEqual(path.read_bytes(), original, str(path))
+                assert_source_held()
+                # A checked repair need not be the immediately preceding execution.
+                unrelated_path = "docs/plan/active/006-intervening.md"
+                declaration, prepared = prepare("nested-intervening-declaration", "nested-intervening-author", direct=True)
+                (declaration / repair_path).write_text(
+                    (declaration / repair_path).read_text().replace(subrepair_path, subrepair_archive))
+                (declaration / unrelated_path).write_text(re.sub(
+                    r"(?m)^primary_invariant: .+$", "primary_invariant: preserve independently accepted intervening work",
+                    self.repair_proposal_content, count=1))
+                active = declaration / "docs/plan/plan.md"
+                active.write_text(active.read_text() + "006\t" + unrelated_path + "\tin_progress\n")
+                commit(declaration, "Publish unrelated work without reopening either stopped source")
+                publish("nested-intervening-declaration", "nested-intervening-author", declaration, prepared, direct=True)
+                unrelated, prepared = prepare(unrelated_path, "nested-intervening-owner")
+                select(unrelated)
+                self.initialize_plan(unrelated_path, "actual-intervening-accepted-work")
+                (unrelated / "allowed.txt").write_text("independently accepted intervening product\n")
+                self.route()
+                self.review(session="nested-intervening-offline-clearing")
+                self.accept_and_archive(unrelated_path)
+                accepted_unrelated = self.snapshot()
+                unrelated_state = self.state
+                publish(unrelated_path, "nested-intervening-owner", unrelated, prepared)
+                activation, prepared = prepare("nested-repair-activation", "nested-repair-activation-owner", direct=True)
+                (activation / repair_path).write_text(reader.repair_metadata_content(
+                    (activation / repair_path).read_text(), subrepair_archive, checked=True))
+                active = activation / "docs/plan/plan.md"
+                active.write_text(active.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+                commit(activation, "Activate only the unchanged repair with its checked subrepair")
+                publish("nested-repair-activation", "nested-repair-activation-owner", activation, prepared, direct=True)
+                for path, original in held_repair.items():
+                    self.assertEqual(path.read_bytes(), original, str(path))
+                failed_product = (repair / "allowed.txt").read_bytes()
+                subprocess.run(["git", "stash", "push", "-m", "Preserve the classified failed repair", "--", "allowed.txt"],
+                               cwd=repair, check=True, capture_output=True)
+                repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
+                self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
+                subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
+                resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
+                    "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                select(repair)
+                self.initialize_plan(repair_path, "actual-fresh-same-repair-after-checked-subrepair")
+                fresh_repair = self.snapshot()
+                self.assertEqual(fresh_repair["prior_execution"]["genesis_digest"], accepted_unrelated["genesis_digest"])
+                self.assertEqual(fresh_repair["prior_execution"]["transition"]["source_genesis_digest"],
+                                 failed_repair["genesis_digest"])
+                self.assertEqual(fresh_repair["prior_execution"]["transition"]["repair_genesis_digest"],
+                                 accepted_subrepair["genesis_digest"])
+                self.assertNotEqual(fresh_repair["primary_invariant_digest"], stopped["primary_invariant_digest"])
+                self.assertNotEqual(fresh_repair["primary_invariant_digest"], accepted_subrepair["primary_invariant_digest"])
+                self.assertGreaterEqual(fresh_repair["prior_execution"]["cumulative_known"]["formal_reviews"],
+                                        failed_repair["current_work"]["formal_reviews"])
+                assert_source_held()
         (repair / "allowed.txt").write_text("repaired\n")
         self.route()
         self.review(session="versioned-independent-repair-offline-clearing")
@@ -17332,14 +17889,17 @@ class NecessityExecutionTest(unittest.TestCase):
                 self.assertEqual(source_pointer.read_bytes(), pointer_before_activation)
                 assert_source_held()
             wrong = json.loads(json.dumps(spec_value))
-            wrong["repair"]["repair_execution_state"] = str(subrepair_state)
-            refused_nested_proof("accepted-descendant-is-not-the-required-repair", wrong)
+            wrong["repair"]["repair_execution_state"] = str(subrepair_state if maintenance_mode is None else failed_repair_state)
+            refused_nested_proof("accepted-descendant-is-not-the-required-repair" if maintenance_mode is None
+                                 else "unaccepted-original-is-not-the-required-repair", wrong)
             for label, changed in (
                 ("source-invariant", re.sub(r"(?m)^primary_invariant: .+$",
                                            "primary_invariant: an unauthorized replacement invariant",
                                            activation_before.decode(), count=1)),
                 ("source-scope", activation_before.decode().replace(
                     "write_scope:\n", "write_scope:\n  - unauthorized.txt\n", 1)),
+                ("source-validation", activation_before.decode().replace(
+                    "\nvalidation:\n", "\nvalidation:\n  - false\n", 1)),
             ):
                 self.assertNotEqual(changed.encode(), activation_before)
                 (receiver / source_path).write_text(changed)
@@ -17371,15 +17931,32 @@ class NecessityExecutionTest(unittest.TestCase):
             finally:
                 registry.unlink(missing_ok=True)
                 original_registry.rename(registry)
-            checked_subrepair = receiver / subrepair_archive
-            checked_bytes = checked_subrepair.read_bytes()
-            changed_checked = checked_bytes.replace(b"status: checked", b"status: in_progress", 1)
-            self.assertNotEqual(changed_checked, checked_bytes)
-            checked_subrepair.write_bytes(changed_checked)
-            try:
-                refused_nested_proof("changed-checked-subrepair-publication", spec_value)
-            finally:
-                checked_subrepair.write_bytes(checked_bytes)
+            if maintenance_mode is None:
+                checked_subrepair = receiver / subrepair_archive
+                checked_bytes = checked_subrepair.read_bytes()
+                changed_checked = checked_bytes.replace(b"status: checked", b"status: in_progress", 1)
+                self.assertNotEqual(changed_checked, checked_bytes)
+                checked_subrepair.write_bytes(changed_checked)
+                try:
+                    refused_nested_proof("changed-checked-subrepair-publication", spec_value)
+                finally:
+                    checked_subrepair.write_bytes(checked_bytes)
+            else:
+                receipt_path = Path(self.maintenance_correspondence["path"])
+                receipt_bytes = receipt_path.read_bytes()
+                unavailable_receipt = receipt_path.with_name(receipt_path.name + ".unavailable-for-R")
+                receipt_path.rename(unavailable_receipt)
+                try:
+                    refused_nested_proof("missing-accepted-maintenance-correspondence", spec_value)
+                finally:
+                    unavailable_receipt.rename(receipt_path)
+                changed_receipt = json.loads(receipt_bytes)
+                changed_receipt["core"]["original_failure_digest"] = digest("a foreign failed operation")
+                receipt_path.write_text(json.dumps(changed_receipt))
+                try:
+                    refused_nested_proof("changed-accepted-maintenance-correspondence", spec_value)
+                finally:
+                    receipt_path.write_bytes(receipt_bytes)
             assert_source_held()
         exercise_metadata_recovery(activation_reader, receiver, activation_request, spec_value,
                                    [source_state, repair_state], activation_before)
@@ -17468,7 +18045,9 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=publication), candidate)
         runtime_states = [context["predecessor_state"], source_state, repair_state, self.state]
         if nested_repair:
-            runtime_states.extend((failed_repair_state, subrepair_state, unrelated_state))
+            runtime_states.append(failed_repair_state)
+            if maintenance_mode is None:
+                runtime_states.extend((subrepair_state, unrelated_state))
         unavailable = [source_pointer, self.f.registry]
         for state_path in runtime_states:
             runtime = json.loads(state_path.read_bytes())
@@ -17535,6 +18114,18 @@ class NecessityExecutionTest(unittest.TestCase):
         verified = subprocess.run([sys.executable, str(final_observer / prefix / "restructure-plan.py"), "--verify"],
                                   cwd=final_observer, text=True, capture_output=True, env=environment)
         self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_accepted_maintenance_source_reaches_versioned_dependent(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
+
+    def test_accepted_maintenance_rejects_invalid_first_packet_without_resend(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="invalid-first")
+
+    def test_accepted_maintenance_rejects_reused_global_reviewer_session(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="reuse-session")
 
     def test_versioned_repair_rebind_maintenance_pin_composition(self):
         self.exercise_versioned_repair_metadata_composition(generated=INSTALLED_SCRIPTS is not None)

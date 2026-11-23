@@ -7,6 +7,9 @@ scripts/project_workflow/process_runtime.py
 scripts/project_workflow/native_review_inputs.py
 scripts/project_workflow/native_review_execution.py
 scripts/project_workflow/parent_authority.py
+scripts/plan-execution-state.py
+scripts/project_workflow/repair_validation.py
+scripts/restructure-plan.py
 scripts/parallel-plan-state.py
 docs/agent/SPEC_HARNESS_EVALUATION.md
 docs/agent/harness-instructions.json

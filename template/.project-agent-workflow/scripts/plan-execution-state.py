@@ -350,6 +350,12 @@ REVIEWER_REGISTRY_REFERENCE_KEYS = {
 REVIEWER_REGISTRY_HEADER_KEYS = {
     "record_type", "schema_version", "registry_id", "path_digest", "genesis_digest",
 }
+MAINTENANCE_REVIEW_REGISTRY_EVENT_KEYS = {
+    "record_type", "schema_version", "sequence", "registry_id",
+    "reviewer_session_digest", "source_genesis_digest",
+    "maintenance_request_digest", "maintenance_receipt_digest",
+    "previous_event_digest", "event_digest",
+}
 REVIEWER_REGISTRY_EVENT_KEYS = {
     "record_type", "schema_version", "sequence", "registry_id",
     "reviewer_session_digest", "plan_digest", "run_id", "event_id",
@@ -5457,26 +5463,32 @@ def read_reviewer_registry(path: Path, *, require_private: bool = False) -> dict
     events: list[dict[str, Any]] = []
     for sequence, event in enumerate(records[1:], start=1):
         is_cloud = review_mode(event) == "delegated_cloud"
-        if is_cloud:
+        is_maintenance = event.get("record_type") == "accepted_maintenance_review_admission"
+        if is_maintenance:
+            if set(event) != MAINTENANCE_REVIEW_REGISTRY_EVENT_KEYS or type(event["schema_version"]) is not int:
+                raise StateError("maintenance reviewer admission has an invalid exact shape")
+        elif is_cloud:
             cloud_registry_event_valid(event)
         elif set(event) != REVIEWER_REGISTRY_EVENT_KEYS:
             raise StateError("reviewer session registry event has an invalid exact shape")
         if (
-            event["record_type"] != ("cloud_source_admission" if is_cloud else "reviewer_session_admission")
+            event["record_type"] != ("accepted_maintenance_review_admission" if is_maintenance else
+                                     "cloud_source_admission" if is_cloud else "reviewer_session_admission")
             or event["schema_version"] != (2 if is_cloud else REVIEWER_REGISTRY_SCHEMA_VERSION)
             or event["sequence"] != sequence
             or isinstance(event["sequence"], bool)
             or event["registry_id"] != header["registry_id"]
         ):
             raise StateError("reviewer session registry event identity mismatch")
-        for field in (
-            "plan_digest", "execution_genesis_digest",
-            "review_receipt_digest", "previous_event_digest", "event_digest",
-        ):
+        identity_fields = (
+            ("source_genesis_digest", "maintenance_request_digest", "maintenance_receipt_digest")
+            if is_maintenance else ("plan_digest", "execution_genesis_digest", "review_receipt_digest")
+        )
+        for field in (*identity_fields, "previous_event_digest", "event_digest"):
             require_digest(event[field], field)
         if not is_cloud:
             require_digest(event["reviewer_session_digest"], "reviewer_session_digest")
-        if not ID_RE.fullmatch(event["run_id"]) or not ID_RE.fullmatch(event["event_id"]):
+        if not is_maintenance and (not ID_RE.fullmatch(event["run_id"]) or not ID_RE.fullmatch(event["event_id"])):
             raise StateError("reviewer session registry event id is invalid")
         if event["previous_event_digest"] != previous_digest:
             raise StateError("reviewer session registry event chain mismatch")
@@ -5594,7 +5606,8 @@ def admit_reviewer_session(
         }
         prior = registry["reviewers"].get(reviewer_session_digest)
         if prior is not None:
-            if all(prior[key] == value for key, value in admission_identity.items()):
+            if (prior["record_type"] == "reviewer_session_admission"
+                    and all(prior[key] == value for key, value in admission_identity.items())):
                 return prior
             raise StateError("reviewer session cannot be reused across numbered plans")
         event = {
@@ -5619,6 +5632,55 @@ def admit_reviewer_session(
             handle.flush()
             os.fsync(handle.fileno())
         return event
+
+
+def admit_maintenance_reviewer_session(
+    path: Path, *, reviewer_session_digest: str, source_genesis_digest: str,
+    maintenance_request_digest: str, maintenance_receipt_digest: str,
+    predecessor_reference: dict[str, Any],
+) -> dict[str, Any]:
+    """Admit an actual standalone request, never a maintenance execution genesis."""
+    identity = {
+        "reviewer_session_digest": reviewer_session_digest,
+        "source_genesis_digest": source_genesis_digest,
+        "maintenance_request_digest": maintenance_request_digest,
+        "maintenance_receipt_digest": maintenance_receipt_digest,
+    }
+    for field, value in identity.items():
+        require_digest(value, field)
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        return _admit_maintenance_reviewer_session_locked(
+            path, identity=identity, predecessor_reference=predecessor_reference)
+
+
+def _admit_maintenance_reviewer_session_locked(
+    path: Path, *, identity: dict[str, str], predecessor_reference: dict[str, Any],
+) -> dict[str, Any]:
+    """Append after the caller validates identity and holds the canonical EX lock."""
+    registry = read_reviewer_registry(path, require_private=True)
+    validate_reviewer_registry_reference(predecessor_reference, registry, exact=False)
+    prior = registry["reviewers"].get(identity["reviewer_session_digest"])
+    if prior is not None:
+        if (prior["record_type"] == "accepted_maintenance_review_admission"
+                and all(prior[key] == value for key, value in identity.items())):
+            return prior
+        raise StateError("reviewer session cannot be reused across admission purposes")
+    event = {
+        "record_type": "accepted_maintenance_review_admission",
+        "schema_version": REVIEWER_REGISTRY_SCHEMA_VERSION,
+        "sequence": len(registry["events"]) + 1,
+        "registry_id": registry["header"]["registry_id"],
+        **identity,
+        "previous_event_digest": registry["event_chain_digest"],
+    }
+    event["event_digest"] = canonical_digest(event)
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "ab") as handle:
+        handle.write(canonical_registry_record(event))
+        handle.flush()
+        os.fsync(handle.fileno())
+    return event
 
 
 def empty_execution_event(
@@ -9595,6 +9657,12 @@ def necessity_private_read(path: Path, maximum: int = EXECUTION_STATE_MAX_BYTES)
         data = os.read(descriptor, maximum + 1)
         if len(data) > maximum:
             raise StateError("prospective individual record exceeds its size bound")
+        fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid",
+                  "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+        identity = tuple(getattr(metadata, field) for field in fields)
+        if any(tuple(getattr(observed, field) for field in fields) != identity
+               for observed in (os.fstat(descriptor), path.stat(follow_symlinks=False))):
+            raise StateError("prospective private evidence changed while being observed")
         return data
     finally:
         os.close(descriptor)
@@ -9744,9 +9812,34 @@ def necessity_published_module(path: Path, name: str, *, data_root: Path | None 
     commit = policy["value"]["controller_adoption_commit"] or current_head(root)
     matches = [relative for relative, physical in necessity_control_paths(root)
                if physical.resolve() == path.resolve()]
+    native_dependency = False
+    if not matches:
+        # These unchanged native primitives are selected from adopted Git, not
+        # imported from a candidate checkout or added to ordinary startup gates.
+        base = Path(__file__).resolve().parent
+        prefix = ".project-agent-workflow/scripts/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file() else "scripts/"
+        matches = [
+            prefix + candidate.relative_to(base).as_posix()
+            for filename in ("native_review_execution.py", "parent_authority.py", "process_runtime.py")
+            for candidate in (base / filename, base / "project_workflow" / filename)
+            if candidate.resolve() == path.resolve()
+        ]
+        native_dependency = bool(matches)
     if len(matches) != 1:
         raise StateError("prospective module has no unique published executable binding")
-    raw = git_output(root, "show", f"{commit}:{matches[0]}")
+    if native_dependency:
+        entry = git_output(root, "ls-tree", "-lz", commit, "--", matches[0])
+        metadata, separator, filename = entry.partition(b"\t")
+        fields = metadata.split()
+        if (not separator or filename != matches[0].encode() + b"\0" or len(fields) != 4
+                or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"
+                or not fields[3].isdigit() or not 0 < int(fields[3]) <= 256 * 1024):
+            raise StateError("native dependency is not a bounded adopted regular source blob")
+        raw = git_output(root, "cat-file", "blob", fields[2].decode("ascii"))
+        if len(raw) != int(fields[3]):
+            raise StateError("native dependency differs from its adopted source blob")
+    else:
+        raw = git_output(root, "show", f"{commit}:{matches[0]}")
     module = ModuleType(name)
     module.__file__ = str(path)
     sys.modules[name] = module
@@ -10971,8 +11064,13 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         parent_timeout = isinstance(transition, dict) and transition.get("kind") == "parent_validation_timeout"
         if parent_timeout:
             necessity_parent_timeout_reference(transition, previous, child)
+        maintenance = isinstance(transition, dict) and transition.get("kind") == "accepted_maintenance_resume"
+        if maintenance:
+            observed = necessity_repair_validation().maintenance_transition(sys.modules[__name__], transition, previous, child)
+            for key, value in observed.items():
+                expected[key] += value
         correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
-        if (changed_policy or correction) and not independent and not parent_timeout:
+        if (changed_policy or correction) and not independent and not parent_timeout and not maintenance:
             if changed_policy and previous["state"] == "accepted":
                 if transition is not None and (
                         not isinstance(transition, dict) or transition.get("kind") != "checked_repair_resume"):
@@ -10989,7 +11087,7 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         if transition is not None:
             if not isinstance(transition, dict) or transition.get("kind") not in {
                 "reconstruction", "independent_repair", "checked_repair_resume", "independent_work",
-                "parent_validation_timeout",
+                "parent_validation_timeout", "accepted_maintenance_resume",
             }:
                 raise StateError("retained transition has no concrete admitted operation")
             if transition["kind"] == "reconstruction":
@@ -11136,6 +11234,14 @@ def necessity_checked_repair(
             resumed_sources.add(stopped["genesis_digest"])
             if stopped["genesis_digest"] in originals:
                 originals[genesis] = originals[stopped["genesis_digest"]]
+        elif transition and transition.get("kind") == "accepted_maintenance_resume":
+            stopped = retained.get(transition.get("source_genesis_digest"))
+            if stopped is None or stopped["genesis_digest"] in resumed_sources:
+                raise StateError("retained maintenance resumption has missing, cyclic or forked original proof")
+            necessity_repair_validation().maintenance_transition(sys.modules[__name__], transition, stopped, item)
+            resumed_sources.add(stopped["genesis_digest"])
+            if stopped["genesis_digest"] in originals:
+                originals[genesis] = originals[stopped["genesis_digest"]]
         retained[genesis] = item
     repairs = [(item, originals[item["genesis_digest"]]) for item in ancestors
                if item["state"] == "accepted" and item["genesis_digest"] in originals
@@ -11147,8 +11253,15 @@ def necessity_checked_repair(
 
 def necessity_init(args: argparse.Namespace) -> None:
     timeout_input = getattr(args, "parent_timeout_evidence", None)
-    if timeout_input and getattr(args, "independent_work_evidence", None):
-        raise StateError("parent timeout and independent work are distinct admissions")
+    maintenance_input = getattr(args, "maintenance_correspondence", None)
+    maintenance_digest = getattr(args, "maintenance_correspondence_digest", None)
+    if (maintenance_input is None) != (maintenance_digest is None):
+        raise StateError("maintenance admission requires both its exact correspondence and inspected digest")
+    if maintenance_input is not None:
+        necessity_private_destination(maintenance_input, "accepted maintenance correspondence")
+        require_digest(maintenance_digest, "accepted maintenance correspondence digest")
+    if sum(bool(value) for value in (timeout_input, maintenance_input, getattr(args, "independent_work_evidence", None))) > 1:
+        raise StateError("parent timeout, independent work and accepted maintenance are distinct admissions")
     if (args.implementation_mode != "parent_direct" or getattr(args, "review_mode", "native") != "native"
             or args.group_state or args.group_permit or args.predecessor_state or args.predecessor_checkpoint):
         raise StateError("prospective admission is serial parent-direct; no inherited candidate/group authority")
@@ -11158,7 +11271,7 @@ def necessity_init(args: argparse.Namespace) -> None:
     necessity_verify_control(policy)
     if not args.reviewer_registry:
         raise StateError("prospective execution requires its canonical reviewer registry")
-    if timeout_input:
+    if timeout_input or maintenance_input:
         registry_path = necessity_private_destination(
             str(Path(args.reviewer_registry).absolute()), "parent timeout reviewer registry")
         registry_snapshot = snapshot_reviewer_registry(registry_path, existing_private=True)
@@ -11167,7 +11280,7 @@ def necessity_init(args: argparse.Namespace) -> None:
     registry = reviewer_registry_reference(registry_snapshot)
     path = necessity_private_destination(str(Path(args.state).absolute()), "prospective execution state")
     require_outside_repository(Path(args.lifecycle_state), "prospective lifecycle")
-    if getattr(args, "independent_work_evidence", None):
+    if getattr(args, "independent_work_evidence", None) or maintenance_input:
         lifecycle = necessity_private_destination(str(Path(args.lifecycle_state).absolute()), "independent lifecycle")
         necessity_independent_external_paths(path, lifecycle)
     root = repository_root()
@@ -11203,7 +11316,7 @@ def necessity_init(args: argparse.Namespace) -> None:
     index_path = necessity_index(root)
     previous_pointer_bytes = necessity_private_read(index_path) if index_path.exists() else None
     independent_input = getattr(args, "independent_work_evidence", None)
-    if (independent_input or timeout_input) and previous_pointer_bytes is None:
+    if (independent_input or timeout_input or maintenance_input) and previous_pointer_bytes is None:
         raise StateError("retained-source admission requires its existing canonical source")
     if index_path.exists():
         previous = necessity_pointer(root)
@@ -11217,6 +11330,9 @@ def necessity_init(args: argparse.Namespace) -> None:
         if previous_review:
             validate_reviewer_registry_reference(previous_review["evidence"]["registry_reference"], registry_snapshot, exact=False)
         transition = None
+        maintenance_counts = {}
+        if necessity_repair_validation().maintenance_pending(sys.modules[__name__], previous_state) and not maintenance_input:
+            raise StateError("retained maintenance native effect is unsettled; no alternate source admission or reset")
         if previous_state["current_work"]["open_review"] or previous_state["current_work"]["open_correction"] or previous_state["current_work"]["hold"]:
             raise StateError("another prospective operation or actual authority hold remains unsettled")
         if timeout_input and previous_state["state"] != "diagnosis_required":
@@ -11233,6 +11349,22 @@ def necessity_init(args: argparse.Namespace) -> None:
                 "path": str(authorization), "digest": digest(necessity_private_read(authorization))}}
             necessity_parent_timeout_reference(transition, previous_state, state, admission=True)
             necessity_published("docs/plan/plan.md")
+        elif maintenance_input:
+            if previous_state["state"] != "repair_required" or previous_state["plan_path"] != args.plan:
+                raise StateError("accepted maintenance admits only the same independently classified stopped source")
+            helper = necessity_repair_validation()
+            protected = {Path(previous["state_path"]), Path(previous_state["journal"]["path"]),
+                         Path(previous_state["reviewer_registry_path"]), index_path,
+                         helper.maintenance_claim_path(sys.modules[__name__], previous_state)}
+            if any(output == item or output.is_relative_to(item) for output in (path, Path(args.lifecycle_state), journal)
+                   for item in protected):
+                raise StateError("maintenance fresh source destination aliases retained original evidence")
+            transition = {"kind": "accepted_maintenance_resume", "source_genesis_digest": previous_state["genesis_digest"],
+                "failure_digest": previous_state["current_work"]["failure"]["event_digest"],
+                "diagnosis_digest": previous_state["current_work"]["diagnosis"]["event_digest"],
+                "classification_digest": previous_state["current_work"]["classification"]["event_digest"],
+                "correspondence": {"path": maintenance_input, "digest": maintenance_digest}}
+            maintenance_counts = helper.maintenance_transition(sys.modules[__name__], transition, previous_state, state)
         elif resumed:
             if previous_state["state"] != "accepted":
                 raise StateError("ancestor resumption cannot abandon the current unfinished execution")
@@ -11271,6 +11403,8 @@ def necessity_init(args: argparse.Namespace) -> None:
             counters = {key: counters[key] + inherited["cumulative_known"][key] for key in NECESSITY_COUNTERS}
         if transition and transition["kind"] == "reconstruction":
             counters["reconstructions"] += 1
+        for key, value in maintenance_counts.items():
+            counters[key] += value
         state["prior_execution"] = {"state_path": previous["state_path"],
             "genesis_digest": previous_state["genesis_digest"], "event_chain_digest": previous_state["event_chain_digest"],
             "plan": previous_state["plan_path"], "state": previous_state["state"], "cumulative_known": counters,
@@ -11301,6 +11435,14 @@ def necessity_init(args: argparse.Namespace) -> None:
         observed_pointer = necessity_private_read(index_path) if index_path.exists() else None
         if observed_pointer != previous_pointer_bytes:
             raise StateError("prospective current execution changed before admission")
+        if previous_pointer_bytes is not None:
+            helper = necessity_repair_validation()
+            if helper.maintenance_pending(sys.modules[__name__], previous_state) and not maintenance_input:
+                raise StateError("maintenance effect was claimed before this source admission; retain the stopped source")
+            if maintenance_input:
+                retained_source = read_state(Path(state["prior_execution"]["state_path"]))
+                if helper.maintenance_transition(sys.modules[__name__], state["prior_execution"]["transition"], retained_source, state) != maintenance_counts:
+                    raise StateError("maintenance source observations changed under its admission lock")
         if independent_input:
             retained_source = read_state(Path(state["prior_execution"]["state_path"]))
             necessity_independent_reference(state["prior_execution"]["transition"], retained_source, state, admission=True)
@@ -11750,6 +11892,24 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
         necessity_current_work(args)
         return True
+    if args.command in {"maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept"}:
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        policy = necessity_policy("docs/agent/delegation-policy.json", current_head(repository_root()), adopted=True)
+        necessity_verify_control(policy)
+        helper = necessity_repair_validation()
+        if args.command == "maintenance-review-dispatch":
+            helper.maintenance_dispatch(sys.modules[__name__], args)
+        elif args.command == "maintenance-review-accept":
+            helper.maintenance_accept(sys.modules[__name__], args)
+        else:
+            reference = {"path": args.maintenance_originals, "digest": args.maintenance_originals_digest}
+            source, _checked, _policy, _registry = helper.maintenance_context(sys.modules[__name__], reference)
+            print(json.dumps({"structural_originals_checked": True, "fresh_native_review_required": True,
+                              "source_genesis_digest": source["genesis_digest"], "source_resumed": False}, sort_keys=True))
+        return True
     if args.command in {"init", "prepare-parent-direct"}:
         policy_path = getattr(args, "execution_policy", None)
         default = repository_root() / "docs/agent/delegation-policy.json"
@@ -11786,7 +11946,8 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
                     raise StateError("prospective preparation retains an existing execution")
                 necessity_task_binding(args.plan, "preparing prospective execution")
                 if (getattr(args, "independent_work_evidence", None)
-                        or getattr(args, "parent_timeout_evidence", None)) and not destinations[2].exists():
+                        or getattr(args, "parent_timeout_evidence", None)
+                        or getattr(args, "maintenance_correspondence", None)) and not destinations[2].exists():
                     raise StateError("retained-source preparation must preserve its existing canonical reviewer registry")
                 if not destinations[2].exists():
                     initialize_reviewer_registry(argparse.Namespace(output=str(destinations[2])))
@@ -11806,7 +11967,8 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
                 return True
             necessity_init(args)
             return True
-        if getattr(args, "independent_work_evidence", None) or getattr(args, "parent_timeout_evidence", None):
+        if (getattr(args, "independent_work_evidence", None) or getattr(args, "parent_timeout_evidence", None)
+                or getattr(args, "maintenance_correspondence", None)):
             raise StateError("retained-source admission requires the adopted prospective execution policy")
         return False
     if args.command in {"continue", "continue-final", "continue-fourth-review", "resolve-owner"}:
@@ -11943,6 +12105,8 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--execution-policy-commit")
     init.add_argument("--independent-work-evidence")
     init.add_argument("--parent-timeout-evidence")
+    init.add_argument("--maintenance-correspondence")
+    init.add_argument("--maintenance-correspondence-digest")
     init.set_defaults(handler=init_state)
     standing = sub.add_parser("standing-authorization")
     standing.add_argument("state")
@@ -12150,7 +12314,24 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--execution-policy-commit")
     prepare.add_argument("--independent-work-evidence")
     prepare.add_argument("--parent-timeout-evidence")
+    prepare.add_argument("--maintenance-correspondence")
+    prepare.add_argument("--maintenance-correspondence-digest")
     prepare.set_defaults(handler=prepare_parent_direct_execution)
+    for name in ("maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept"):
+        maintenance = sub.add_parser(name)
+        if name != "maintenance-review-accept":
+            maintenance.add_argument("--maintenance-originals", required=True)
+            maintenance.add_argument("--maintenance-originals-digest", required=True)
+        if name != "maintenance-originals-check":
+            maintenance.add_argument("--evidence-directory", required=True)
+        if name == "maintenance-review-dispatch":
+            maintenance.add_argument("--native-run-id", required=True)
+            maintenance.add_argument("--native-executable", required=True)
+            maintenance.add_argument("--native-executable-digest", required=True)
+            maintenance.add_argument("--native-account-home")
+            maintenance.add_argument("--provider-configured", action="store_true")
+            maintenance.add_argument("--task-authorized", action="store_true")
+        maintenance.set_defaults(handler=necessity_unsupported_operation)
     current_work = sub.add_parser("current-work")
     current_work.add_argument("--state")
     current_work.set_defaults(handler=necessity_current_work)
