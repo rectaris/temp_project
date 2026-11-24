@@ -930,7 +930,10 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
-      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin
+      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
+      NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
+      NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
   else
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
       --installed-scripts "$1/.project-agent-workflow/scripts" \
@@ -939,7 +942,10 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
-      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin
+      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
+      NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
+      NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
   fi
 }
 
