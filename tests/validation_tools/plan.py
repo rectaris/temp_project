@@ -4425,6 +4425,10 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             target = install / name
             target.write_bytes((ROOT / str(variant["source"]) / name).read_bytes())
             target.chmod(0o755)
+        if not variant["linted"]:
+            shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_bytes(PLANLIB.read_bytes())
         if variant["linted"]:
             spec = repo / self.COMPLETION_SPEC
             spec.parent.mkdir(parents=True, exist_ok=True)
@@ -4662,6 +4666,92 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     else:
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, "agent completion gate passed\n")
+
+    def test_pending_verification_refuses_completion_and_finalization_without_effects(self) -> None:
+        # Completed checkboxes and a passing offline note cannot discharge an
+        # explicitly unassigned acceptance method, even after a forged ready status.
+        for variant in self.COMPLETION_GATE_VARIANTS:
+            for operation in ("evidence", "complete", "finalize"):
+                with self.subTest(profile=variant["name"], operation=operation):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        repo = Path(tmp)
+                        self.build_completion_repo(
+                            repo, variant,
+                            plan_status="ready_to_archive" if operation == "finalize" else "in_progress",
+                            notes="- Partial offline state tests passed; whole acceptance remains unmet.",
+                        )
+                        plan = repo / self.COMPLETION_PLAN
+                        pending = json.dumps({
+                            "acceptance_sha256": self.witness_digest("Record the example work."),
+                            "reason": "Live acquisition and independent quality verification are not assigned.",
+                        })
+                        plan.write_text(plan.read_text().replace(
+                            "\n## Tasks", "\nvalidation_witness_schema: 1\nvalidation_witness_unassigned:\n  - " + pending + "\n\n## Tasks", 1
+                        ))
+                        finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
+                        (repo / finalizer).write_bytes(
+                            (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                        )
+                        (repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
+                        before = self.repository_state(repo)
+                        if operation == "finalize":
+                            result = self.run_in_repo(repo, str(finalizer), self.COMPLETION_PLAN)
+                        else:
+                            args = ("--check-completion-evidence",) if operation == "evidence" else ()
+                            result = self.run_completion_plan(repo, variant, *args, self.COMPLETION_PLAN)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("unassigned verification refuses", result.stderr)
+                        self.assertEqual(self.repository_state(repo), before)
+                        self.assertFalse((repo / "docs/plan/checked/2026").exists())
+                        self.assertFalse((repo / ".agent-artifacts").exists())
+
+    def test_legacy_evidence_probe_needs_no_pending_library_but_declarations_fail_closed(self) -> None:
+        for variant in self.COMPLETION_GATE_VARIANTS:
+            for key in ("validation_witness_unassigned", "validation_witness_unassigned ",
+                        "\tvalidation_witness_unassigned", "\xa0validation_witness_unassigned"):
+                with self.subTest(profile=variant["name"], key=key):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        repo = Path(tmp)
+                        self.build_completion_repo(repo, variant)
+                        shared = repo / (".project-agent-workflow/scripts/planlib.py" if variant["linted"]
+                                         else "template/.project-agent-workflow/scripts/planlib.py")
+                        shared.unlink()  # The old minimal probe did not install this dependency.
+                        legacy = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
+                        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+                        plan = repo / self.COMPLETION_PLAN
+                        plan.write_text(plan.read_text().replace(
+                            "\n## Tasks", "\n" + key + ":\n  - pending\n\n## Tasks", 1
+                        ))
+                        before = self.repository_state(repo)
+                        pending = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
+                        self.assertEqual(pending.returncode, 1)
+                        self.assertIn("missing canonical plan verification authority", pending.stderr)
+                        self.assertEqual(self.repository_state(repo), before)
+
+    def test_root_admission_refuses_unassigned_verification_before_acceptance(self) -> None:
+        module = load_module(self.ROOT_POLICY, "root_pending_admission")
+        pending = json.dumps({
+            "acceptance_sha256": self.witness_digest("Preserve the whole requirement."),
+            "reason": "The live whole-requirement verification method remains undesigned.",
+        })
+        text = self.admission_plan_text(
+            acceptance="acceptance:\n  - Preserve the whole requirement.\n",
+            validation_witness_unassigned="validation_witness_unassigned:\n  - " + pending + "\n",
+        )
+        self.assertIn("validation_witness_unassigned", module.ADMISSION_LIST_KEYS)
+        for status in ("in_progress", "ready_to_archive", "checked", "deferred"):
+            with self.subTest(status=status):
+                values = module.parse_plan_manifest(text.replace("status: in_progress", "status: " + status))
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as error:
+                    module.check_plan_admission("docs/plan/active/900-example.md", values)
+                self.assertIn("unassigned verification refuses", error.getvalue())
+        # Reading a backlog draft is permitted and preserves the unassigned
+        # declaration; missing/malformed reasons remain invalid there.
+        values = module.parse_plan_manifest(text.replace("status: in_progress", "status: backlog"))
+        module.check_plan_admission("docs/plan/backlog/900-example.md", values)
+        values["validation_witness_unassigned"] = [pending.replace("undesigned", "undesigned\\nnow")]
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            module.check_plan_admission("docs/plan/backlog/900-example.md", values)
 
     def test_completion_evidence_mode_reads_without_lifecycle_effects(self) -> None:
         accepted = {
@@ -5313,6 +5403,70 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     )
                     with self.assertRaises(module.CheckedIndexError):
                         module.validate_checked_index(root)
+
+    def test_unassigned_manifest_rejects_malformed_reasons_coverage_and_active_status(self):
+        module = load_module(PLANLIB, "unassigned_manifest")
+        acceptance = ["Keep authentic approval unresolved.", "Retain original refusal."]
+        records = [{"acceptance_sha256": module.acceptance_digest(text), "reason": "Live acquisition verification is not assigned."} for text in acceptance]
+        base = {"status": "backlog", "acceptance": acceptance, "validation_witness_schema": "1",
+                "validation": ["git diff --check"], "focused_validation": ["python3 tests/focused.py"],
+                "validation_witness_map": [], "validation_witness_unassigned": [json.dumps(r) for r in records]}
+        self.assertEqual(module.validate_validation_witness_map(base), [])
+        mutations = []
+        for reason in ("", " ", "TBD", "t.b.d.", "x" * 241, "語" * 81, "\ud800", None,
+                       *(f"reason{separator}continued" for separator in ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"))):
+            changed = dict(records[0]);changed["reason"] = reason
+            mutations.append({"validation_witness_unassigned": [json.dumps(changed), json.dumps(records[1])]})
+        mutations.extend([
+            {"status": "in_progress"}, {"status": "checked"}, {"validation_witness_schema": ""},
+            {"validation_witness_unassigned": [json.dumps(records[0])]},
+            {"validation_witness_unassigned": [json.dumps(records[0])] * 2},
+            {"validation_witness_unassigned": [json.dumps(r) for r in reversed(records)]},
+            {"validation_witness_unassigned": [json.dumps({**records[0], "witness": "git diff --check"}), json.dumps(records[1])]},
+            {"validation_witness_map": [json.dumps({"acceptance_sha256": records[0]["acceptance_sha256"], "stage": "focused", "witness": "python3 tests/focused.py"})]},
+        ])
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                with self.assertRaises(module.PlanError):
+                    module.validate_validation_witness_map({**base, **mutation})
+
+    def test_unassigned_lifecycle_refuses_before_plan_or_index_effects(self):
+        module = load_module(PLANLIB, "unassigned_lifecycle")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            module.ROOT = root
+            module.ACTIVE_DIR = root / "docs/plan/active"
+            module.BACKLOG_DIR = root / "docs/plan/backlog"
+            module.CHECKED_DIR = root / "docs/plan/checked"
+            module.SHELVED_DIR = root / "docs/plan/shelved"
+            module.PLAN = root / "docs/plan/plan.md"
+            module.BACKLOG_DIR.mkdir(parents=True)
+            module.ACTIVE_DIR.mkdir()
+            module.PLAN.write_text("# Active Plan\n\nNo active development items.\n", encoding="utf-8")
+            record = json.dumps({"acceptance_sha256": module.acceptance_digest("Keep approval unresolved."), "reason": "Authentic live approval has no assigned verification method."})
+            text = "status: backlog\nvalidation_witness_unassigned:\n  - " + record + "\n\n## Tasks\n"
+            source = module.BACKLOG_DIR / "991-unassigned.md"
+            source.write_text(text, encoding="utf-8")
+            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            operations = [
+                lambda: module.check_promotion("991", "docs/plan/backlog/991-unassigned.md", "docs/plan/active/991-unassigned.md"),
+                lambda: module.copy_with_status_exclusive("docs/plan/backlog/991-unassigned.md", "docs/plan/active/991-unassigned.md", "in_progress"),
+                lambda: module.require_predecessors_checked(source),
+                lambda: module.status_text(text, "in_progress"),
+                lambda: module.status_text(text, "checked"),
+            ]
+            for operation in operations:
+                with self.assertRaises(module.PlanError):
+                    operation()
+                self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
+            active = module.ACTIVE_DIR / source.name
+            active.write_text(text.replace("status: backlog", "status: in_progress"), encoding="utf-8")
+            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            with self.assertRaises(module.PlanError):
+                module.complete_transition("991", "docs/plan/active/991-unassigned.md", "in_progress")
+            with self.assertRaises(module.PlanError):
+                module.set_active_status("991", "docs/plan/active/991-unassigned.md", "in_progress", "ready_to_archive")
+            self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
 
 
 class PlanOverviewTest(unittest.TestCase):

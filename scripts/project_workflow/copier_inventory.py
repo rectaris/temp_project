@@ -424,6 +424,7 @@ SOURCE_REQUIRED = [
     "tests/test-sandboxed-plan-worker.py",
     "tests/opencode_go_helpers.py",
     "tests/test-validation-tools.py",
+    "tests/fixtures/orchestration/parent-authority-cli.py",
     "tests/test-verify-copier-update.py",
     "tests/test-copier-fixture-validator.py",
     "tests/select-copier-fixture-validator-tests.py",

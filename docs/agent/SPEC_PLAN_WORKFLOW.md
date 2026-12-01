@@ -248,6 +248,12 @@ A bounded descope reduces the acceptance set of the current plan without restruc
 - Indivisible Tier 1 work leaves the ledger in its existing stopped owner-decision state with its recorded reason and evidence preserved, and its single acceptance item unchanged. Refuse the descope because no nonempty partition exists; do not reopen the run, restart it as unstarted backlog work, fabricate an exhaustion or drift reason, or create a descope, repair, or reconstruction successor to obtain another execution budget. Only an already checked same-plan continuation policy may apply, on its own eligibility conditions.
 - `descope_pending` is a stopped owner-decision state. Create the exact deferred backlog plan only after the owner authorizes the descope and the deferred work independently satisfies the numbered-plan admission contract; otherwise leave the run stopped or shelve the source through the owner-directed lifecycle. No worker, correction, review, or classification effect may bypass that stop.
 
+### Unassigned backlog verification
+
+- Structured authoring may retain an acceptance item without an assigned future verification method only in an unstarted backlog. Its `unassigned_reason` must be concrete, non-placeholder, single-line text bounded to 240 UTF-8 bytes, and cannot coexist with witness, stage or authoritative-only reason fields. This explanation is neither validation evidence nor implementation authority.
+- The renderer derives `validation_witness_unassigned` records with exactly `acceptance_sha256` and `reason`, in original acceptance order under `validation_witness_schema: 1`. Assigned witness records and unassigned records are disjoint and together cover every acceptance item exactly once. All-unassigned and mixed backlog definitions retain the original requirements; no witness command is invented.
+- Unassigned records are backlog-only. Active authoring, promotion, execution start and acceptance refuse remaining unassigned verification before effects. Existing fully assigned output and historical unmapped reading remain unchanged; historical records gain no fabricated explanation or evidence.
+
 ### Review-Finding Budgets
 
 Fixed review-count and count-only exhaustion rules below retain their historical meaning when reading preserved executions.
@@ -920,3 +926,48 @@ Keep every old execution record and registry prefix at its original location and
 The initial policy assessment is a bounded independent read-only assessment, not a formal product clearing result. Charge its actual call and waiting time to the same parent allowance. Before sending a review request, mechanically check the provider-required fixed wording, read-only role, exact source and target bindings, permitted inputs and reservation identity. The parent obtains actual result provenance; requested identity is not observed identity. Keep the adopted controller's route, preflight, reservation, receipt, validation and publication gates unchanged for the first controller component. Execute candidate control only in declared offline fixtures until its exact diff passes independent clearing review and every unchanged required validation command in its own locked task environment.
 
 Publish only the reviewed in-scope commit through normal checked publication and prepare the authorized draft PR. For a substantive migration, the owner merges the controller PR and authorizes its adoption; local publication alone does not authorize operational use of the candidate. Bind dependent work to that adopted version and the same cumulative parent allowance, with no second bootstrap or reset. Preserve unfinished requirements and findings at refusal, expiry or exhaustion. If the installed operation, acquisition mechanism, platform, guard, hook or publication gate refuses, retain the evidence and stop the affected operation rather than bypassing it. If the prior controller cannot safely read the new state during rollback, keep execution held instead of inventing compatibility or rewriting history.
+
+## Parent-held accepted Git inputs
+
+The parent may fix the exact files of one already accepted Git commit in a private directory and retain a digest of their manifest. This input bundle records source identity and file contents; it does not approve the source, authorize execution, or adopt an execution controller.
+
+Select `scripts/parent-authority.py` from the installed distribution and store its absolute path in `command`. The parent supplies an exact accepted commit, its full local publication ref, an operation identifier, and a bundle destination below an existing owner-only directory outside every registered repository worktree.
+
+```sh
+"$command" materialize \
+  --repository "$repository" --bundle "$bundle" \
+  --accepted-commit "$accepted_commit" --accepted-ref "$accepted_ref" \
+  --operation-id "$operation_id"
+```
+
+Keep the returned `manifest_digest` as the parent pin. Verification requires that exact pin and the same source selection:
+
+```sh
+"$command" verify \
+  --repository "$repository" --bundle "$bundle" \
+  --accepted-commit "$accepted_commit" --accepted-ref "$accepted_ref" \
+  --manifest-digest "$manifest_digest"
+```
+
+The manifest binds the canonical repository identity, accepted commit/ref, operation, complete regular Git blob inventory, file modes and runtime observations. Tracked symlinks and gitlinks refuse. Files larger than 32 MiB or a tree larger than 256 MiB refuse. Local Git reads exclude ambient credentials, replacement objects, lazy fetches and worktree executors.
+
+An exact same-operation retry may recover a recognized intact stage or verify an existing published bundle. A foreign destination, changed source or operation, corrupted bytes, unsafe file type or alias, or missing previously bound state refuses. Preserve the retained bundle, intent, stage and lock; never delete or repair unknown state to make a retry pass.
+
+The operation intent binds the lock device/inode identity. Recovery rechecks the locked descriptor against the current path and the retained intent; a missing or substituted lock refuses without recreation. An existing intent without this binding is retained and refused, never supplemented from the current lock.
+
+Only the invocation that exclusively creates a fresh lock may create its first intent. A pre-existing lock without a valid bound intent, or an orphaned `.next` intent update, remains unknown state. Refuse before creating or supplementing any intent, stage or destination; do not adopt the retained lock for another operation.
+
+`launch-contract` verifies the same inputs and returns a fixed Python entrypoint, inventory-only file arguments and a bundle-root working directory. It does not run the returned command:
+
+```sh
+"$command" launch-contract \
+  --repository "$repository" --bundle "$bundle" \
+  --accepted-commit "$accepted_commit" --accepted-ref "$accepted_ref" \
+  --manifest-digest "$manifest_digest" --entrypoint "$entrypoint"
+```
+
+Every operation retains `member_write_admitted: false`; a launch contract also retains `execution_authorized: false`. Standard-library closure and a member-excluded native entrypoint remain unverified blocking requirements. Filesystem ownership and modes establish observed identities, not a sandbox against another process using the same operating-system account. Source installation supplies none of those missing guarantees or any operational adoption.
+
+Physical placement currently requires Linux mount/descriptor observations on supported ext4, xfs or tmpfs views, and local child custody requires POSIX `waitid(WNOWAIT)`. Missing or ambiguous host capabilities refuse rather than weakening placement, reading from a mutable candidate, or selecting a different execution path.
+
+Immutable queries require a system Git executable on `os.defpath` that supports `--no-lazy-fetch`; Git 2.43 does not satisfy this prerequisite. A newer Git found only on the caller's `PATH` is not selected. An option-usage refusal triggers a bounded capability check and an actionable prerequisite diagnostic, never a retry without the offline protection. Relative repository paths are made absolute once before they are supplied to both the child working directory and Git's `-C`.
