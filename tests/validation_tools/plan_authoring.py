@@ -2765,6 +2765,32 @@ class PlanAuthoringTest(unittest.TestCase):
             self.assertNotIn("unassigned", report)
             self.assertNotIn("unfulfilled draft", report)
 
+    def test_plan387_partial_command_is_never_whole_acceptance_evidence(self):
+        # The plan387 authoring input is retained as a test fixture under
+        # tests/fixtures/plan-authoring/ (user decision 2026-12-01); it is
+        # not a plan document of this repository.
+        source = FIXTURES / "387-implement-issue18-limited-implementation-resume.json"
+        data = json.loads(source.read_text())
+        module = self.module()
+        document = module.build_document(data, profile="root")
+        report = module.render_report(document, "sha256:" + "0" * 64,
+                                      next_plan_id="387", plan_path="docs/plan/backlog/387-implement-issue18-limited-implementation-resume.md")
+        self.assertEqual(report.count("completion-witness-status: unfulfilled draft"), 5)
+        self.assertEqual(report.count("verification-status: unassigned"), 5)
+        self.assertIn("implementation-admission: blocked", report)
+        self.assertNotIn("legacy authoring placeholder", report)
+        self.assertEqual(document["validation_witness_map"], [])
+        # A syntactically complete partial-test map and a success note do not
+        # authorize activation of these original whole E1-E5 conditions.
+        root_policy = load_module(ROOT / "scripts/check-root-agent-policy.py", "plan387_root_pending")
+        rendered = module.render_plan(document, "387")
+        values = root_policy.parse_plan_manifest(rendered.replace("status: backlog", "status: in_progress"))
+        with self.assertRaises(SystemExit):
+            root_policy.check_plan_admission("docs/plan/active/387-implement-issue18-limited-implementation-resume.md", values)
+        data["lifecycle"] = "active"
+        with self.assertRaises(module.AuthoringError):
+            module.build_document(data, profile="root")
+
     def test_unassigned_authoring_rejects_missing_invalid_or_conflicting_reason(self):
         module = self.module()
         for profile in ("root", "generated"):
@@ -2834,6 +2860,24 @@ class PlanAuthoringTest(unittest.TestCase):
                     self.assertEqual({path.relative_to(root): path.read_bytes()
                                       for path in root.rglob("*") if path.is_file()}, before)
 
+    def test_plan387_complete_checked_input_regenerates_without_requirement_loss(self):
+        # Fixture copies (tests/fixtures/plan-authoring/) of the origin
+        # plan387 authoring input and its rendered backlog plan; neither is
+        # a plan document of this repository (user decision 2026-12-01).
+        source = FIXTURES / "387-implement-issue18-limited-implementation-resume.json"
+        data = json.loads(source.read_text(encoding="utf-8"))
+        document = self.module().build_document(data, profile="root")
+        rendered = self.module().render_plan(document, "387")
+        self.assertEqual(rendered, (FIXTURES / "387-implement-issue18-limited-implementation-resume.md").read_text(encoding="utf-8"))
+        expected = ['sha256:0d7cabf5a1694a41432b61ad27875ee0c6b69fef2a86b37203c80bee57a323a2', 'sha256:2c84a36e2a222baad191de2332f4cb878a91510ec817db4737c9c521b5a41baa', 'sha256:2c30a0e1bd02f136f1741cda177f803e112048e5bdc61f37305b54b6f94ef372', 'sha256:47022777607a1553215cd75384af833bc3a754eac19a993823a82fa64e959cd2', 'sha256:edad9cbda2cc4ed9975bb1af205b31e2f7a1dd9b3f4242f7c8fb4add73b44e24']
+        self.assertEqual([self.module().text_digest(item) for item in document["acceptance"]], expected)
+        self.assertEqual([self.module().text_digest(document["completion_conditions"][i]["text"]) for i in document["condition_order"]], expected)
+        self.assertEqual(len(document["validation_witness_unassigned"]), 5)
+        self.assertEqual(document["validation_witness_map"], [])
+        self.assertEqual(document["status"], "backlog")
+        for field in ("decisions", "tasks", "validation_notes", "integration_gates"):
+            for clause in data[field]:
+                self.assertIn(clause, rendered)
 
 
 class PlanAuthoringInRepositoryTest(unittest.TestCase):
