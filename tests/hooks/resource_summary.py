@@ -721,6 +721,23 @@ class ResourceSummaryTest(unittest.TestCase):
             for group in durations.values():
                 self.assertEqual(group["unit"], "seconds")
 
+    def test_candidate_manifest_schema_version_3_is_summarized(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = candidate_manifest()
+            payload["schema_version"] = 3
+            candidate = write_json(root / "candidate.json", payload)
+            for command in (ROOT_SUMMARY, SUMMARY):
+                result = run_summary(str(candidate), "--format", "json", command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["durations"]["candidate_runner_duration"]["total"], 12.5)
+            payload["schema_version"] = 4
+            unsupported = write_json(root / "candidate-v4.json", payload)
+            result = run_summary(str(unsupported), "--format", "json")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("candidate manifest has an unsupported schema version: 4", result.stderr)
+
     def test_execution_stop_reasons_are_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
