@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1099,6 +1100,24 @@ ENTRY = (
 class DownstreamBaselineTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = load_module("verify_downstream_baselines", DOWNSTREAM)
+        self.processes = load_module(
+            "baseline_fixture_processes", ROOT / "scripts/project_workflow/process_runtime.py"
+        )
+        self.git_executable = shutil.which("git", path=os.defpath)
+        if self.git_executable is None:
+            raise RuntimeError("baseline fixtures require system Git")
+
+    def fixture_git(self, checkout: Path, *arguments: str) -> str:
+        environment = self.processes.local_environment() | {
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+        completed = self.processes.capture(
+            [self.git_executable, "-C", str(checkout), *arguments],
+            cwd=checkout, env=environment, timeout=30,
+        )
+        if completed.returncode:
+            raise RuntimeError(f"baseline fixture Git failed: {completed.stderr!r}")
+        return completed.stdout.decode("utf-8").strip()
 
     def load_record(self, text: str, root: Path | None = None):
         with tempfile.TemporaryDirectory() as raw:
@@ -1112,19 +1131,119 @@ class DownstreamBaselineTest(unittest.TestCase):
     ) -> Path:
         checkout = root / "one"
         checkout.mkdir(parents=True)
-        run(["git", "init", "-q", "-b", "dev"], checkout)
-        run(["git", "config", "user.name", "Test"], checkout)
-        run(["git", "config", "user.email", "test@example.invalid"], checkout)
-        run(["git", "remote", "add", "origin", remote], checkout)
+        self.fixture_git(checkout, "init", "-q", "-b", "dev")
+        self.fixture_git(checkout, "config", "user.name", "Test")
+        self.fixture_git(checkout, "config", "user.email", "test@example.invalid")
+        self.fixture_git(checkout, "remote", "add", "origin", remote)
         (checkout / ".copier-answers.yml").write_text(
             f"_commit: {commit}\n_src_path: {source}\n", encoding="utf-8"
         )
-        run(["git", "add", ".copier-answers.yml"], checkout)
-        run(["git", "commit", "-qm", "baseline"], checkout)
+        self.fixture_git(checkout, "add", ".copier-answers.yml")
+        self.fixture_git(checkout, "commit", "-qm", "baseline")
         return checkout
 
     def check(self, baseline, template_remote: str = TEMPLATE_REMOTE):
         return self.runner.check_record(baseline, template_remote)[1]
+
+    def test_caller_path_cannot_replace_the_recorded_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            checkout = self.make_checkout(root, "git@github.com:owner/one.git", "v1.0.0")
+            baseline = self.load_record(ENTRY, root)[0]
+            expected = self.fixture_git(checkout, "rev-parse", "HEAD")
+            marker = root / "called"
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            write(
+                fake_bin / "git",
+                '#!/bin/sh\nprintf "%s" "$BASELINE_NON_SECRET_CANARY" > "$BASELINE_TEST_MARKER"\nexit 77\n',
+                0o700,
+            )
+            with mock.patch.dict(os.environ, {
+                "PATH": str(fake_bin),
+                "BASELINE_NON_SECRET_CANARY": "baseline-non-secret-fixture",
+                "BASELINE_TEST_MARKER": str(marker),
+            }):
+                commit, report = self.runner.check_record(baseline, TEMPLATE_REMOTE)
+            self.assertEqual((expected, None), (commit, report))
+            self.assertFalse(marker.exists())
+
+    def test_replacement_cannot_change_the_recorded_answers(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            checkout = self.make_checkout(root, "git@github.com:owner/one.git", "v1.0.0")
+            baseline = self.load_record(ENTRY, root)[0]
+            original = self.fixture_git(checkout, "rev-parse", "HEAD")
+            (checkout / ".copier-answers.yml").write_text(
+                f"_commit: v9.9.9\n_src_path: {TEMPLATE_REMOTE}\n", encoding="utf-8"
+            )
+            self.fixture_git(checkout, "commit", "-qam", "replacement")
+            replacement = self.fixture_git(checkout, "rev-parse", "HEAD")
+            self.fixture_git(checkout, "replace", original, replacement)
+            self.fixture_git(checkout, "update-ref", "refs/heads/dev", original)
+            self.assertEqual((original, None), self.runner.check_record(baseline, TEMPLATE_REMOTE))
+
+    def test_linked_checkout_resolves_the_main_checkout_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            checkout = self.make_checkout(root, "git@github.com:owner/one.git", "v1.0.0")
+            linked = root / "linked"
+            self.fixture_git(checkout, "worktree", "add", "--detach", str(linked), "HEAD")
+            with mock.patch.object(self.runner, "ROOT", linked):
+                self.assertEqual(root, self.runner.checkout_root())
+
+    def test_global_rewrite_cannot_authorize_another_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            checkout = self.make_checkout(root, "https://example.invalid/wrong", "v1.0.0")
+            config = root / "global.config"
+            config.write_text(
+                f'[url "{TEMPLATE_REMOTE}"]\n\tinsteadOf = https://example.invalid/wrong\n',
+                encoding="utf-8",
+            )
+            with mock.patch.object(self.runner, "ROOT", checkout), mock.patch.dict(
+                os.environ, {"GIT_CONFIG_GLOBAL": str(config)}
+            ):
+                with self.assertRaises(self.runner.BaselineError):
+                    self.runner.require_candidate_source(TEMPLATE_REMOTE)
+
+    def test_oversized_metadata_does_not_hide_later_baselines(self) -> None:
+        runtime = self.processes
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            first = self.make_checkout(root / "first", "git@github.com:owner/one.git", "v1.0.0")
+            second = self.make_checkout(root / "second", "git@github.com:owner/other.git", "v1.0.0")
+            with (first / ".copier-answers.yml").open("a", encoding="utf-8") as stream:
+                stream.write("extra: " + "x" * (4 * 1024 * 1024 + 1) + "\n")
+            self.fixture_git(first, "commit", "-qam", "oversized answers")
+            record = root / "baselines.json"
+            record.write_text(json.dumps({
+                "schema_version": 1,
+                "template_remote": TEMPLATE_REMOTE,
+                "baselines": [
+                    {
+                        "id": identifier, "path": str(path),
+                        "remote": "git@github.com:owner/one.git", "baseline_ref": "dev",
+                        "template_commit": "v1.0.0", "validation_commands": [],
+                    }
+                    for identifier, path in (("one", first), ("two", second))
+                ],
+            }), encoding="utf-8")
+            completed = runtime.capture(
+                [
+                    sys.executable, "-I", "-B", str(DOWNSTREAM),
+                    "--source-ref", "HEAD", "--baselines", str(record),
+                    "--output-dir", str(root / "out"), "--format", "json",
+                ],
+                cwd=ROOT, env=runtime.local_environment(), timeout=60,
+            )
+            self.assertEqual(1, completed.returncode, completed.stderr)
+            reports = json.loads(completed.stdout)
+            self.assertEqual(
+                [("one", "baseline_git_unavailable"), ("two", "baseline_remote_mismatch")],
+                [(report["baseline"], report["reason_code"]) for report in reports],
+            )
+            self.assertEqual("environment", reports[0]["owner"])
 
     def test_the_committed_record_names_every_downstream_project(self) -> None:
         baselines = self.load_record(BASELINES.read_text(encoding="utf-8"))

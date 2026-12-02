@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "source_revision": "b0f5ab153e6a6074ce689ed0500a966ee288784a",
+  "tasks": {
+    "read-only-reviewer-trace": {
+      "task.md": {
+        "sha256": "sha256:eaa5543f03742e30110aae5df34e3ee13121055c4636b55422f0278789769cfb",
+        "bytes": 1791
+      },
+      "acceptance.md": {
+        "sha256": "sha256:8351a57337ca619a7050d2684156ffecb20f82e003955978bc2908b9a6357acb",
+        "bytes": 886
+      },
+      "rubric.json": {
+        "sha256": "sha256:598a17335be7a75b59f8a8ed1f54368c3ff483fa2a9fcfc5dd2722b7665eff34",
+        "bytes": 323
+      },
+      "repository/batch.py": {
+        "sha256": "sha256:260c0bb79089e57b9ddfb7d1002b0b1079c1b83dafee559cb88caf7ea89305e5",
+        "bytes": 362
+      }
+    }
+  }
+}

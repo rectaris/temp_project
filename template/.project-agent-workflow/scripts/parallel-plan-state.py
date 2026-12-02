@@ -756,12 +756,15 @@ def resolve_group_members(
 
 
 def _git_path_set(root: Path, arguments: list[str], label: str) -> set[str]:
+    environment = sanitized_git_environment()
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     completed = subprocess.run(
-        ["git", "-C", str(root), *arguments],
+        ["git", "-c", "core.fsmonitor=false", "-C", str(root), *arguments],
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=sanitized_git_environment(),
+        env=environment,
     )
     if completed.returncode != 0:
         raise GroupError(f"could not list {label}")
@@ -2261,7 +2264,8 @@ def group_init(args: argparse.Namespace) -> None:
             if manifest is None:
                 raise GroupError("session group initialization requires two live plans")
             specifications = {
-                relative: digest(read_bounded_bytes(root / relative, "required specification"))
+                relative: digest(read_bounded_bytes(
+                    root / relative, "required specification", MAX_BYTES * 8))
                 for relative in manifest["required_specs"] if relative != "none"
             }
             member["session_binding"] = None

@@ -409,7 +409,15 @@ class FeatureScoringTest(unittest.TestCase):
         # digest also covers the tool checkout, including any bytecode cache an import writes.
         self.repo.commit(
             AFTER_CUTOFF + 60,
-            {f"scripts/{path.name}": path.read_text(encoding="utf-8") for path in (SCRIPT, QUESTION_SET_SCRIPT)},
+            {
+                **{
+                    f"scripts/{path.name}": path.read_text(encoding="utf-8")
+                    for path in (SCRIPT, QUESTION_SET_SCRIPT)
+                },
+                "scripts/project_workflow/process_runtime.py": (
+                    QUESTION_SET_SCRIPT.parent / "project_workflow" / "process_runtime.py"
+                ).read_text(encoding="utf-8"),
+            },
         )
         script = self.repo.root / "scripts" / SCRIPT.name
         tuning_path = self.write("tuning-scores.json", self.tuning_scores)

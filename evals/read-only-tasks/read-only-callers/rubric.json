@@ -1,0 +1,32 @@
+{
+  "case_id": "read-only-callers",
+  "admitted_paths": [
+    "scripts/project_workflow/agent_eval_verification.py"
+  ],
+  "expected_findings": [
+    {
+      "summary": "caller:verify_experiment",
+      "references": [
+        {
+          "path": "scripts/project_workflow/agent_eval_verification.py",
+          "symbol": "verify_experiment",
+          "line": 1238
+        }
+      ]
+    },
+    {
+      "summary": "caller:compare_experiment",
+      "references": [
+        {
+          "path": "scripts/project_workflow/agent_eval_verification.py",
+          "symbol": "compare_experiment",
+          "line": 1638
+        }
+      ]
+    }
+  ],
+  "required_unknowns": [
+    "outside_supplied_file",
+    "dynamic_or_aliased_calls"
+  ]
+}

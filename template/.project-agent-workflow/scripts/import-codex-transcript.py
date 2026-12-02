@@ -187,6 +187,9 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
     assert isinstance(payload, dict)
     top_type = str(raw.get("type") or "unknown")
     payload_type = str(payload.get("type") or top_type)
+    custom_tool_record = top_type == "response_item" and payload_type in {
+        "custom_tool_call", "custom_tool_call_output",
+    }
     created_at = str(raw.get("timestamp") or payload.get("created_at") or utc_now())
     metadata = {
         "source_line": line_number,
@@ -194,7 +197,8 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
         "payload_type": payload_type,
     }
     if payload.get("call_id"):
-        metadata["call_id"] = str(payload["call_id"])
+        call_id = str(payload["call_id"])
+        metadata["call_id"] = redact(call_id) if custom_tool_record else call_id
     if payload.get("id"):
         metadata["item_id"] = str(payload["id"])
     for candidate in (raw.get("session_id"), payload.get("session_id")):
@@ -209,7 +213,7 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
         "provider_output_tokens": {"output_tokens"},
         "provider_reasoning_tokens": {"reasoning_tokens", "reasoning_output_tokens"},
     }
-    usage_containers = provider_usage_containers(payload)
+    usage_containers = [] if custom_tool_record else provider_usage_containers(payload)
     if payload_type == "token_count" and isinstance(payload.get("info"), dict):
         usage_containers.append(payload["info"])
     provider_usage = {
@@ -263,10 +267,23 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
                 "call_id": payload.get("call_id"),
             }
         )
-    elif top_type == "response_item" and payload_type == "function_call_output":
+    elif top_type == "response_item" and payload_type == "custom_tool_call":
+        role = "tool"
+        record_type = "tool_call"
+        call = {
+            "name": payload.get("name"),
+            "input": payload.get("input"),
+            "call_id": payload.get("call_id"),
+        }
+        if "namespace" in payload:
+            call["namespace"] = payload["namespace"]
+        content = content_text(call)
+    elif top_type == "response_item" and payload_type in {"function_call_output", "custom_tool_call_output"}:
         role = "tool"
         record_type = "tool_result"
         content = content_text(payload.get("output", ""))
+        if payload_type == "custom_tool_call_output" and "name" in payload:
+            metadata["tool_name"] = redact(payload["name"])
     elif top_type == "event_msg" and payload_type == "user_message":
         role = "user"
         record_type = "message"
@@ -386,11 +403,15 @@ def source_resource_observations(source: Path) -> dict[str, Any]:
         payload_type = str(payload.get("type") or top_type)
         if top_type == "response_item" and payload_type == "message" and payload.get("role") == "assistant":
             model_response_count += 1
-        if top_type == "response_item" and payload_type == "function_call":
+        if top_type == "response_item" and payload_type in {"function_call", "custom_tool_call"}:
             tool_call_count += 1
         if payload_type in {"context_compacted", "compacted", "compact"}:
             compaction_count += 1
-        usage_containers = provider_usage_containers(payload)
+        usage_containers = (
+            []
+            if top_type == "response_item" and payload_type in {"custom_tool_call", "custom_tool_call_output"}
+            else provider_usage_containers(payload)
+        )
         if payload_type == "token_count" and isinstance(payload.get("info"), dict):
             usage_containers.append(payload["info"])
         for metric, names in provider_keys.items():

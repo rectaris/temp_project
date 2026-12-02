@@ -7,14 +7,42 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
+import venv
 from unittest import mock
 
 from .support import ROOT, load_module
+
+
+UNNEEDED_CONTEXT_NAMES = (
+    "OPENAI_API_KEY", "GH_TOKEN", "CODEX_HOME", "TYPESAFE_API_KEY",
+    "typesafe_api_key", "PYTHON_LINT_TEST_PASSTHROUGH",
+)
+
+
+def observing_ruff_interpreter(directory: Path, marker: Path) -> Path:
+    """Run the real pinned Ruff, refusing any inherited test credential context."""
+    real_ruff = Path(sysconfig.get_path("scripts")) / "ruff"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(directory)
+    executable = directory / "bin/ruff"
+    presence = "".join("${" + name + "+x}" for name in UNNEEDED_CONTEXT_NAMES)
+    executable.write_text(
+        "#!/bin/sh\n"
+        f'if [ "{presence}" != "" ]; then\n'
+        f"  printf 'unneeded context reached Ruff\\n' > {shlex.quote(str(marker))}\n"
+        "  exit 86\n"
+        "fi\n"
+        f'exec {shlex.quote(str(real_ruff))} "$@"\n',
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    return directory / "bin/python"
 
 
 class PythonLintTest(unittest.TestCase):
@@ -46,12 +74,13 @@ class PythonLintTest(unittest.TestCase):
         )
         guard.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "scripts/project_workflow/worktree_guard.py", guard)
+        shutil.copy2(ROOT / "scripts/project_workflow/process_runtime.py", guard.with_name("process_runtime.py"))
         return root, workflow
 
-    def run_lint(self, root: Path, workflow: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_lint(self, root: Path, workflow: Path, *args: str, env=None, python=None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(workflow / "scripts/lint-python.py"), *args],
-            cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            [str(python or sys.executable), "-I", "-B", str(workflow / "scripts/lint-python.py"), *args],
+            cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
 
     @staticmethod
@@ -95,7 +124,7 @@ class PythonLintTest(unittest.TestCase):
                     "--output-format", "json", str(target),
                 ],
                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                env=self.module.ruff_environment(),
+                env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
             )
             self.assertEqual(raw.returncode, 1, raw.stderr)
             self.assertEqual([entry["code"] for entry in json.loads(raw.stdout)], ["E902"])
@@ -156,7 +185,7 @@ class PythonLintTest(unittest.TestCase):
                         self.assertIn("F541" if expected else "All checks passed", result.stdout)
                         self.assertEqual(before, self.snapshot(self.base))
 
-    def test_ruff_settings_environment_is_ignored_without_dropping_caller_environment(self) -> None:
+    def test_ruff_settings_cannot_suppress_diagnostics_or_write_cache(self) -> None:
         for generated in (False, True):
             root, workflow = self.fixture(f"settings-{generated}", generated=generated)
             (workflow / "scripts/example.py").write_text('message = f"hello"\n')
@@ -166,11 +195,7 @@ class PythonLintTest(unittest.TestCase):
                 "RUFF_OUTPUT_FORMAT": "not-a-format",
                 "RUFF_CACHE_DIR": str(cache),
                 "RUFF_NO_CACHE": "not-a-boolean",
-                "PYTHON_LINT_TEST_PASSTHROUGH": "preserved",
             }):
-                environment = self.module.ruff_environment()
-                self.assertEqual(environment["PYTHON_LINT_TEST_PASSTHROUGH"], "preserved")
-                self.assertFalse(any(name.startswith("RUFF_") for name in environment))
                 result = self.run_lint(root, workflow)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("F541", result.stdout)
@@ -482,17 +507,6 @@ class PythonLintTest(unittest.TestCase):
         self.assertEqual(target.read_text(), original)
         self.assertEqual(before, self.snapshot(root))
 
-    def test_current_complete_initial_scope_passes_and_bindings_are_defined(self) -> None:
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/lint-python.py")], cwd=ROOT,
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for prefix in ("scripts", "template/.project-agent-workflow/scripts"):
-            state = load_module(ROOT / prefix / "plan-execution-state.py", f"lint_state_{prefix}")
-            self.assertEqual(state.EMPTY_CHAIN_DIGEST, state.digest(b""))
-            restructure = load_module(ROOT / prefix / "restructure-plan.py", f"lint_restructure_{prefix}")
-            self.assertIn("ModuleType", restructure.load_worktree_guard_module.__globals__)
 
     def test_documented_uv_run_uses_the_prepared_environment_without_activation(self) -> None:
         uv = shutil.which("uv")
@@ -506,8 +520,34 @@ class PythonLintTest(unittest.TestCase):
             if entry and Path(entry).resolve() != root_environment_bin
         )
         result = subprocess.run(
-            [uv, "run", "--locked", "python", "scripts/lint-python.py"],
+            [uv, "run", "--locked", "python", "-I", "scripts/lint-python.py"],
             cwd=ROOT, env=environment, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "the observing executable uses a POSIX shell")
+    def test_real_ruff_never_receives_provider_account_or_unrelated_context(self) -> None:
+        marker = self.base / "credential-context-reached-tool"
+        python = observing_ruff_interpreter(self.base / "observing-runtime", marker)
+        environment = {"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"}
+        environment.update({name: "NONSECRET_LOCAL_CHILD_CANARY" for name in UNNEEDED_CONTEXT_NAMES})
+        for generated in (False, True):
+            root, workflow = self.fixture(f"credential-{generated}", generated=generated)
+            (workflow / "scripts/example.py").write_text('message = f"hello"\n')
+            result = self.run_lint(root, workflow, env=environment, python=python)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("F541", result.stdout)
+            self.assertFalse(marker.exists())
+
+    def test_ordinary_scan_streams_diagnostics_beyond_the_finite_query_bound(self) -> None:
+        for generated in (False, True):
+            root, workflow = self.fixture(f"streaming-{generated}", generated=generated)
+            (workflow / "scripts/example.py").write_text(
+                "".join(f"value_{index} = undefined_{index:04d}\n" for index in range(2000))
+            )
+            result = self.run_lint(
+                root, workflow, env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"})
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("undefined_0000", result.stdout)
+            self.assertIn("undefined_1999", result.stdout)

@@ -49,8 +49,12 @@ def plan_text(
 
 
 def git_environment(when: int | None = None) -> dict[str, str]:
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+    environment = {
+        "PATH": os.defpath, "LANG": "C", "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull, "GIT_NO_LAZY_FETCH": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
     if when is not None:
         stamp = f"@{when} +0000"
         environment.update({"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
@@ -354,6 +358,39 @@ class QuestionSetBuilderTest(unittest.TestCase):
         with mock.patch.object(self.module, "MAX_PLANS", 1):
             with self.assertRaisesRegex(self.module.QuestionSetError, "exceed the bound"):
                 self.build()
+
+    def test_large_batch_preserves_exact_size_boundary_and_excludes_oversized_source(self) -> None:
+        limit = self.module.MAX_PLAN_BYTES
+        content = {
+            "docs/plan/backlog/080-exact.md": "x" * limit,
+            "docs/plan/backlog/081-other.md": "y" * limit,
+            "docs/plan/backlog/082-oversized.md": "z" * (limit + 1),
+        }
+        commit = self.repo.commit(JANUARY, content)
+        specs = [f"{commit}:{path}" for path in content]
+        blobs = self.module.read_blobs(self.repo.root, specs)
+        self.assertEqual(blobs[specs[0]], b"x" * limit)
+        self.assertEqual(blobs[specs[1]], b"y" * limit)
+        self.assertIsNone(blobs[specs[2]])
+
+    def test_large_cli_report_ancestry_and_query_refusal_keep_their_distinct_results(self) -> None:
+        body = "Bounded offline source paragraph.\n" * 3000
+        first = self.repo.commit(JANUARY, {
+            "docs/plan/backlog/083-large-question.md": plan_text("Large question", body=body)})
+        second = self.repo.commit(JANUARY + 60, {
+            "docs/plan/backlog/084-small-question.md": plan_text("Small question", label="low")})
+        result = self.run_cli("build", "--min-class-count", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        question = next(item for item in json.loads(result.stdout)["questions"]
+                        if item["plan_file"] == "083-large-question.md")
+        self.assertTrue(question["input"].endswith(body))
+        self.assertGreater(len(result.stdout.encode()), 64 * 1024)
+        self.assertTrue(self.module.is_ancestor(self.repo.root, first, second))
+        self.assertFalse(self.module.is_ancestor(self.repo.root, second, first))
+        with self.assertRaises(self.module.QuestionSetError):
+            self.module.is_ancestor(self.repo.root, "0" * 40, second)
+        with self.assertRaisesRegex(self.module.QuestionSetError, "output bound"):
+            self.module.git(self.repo.root, "ls-tree", "-r", second, limit=1)
 
 
 class CommittedQuestionCasesTest(unittest.TestCase):

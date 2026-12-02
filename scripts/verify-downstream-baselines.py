@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import ModuleType
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,10 +36,29 @@ SCP_REMOTE_RE = re.compile(r"^(?:[^/\s:@]+@)?([^/\s:@]+):(.+)$")
 NETWORK_SCHEMES = ("git", "ssh", "http", "https")
 DEFAULT_PORTS = {"ssh": (22,), "git": (9418,), "http": (80,), "https": (443,)}
 ANSWERS_PATH = ".copier-answers.yml"
+LOCAL_PROCESSES: ModuleType | None = None
 
 
 class BaselineError(Exception):
     """One bounded failure that leaves a release check unproven."""
+
+
+def _local_processes() -> ModuleType:
+    global LOCAL_PROCESSES
+    if LOCAL_PROCESSES is None:
+        path = Path(__file__).resolve().parent / "project_workflow/process_runtime.py"
+        if path.is_symlink() or not path.is_file():
+            raise BaselineError("required local process support is unavailable")
+        with path.open("rb") as stream:
+            source = stream.read(2 * 1024 * 1024 + 1)
+        if len(source) > 2 * 1024 * 1024:
+            raise BaselineError("local process support exceeds its resource bound")
+        module = ModuleType(__name__ + "_local_processes")
+        module.__file__ = str(path)
+        sys.modules[module.__name__] = module
+        exec(compile(source, str(path), "exec"), module.__dict__)
+        LOCAL_PROCESSES = module
+    return LOCAL_PROCESSES
 
 
 @dataclass(frozen=True)
@@ -93,17 +113,10 @@ def checkout_root() -> Path:
     command happens to run in.
     """
 
-    process = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT,
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if process.returncode != 0:
+    status, output = git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if status != 0:
         raise BaselineError("the main worktree could not be located")
-    common = Path(process.stdout.strip())
+    common = Path(output.strip())
     if common.name != ".git":
         raise BaselineError(f"the main worktree could not be located: {common}")
     return common.parent.parent
@@ -191,18 +204,12 @@ def require_candidate_source(template_remote: str) -> None:
     template none of them uses.
     """
 
-    process = subprocess.run(
-        ["git", "-C", str(ROOT), "remote", "get-url", "origin"],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if process.returncode != 0:
+    status, output = git(ROOT, "remote", "get-url", "origin")
+    if status != 0:
         raise BaselineError("this repository has no origin remote to verify from")
-    if canonical_remote(process.stdout, ROOT) != canonical_remote(template_remote, ROOT):
+    if canonical_remote(output, ROOT) != canonical_remote(template_remote, ROOT):
         raise BaselineError(
-            f"this repository tracks {process.stdout.strip()}, not the recorded "
+            f"this repository tracks {output.strip()}, not the recorded "
             f"template_remote {template_remote}"
         )
 
@@ -224,14 +231,15 @@ def blocked(baseline: Baseline, code: str, owner: str, action: str) -> dict[str,
     }
 
 
-def git(baseline: Baseline, *arguments: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(baseline.path), *arguments],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+def git(repository: Path, *arguments: str) -> tuple[int, str]:
+    try:
+        completed = _local_processes().immutable_git_capture(
+            repository, *arguments, timeout=60, limit=4 * 1024 * 1024,
+            stderr_limit=64 * 1024, keep_stderr=False,
+        )
+        return completed.returncode, completed.stdout.decode("utf-8")
+    except (OSError, RuntimeError, UnicodeError) as exc:
+        raise BaselineError(f"Git metadata query unavailable: {exc}") from exc
 
 
 def check_record(baseline: Baseline, template_remote: str) -> tuple[str, dict[str, object] | None]:
@@ -251,26 +259,28 @@ def check_record(baseline: Baseline, template_remote: str) -> tuple[str, dict[st
             "environment",
             f"Check out {baseline.identifier} at {baseline.path}, then run this again.",
         )
-    origin = git(baseline, "remote", "get-url", "origin")
-    if origin.returncode != 0:
+    status, origin = git(baseline.path, "remote", "get-url", "origin")
+    if status != 0:
         return "", blocked(
             baseline,
             "baseline_remote_unavailable",
             "environment",
             f"Give {baseline.path} an origin remote, or correct its recorded path.",
         )
-    if canonical_remote(origin.stdout, baseline.path) != canonical_remote(
+    if canonical_remote(origin, baseline.path) != canonical_remote(
         baseline.remote, baseline.path
     ):
         return "", blocked(
             baseline,
             "baseline_remote_mismatch",
             "project",
-            f"{baseline.path} tracks {origin.stdout.strip()}, not the recorded "
+            f"{baseline.path} tracks {origin.strip()}, not the recorded "
             f"{baseline.remote}. Correct the record or the checkout.",
         )
-    resolved = git(baseline, "rev-parse", "--verify", "--quiet", f"{baseline.baseline_ref}^{{commit}}")
-    if resolved.returncode != 0 or not resolved.stdout.strip():
+    status, resolved = git(
+        baseline.path, "rev-parse", "--verify", "--quiet", f"{baseline.baseline_ref}^{{commit}}"
+    )
+    if status != 0 or not resolved.strip():
         return "", blocked(
             baseline,
             "baseline_ref_unavailable",
@@ -278,9 +288,9 @@ def check_record(baseline: Baseline, template_remote: str) -> tuple[str, dict[st
             f"{baseline.path} has no commit at {baseline.baseline_ref}. "
             "Fetch that ref or correct the record.",
         )
-    commit = resolved.stdout.strip()
-    answers = git(baseline, "show", f"{commit}:{ANSWERS_PATH}")
-    if answers.returncode != 0:
+    commit = resolved.strip()
+    status, answers = git(baseline.path, "show", f"{commit}:{ANSWERS_PATH}")
+    if status != 0:
         return commit, blocked(
             baseline,
             "baseline_answers_unavailable",
@@ -289,7 +299,7 @@ def check_record(baseline: Baseline, template_remote: str) -> tuple[str, dict[st
             "The project is not Copier-managed at its recorded baseline.",
         )
     try:
-        recorded = recorded_answers(answers.stdout)
+        recorded = recorded_answers(answers)
     except BaselineError as exc:
         return commit, blocked(baseline, "baseline_answers_invalid", "project", str(exc))
     if recorded["_commit"] != baseline.template_commit:
@@ -342,7 +352,10 @@ def verify(
 ) -> dict[str, object]:
     """Run one isolated verification and resolve its outcome, without raising."""
 
-    commit, refused = check_record(baseline, template_remote)
+    try:
+        commit, refused = check_record(baseline, template_remote)
+    except BaselineError as exc:
+        return blocked(baseline, "baseline_git_unavailable", "environment", str(exc))
     if refused is not None:
         return refused
     command = [

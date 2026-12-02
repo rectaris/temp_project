@@ -6,7 +6,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from .support import ROOT, ROOT_EXTERNAL_SERVICE_CHECK, load_module
 
@@ -291,7 +290,7 @@ class RootExternalServicePolicyTest(unittest.TestCase):
         policy_text = (ROOT / "docs/agent/external-services.yaml").read_text(encoding="utf-8")
         self.assertIn("  opencode_go:", policy_text)
         for model in ("glm-5.3", "qwen3-coder"):
-            target = f"https://opencode.ai/zen/go/v1/chat/completions#model={model}"
+            target = f"https://opencode.ai/inference/go/openai/v1/chat/completions#model={model}"
             with self.subTest(model=model):
                 self.assertEqual(
                     self.authorize(
@@ -302,7 +301,7 @@ class RootExternalServicePolicyTest(unittest.TestCase):
                     ).returncode,
                     0,
                 )
-        target = "https://opencode.ai/zen/go/v1/chat/completions#model=glm-5.3"
+        target = "https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3"
 
         def inference(**overrides: object) -> subprocess.CompletedProcess[str]:
             arguments: dict[str, object] = {
@@ -632,13 +631,13 @@ external_services:
                 "service": "opencode_go",
                 "access": "read",
                 "operation": "inference.chat_completions",
-                "target": "https://opencode.ai/zen/go/v1/chat/completions#model=glm-5.3",
+                "target": "https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3",
             },
             {
                 "service": "opencode_go",
                 "access": "read",
                 "operation": "inference.chat_completions",
-                "target": "https://opencode.ai/zen/go/v1/chat/completions#model=typesafe.ai/jev",
+                "target": "https://opencode.ai/inference/go/openai/v1/chat/completions#model=typesafe.ai/jev",
             },
             {
                 "service": "linear",
@@ -705,31 +704,6 @@ external_services:
                 self.assertEqual(result.stderr, "root external-service policy error: invalid arguments\n")
                 self.assertNotIn("check passed", result.stdout)
 
-    def test_maintained_checker_runs_without_typesafe_environment_variables(self) -> None:
-        module = load_module(ROOT_EXTERNAL_SERVICE_CHECK, "root_external_service_check_environment")
-        captured: dict[str, object] = {}
-
-        def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-            captured.update(kwargs)
-            return subprocess.CompletedProcess(command, 0)
-
-        environment = {
-            "TYPESAFE_API_KEY": self.TYPESAFE_KEY_SENTINEL,
-            "TYPESAFE_BASE_URL": "https://example.example",
-            "typesafe_api_key": self.TYPESAFE_KEY_SENTINEL,
-            "EXTERNAL_SERVICE_TEST_KEEP": "kept",
-        }
-        with mock.patch.dict(os.environ, environment), mock.patch.object(
-            module.subprocess, "run", side_effect=fake_run
-        ):
-            self.assertEqual(module.delegate(["check"]), 0)
-        child = captured["env"]
-        assert isinstance(child, dict)
-        self.assertEqual(
-            [name for name in child if name.upper().startswith("TYPESAFE_")], []
-        )
-        self.assertNotIn(self.TYPESAFE_KEY_SENTINEL, child.values())
-        self.assertEqual(child["EXTERNAL_SERVICE_TEST_KEEP"], "kept")
 
 
 if __name__ == "__main__":

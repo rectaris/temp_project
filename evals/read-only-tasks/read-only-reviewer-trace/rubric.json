@@ -1,0 +1,11 @@
+{
+  "case_id": "read-only-reviewer-trace",
+  "admitted_paths": ["batch.py"],
+  "expected_findings": [
+    {
+      "summary": "cursor_advanced_before_callback_success",
+      "references": [{"path": "batch.py", "symbol": "resume_items", "line": 8}]
+    }
+  ],
+  "required_unknowns": ["callback_and_checkpoint_guarantees"]
+}

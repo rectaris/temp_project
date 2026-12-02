@@ -207,6 +207,33 @@ assert_managed_orchestration_reports() {
   out=$1
   managed_agents="$out/.project-agent-workflow/AGENTS.md"
   managed_orchestration="$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+  python3 - "$out" <<'PY_CAPABILITY_SMOKE'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for capability, profile in (
+    ("repository_exploration", "repo_explorer"),
+    ("evidence_synthesis", "evidence_synthesizer"),
+    ("documentation_research", "docs_researcher"),
+    ("deep_review", "change_reviewer"),
+):
+    completed = subprocess.run(
+        [sys.executable, ".project-agent-workflow/scripts/run-read-only-worker.py",
+         capability, "--task", "Inspect the admitted policy without changing it.",
+         "--model", "glm-5.3", "--input", "docs/agent/PROJECT_POLICY.md",
+         "--backend-config", "docs/agent/opencode-go.json"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    result = json.loads(completed.stdout)
+    assert result == {
+        "schema_version": 1, "record_type": "read_only_resolution",
+        "capability": capability, "backend": "codex", "kind": "native_profile",
+        "profiles": [profile], "process_started": False,
+    }, result
+PY_CAPABILITY_SMOKE
 
   grep -Eqi 'without waiting for per-task user instruction|without requiring a per-task user instruction' "$managed_agents" "$managed_orchestration"
   grep -qi 'final ownership' "$managed_agents"
@@ -350,14 +377,45 @@ assert_generated_whitespace_range() {
   fi
 }
 
+assert_generated_task_context() {
+  task_context_dir=$1
+  task_context_plan=$2
+  task_context=$(
+    cd "$task_context_dir" &&
+      .project-agent-workflow/scripts/select-task-context.sh "$task_context_plan"
+  ) || return "$?"
+  printf '%s\n' "$task_context" | grep '^TASK_TYPES=environment_data_flow$' >/dev/null || return "$?"
+  printf '%s\n' "$task_context" | grep '^WRITE_SCOPE=src/smoke-target.ts$' >/dev/null || return "$?"
+  printf '%s\n' "$task_context" | grep '^CONTEXT_FILES=$' >/dev/null || return "$?"
+}
+
+run_context_producer_failure_smoke() {
+  context_failure_dir="$tmp/context-producer-failure"
+  mkdir -p "$context_failure_dir/.project-agent-workflow/scripts"
+  cat >"$context_failure_dir/.project-agent-workflow/scripts/select-task-context.sh" <<'EOF_CONTEXT_PRODUCER_FAILURE'
+#!/bin/sh
+printf '%s\n' 'TASK_TYPES=environment_data_flow' 'WRITE_SCOPE=src/smoke-target.ts' 'CONTEXT_FILES='
+exit 37
+EOF_CONTEXT_PRODUCER_FAILURE
+  chmod +x "$context_failure_dir/.project-agent-workflow/scripts/select-task-context.sh"
+  if assert_generated_task_context "$context_failure_dir" docs/plan/active/001-sample.md; then
+    echo "smoke context check accepted a failed producer after valid output" >&2
+    exit 1
+  else
+    context_failure_status=$?
+  fi
+  if [ "$context_failure_status" -ne 37 ]; then
+    echo "smoke context check did not preserve the producer failure status" >&2
+    exit 1
+  fi
+}
+
 run_plan_lifecycle_smoke() {
   out=$1
   (cd "$out" && create_admitted_plan active sample --summary "Sample work." --summary-ja "サンプル作業を行う。" >/dev/null)
   (cd "$out" && test -f docs/plan/active/001-sample.md)
   (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^TASK_TYPES=environment_data_flow$')
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^WRITE_SCOPE=src/smoke-target.ts$')
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^CONTEXT_FILES=$')
+  assert_generated_task_context "$out" docs/plan/active/001-sample.md
   if grep -q '^expected_output:' "$out/docs/plan/active/001-sample.md"; then
     echo "create-plan emitted removed expected_output field" >&2
     exit 1
@@ -829,6 +887,35 @@ run_plan_fail_closed_smoke() {
   rm "$out/$replan_plan"
 }
 
+assert_generated_referent_diff() {
+  referent_diff_dir=$1
+  referent_diff_contract=$2
+  referent_diff=$(
+    cd "$referent_diff_dir" &&
+      python3 .project-agent-workflow/scripts/referent-contract.py semantic-diff "$referent_diff_contract"
+  ) || return "$?"
+  printf '%s\n' "$referent_diff" | grep 'Smoke term' >/dev/null || return "$?"
+}
+
+run_referent_producer_failure_smoke() {
+  referent_failure_dir="$tmp/referent-producer-failure"
+  mkdir -p "$referent_failure_dir/.project-agent-workflow/scripts"
+  cat >"$referent_failure_dir/.project-agent-workflow/scripts/referent-contract.py" <<'EOF_REFERENT_PRODUCER_FAILURE'
+print("Smoke term")
+raise SystemExit(37)
+EOF_REFERENT_PRODUCER_FAILURE
+  if assert_generated_referent_diff "$referent_failure_dir" .agent-artifacts/referent-contracts/smoke/contract.json; then
+    echo "smoke referent diff check accepted a failed producer after valid output" >&2
+    exit 1
+  else
+    referent_failure_status=$?
+  fi
+  if [ "$referent_failure_status" -ne 37 ]; then
+    echo "smoke referent diff check did not preserve the producer failure status" >&2
+    exit 1
+  fi
+}
+
 run_referent_contract_smoke() {
   out=$1
   contract=.agent-artifacts/referent-contracts/smoke/contract.json
@@ -843,7 +930,7 @@ run_referent_contract_smoke() {
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py record-draft "$contract" >/dev/null)
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py close-advisory "$contract" --reason 'generated smoke completed')
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py check "$contract" >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py semantic-diff "$contract" | grep -q 'Smoke term')
+  assert_generated_referent_diff "$out" "$contract"
 }
 
 run_human_report_smoke() {
@@ -906,6 +993,70 @@ PY
   git -C "$out" check-ignore "$output" >/dev/null
   rm "$out/$input"
 }
+
+run_pr_review_intake_smoke() {
+  out=$1
+  python3 - "$out" "$root" <<'PY_PR_INTAKE'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+sys.path.insert(0, str(Path(sys.argv[2]) / "tests"))
+from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_restart_case
+
+root = Path(sys.argv[1])
+command = [sys.executable, str(root / ".project-agent-workflow/scripts/pr-review-intake.py")]
+with tempfile.TemporaryDirectory(prefix="pr-review-intake-") as directory:
+    private = Path(directory)
+    state, source = private / "state.json", private / "snapshot.json"
+    head = "a" * 40
+    snapshot = {
+        "repository": {"id": 13, "full_name": "example/project"},
+        "pull_request": {"id": 17, "number": 7, "state": "open", "merged": False,
+                         "head": {"sha": head, "repo": {"id": 13}},
+                         "base": {"sha": "b" * 40, "repo": {"id": 13}}},
+        "review_comments": [{"id": 7, "body": "The error path loses the result.",
+                             "user": {"login": "alice", "type": "User"},
+                             "updated_at": "2026-10-13T01:00:00Z",
+                             "html_url": "https://github.com/example/project/pull/7#discussion_r7"}],
+        "reviews": [], "conversation_comments": [], "diff": "+return changed\n",
+        "ci": {"head_sha": head, "checks": [], "statuses": []},
+        "self_login": "operator", "allowed_bots": [], "observed_at": "2026-10-13T01:01:00Z",
+    }
+    def run(operation, *arguments):
+        completed = subprocess.run([*command, operation, "--state", str(state), *arguments],
+                                   cwd=root, capture_output=True, text=True, check=True)
+        return json.loads(completed.stdout)
+    source.write_text(json.dumps(snapshot))
+    first = run("reconcile", "--snapshot", str(source))
+    item = first["items"][0]
+    classified = run("classify", "--item", item["item"], "--revision", item["revision"],
+                     "--head", head, "--target-digest", item["target_digest"], "--judgment", "valid",
+                     "--reason", "The declared error contract is violated by this exact return.",
+                     "--evidence", "src/main.py:9@" + head, "--assessor", "offline-smoke")
+    assert classified["items"][0]["decision"]["judgment"] == "valid"
+    retained = json.loads(state.read_text())["items"]
+    repeated = run("reconcile", "--snapshot", str(source))
+    assert json.loads(state.read_text())["items"] == retained
+    assert repeated["items"][0]["status"] == "classified"
+    snapshot["review_comments"][0]["body"] = "Edited finding needs fresh evidence."
+    source.write_text(json.dumps(snapshot))
+    edited = run("reconcile", "--snapshot", str(source))
+    assert edited["items"][0]["status"] == "unclassified"
+    assert edited["items"][0]["decision"] is None
+    assert edited["items"][0]["source"]["body_digest"] == "sha256:" + hashlib.sha256(
+        snapshot["review_comments"][0]["body"].encode()).hexdigest()
+    assert not edited["grants_authority"]
+    old = json.loads(state.read_text())["items"]["review_comment:7"]["versions"][0]
+    assert old["decisions"][0]["judgment"] == "valid"
+_installed_refresh_case(root, root / ".agent-artifacts/pr-refresh-smoke/state.json", "exercise")
+_installed_repair_restart_case(root)
+print("generated advisory PR intake passed")
+PY_PR_INTAKE
+}
+
 
 run_template_feedback_smoke() {
   out=$1
@@ -1391,6 +1542,8 @@ multiline_purpose='First line
 Second line'
 assert_rejected_input multiline-purpose project_purpose "$multiline_purpose"
 
+run_context_producer_failure_smoke
+run_referent_producer_failure_smoke
 run_plan_lifecycle_smoke "$tmp/typescript"
 run_validation_witness_map_smoke "$tmp/typescript"
 run_plan_archive_compatibility_smoke "$tmp/typescript"
@@ -1403,6 +1556,7 @@ run_template_requirements_smoke "$tmp/typescript"
 run_development_direction_smoke "$tmp/typescript"
 run_shared_human_report_smoke "$tmp/typescript"
 run_external_policy_smoke "$tmp/typescript"
+run_pr_review_intake_smoke "$tmp/typescript"
 
 bad_design=$(cd "$tmp/typescript" && create_admitted_plan backlog bad-human-design --summary "Bad human design." --summary-ja "設計承認の不整合を確認する。")
 sed -i 's/^human_design_required: .*/human_design_required: yes/' "$tmp/typescript/$bad_design"
@@ -1776,7 +1930,6 @@ grep -qi 'state path outside the repository' "$tmp/typescript/.project-agent-wor
 grep -q 'run-sandboxed-plan-worker.py correct' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -q 'run-sandboxed-plan-worker.py validate' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -qi 'worker completion receipt' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md" "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'one bounded worker at a time' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml"
 grep -q 'Generic Codex skills: installed by default' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'SPEC_SKILL_AUTHORING.md' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'Union the `required` docs from every matching route' "$tmp/typescript/.project-agent-workflow/AGENTS.md"

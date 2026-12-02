@@ -51,6 +51,334 @@ def domain_test_ids(module_name: str) -> set[str]:
 
 
 class ValidateChangesTest(unittest.TestCase):
+    def test_early_unknown_changes_retain_declared_full_validation(self) -> None:
+        for source in VALIDATE_CHANGE_MODULES:
+            for invalid in (False, True):
+                with self.subTest(source=source, invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / "docs/plan/active").mkdir(parents=True)
+                    plan = "docs/plan/active/900-example.md"
+                    (root / "docs/plan/plan.md").write_text(
+                        "# Active Plan\n\nid\tpath\tstatus\n900\t" + plan + "\tin_progress\n"
+                    )
+                    declared = "npm run publish" if invalid else "git diff --check"
+                    (root / plan).write_text("# Example\n\nvalidation:\n  - " + declared + "\n")
+                    (root / "README.md").write_text("original\n")
+                    subprocess.run(["git", "init", "-q", str(root)], check=True)
+                    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+                    subprocess.run([
+                        "git", "-C", str(root), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline",
+                    ], check=True)
+                    (root / "README.md").write_text("changed\n")
+                    result = subprocess.run(
+                        [sys.executable, str(source), "--early", "--all", "--json"],
+                        cwd=root, capture_output=True, text=True, check=False,
+                    )
+                    report = json.loads(result.stdout)
+                    self.assertEqual(["README.md"], report["uncovered_paths"])
+                    self.assertEqual([plan], report["remaining_validation"]["sources"])
+                    self.assertNotEqual("passed", report["status"])
+                    if invalid:
+                        self.assertEqual(2, result.returncode)
+                        self.assertEqual([plan], report["remaining_validation"]["unresolved"])
+                    else:
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertEqual(
+                            [["git", "diff", "--check"]],
+                            [item["argv"] for item in report["remaining_validation"]["commands"]],
+                        )
+                    self.assertTrue(all(item["returncode"] == 0 for item in report["results"]))
+
+    def test_early_selection_retains_unavailable_correspondence(self) -> None:
+        for index, source in enumerate(VALIDATE_CHANGE_MODULES):
+            dependency = load_module(PLAN_COMMAND_MODULES[index], "plan_validation_commands")
+            sys.modules["plan_validation_commands"] = dependency
+            module = load_module(source, f"early_unavailable_{index}")
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                module.ROOT = Path(tmp)
+                prefix = ".project-agent-workflow/" if index else ""
+                script = prefix + "scripts/structure-map.py" if index else "scripts/check-root-agent-policy.py"
+                target = module.ROOT / script
+                target.parent.mkdir(parents=True)
+                target.symlink_to(ROOT / ("template/" + script if index else script))
+                changed = prefix + "docs/agent/SPEC_DECISION_AUDIT.md"
+                selected, _, uncovered = module.early_commands([changed], "all")
+                self.assertIn(changed, uncovered)
+                self.assertFalse(any(script in argv for argv in selected))
+
+    def test_early_partial_family_availability_never_clears_unproven_coverage(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "early_partial_families")
+        changed = "template/.project-agent-workflow/scripts/validate-changes.py"
+        required = (
+            "scripts/check-copier-template.py", "tests/copier-update.sh",
+            "tests/test-validation-tools.py",
+        )
+        for missing in (*required, None):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                module.ROOT = Path(tmp)
+                for path in (*required, changed):
+                    if path == missing:
+                        continue
+                    target = module.ROOT / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("# Availability input only; never executed.\n")
+                selected, _, uncovered = module.early_commands([changed], "all")
+                self.assertEqual([changed] if missing else [], uncovered)
+                if missing:
+                    self.assertFalse(any(missing in argv for argv in selected))
+
+    def test_early_known_copier_inputs_preserve_uncovered_scope(self) -> None:
+        inputs = [
+            "tests/copier-update.sh",
+            "tests/validation_tools/plan_authoring.py",
+            "tests/validation_tools/worktrees.py",
+        ]
+        consumer = ["tests/copier-update.sh", "--require-copier"]
+        distributed = "template/.project-agent-workflow/scripts/validate-changes.py"
+        for index, source in enumerate(VALIDATE_CHANGE_MODULES):
+            dependency = load_module(PLAN_COMMAND_MODULES[index], "plan_validation_commands")
+            sys.modules["plan_validation_commands"] = dependency
+            module = load_module(source, f"early_copier_inputs_{index}")
+            module.ROOT = ROOT
+            for changed in ([path] for path in inputs):
+                with self.subTest(source=source, changed=changed):
+                    selected, reasons, uncovered = module.early_commands(changed, "all")
+                    self.assertEqual(0 if index else 1, selected.count(consumer))
+                    self.assertTrue(set(changed).issubset(uncovered))
+                    if not index:
+                        explained = {
+                            path for item in reasons if item["argv"] == consumer
+                            for path in item["paths"]
+                        }
+                        self.assertEqual(set(changed), explained)
+                    module.validate_selected_commands(selected)
+            with self.subTest(source=source, distribution=True):
+                selected, reasons, uncovered = module.early_commands([*inputs, distributed], "all")
+                self.assertEqual(0 if index else 1, selected.count(consumer))
+                self.assertTrue(set(inputs).issubset(uncovered))
+                if not index:
+                    explained = {
+                        path for item in reasons if item["argv"] == consumer
+                        for path in item["paths"]
+                    }
+                    self.assertEqual({*inputs, distributed}, explained)
+                module.validate_selected_commands(selected)
+
+    def test_early_copier_inputs_do_not_grant_unsafe_or_unknown_execution(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "early_copier_input_boundaries")
+        fixture = "tests/validation_tools/plan_authoring.py"
+        consumer = ["tests/copier-update.sh", "--require-copier"]
+        for unavailable in ("input-missing", "input-symlink", "parent-symlink", "check-missing", "check-symlink", "unregistered"):
+            with self.subTest(unavailable=unavailable), tempfile.TemporaryDirectory() as tmp:
+                module.ROOT = Path(tmp)
+                script = module.ROOT / consumer[0]
+                script.parent.mkdir(parents=True)
+                if unavailable == "check-symlink":
+                    script.symlink_to(ROOT / consumer[0])
+                elif unavailable != "check-missing":
+                    shutil.copy2(ROOT / consumer[0], script)
+                changed = (
+                    "tests/validation_tools/unregistered_copier_fixture.py"
+                    if unavailable == "unregistered" else fixture
+                )
+                target = module.ROOT / changed
+                if unavailable == "parent-symlink":
+                    target.parent.symlink_to(ROOT / "tests/validation_tools")
+                else:
+                    target.parent.mkdir(parents=True)
+                    if unavailable == "input-symlink":
+                        target.symlink_to(ROOT / fixture)
+                    elif unavailable != "input-missing":
+                        shutil.copy2(ROOT / fixture, target)
+                selected, _, uncovered = module.early_commands([changed], "all")
+                self.assertNotIn(consumer, selected)
+                self.assertIn(changed, uncovered)
+                module.validate_selected_commands(selected)
+
+    def test_early_unregistered_prefixed_paths_stay_uncovered(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "early_unregistered_paths")
+        module.ROOT = ROOT
+        paths = [
+            "references/unregistered-issue34-guide.md",
+            "docs/agent/UNREGISTERED_ISSUE34.md",
+            ".codex/skills/unregistered-issue34/references/example.md",
+            "template/.project-agent-workflow/docs/agent/UNREGISTERED_ISSUE34.md",
+            "template/unregistered-issue34-guide.md",
+        ]
+        selected, _, uncovered = module.early_commands(paths, "all")
+        self.assertEqual(sorted(paths), uncovered)
+        self.assertFalse(any("scripts/check-root-agent-policy.py" in argv for argv in selected))
+
+    def test_early_default_script_symlinks_are_not_executed_in_either_layout(self) -> None:
+        for index, source in enumerate(VALIDATE_CHANGE_MODULES):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                prefix = ".project-agent-workflow/" if index else ""
+                scripts = root / prefix / "scripts"
+                scripts.mkdir(parents=True)
+                (scripts / "actual-lint.py").write_text("raise SystemExit(19)\n")
+                (scripts / "example.py").write_text("value = 1\n")
+                (scripts / "lint-python.py").symlink_to("actual-lint.py")
+                subprocess.run(["git", "init", "-q", str(root)], check=True)
+                result = subprocess.run(
+                    [sys.executable, str(source), "--early", "--all", "--json"],
+                    cwd=root, capture_output=True, text=True, check=False,
+                )
+                report = json.loads(result.stdout)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertEqual("full_validation_unresolved", report["status"])
+                rejected = [
+                    item["argv"] for item in report["selection_reasons"] if not item["selected"]
+                ]
+                self.assertIn(["python3", "-I", prefix + "scripts/lint-python.py"], rejected)
+                self.assertTrue(any(argv[:3] == ["python3", "-m", "py_compile"] for argv in rejected))
+                self.assertFalse(any(
+                    prefix + "scripts/lint-python.py" in item["argv"] for item in report["results"]
+                ))
+                self.assertIn(prefix + "scripts/example.py", report["uncovered_paths"])
+
+    def test_early_root_selection_connects_registered_check_families(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "early_root_families")
+        module.ROOT = ROOT
+        reference = ".codex/skills/decision-audit/references/implementation-preflight.md"
+        distributed = "template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md"
+        caller = "scripts/validate-changes.py"
+        commands, reasons, uncovered = module.early_commands([reference, distributed, caller], "all")
+        self.assertEqual(
+            ["python3", "scripts/check-root-agent-policy.py", "--include-holdout"], commands[0]
+        )
+        for argv, path in (
+            (commands[0], reference),
+            (["python3", "scripts/check-copier-template.py"], distributed),
+            (["tests/copier-update.sh", "--require-copier"], distributed),
+            (["python3", "tests/test-validation-tools.py"], caller),
+        ):
+            self.assertTrue(any(item["argv"] == argv and path in item["paths"] for item in reasons))
+        self.assertEqual([], uncovered)
+        module.validate_selected_commands(commands)
+
+    def test_registration_selection_does_not_execute_declared_owners(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[0], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[0], "inert_registration_selection")
+        reference = ".codex/skills/decision-audit/references/implementation-preflight.md"
+        stale_reference = "references/stale-entrypoint-registration.md"
+        foreign_required = "docs/agent/foreign-shared-registration.md"
+        command = ["python3", "scripts/check-root-agent-policy.py", "--include-holdout"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "registration-source-executed"
+            canary = (
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n"
+            )
+            entrypoint = root / "scripts/check-root-agent-policy.py"
+            entrypoint.parent.mkdir(parents=True)
+            entrypoint.write_text(
+                "REQUIRED_ROOT_FILES = ['docs/agent/existing-policy.md']\n"
+                f"DECISION_REUSE_REFERENCE = {stale_reference!r}\n"
+                "DECISION_REUSE_GENERATED_REFERENCE = 'references/stale-generated.md'\n"
+                + canary,
+                encoding="utf-8",
+            )
+            shared = root / "scripts/project_workflow/decision_reuse_contract.py"
+            shared.parent.mkdir()
+            declarations = (
+                f"DECISION_REUSE_REFERENCE = {reference!r}\n"
+                "DECISION_REUSE_GENERATED_REFERENCE = "
+                "'.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md'\n"
+                f"REQUIRED_ROOT_FILES = [{foreign_required!r}]\n"
+            )
+            shared.write_text(declarations + canary, encoding="utf-8")
+            module.ROOT = root
+            commands, _, uncovered = module.early_commands(
+                [reference, stale_reference, foreign_required], "all"
+            )
+            self.assertIn(command, commands)
+            self.assertNotIn(reference, uncovered)
+            self.assertIn(stale_reference, uncovered)
+            self.assertIn(foreign_required, uncovered)
+            self.assertFalse(marker.exists(), "selection executed a declaration owner")
+            for name, source in (
+                ("duplicate", declarations + f"DECISION_REUSE_REFERENCE = {reference!r}\n" + canary),
+                ("syntax", "import (\n"),
+                ("missing", None),
+            ):
+                with self.subTest(source=name):
+                    if source is None:
+                        shared.unlink()
+                    else:
+                        shared.write_text(source, encoding="utf-8")
+                    commands, _, uncovered = module.early_commands([reference], "all")
+                    self.assertNotIn(command, commands)
+                    self.assertIn(reference, uncovered)
+                    self.assertFalse(marker.exists(), "refused selection executed its input")
+
+    def test_early_actual_reference_violation_stops_before_broad_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(
+                ["git", "clone", "-q", "--no-hardlinks", "--", str(ROOT), str(root)], check=True,
+            )
+            tracked = subprocess.run(
+                ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True,
+            ).stdout.split(b"\0")
+            for raw in tracked:
+                if not raw:
+                    continue
+                path = os.fsdecode(raw)
+                source = ROOT / path
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_symlink():
+                    target.unlink(missing_ok=True)
+                    target.symlink_to(os.readlink(source))
+                elif source.is_file():
+                    if target.is_symlink():
+                        target.unlink()
+                    shutil.copy2(source, target)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            # A clean source may have no overlay delta; still establish its baseline.
+            subprocess.run([
+                "git", "-C", str(root), "-c", "user.name=Fixture",
+                "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "baseline",
+            ], check=True)
+            reference = root / ".codex/skills/decision-audit/references/implementation-preflight.md"
+            original = reference.read_text()
+            counterpart = root / "template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md"
+            counterpart_original = counterpart.read_text()
+            reference.write_text(original + "\nA bounded diagnostic observation grants no authority.\n")
+            counterpart.write_text(counterpart_original + "\nA bounded diagnostic observation grants no authority.\n")
+            subprocess.run(["git", "-C", str(root), "add", "--", str(reference.relative_to(root))], check=True)
+            command = [sys.executable, "scripts/validate-changes.py", "--early", "--staged", "--json"]
+            positive = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+            self.assertEqual(0, positive.returncode, positive.stdout + positive.stderr)
+            reference.write_text(original + "\n```text\nnot plain prose\n```\n")
+            counterpart.write_text(counterpart_original + "\n```text\nnot plain prose\n```\n")
+            subprocess.run(["git", "-C", str(root), "add", "--", str(reference.relative_to(root))], check=True)
+            negative = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+            report = json.loads(negative.stdout)
+            self.assertNotEqual(0, negative.returncode)
+            self.assertEqual("early_diagnostic_failed", report["status"])
+            self.assertEqual(
+                [["python3", "scripts/check-root-agent-policy.py", "--include-holdout"]],
+                [item["argv"] for item in report["results"]],
+            )
+            self.assertNotEqual(0, report["results"][0]["returncode"])
+            self.assertEqual(
+                [["scripts/lint-project-workflow.sh"], ["tests/smoke.sh"]],
+                [item["argv"] for item in report["remaining_validation"]["commands"]],
+            )
+
     def test_python_lint_selection_stays_inside_each_layout(self) -> None:
         for index, source in enumerate(VALIDATE_CHANGE_MODULES):
             dependency = load_module(PLAN_COMMAND_MODULES[index], "plan_validation_commands")

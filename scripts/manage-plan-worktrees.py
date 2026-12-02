@@ -14,6 +14,7 @@ a direct task can never impersonate a plan.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import os
 import json
@@ -24,7 +25,9 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, chdir, contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 
@@ -245,7 +248,9 @@ def resolve_task(repository: Path, args: argparse.Namespace, start_commit: str) 
     if plan_selected:
         return plan_task(committed_plan(repository, plan_selected, start_commit))
     purpose = getattr(args, "purpose", None) or "bounded direct task"
-    return direct_task(direct_selected, purpose)
+    task = direct_task(direct_selected, purpose)
+    guard.validate_task(task)
+    return task
 
 
 def task_at_commit(repository: Path, task: dict[str, Any], start_commit: str) -> dict[str, Any]:
@@ -356,15 +361,63 @@ def reject_checkout_filters(repository: Path, start_commit: str) -> None:
             raise WorktreeError("managed worktree creation rejects checkout filters")
 
 
-def verify_history(repository: Path, start: str, accepted: str, tip: str) -> None:
+def validate_accepted_base(
+    repository: Path,
+    start: str,
+    tip: str,
+    ref: str | None,
+    commit: str | None,
+) -> dict[str, str] | None:
+    """Check a parent-selected source; never accept or fetch it."""
+
+    if ref is None and commit is None:
+        return None
+    if (
+        not isinstance(ref, str)
+        or not isinstance(commit, str)
+        or not ref.startswith("refs/remotes/origin/")
+        or ref == "refs/remotes/origin/HEAD"
+        or OID_RE.fullmatch(commit) is None
+        or git(repository, "check-ref-format", ref, check=False).returncode != 0
+    ):
+        raise WorktreeError("accepted base requires a full origin branch ref and commit")
+    if git(repository, "symbolic-ref", "--quiet", ref, check=False).returncode != 1:
+        raise WorktreeError("accepted base ref must be direct, not symbolic")
+    observed = git(repository, "show-ref", "--verify", "--hash", ref, check=False)
+    if observed.returncode != 0 or observed.stdout.decode("ascii", "strict").strip() != commit:
+        raise WorktreeError("accepted base ref no longer matches the selected commit")
+    if git_text(repository, "cat-file", "-t", commit) != "commit":
+        raise WorktreeError("accepted base must identify a commit object")
+    if not is_ancestor(repository, commit, tip):
+        raise WorktreeError("managed tip does not contain the accepted base")
+    if git(repository, "merge-base", start, commit, check=False).returncode != 0:
+        raise WorktreeError("accepted base does not share the bound task history")
+    return {"ref": ref, "commit": commit}
+
+
+def verify_history(
+    repository: Path,
+    start: str,
+    accepted: str,
+    tip: str,
+    accepted_base: dict[str, str] | None = None,
+) -> None:
     if not is_ancestor(repository, start, accepted) or not is_ancestor(repository, accepted, tip):
         raise WorktreeError("managed branch history no longer contains the bound commits")
-    payload = git_text(repository, "rev-list", "--parents", f"{accepted}..{tip}")
+    lower = start if accepted_base is not None else accepted
+    payload = git_text(repository, "rev-list", "--parents", f"{lower}..{tip}")
+    additional_history = False
     for line in payload.splitlines():
         fields = line.split()
         for parent in fields[1:]:
             if not is_ancestor(repository, start, parent):
-                raise WorktreeError("managed branch contains unrelated merged history")
+                if accepted_base is None or not is_ancestor(
+                    repository, parent, accepted_base["commit"]
+                ):
+                    raise WorktreeError("managed branch contains unrelated merged history")
+                additional_history = True
+    if accepted_base is not None and not additional_history:
+        raise WorktreeError("managed history does not need an accepted base allowance")
 
 
 def validate_lease(owner: dict[str, Any], requested_owner: str, now: int) -> None:
@@ -1098,6 +1151,9 @@ def refresh_lease(
     paths: dict[str, Path],
     owner_id: str,
     lease_seconds: int,
+    *,
+    accepted_base_ref: str | None = None,
+    accepted_base_commit: str | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Rebind an existing task worktree to the requesting owner."""
 
@@ -1109,15 +1165,20 @@ def refresh_lease(
             raise WorktreeError("interrupted resume journal has different bound facts")
         if pending["owner"]["id"] != owner_id and record["owner"]["lease_expires_at"] > now:
             raise WorktreeError("interrupted resume belongs to a different owner")
-        paths["journal"].unlink()
     validate_lease(record["owner"], owner_id, now)
     target, tip = verify_record_context(repository, allowed_root, record)
-    verify_history(repository, record["start_commit"], record["accepted_tip"], tip)
+    accepted_base = validate_accepted_base(
+        repository, record["start_commit"], tip, accepted_base_ref, accepted_base_commit
+    )
+    verify_history(
+        repository, record["start_commit"], record["accepted_tip"], tip, accepted_base
+    )
     bound_task = task_at_commit(repository, record["task"], record["start_commit"])
     if bound_task != record["task"]:
         raise WorktreeError("bound task identity changed or mismatched")
     updated = dict(record)
-    updated["accepted_tip"] = tip
+    if accepted_base is None:
+        updated["accepted_tip"] = tip
     updated["owner"] = {"id": owner_id, "lease_expires_at": now + lease_seconds}
     updated = add_content_digest(updated)
     atomic_write(paths["journal"], updated)
@@ -1149,12 +1210,18 @@ def prepare_ungrouped(args: argparse.Namespace, *, emit: bool = True) -> dict[st
     """Create or resume the task worktree without another owner prompt."""
 
     repository = repository_root()
-    allowed_root = resolve_allowed_root(repository, args.allowed_root)
     start_commit = git_text(repository, "rev-parse", "--verify", "HEAD^{commit}")
     task = resolve_task(repository, args, start_commit)
     source_ref = current_source_ref(repository, args.source_ref)
     identity = repository_identity(repository)
     paths = metadata_paths(identity, task)
+    explicit_base = (
+        getattr(args, "accepted_base_ref", None) is not None
+        or getattr(args, "accepted_base_commit", None) is not None
+    )
+    if explicit_base and not paths["record"].exists():
+        raise WorktreeError("accepted base requires an existing serial task record")
+    allowed_root = resolve_allowed_root(repository, args.allowed_root)
     ensure_metadata_directory(paths["directory"])
     session_member = session_member_worktree(repository, args)
     with locked_file(paths["lock"]):
@@ -1167,6 +1234,8 @@ def prepare_ungrouped(args: argparse.Namespace, *, emit: bool = True) -> dict[st
                 paths,
                 args.owner_id,
                 args.lease_seconds,
+                accepted_base_ref=getattr(args, "accepted_base_ref", None),
+                accepted_base_commit=getattr(args, "accepted_base_commit", None),
             )
             result = {
                         "operation": "prepare",
@@ -1176,17 +1245,21 @@ def prepare_ungrouped(args: argparse.Namespace, *, emit: bool = True) -> dict[st
                         "branch_ref": updated["branch_ref"],
                         "source_ref": updated["source_ref"],
                         "task": task_label(updated["task"]),
-                        "accepted_tip": tip,
+                        "accepted_tip": updated["accepted_tip"],
                         "environment": (
                             {"status": "skipped", "reason": SESSION_MEMBER_ENVIRONMENT_REASON}
                             if session_member
                             else resumed_environment(target)
                         ),
                     }
+            if explicit_base:
+                result["current_tip"] = tip
             if emit:
                 print(json.dumps(result, sort_keys=True))
             report_environment_failure(result)
             return result
+        if explicit_base:
+            raise WorktreeError("accepted base requires an existing serial task record")
         reject_retired_record(paths)
         default_target, default_branch = default_placement(task, allowed_root)
         target = validate_target(
@@ -1310,27 +1383,43 @@ def inspect_record(args: argparse.Namespace) -> None:
     allowed_root, record, paths = load_bound_record(
         repository, args, allow_resume_journal=True
     )
-    target, tip = verify_record_context(repository, allowed_root, record)
-    verify_history(repository, record["start_commit"], record["accepted_tip"], tip)
-    pending_resume = paths["journal"].exists()
-    if pending_resume:
-        pending = read_record(paths["journal"])
-        immutable_keys = RECORD_KEYS - {"accepted_tip", "owner", "content_digest"}
-        if any(pending[key] != record[key] for key in immutable_keys):
-            raise WorktreeError("interrupted resume journal has different bound facts")
-    print(
-        json.dumps(
-            {
-                "operation": "inspect",
-                "record": record,
-                "current_tip": tip,
-                "status_digest": status_digest(target),
-                "lease_active": record["owner"]["lease_expires_at"] > int(time.time()),
-                "pending_resume": pending_resume,
-            },
-            sort_keys=True,
-        )
+    explicit_base = (
+        getattr(args, "accepted_base_ref", None) is not None
+        or getattr(args, "accepted_base_commit", None) is not None
     )
+    with locked_file(paths["lock"]) if explicit_base else nullcontext():
+        if explicit_base:
+            record = read_task_record(paths)
+        target, tip = verify_record_context(repository, allowed_root, record)
+        accepted_base = validate_accepted_base(
+            repository,
+            record["start_commit"],
+            tip,
+            getattr(args, "accepted_base_ref", None),
+            getattr(args, "accepted_base_commit", None),
+        )
+        verify_history(
+            repository, record["start_commit"], record["accepted_tip"], tip, accepted_base
+        )
+        pending_resume = paths["journal"].exists()
+        if pending_resume:
+            pending = read_record(paths["journal"])
+            immutable_keys = RECORD_KEYS - {"accepted_tip", "owner", "content_digest"}
+            if any(pending[key] != record[key] for key in immutable_keys):
+                raise WorktreeError("interrupted resume journal has different bound facts")
+        print(
+            json.dumps(
+                {
+                    "operation": "inspect",
+                    "record": record,
+                    "current_tip": tip,
+                    "status_digest": status_digest(target),
+                    "lease_active": record["owner"]["lease_expires_at"] > int(time.time()),
+                    "pending_resume": pending_resume,
+                },
+                sort_keys=True,
+            )
+        )
 
 
 def resume(args: argparse.Namespace) -> None:
@@ -1343,7 +1432,9 @@ def resume(args: argparse.Namespace) -> None:
     with locked_file(paths["lock"]):
         record = read_task_record(paths)
         updated, target, tip = refresh_lease(
-            repository, allowed_root, record, paths, args.owner_id, args.lease_seconds
+            repository, allowed_root, record, paths, args.owner_id, args.lease_seconds,
+            accepted_base_ref=getattr(args, "accepted_base_ref", None),
+            accepted_base_commit=getattr(args, "accepted_base_commit", None),
         )
     result = {
         "operation": "resume",
@@ -1351,10 +1442,12 @@ def resume(args: argparse.Namespace) -> None:
         "worktree": str(target),
         "branch_ref": updated["branch_ref"],
         "source_ref": updated["source_ref"],
-        "accepted_tip": tip,
+        "accepted_tip": updated["accepted_tip"],
         "status_digest": status_digest(target),
         "environment": resumed_environment(target),
     }
+    if getattr(args, "accepted_base_ref", None) is not None:
+        result["current_tip"] = tip
     print(json.dumps(result, sort_keys=True))
     report_environment_failure(result)
 
@@ -1665,9 +1758,12 @@ def relocate_evidence(target: Path, destination_root: Path, slug: str) -> list[s
 
 
 def publication_journal(
-    record: dict[str, Any], accepted_commit: str, source_tip_before: str
+    record: dict[str, Any],
+    accepted_commit: str,
+    source_tip_before: str,
+    accepted_base: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    value = {
         "operation": "publish",
         "repository_identity": record["repository_identity"],
         "task": record["task"],
@@ -1677,6 +1773,9 @@ def publication_journal(
         "source_tip_before": source_tip_before,
         "accepted_commit": accepted_commit,
     }
+    if accepted_base is not None:
+        value["accepted_base"] = accepted_base
+    return value
 
 
 def read_publication_journal(path: Path) -> dict[str, Any]:
@@ -1689,12 +1788,27 @@ def read_publication_journal(path: Path) -> dict[str, Any]:
     if len(data) > MAX_RECORD_BYTES:
         raise WorktreeError("publication journal exceeds the size limit")
     value = json.loads(data.decode("utf-8"), object_pairs_hook=guard.reject_duplicate_json_keys)
+    if not isinstance(value, dict):
+        raise WorktreeError("publication journal schema is invalid")
     unsigned = dict(value)
     observed = unsigned.pop("content_digest", None)
-    if set(unsigned) != PUBLICATION_KEYS:
+    if set(unsigned) - {"accepted_base"} != PUBLICATION_KEYS:
         raise WorktreeError("publication journal schema is invalid")
     if observed != digest_bytes(canonical_json(unsigned)):
         raise WorktreeError("publication journal digest does not match its content")
+    if "accepted_base" in unsigned:
+        base = unsigned["accepted_base"]
+        if (
+            not isinstance(base, dict)
+            or set(base) != {"ref", "commit"}
+            or not isinstance(base["ref"], str)
+            or not isinstance(base["commit"], str)
+            or not base["ref"].startswith("refs/remotes/origin/")
+            or base["ref"] == "refs/remotes/origin/HEAD"
+            or OID_RE.fullmatch(base["commit"]) is None
+            or git(path.parent, "check-ref-format", base["ref"], check=False).returncode != 0
+        ):
+            raise WorktreeError("publication journal accepted base is invalid")
     return unsigned
 
 
@@ -1801,6 +1915,111 @@ def retire_worktree(
         raise WorktreeError("temporary task branch remains after deletion")
 
 
+@contextmanager
+def canonical_serial_publication(
+    record: dict[str, Any], target: Path, checkout: Path,
+    source_tip: str, accepted_commit: str,
+):
+    """Keep adopted serial acceptance current through the source-ref advance."""
+    if record["task"]["kind"] != PLAN_TASK:
+        yield
+        return
+    policy_path = "docs/agent/delegation-policy.json"
+    entries = git(checkout, "ls-tree", "-z", source_tip, "--", policy_path).stdout
+    if not entries:
+        yield
+        return
+    rows = [row for row in entries.split(b"\0") if row]
+    if len(rows) != 1 or rows[0].split(b" ", 1)[0] not in {b"100644", b"100755"}:
+        raise WorktreeError("published execution policy is not a regular Git file")
+    try:
+        policy = json.loads(git(checkout, "show", f"{source_tip}:{policy_path}").stdout)
+    except (ValueError, UnicodeError) as exc:
+        raise WorktreeError("published execution policy is invalid") from exc
+    if not isinstance(policy, dict):
+        raise WorktreeError("published execution policy is not an object")
+    if "controller_adoption_commit" not in policy:
+        if policy.get("policy_version") == "necessity-1":
+            raise WorktreeError("published prospective policy omits controller adoption")
+        yield
+        return
+    control = policy["controller_adoption_commit"]
+    if control is None:
+        # Seed/legacy installation retains its existing protocol, not a new
+        # prospective acceptance guarantee.
+        yield
+        return
+    if not isinstance(control, str) or len(control) != 40 or any(
+        char not in "0123456789abcdef" for char in control
+    ):
+        raise WorktreeError("published controller adoption is not an exact commit")
+    physical = Path(__file__).resolve()
+    script_repository = Path(git_text(physical.parent, "rev-parse", "--show-toplevel"))
+    relative = physical.relative_to(script_repository).as_posix()
+    if relative not in {
+        "scripts/manage-plan-worktrees.py",
+        ".project-agent-workflow/scripts/manage-plan-worktrees.py",
+    }:
+        raise WorktreeError("publication has no supported physical script layout")
+    controller_path = str(PurePosixPath(relative).with_name("plan-execution-state.py"))
+    raw = git(checkout, "show", f"{control}:{controller_path}").stdout
+    name = "_task_publication_controller"
+    previous_module = sys.modules.get(name)
+    previous_bytecode = sys.dont_write_bytecode
+    controller = ModuleType(name)
+    # Never execute candidate C or place an old copy elsewhere to evade its
+    # physical-file pin. The approved Git bytes verify this actual path.
+    controller.__file__ = str(target / controller_path)
+    sys.modules[name] = controller
+    sys.dont_write_bytecode = True
+    try:
+        exec(compile(raw, controller.__file__, "exec"), controller.__dict__)
+        try:
+            with chdir(checkout):
+                published = controller.necessity_policy(policy_path, source_tip, adopted=True)
+                controller.necessity_verify_control(published)
+            with ExitStack() as locks:
+                with chdir(target):
+                    index_lock = locks.enter_context(
+                        controller.necessity_read_lock(controller.necessity_index(target))
+                    )
+                    fcntl.flock(index_lock.fileno(), fcntl.LOCK_SH)
+                    pointer = controller.necessity_pointer(target)
+                    state_path = Path(pointer["state_path"])
+                    state_lock = locks.enter_context(controller.necessity_read_lock(state_path))
+                    fcntl.flock(state_lock.fileno(), fcntl.LOCK_SH)
+                    state = controller.read_state(state_path)
+                    if state["execution_policy"]["digest"] != published["digest"]:
+                        raise controller.StateError("publication policy differs from the current execution")
+                    controller.necessity_operation(
+                        SimpleNamespace(command="check", state=str(state_path),
+                            run_id=state["run_id"], operation="completion", plan=None,
+                            implementation_mode="parent_direct"),
+                        state,
+                    )
+                    committed = controller.git_output(
+                        target, "diff", "--binary", "--full-index", state["source_head"],
+                        accepted_commit, "--", *controller.plan_write_scope(state),
+                    )
+                    if controller.digest(committed) != state["accepted_candidate_digest"]:
+                        raise controller.StateError("publication commit differs from the accepted product")
+                if (git_text(target, "rev-parse", "HEAD") != accepted_commit
+                        or exact_ref_tip(target, record["branch_ref"]) != accepted_commit
+                        or not worktree_is_clean(target)):
+                    raise WorktreeError("task candidate changed before its source advance")
+                # Leave the producer cwd before yielding; later retirement can
+                # remove that directory. Both canonical locks remain held.
+                yield
+        except controller.StateError as exc:
+            raise WorktreeError(f"canonical serial publication refused: {exc}") from exc
+    finally:
+        sys.dont_write_bytecode = previous_bytecode
+        if previous_module is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous_module
+
+
 def publish(args: argparse.Namespace) -> None:
     """Publish the accepted commit, then retire this exact task worktree.
 
@@ -1818,7 +2037,16 @@ def publish(args: argparse.Namespace) -> None:
         now = int(time.time())
         validate_lease(record["owner"], args.owner_id, now)
         target, tip = verify_record_context(repository, allowed_root, record)
-        verify_history(repository, record["start_commit"], record["accepted_tip"], tip)
+        accepted_base = validate_accepted_base(
+            repository,
+            record["start_commit"],
+            tip,
+            getattr(args, "accepted_base_ref", None),
+            getattr(args, "accepted_base_commit", None),
+        )
+        verify_history(
+            repository, record["start_commit"], record["accepted_tip"], tip, accepted_base
+        )
         source_ref = record["source_ref"]
         branch_ref = record["branch_ref"]
         branch_short = branch_ref.removeprefix("refs/heads/")
@@ -1854,8 +2082,14 @@ def publish(args: argparse.Namespace) -> None:
                 or resumed["source_ref"] != source_ref
                 or resumed["worktree_path"] != record["worktree_path"]
                 or resumed["repository_identity"] != record["repository_identity"]
+                or resumed.get("accepted_base") != accepted_base
             ):
                 raise WorktreeError("an interrupted publication has different bound facts")
+        if accepted_base is not None:
+            validate_accepted_base(
+                repository, record["start_commit"], tip,
+                accepted_base["ref"], accepted_base["commit"],
+            )
         if retaining_transition:
             validate_retained_replan_transition(
                 target,
@@ -1878,14 +2112,21 @@ def publish(args: argparse.Namespace) -> None:
                 )
             if git_text(checkout, "rev-parse", "HEAD") != source_tip:
                 raise WorktreeError("the source checkout drifted from its branch tip")
-            if resumed is None:
-                atomic_write(
-                    journal_path,
-                    add_content_digest(
-                        publication_journal(record, accepted_commit, source_tip)
-                    ),
-                )
-            git(checkout, "merge", "--ff-only", accepted_commit)
+            with (nullcontext() if retaining_transition else canonical_serial_publication(
+                    record, target, checkout, source_tip, accepted_commit)):
+                if resumed is None:
+                    atomic_write(
+                        journal_path,
+                        add_content_digest(
+                            publication_journal(record, accepted_commit, source_tip, accepted_base)
+                        ),
+                    )
+                if accepted_base is not None:
+                    validate_accepted_base(
+                        repository, record["start_commit"], tip,
+                        accepted_base["ref"], accepted_base["commit"],
+                    )
+                git(checkout, "merge", "--ff-only", accepted_commit)
         observed = exact_ref_tip(repository, source_ref)
         if observed != accepted_commit and not (
             observed is not None and is_ancestor(repository, accepted_commit, observed)
@@ -2376,6 +2617,15 @@ def parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--retain-worktree", action="store_true")
     publish_parser.add_argument("--transition-journal")
     publish_parser.set_defaults(handler=publish)
+    for command_parser in (prepare_parser, inspect_parser, resume_parser, publish_parser):
+        command_parser.add_argument(
+            "--accepted-base-ref",
+            help="Direct refs/remotes/origin/ branch already accepted by the parent; paired with --accepted-base-commit",
+        )
+        command_parser.add_argument(
+            "--accepted-base-commit",
+            help="Full parent-accepted base commit; existing ungrouped serial tasks only",
+        )
 
     retire_parser = sub.add_parser("retire")
     add_task_arguments(retire_parser)
@@ -2391,6 +2641,28 @@ def validate_arguments(args: argparse.Namespace) -> None:
         raise WorktreeError("owner id is invalid")
     if hasattr(args, "lease_seconds") and not 60 <= args.lease_seconds <= MAX_LEASE_SECONDS:
         raise WorktreeError(f"lease seconds must be between 60 and {MAX_LEASE_SECONDS}")
+    base_ref = getattr(args, "accepted_base_ref", None)
+    base_commit = getattr(args, "accepted_base_commit", None)
+    if base_ref is None and base_commit is None:
+        return
+    if base_ref is None or base_commit is None:
+        raise WorktreeError("--accepted-base-ref and --accepted-base-commit must be paired")
+    if (
+        getattr(args, "session_id", None) is not None
+        or getattr(args, "session_pid", None) is not None
+        or getattr(args, "retain_worktree", False)
+        or getattr(args, "transition_journal", None) is not None
+    ):
+        raise WorktreeError("accepted base is closed for session and retained transitions")
+    if getattr(args, "plan", None) is not None:
+        group = guard.parallel_group_module()
+        if group is not None:
+            try:
+                enrolled = group.enrolled_member(repository_root(), args.plan)
+            except group.GroupError as exc:
+                raise WorktreeError(str(exc)) from exc
+            if enrolled is not None:
+                raise WorktreeError("accepted base is closed for grouped task members")
 
 
 def main() -> int:

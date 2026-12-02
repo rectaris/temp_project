@@ -27,6 +27,7 @@ def _python_source_rows(report: str) -> list[dict]:
     return [json.loads(line.removeprefix(prefix)) for line in report.splitlines()
             if line.startswith(prefix)]
 
+
 def _instrumented_scope_cli(program: str, arguments: list[str], root: Path):
     command = [sys.executable, "-I", "-B", "-c", program, *arguments]
     process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE,
@@ -41,6 +42,7 @@ def _instrumented_scope_cli(program: str, arguments: list[str], root: Path):
         raise
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
+
 def _scope_cli(script: Path, profile: str, root: Path, source: Path, *, inspect: bool = True):
     command = [sys.executable, "-B", str(script), "--root", str(root), "check"]
     if profile == "generated":
@@ -49,26 +51,6 @@ def _scope_cli(script: Path, profile: str, root: Path, source: Path, *, inspect:
     if inspect:
         command.append("--scope-candidates")
     return subprocess.run(command, cwd=root, capture_output=True, text=True)
-
-def _copy_scope_cli(root: Path, profile: str, script: Path) -> Path:
-    if profile == "root":
-        copies = {
-            "scripts/create-root-plan.py": script,
-            "scripts/plan_validation_commands.py": script.parent / "plan_validation_commands.py",
-            **{f"scripts/project_workflow/{name}": script.parent / "project_workflow" / name
-               for name in ("plan_authoring.py", "plan_scope_candidates.py", "worktree_guard.py")},
-        }
-        selected = root / "scripts/create-root-plan.py"
-    else:
-        copies = {f".project-agent-workflow/scripts/{name}": script.parent / name
-                  for name in ("plan_authoring.py", "plan_scope_candidates.py",
-                               "plan_validation_commands.py", "worktree_guard.py")}
-        selected = root / ".project-agent-workflow/scripts/plan_authoring.py"
-    for relative, original in copies.items():
-        target = root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(original, target)
-    return selected
 
 
 def _exercise_python_source_cli(script: Path, profile: str) -> dict:
@@ -127,6 +109,7 @@ def _exercise_python_source_cli(script: Path, profile: str) -> dict:
         case.assertEqual(before, snapshot())
         return row
 
+
 def _relative_import_record(report: str) -> dict:
     prefix = "python-relative-import-relations: "
     records = [json.loads(line.removeprefix(prefix)) for line in report.splitlines()
@@ -134,6 +117,7 @@ def _relative_import_record(report: str) -> dict:
     if len(records) != 1:
         raise AssertionError("Expected one explicit-source relative-import aggregate")
     return records[0]
+
 
 def _exercise_relative_import_cli(script: Path, profile: str) -> None:
     case = PlanAuthoringTest()
@@ -301,6 +285,7 @@ def _exercise_relative_import_cli(script: Path, profile: str) -> None:
             "pkg/package/__init__.py": ["pkg/a.py", "pkg/upstream.py"],
         })
 
+
 def _exercise_catalog_scope_cli(script: Path, profile: str) -> None:
     case = PlanAuthoringTest()
     with tempfile.TemporaryDirectory() as temporary:
@@ -458,6 +443,27 @@ def _exercise_catalog_scope_cli(script: Path, profile: str) -> None:
              for row in rows for item in row["evidence"]},
         )
 
+
+def _copy_scope_cli(root: Path, profile: str, script: Path) -> Path:
+    if profile == "root":
+        copies = {
+            "scripts/create-root-plan.py": script,
+            "scripts/plan_validation_commands.py": script.parent / "plan_validation_commands.py",
+            **{f"scripts/project_workflow/{name}": script.parent / "project_workflow" / name
+               for name in ("plan_authoring.py", "plan_scope_candidates.py", "worktree_guard.py")},
+        }
+        selected = root / "scripts/create-root-plan.py"
+    else:
+        copies = {f".project-agent-workflow/scripts/{name}": script.parent / name
+                  for name in ("plan_authoring.py", "plan_scope_candidates.py",
+                               "plan_validation_commands.py", "worktree_guard.py")}
+        selected = root / ".project-agent-workflow/scripts/plan_authoring.py"
+    for relative, original in copies.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(original, target)
+    return selected
+
 def _exercise_scope_budget_and_framing_cli(script: Path, profile: str) -> None:
     case = PlanAuthoringTest()
     with tempfile.TemporaryDirectory() as temporary:
@@ -529,7 +535,6 @@ def _exercise_scope_budget_and_framing_cli(script: Path, profile: str) -> None:
         case.assertEqual(["observed"], [row["name"] for row in rows[0]["definitions"]])
         case.assertEqual([path], [row["path"] for row in graph["nodes"]])
 
-
 def _exercise_scope_success_group_cli(script: Path, profile: str, *, closed_stdio: bool) -> None:
     case = PlanAuthoringTest()
     with tempfile.TemporaryDirectory() as temporary:
@@ -578,6 +583,17 @@ def _exercise_scope_success_group_cli(script: Path, profile: str, *, closed_stdi
                     pass
 
 
+def _compile_isolated_cache(python: Path, module_path: Path, root: Path) -> Path:
+    result = subprocess.run(
+        [str(python), "-I", "-B", "-c",
+         "import json,py_compile,sys;"
+         "print(json.dumps(py_compile.compile(sys.argv[1],doraise=True)))",
+         str(module_path)],
+        cwd=root, capture_output=True, text=True, timeout=10, check=True,
+    )
+    return Path(json.loads(result.stdout))
+
+
 def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
     import sysconfig
 
@@ -586,18 +602,24 @@ def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
         'from pathlib import Path\n'
         'helper,root,profile,role,module_path,cache,target=sys.argv[1:]\n'
         'renderer=runpy.run_path(helper)["render_candidates"]\n'
+        'if role=="entrypoint":\n'
+        '    sys.modules["__main__"].__file__=None\n'
+        '    sys.modules["__main__"].__cached__=None\n'
         "if role in ('loaded_module_source','loaded_module_cache'):\n"
         "    spec=importlib.util.spec_from_file_location('shared_runtime_fixture',module_path)\n"
         '    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
         '    assert module.VALUE==1\n'
-        'runtime=(sys.executable if role=="interpreter_image" else helper if role=="helper_source" else module_path if role=="loaded_module_source" else cache)\n'
+        '    if role=="loaded_module_cache":assert module.__cached__==cache\n'
+        'runtime=(sys.argv[0] if role=="entrypoint" else sys.executable if role=="interpreter_image" '
+        'else helper if role=="helper_source" else module_path if role=="loaded_module_source" else cache)\n'
         'os.link(runtime,target)\n'
         'refused=False\n'
         'try:renderer(Path(root),["data/runtime.bin"],profile)\n'
         'except (ValueError,ImportError):refused=True\n'
         'print(json.dumps({"refused":refused}))\n'
     )
-    for role in ("interpreter_image", "helper_source", "loaded_module_source", "loaded_module_cache"):
+    for role in ("interpreter_image", "helper_source", "entrypoint",
+                 "loaded_module_source", "loaded_module_cache"):
         with tempfile.TemporaryDirectory(prefix="shared-runtime-role-") as temporary:
             base = Path(temporary)
             selected = base / "analyzer/helper.py"
@@ -621,15 +643,22 @@ def _exercise_shared_runtime_role_refusal(helper: Path, profile: str) -> None:
             elif role == "helper_source":
                 python = Path(sys.executable)
                 original = selected
+            elif role == "entrypoint":
+                python = Path(sys.executable)
+                entrypoint = base / "owned-entry.py"
+                entrypoint.write_text(program)
+                original = entrypoint
             else:
                 python = Path(sys.executable)
                 runtime.mkdir()
                 module_path.write_text("VALUE=1\n")
-                cache = Path(py_compile.compile(str(module_path), doraise=True))
+                if role == "loaded_module_cache":
+                    cache = _compile_isolated_cache(python, module_path, root)
                 original = module_path if role == "loaded_module_source" else cache
             before = original.read_bytes()
+            invocation = [str(entrypoint)] if role == "entrypoint" else ["-c", program]
             result = subprocess.run(
-                [str(python), "-I", "-B", "-c", program, str(selected), str(root), profile,
+                [str(python), "-I", "-B", *invocation, str(selected), str(root), profile,
                  role, str(module_path), str(cache), str(target)],
                 cwd=root, capture_output=True, text=True, timeout=10,
             )
@@ -726,6 +755,7 @@ def _installed_scope_observation_case(project: Path) -> None:
         project / ".project-agent-workflow/scripts/plan_scope_candidates.py", "generated",
     )
 
+
 class PlanAuthoringTest(unittest.TestCase):
     @staticmethod
     def module():
@@ -775,12 +805,15 @@ class PlanAuthoringTest(unittest.TestCase):
                 "copier.yml", "template/.project-agent-workflow/ownership.yaml",
                 "scripts/validate-copier-update.py",
                 "template/.project-agent-workflow/scripts/validate-copier-update.py",
+                "docs/agent/harness-instructions.json",
+                "template/.project-agent-workflow/docs/agent/harness-instructions.json",
                 "tests/copier-update.sh",
                 "tests/fixtures/orchestration/copier-update-source-inventory.txt",
             ]
         else:
             sources = [".project-agent-workflow/ownership.yaml",
-                       ".project-agent-workflow/scripts/validate-copier-update.py"]
+                       ".project-agent-workflow/scripts/validate-copier-update.py",
+                       ".project-agent-workflow/docs/agent/harness-instructions.json"]
         for relative in sources:
             target = directory / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -792,6 +825,793 @@ class PlanAuthoringTest(unittest.TestCase):
     def scope_rows(report: str) -> list[dict]:
         return [json.loads(line.removeprefix("scope-candidate: "))
                 for line in report.splitlines() if line.startswith("scope-candidate: ")]
+
+    def test_scope_future_runtime_aliases_do_not_execute_declared_data(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for form in ("hardlink", "runtime_symlink", "sourceless_bytecode"):
+                with self.subTest(profile=profile, form=form), tempfile.TemporaryDirectory() as temporary:
+                    base = Path(temporary)
+                    root = base / "project"
+                    _, source = self.scope_fixture(root, "src/alias.py", profile)
+                    target = root / "src/alias.py"
+                    target.parent.mkdir()
+                    runtime = base / "runtime"
+                    venv.EnvBuilder(with_pip=False, symlinks=True).create(runtime)
+                    python = runtime / "bin/python"
+                    metadata = subprocess.run(
+                        [str(python), "-I", "-B", "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(0, metadata.returncode, metadata.stderr)
+                    module = Path(metadata.stdout.strip()) / "yaml.py"
+                    marker = base / "runtime-data-executed"
+                    raw = ("from pathlib import Path\n"
+                           + f"Path({str(marker)!r}).write_text('executed')\n"
+                           + "raise ImportError('runtime alias fixture')\n").encode()
+                    module.write_bytes(raw)
+                    if form == "hardlink":
+                        os.link(module, target)
+                    elif form == "runtime_symlink":
+                        target.write_bytes(raw)
+                        module.unlink()
+                        module.symlink_to(target)
+                    else:
+                        compiled = module.with_suffix(".pyc")
+                        py_compile.compile(str(module), cfile=str(compiled),
+                                           dfile="/nonexistent/runtime-source.py", doraise=True)
+                        module.unlink()
+                        os.link(compiled, target)
+                    before = {str(path.relative_to(root)): path.read_bytes()
+                              for path in root.rglob("*") if path.is_file()}
+                    command = [str(python), "-I", "-B", str(script), "--root", str(root), "check"]
+                    if profile == "generated":
+                        command.extend(["--profile", profile])
+                    result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
+                                            cwd=root, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    row, = _python_source_rows(result.stdout)
+                    self.assertEqual("src/alias.py", row["path"])
+                    self.assertEqual("parsed" if form == "runtime_symlink" else "unknown", row["status"])
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
+                                              for path in root.rglob("*") if path.is_file()})
+
+    def test_scope_probe_is_not_held_by_caller_python_fork_callbacks(self):
+        for profile, library in (
+            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                root = base / "project"
+                _, source = self.scope_fixture(root, "src/a.py", profile)
+                target = root / "src/a.py"
+                target.parent.mkdir()
+                target.write_text("value = 1\n")
+                marker = base / "held-fork-probe"
+                program = (
+                    "import os,runpy,signal,sys\nfrom pathlib import Path\n"
+                    "library,root,profile,source,marker=sys.argv[1:]\n"
+                    "def hold_child():\n"
+                    "    Path(marker).write_text(str(os.getpid()))\n"
+                    "    os.kill(os.getpid(),signal.SIGSTOP)\n"
+                    "os.register_at_fork(after_in_child=hold_child)\n"
+                    "sys.path.insert(0,os.path.dirname(library))\n"
+                    "module=runpy.run_path(library)\n"
+                    "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=1.0\n"
+                    "raise SystemExit(module['main'](['--root',root,'check','--input',source,"
+                    "'--scope-candidates'],default_profile=profile))\n"
+                )
+                before = target.read_bytes()
+                result = _instrumented_scope_cli(
+                    program, [str(library), str(root), profile, str(source), str(marker)], root)
+                self.assertEqual(0, result.returncode, result.stderr)
+                row, = _python_source_rows(result.stdout)
+                self.assertEqual(("src/a.py", "parsed"), (row["path"], row["status"]))
+                self.assertFalse(marker.exists())
+                self.assertEqual(before, target.read_bytes())
+
+    def test_scope_stopped_native_probe_is_reaped_before_helper_launch(self):
+        for profile, library in (
+            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                root = base / "project"
+                _, source = self.scope_fixture(root, "src/a.py", profile)
+                target = root / "src/a.py"
+                target.parent.mkdir()
+                target.write_text("value = 1\n")
+                probe = base / "stopped-probe"
+                helper = base / "helper-launched"
+                runtime = base / "held-runtime"
+                runtime.write_text("#!/bin/sh\nprintf '%s' $$ > " + shlex.quote(str(probe))
+                                   + "\nkill -STOP $$\nexit 0\n")
+                runtime.chmod(0o700)
+                program = (
+                    "import os,runpy,sys\nfrom pathlib import Path\n"
+                    "library,root,profile,source,runtime,helper=sys.argv[1:]\n"
+                    "sys.path.insert(0,os.path.dirname(library))\n"
+                    "module=runpy.run_path(library)\n"
+                    "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=1.0\n"
+                    "def audit(event,args):\n"
+                    "    if event=='subprocess.Popen' and str(Path(library).with_name("
+                    "'plan_scope_candidates.py')) in args[1]: Path(helper).write_text('started')\n"
+                    "sys.addaudithook(audit)\nsys.executable=runtime\n"
+                    "raise SystemExit(module['main'](['--root',root,'check','--input',source,"
+                    "'--scope-candidates'],default_profile=profile))\n"
+                )
+                before = {str(path.relative_to(root)): path.read_bytes()
+                          for path in root.rglob("*") if path.is_file()}
+                result = _instrumented_scope_cli(
+                    program, [str(library), str(root), profile, str(source), str(runtime), str(helper)], root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertTrue(probe.exists())
+                self.assertFalse(helper.exists())
+                self.assertEqual("", result.stdout)
+                # The stopped fixed wrapper retains both captured streams until
+                # kernel termination, so communicate completing proves their closure.
+                self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
+                                          for path in root.rglob("*") if path.is_file()})
+
+    def test_plain_root_checks_do_not_create_ignored_command_bytecode(self):
+        for inspect in (False, True):
+            with self.subTest(inspect=inspect), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, "src/a.py")
+                selected = _copy_scope_cli(root, "root", ROOT_COMMAND)
+                target = root / "src/a.py"
+                target.parent.mkdir()
+                target.write_text("value = 1\n")
+                (root / ".gitignore").write_text("__pycache__/\n*.pyc\n")
+                before = {str(path.relative_to(root)): (None if path.is_dir() else path.read_bytes())
+                          for path in root.rglob("*")}
+                environment = os.environ.copy()
+                for key in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH"):
+                    environment.pop(key, None)
+                command = [sys.executable, str(selected), "--root", str(root), "check", "--input", str(source)]
+                if inspect:
+                    command.append("--scope-candidates")
+                result = subprocess.run(command, cwd=root, env=environment,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(["src/a.py"] if inspect else [],
+                                 [row["path"] for row in _python_source_rows(result.stdout)])
+                self.assertEqual(before, {str(path.relative_to(root)): (None if path.is_dir() else path.read_bytes())
+                                          for path in root.rglob("*")})
+
+    def test_scope_unavailable_child_observation_precedes_command_effects(self):
+        for profile, library in (
+            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                root = base / "project"
+                _, source = self.scope_fixture(root, "src/a.py", profile)
+                target = root / "src/a.py"
+                target.parent.mkdir()
+                target.write_text("value = 1\n")
+                effect = base / "command-side-subprocess"
+                program = (
+                    "import os,runpy,sys\nfrom pathlib import Path\n"
+                    "library,root,profile,source,effect=sys.argv[1:]\n"
+                    "sys.path.insert(0,os.path.dirname(library))\n"
+                    "module=runpy.run_path(library)\n"
+                    "def unavailable(*args): raise OSError(22,'unavailable child observation')\n"
+                    "os.waitid=unavailable\n"
+                    "def audit(event,args):\n"
+                    "    if event=='subprocess.Popen': Path(effect).write_text('started')\n"
+                    "sys.addaudithook(audit)\n"
+                    "raise SystemExit(module['main'](['--root',root,'check','--input',source,"
+                    "'--scope-candidates'],default_profile=profile))\n"
+                )
+                before = {str(path.relative_to(root)): path.read_bytes()
+                          for path in root.rglob("*") if path.is_file()}
+                result = _instrumented_scope_cli(
+                    program, [str(library), str(root), profile, str(source), str(effect)], root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse(effect.exists())
+                self.assertEqual("", result.stdout)
+                self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
+                                          for path in root.rglob("*") if path.is_file()})
+
+    def test_scope_native_capability_refusals_precede_command_effects(self):
+        if sys.platform != "linux" or os.uname().machine != "x86_64":
+            self.skipTest("isolated native syscall-policy fixture requires Linux x86_64")
+        program = (
+            'import ctypes,errno,json,os,platform,runpy,signal,sys\n'
+            'from pathlib import Path\n'
+            'library,root,profile,source,effect,state_path,kind=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(library));module=runpy.run_path(library)\n'
+            "assert sys.platform=='linux' and platform.machine()=='x86_64'\n"
+            'native=ctypes.CDLL(None,use_errno=True)\n'
+            "if kind=='kernel_nocldwait':\n"
+            '    class Action(ctypes.Structure):\n'
+            "        _fields_=[('handler',ctypes.c_void_p),('mask',ctypes.c_ulong*16),('flags',ctypes.c_int),('restorer',ctypes.c_void_p)]\n"
+            '    assert ctypes.sizeof(Action)==152\n'
+            '    native.sigaction.argtypes=[ctypes.c_int,ctypes.POINTER(Action),ctypes.POINTER(Action)];native.sigaction.restype=ctypes.c_int\n'
+            '    prior=Action();assert native.sigaction(signal.SIGCHLD,None,ctypes.byref(prior))==0\n'
+            '    changed=Action.from_buffer_copy(prior);changed.flags|=2\n'
+            '    assert native.sigaction(signal.SIGCHLD,ctypes.byref(changed),None)==0\n'
+            '    assert signal.getsignal(signal.SIGCHLD)==signal.SIG_DFL\n'
+            'else:\n'
+            '    class Filter(ctypes.Structure):\n'
+            "        _fields_=[('code',ctypes.c_ushort),('jt',ctypes.c_ubyte),('jf',ctypes.c_ubyte),('k',ctypes.c_uint32)]\n"
+            '    class Program(ctypes.Structure):\n'
+            "        _fields_=[('length',ctypes.c_ushort),('filters',ctypes.POINTER(Filter))]\n"
+            "    if kind=='waitid_pid_denied':\n"
+            '        rows=[(0x20,0,0,0),(0x15,0,3,247),(0x20,0,0,16),(0x15,0,1,int(os.P_PID)),(0x06,0,0,0x00050000|errno.EINVAL),(0x06,0,0,0x7fff0000)]\n'
+            "    elif kind=='pidfd_signal_kill_denied':\n"
+            '        rows=[(0x20,0,0,0),(0x15,0,3,424),(0x20,0,0,24),(0x15,0,1,9),(0x06,0,0,0x00050000|errno.EPERM),(0x06,0,0,0x7fff0000)]\n'
+            "    elif kind=='kill_group_denied':\n"
+            '        rows=[(0x20,0,0,0),(0x15,0,1,62),(0x06,0,0,0x00050000|errno.EPERM),(0x06,0,0,0x7fff0000)]\n'
+            '    else:\n'
+            '        rows=[(0x20,0,0,0),(0x15,0,1,424),(0x06,0,0,0x00050000|errno.EPERM),(0x06,0,0,0x7fff0000)]\n'
+            '    filters=(Filter*len(rows))(*(Filter(*row) for row in rows));program=Program(len(rows),filters)\n'
+            '    native.prctl.argtypes=[ctypes.c_int,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong];native.prctl.restype=ctypes.c_int\n'
+            '    assert native.prctl(38,1,0,0,0)==0\n'
+            '    assert native.prctl(22,2,ctypes.addressof(program),0,0)==0\n'
+            "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=0.4\n"
+            'def audit(event,args):\n'
+            "    if event=='subprocess.Popen': Path(effect).write_text('started')\n"
+            'sys.addaudithook(audit)\n'
+            'try:\n'
+            "    code=module['main'](['--root',root,'check','--input',source,'--scope-candidates'],default_profile=profile)\n"
+            'finally:\n'
+            '    try:\n'
+            '        child,status=os.waitpid(-1,os.WNOHANG)\n'
+            "        state={'remaining_child':True,'observed_pid':child,'observed_status':status}\n"
+            '    except ChildProcessError:\n'
+            "        state={'remaining_child':False}\n"
+            '    Path(state_path).write_text(json.dumps(state))\n'
+            'raise SystemExit(code)\n'
+        )
+        for profile, library in (
+            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for kind in ("waitid_pid_denied", "pidfd_signal_denied",
+                         "pidfd_signal_kill_denied", "kill_group_denied", "kernel_nocldwait"):
+                with self.subTest(profile=profile, kind=kind), tempfile.TemporaryDirectory() as temporary:
+                    base = Path(temporary)
+                    root = base / "project"
+                    _, source = self.scope_fixture(root, "src/a.py", profile)
+                    target = root / "src/a.py"
+                    target.parent.mkdir()
+                    target.write_text("value = 1\n")
+                    effect = base / "command-side-subprocess"
+                    state = base / "child-state.json"
+                    before = {str(path.relative_to(root)): path.read_bytes()
+                              for path in root.rglob("*") if path.is_file()}
+                    result = _instrumented_scope_cli(
+                        program, [str(library), str(root), profile, str(source),
+                                  str(effect), str(state), kind], root)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertFalse(effect.exists())
+                    self.assertEqual({"remaining_child": False}, json.loads(state.read_text()))
+                    self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
+                                              for path in root.rglob("*") if path.is_file()})
+
+    def test_scope_reader_permission_does_not_cross_threads(self):
+        program = (
+            'import importlib,json,os,py_compile,runpy,sys,threading\n'
+            'from pathlib import Path\n'
+            'helper,root,runtime,declared,profile,marker=sys.argv[1:]\n'
+            'root=Path(root);runtime=Path(runtime);runtime.mkdir();marker=Path(marker)\n'
+            'original=runtime/\'original.py\';original.write_text(\'from pathlib import Path\\nPath(\'+repr(str(marker))+\').write_text("executed")\\n\')\n'
+            "compiled=runtime/'yaml.pyc';py_compile.compile(str(original),cfile=str(compiled),dfile='/nonexistent/compiled-source.py',doraise=True);original.unlink()\n"
+            'target=root/declared;target.parent.mkdir(parents=True,exist_ok=True);os.link(compiled,target);before=target.read_bytes()\n'
+            "second_root=root.parent/'second-project';(second_root/'src').mkdir(parents=True)\n"
+            "(second_root/'src/plain.py').write_text('other = 1\\n')\n"
+            "module=runpy.run_path(helper);sys.path.insert(0,str(runtime));sys.modules.pop('yaml',None)\n"
+            'entered=threading.Event();release=threading.Event();errors=[];reports=[];original_open=os.open\n'
+            'def paused_open(path,flags,*args,**kwargs):\n'
+            "    if os.fspath(path)==target.name and kwargs.get('dir_fd') is not None and not entered.is_set():\n"
+            '        entered.set()\n'
+            "        if not release.wait(3): raise TimeoutError('owned acquisition did not resume')\n"
+            '    return original_open(path,flags,*args,**kwargs)\n'
+            'os.open=paused_open\n'
+            'def render():\n'
+            "    try: reports.append(module['render_candidates'](root,[declared],profile))\n"
+            '    except BaseException as exc: errors.append(type(exc).__name__)\n'
+            'worker=threading.Thread(target=render);worker.start();assert entered.wait(3)\n'
+            'second_module=runpy.run_path(helper)\n'
+            "second_status='not_started'\n"
+            'try:\n'
+            "    second_report=second_module['render_candidates'](second_root,['src/plain.py'],profile)\n"
+            "    second_rows=[json.loads(line.removeprefix('python-source-observation: ')) for line in second_report.splitlines() if line.startswith('python-source-observation: ')]\n"
+            "    assert len(second_rows)==1 and second_rows[0]['path']=='src/plain.py' and second_rows[0]['status']=='parsed'\n"
+            "    second_status='parsed'\n"
+            'except ImportError:\n'
+            "    second_status='conservative_refusal'\n"
+            'import_error=None\n'
+            "try: importlib.import_module('yaml')\n"
+            'except ImportError as exc: import_error=type(exc).__name__\n'
+            'finally:\n'
+            '    release.set();worker.join(3);os.open=original_open\n'
+            'assert not worker.is_alive()\n'
+            "print(json.dumps({'second_instance_status':second_status,'executed':marker.exists(),'import_error':import_error,'render_errors':errors,'render_completed':len(reports)==1,'source_unchanged':before==target.read_bytes()}))\n"
+        )
+        for profile, helper in (
+            ("root", ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                root = base / "project"
+                root.mkdir()
+                declared = "copier.yml" if profile == "root" else ".project-agent-workflow/ownership.yaml"
+                result = _instrumented_scope_cli(
+                    program, [str(helper), str(root), str(base / "runtime"), declared,
+                              profile, str(base / "executed")], root)
+                self.assertEqual(0, result.returncode, result.stderr)
+                observed = json.loads(result.stdout)
+                self.assertFalse(observed["executed"])
+                self.assertEqual("ImportError", observed["import_error"])
+                self.assertEqual([], observed["render_errors"])
+                self.assertTrue(observed["render_completed"])
+                self.assertTrue(observed["source_unchanged"])
+
+    def test_scope_lost_leader_observation_refuses_without_waiting_for_input(self):
+        program = (
+            'import os,runpy,subprocess,sys\n'
+            'from pathlib import Path\n'
+            'library,root,profile,source,effect=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(library));module=runpy.run_path(library)\n'
+            "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=0.4\n"
+            "helper=str(Path(library).with_name('plan_scope_candidates.py'));real_popen=subprocess.Popen;real_waitid=os.waitid\n"
+            'def unavailable(kind,*args):\n'
+            "    if kind==os.P_PID: raise OSError(22,'child observation became unavailable')\n"
+            '    return real_waitid(kind,*args)\n'
+            'def launch(arguments,*args,**kwargs):\n'
+            '    if helper in arguments:\n'
+            "        Path(effect).write_text('started');os.waitid=unavailable\n"
+            '    return real_popen(arguments,*args,**kwargs)\n'
+            'subprocess.Popen=launch\n'
+            "raise SystemExit(module['main'](['--root',root,'check','--input',source,'--scope-candidates'],default_profile=profile))\n"
+        )
+        for profile, library in (
+            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                root = base / "project"
+                _, source = self.scope_fixture(root, "src/a.py", profile)
+                target = root / "src/a.py"
+                target.parent.mkdir()
+                target.write_text("value = 1\n")
+                effect = base / "actual-helper-started"
+                before = target.read_bytes()
+                result = _instrumented_scope_cli(
+                    program, [str(library), str(root), profile, str(source), str(effect)], root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertTrue(effect.exists())
+                self.assertEqual(before, target.read_bytes())
+
+    def test_scope_bootstrap_physical_alias_refuses_non_python_suffix(self):
+        program = (
+            'import os,runpy,sys\n'
+            'from pathlib import Path\n'
+            'script,root,profile,source,helper,effect=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(script))\n'
+            'def audit(event,args):\n'
+            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
+            'sys.addaudithook(audit)\n'
+            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "runpy.run_path(script,run_name='__main__')\n"
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                selected = _copy_scope_cli(base / "tools", profile, script)
+                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
+                                            if profile == "root" else "plan_scope_candidates.py")
+                root = base / "project"
+                _, source = self.scope_fixture(root, "data/alias.bin", profile)
+                target = root / "data/alias.bin"
+                target.parent.mkdir()
+                os.link(helper, target)
+                effect = base / "helper-started"
+                before = {str(path.relative_to(root)): path.read_bytes()
+                          for path in root.rglob("*") if path.is_file()}
+                result = _instrumented_scope_cli(
+                    program, [str(selected), str(root), profile, str(source),
+                              str(helper), str(effect)], root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse(effect.exists())
+                self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
+                                          for path in root.rglob("*") if path.is_file()})
+
+    def test_scope_known_interpreter_and_loaded_cache_refuse_data_aliases(self):
+        import sysconfig
+
+        program = (
+            'import importlib.util,os,runpy,sys\n'
+            'from pathlib import Path\n'
+            'script,root,profile,source,helper,effect,role,module_path,cache,opened=sys.argv[1:]\n'
+            'def audit(event,args):\n'
+            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
+            "    if role=='loaded_module_cache' and event=='open' and isinstance(args[0],str) and args[0]==cache: Path(opened).write_text('read')\n"
+            'sys.addaudithook(audit)\n'
+            "if role=='loaded_module_cache':\n"
+            "    spec=importlib.util.spec_from_file_location('known_bootstrap_fixture',module_path)\n"
+            '    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
+            '    assert module.__cached__==cache and module.VALUE==1\n'
+            'sys.path.insert(0,os.path.dirname(script))\n'
+            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "runpy.run_path(script,run_name='__main__')\n"
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for role in ("interpreter_image", "loaded_module_cache"):
+                with self.subTest(profile=profile, role=role), tempfile.TemporaryDirectory() as temporary:
+                    base = Path(temporary)
+                    selected = _copy_scope_cli(base / "tools", profile, script)
+                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
+                                                if profile == "root" else "plan_scope_candidates.py")
+                    root = base / "project"
+                    _, source = self.scope_fixture(root, "data/runtime.bin", profile)
+                    target = root / "data/runtime.bin"
+                    target.parent.mkdir()
+                    runtime = base / "runtime"
+                    module_path = runtime / "module.py"
+                    cache = runtime / "unused.pyc"
+                    if role == "interpreter_image":
+                        venv.EnvBuilder(with_pip=False, symlinks=False).create(runtime)
+                        python = runtime / "bin/python"
+                        self.assertFalse(python.is_symlink())
+                        if sysconfig.get_config_var("Py_ENABLE_SHARED"):
+                            library_name = sysconfig.get_config_var("INSTSONAME")
+                            library_source = Path(sysconfig.get_config_var("LIBDIR")) / library_name
+                            shutil.copyfile(library_source, runtime / "lib" / library_name)
+                        os.link(python, target)
+                    else:
+                        runtime.mkdir()
+                        module_path.write_text("VALUE=1\n")
+                        python = Path(sys.executable)
+                        cache = _compile_isolated_cache(python, module_path, root)
+                        os.link(cache, target)
+                    effect = base / "helper-started"
+                    opened = base / "loaded-cache-read"
+                    before = target.read_bytes()
+                    command = [str(python), "-I", "-B", "-c", program, str(selected),
+                               str(root), profile, str(source), str(helper), str(effect),
+                               role, str(module_path), str(cache), str(opened)]
+                    result = subprocess.run(command, cwd=root, capture_output=True,
+                                            text=True, timeout=10)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertFalse(effect.exists())
+                    self.assertEqual(before, target.read_bytes())
+                    if role == "loaded_module_cache":
+                        self.assertTrue(opened.exists())
+
+    def test_scope_runtime_metadata_paths_refuse_without_custom_dispatch(self):
+        for profile, script, helper in (
+            ("root", ROOT_COMMAND, ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py",
+             ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_runtime_metadata_paths(script, helper, profile)
+
+    def test_scope_shared_renderer_refuses_known_runtime_data_aliases(self):
+        for profile, helper in (
+            ("root", ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_shared_runtime_role_refusal(helper, profile)
+
+    def test_scope_runtime_metadata_does_not_trigger_deferred_source(self):
+        program = (
+            'import importlib.util,os,runpy,sys\n'
+            'from pathlib import Path\n'
+            'script,root,profile,source,target,marker=sys.argv[1:]\n'
+            "spec=importlib.util.spec_from_file_location('deferred_runtime_fixture',target)\n"
+            'spec.loader=importlib.util.LazyLoader(spec.loader)\n'
+            'module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
+            'assert not Path(marker).exists()\n'
+            'sys.path.insert(0,os.path.dirname(script))\n'
+            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "runpy.run_path(script,run_name='__main__')\n"
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                selected = _copy_scope_cli(base / "tools", profile, script)
+                root = base / "project"
+                _, source = self.scope_fixture(root, "src/deferred.py", profile)
+                target = root / "src/deferred.py"
+                target.parent.mkdir()
+                marker = base / "deferred-source-executed"
+                target.write_text("from pathlib import Path\n"
+                                  + f"Path({str(marker)!r}).write_text('executed')\n")
+                before = target.read_bytes()
+                result = _instrumented_scope_cli(
+                    program, [str(selected), str(root), profile, str(source),
+                              str(target), str(marker)], root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse(marker.exists())
+                self.assertEqual(before, target.read_bytes())
+
+        property_program = (
+            'import os,runpy,sys,types\n'
+            'from pathlib import Path\n'
+            'script,helper,root,profile,source,target,marker,consumer=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(script))\n'
+            'entry=runpy.run_path(script,run_name="owned_entry")\n'
+            'renderer=runpy.run_path(helper)["render_candidates"] if consumer=="shared" else None\n'
+            'class DeferredNamespace(types.ModuleType):\n'
+            '    @property\n'
+            '    def __dict__(self):\n'
+            '        Path(marker).write_text("unexpected metadata callback")\n'
+            '        raise RuntimeError("module namespace property executed")\n'
+            'module=DeferredNamespace("deferred_namespace_fixture");module.__file__=target\n'
+            'sys.modules[module.__name__]=module\n'
+            'if consumer=="shared":renderer(Path(root),["src/deferred.py"],profile)\n'
+            'else:raise SystemExit(entry["main"](["--root",root,"check"]+(["--profile",profile] if profile=="generated" else [])+["--input",source,"--scope-candidates"]))\n'
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for consumer in ("cli", "shared"):
+                with self.subTest(profile=profile, consumer=consumer), tempfile.TemporaryDirectory() as temporary:
+                    base = Path(temporary)
+                    selected = _copy_scope_cli(base / "tools", profile, script)
+                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
+                                                if profile == "root" else "plan_scope_candidates.py")
+                    root = base / "project"
+                    _, source = self.scope_fixture(root, "src/deferred.py", profile)
+                    target = root / "src/deferred.py"
+                    target.parent.mkdir()
+                    marker = base / "namespace-property-executed"
+                    target.write_text("from pathlib import Path\n"
+                                      + f"Path({str(marker)!r}).write_text('executed')\n")
+                    before = target.read_bytes()
+                    result = _instrumented_scope_cli(
+                        property_program, [str(selected), str(helper), str(root), profile,
+                                           str(source), str(target), str(marker), consumer], root)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(before, target.read_bytes())
+
+    def test_scope_budget_unknowns_and_unicode_framing_in_actual_clis(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_scope_budget_and_framing_cli(script, profile)
+
+    def test_scope_cli_does_not_execute_a_declared_dependency_name_shadow(self):
+        for profile in ("root", "generated"):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                shadow = ("scripts/yaml.py" if profile == "root" else
+                          ".project-agent-workflow/scripts/yaml.py")
+                _, source = self.scope_fixture(root, shadow, profile)
+                accepted = (ROOT_COMMAND if profile == "root" else
+                            ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py")
+                script = _copy_scope_cli(root, profile, accepted)
+                marker = root / "must-not-execute-shadow"
+                inspected = root / shadow
+                inspected.write_text(
+                    "from pathlib import Path\n"
+                    + f"Path({str(marker)!r}).write_text('executed')\n"
+                    + "raise ImportError('inspected dependency shadow')\n"
+                )
+                def snapshot():
+                    return {str(path.relative_to(root)): path.read_bytes()
+                            for path in root.rglob("*") if path.is_file()}
+                before = snapshot()
+                ordinary = _scope_cli(script, profile, root, source, inspect=False)
+                observed = _scope_cli(script, profile, root, source)
+                for result in (ordinary, observed):
+                    self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([], _python_source_rows(ordinary.stdout))
+                row, = _python_source_rows(observed.stdout)
+                self.assertEqual(shadow, row["path"])
+                self.assertEqual("parsed", row["status"])
+                self.assertEqual("sha256:" + hashlib.sha256(before[shadow]).hexdigest(), row["sha256"])
+                self.assertFalse(row["grants_authority"])
+                self.assertFalse(marker.exists())
+                self.assertNotIn(str(marker), observed.stdout)
+                self.assertEqual(before, snapshot())
+
+    def test_scope_option_preserves_python_digest_and_refuses_shell_write(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, source = self.scope_fixture(root, "src/observed.py", profile)
+                command = [sys.executable, "-B", str(script), "--root", str(root), "check"]
+                if profile == "generated":
+                    command.extend(["--profile", profile])
+                command.extend(["--input", str(source), "--scope-candidates", "--print-digest"])
+                before = source.read_bytes()
+                result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("sha256:" + hashlib.sha256(before).hexdigest() + "\n", result.stdout)
+                self.assertEqual(before, source.read_bytes())
+                self.assertEqual([], list((root / "docs/plan/active").iterdir()))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, source = self.scope_fixture(root, "src/observed.py", "generated")
+            before = source.read_bytes()
+            result = subprocess.run(
+                ["sh", str(ROOT / "template/.project-agent-workflow/scripts/create-plan.sh"),
+                 "--input", str(source), "--scope-candidates"],
+                cwd=root, capture_output=True, text=True,
+            )
+            self.assertEqual(2, result.returncode)
+            self.assertEqual("", result.stdout)
+            self.assertEqual(before, source.read_bytes())
+            self.assertEqual([], list((root / "docs/plan/active").iterdir()))
+
+    def test_scope_refuses_future_runtime_import_and_external_runtime_observes_it(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                venv.EnvBuilder(with_pip=False, symlinks=True).create(runtime)
+                python = runtime / "bin/python"
+                metadata = subprocess.run(
+                    [str(python), "-I", "-B", "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(0, metadata.returncode, metadata.stderr)
+                target = Path(metadata.stdout.strip()) / "yaml.py"
+                relative = target.relative_to(root).as_posix()
+                _, source = self.scope_fixture(root, relative, profile)
+                marker = root / "future-runtime-source-must-not-execute"
+                raw = ("from pathlib import Path\n"
+                       + f"Path({str(marker)!r}).write_text('executed')\n"
+                       + "raise ImportError('declared future runtime source')\n").encode()
+                target.write_bytes(raw)
+                command = [str(python), "-B", str(script), "--root", str(root), "check"]
+                if profile == "generated":
+                    command.extend(["--profile", profile])
+                before = source.read_bytes()
+                refused = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
+                                         cwd=root, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(0, refused.returncode)
+                self.assertEqual("", refused.stdout)
+                self.assertFalse(marker.exists())
+                external = _scope_cli(script, profile, root, source)
+                self.assertEqual(0, external.returncode, external.stderr)
+                row, = _python_source_rows(external.stdout)
+                self.assertEqual((relative, "parsed"), (row["path"], row["status"]))
+                self.assertEqual("sha256:" + hashlib.sha256(raw).hexdigest(), row["sha256"])
+                self.assertFalse(marker.exists())
+                self.assertEqual(raw, target.read_bytes())
+                self.assertEqual(before, source.read_bytes())
+
+    def test_scope_refuses_runtime_overlap_but_external_analyzer_observes_same_files(self):
+        for profile, accepted in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                helper = ("scripts/project_workflow/plan_scope_candidates.py" if profile == "root"
+                          else ".project-agent-workflow/scripts/plan_scope_candidates.py")
+                document, source = self.scope_fixture(root, helper, profile)
+                selected = _copy_scope_cli(root, profile, accepted)
+                marker = root / "inspected-bootstrap-must-not-execute"
+                (root / helper).write_text(
+                    "from pathlib import Path\n"
+                    + f"Path({str(marker)!r}).write_text('executed')\n"
+                    + "print('untrusted helper bootstrap')\n"
+                )
+                runtime_paths = [helper, str((selected.parent / "plan_authoring.py").relative_to(root))]
+                if profile == "root":
+                    runtime_paths[1] = "scripts/project_workflow/plan_authoring.py"
+                    runtime_paths.append("scripts/create-root-plan.py")
+                for relative in runtime_paths:
+                    document["write_paths"][0]["path"] = relative
+                    source = self.write_input(root, document)
+                    before = {str(path.relative_to(root)): path.read_bytes()
+                              for path in root.rglob("*") if path.is_file()}
+                    refused = _scope_cli(selected, profile, root, source)
+                    self.assertNotEqual(0, refused.returncode)
+                    self.assertEqual("", refused.stdout)
+                    self.assertFalse(marker.exists())
+                    external = _scope_cli(accepted, profile, root, source)
+                    self.assertEqual(0, external.returncode, external.stderr)
+                    row, = _python_source_rows(external.stdout)
+                    self.assertEqual(relative, row["path"])
+                    self.assertEqual("parsed", row["status"])
+                    self.assertEqual("sha256:" + hashlib.sha256(before[relative]).hexdigest(), row["sha256"])
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
+                                              for path in root.rglob("*") if path.is_file()})
+
+    def test_scope_response_and_stderr_bounds_terminate_descendant_lock_holders(self):
+        for profile, accepted in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            for channel in (1, 2):
+                with self.subTest(profile=profile, channel=channel), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    _, source = self.scope_fixture(root, "src/observed.py", profile)
+                    selected = _copy_scope_cli(root, profile, accepted)
+                    helper = (selected.parent / "project_workflow/plan_scope_candidates.py" if profile == "root"
+                              else selected.with_name("plan_scope_candidates.py"))
+                    group, lock, progress = (root / name for name in ("child-group", "child-lock", "child-progress"))
+                    # A real process tree, not a mocked subprocess: the direct
+                    # child can exit while its descendant retains both pipes.
+                    helper.write_text(
+                        "import fcntl,os,signal,sys\nfrom pathlib import Path\n"
+                        + f"Path({str(group)!r}).write_text(str(os.getpid()))\n"
+                        + "sys.stdin.buffer.read()\nready,write_ready=os.pipe()\n"
+                        + "if os.fork()==0:\n    os.close(ready)\n"
+                        + f"    held=open({str(lock)!r},'wb')\n"
+                        + "    fcntl.flock(held,fcntl.LOCK_EX)\n    os.write(write_ready,b'1')\n"
+                        + "    while True: signal.pause()\n"
+                        + "os.close(write_ready)\nos.read(ready,1)\nos.close(ready)\n"
+                        + f"progress=os.open({str(progress)!r},os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600)\n"
+                        + "os.write(progress,b'R')\nfor i in range(160):\n"
+                        + "    pending=memoryview(b'x'*65536)\n"
+                        + f"    while pending: pending=pending[os.write({channel},pending):]\n"
+                        + "    os.write(progress,b'1')\n"
+                    )
+                    try:
+                        command = [sys.executable, "-B", str(selected), "--root", str(root), "check"]
+                        if profile == "generated":
+                            command.extend(["--profile", profile])
+                        result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
+                                                cwd=root, capture_output=True, text=True, timeout=60)
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertEqual("", result.stdout)
+                        completed = progress.read_bytes()
+                        self.assertTrue(completed.startswith(b"R"))
+                        self.assertLess(len(completed) - 1, 160)
+                        with lock.open("r+b") as held:
+                            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            fcntl.flock(held, fcntl.LOCK_UN)
+                    finally:
+                        if group.exists():
+                            try:
+                                os.killpg(int(group.read_text()), 9)
+                            except ProcessLookupError:
+                                pass
+
+    def test_successful_scope_helper_releases_closed_stdio_descendant_lock(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_scope_success_group_cli(script, profile, closed_stdio=True)
+
+    def test_successful_scope_helper_releases_inherited_stdio_descendant_lock(self):
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile):
+                _exercise_scope_success_group_cli(script, profile, closed_stdio=False)
 
     def test_catalog_cli_preserves_declared_scope_and_unsafe_unknown_boundaries(self):
         for profile, script in (
@@ -1234,35 +2054,37 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
 
     def test_scope_candidates_find_project_owned_seed_counterparts_in_both_directions(self):
-        root_path = "docs/agent/git-retirement.yaml"
-        template_path = "template/docs/agent/git-retirement.yaml.jinja"
-        for reverse in (False, True):
-            with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                declared, counterpart = ((template_path, root_path) if reverse else
-                                         (root_path, template_path))
-                document, source = self.scope_fixture(root, declared)
-                before = source.read_bytes()
-                digest, _ = self.module().check_authoring_input(root, source, profile="root")
-                same_digest, report = self.module().check_authoring_input(
-                    root, source, profile="root", scope_candidates=True
-                )
-                rows = self.scope_rows(report)
-                candidate = next(item for item in rows if item["relation"] == "counterpart"
-                                 and item["path"] == counterpart)
-                self.assertEqual("review_required", candidate["status"])
-                generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
-                                 and item["related_path"] == root_path)
-                self.assertEqual("unknown", generated["status"])
-                registration = next(item for item in rows if item["relation"] == "update_registration"
+        for root_path, template_path in (
+            ("docs/agent/opencode-go.json", "template/docs/agent/opencode-go.json.jinja"),
+            ("docs/agent/git-retirement.yaml", "template/docs/agent/git-retirement.yaml.jinja"),
+        ):
+            for reverse in (False, True):
+                with self.subTest(root_path=root_path, reverse=reverse), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    declared, counterpart = ((template_path, root_path) if reverse else
+                                             (root_path, template_path))
+                    document, source = self.scope_fixture(root, declared)
+                    before = source.read_bytes()
+                    digest, _ = self.module().check_authoring_input(root, source, profile="root")
+                    same_digest, report = self.module().check_authoring_input(
+                        root, source, profile="root", scope_candidates=True
+                    )
+                    rows = self.scope_rows(report)
+                    candidate = next(item for item in rows if item["relation"] == "counterpart"
+                                     and item["path"] == counterpart)
+                    self.assertEqual("review_required", candidate["status"])
+                    generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
+                                     and item["related_path"] == root_path)
+                    self.assertEqual("unknown", generated["status"])
+                    registration = next(item for item in rows if item["relation"] == "update_registration"
+                                        and item["related_path"] == template_path)
+                    self.assertEqual("covered", registration["status"])
+                    consumer = next(item for item in rows if item["relation"] == "update_consumer"
                                     and item["related_path"] == template_path)
-                self.assertEqual("covered", registration["status"])
-                consumer = next(item for item in rows if item["relation"] == "update_consumer"
-                                and item["related_path"] == template_path)
-                self.assertEqual("unknown", consumer["status"])
-                self.assertEqual(digest, same_digest)
-                self.assertEqual(before, source.read_bytes())
-                self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
+                    self.assertEqual("unknown", consumer["status"])
+                    self.assertEqual(digest, same_digest)
+                    self.assertEqual(before, source.read_bytes())
+                    self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
 
     def test_scope_candidates_respect_actual_ownership_byte_boundary(self):
         for index, profile in enumerate(("root", "generated")):
@@ -1390,229 +2212,6 @@ class PlanAuthoringTest(unittest.TestCase):
                         and item["relation"] == "registration"]
                 self.assertTrue(rows)
                 self.assertTrue(all(item["status"] == "unknown" for item in rows))
-
-    def test_scope_cli_does_not_execute_a_declared_dependency_name_shadow(self):
-        for profile in ("root", "generated"):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                shadow = ("scripts/yaml.py" if profile == "root" else
-                          ".project-agent-workflow/scripts/yaml.py")
-                _, source = self.scope_fixture(root, shadow, profile)
-                accepted = (ROOT_COMMAND if profile == "root" else
-                            ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py")
-                script = _copy_scope_cli(root, profile, accepted)
-                marker = root / "must-not-execute-shadow"
-                inspected = root / shadow
-                inspected.write_text(
-                    "from pathlib import Path\n"
-                    + f"Path({str(marker)!r}).write_text('executed')\n"
-                    + "raise ImportError('inspected dependency shadow')\n"
-                )
-                def snapshot():
-                    return {str(path.relative_to(root)): path.read_bytes()
-                            for path in root.rglob("*") if path.is_file()}
-                before = snapshot()
-                ordinary = _scope_cli(script, profile, root, source, inspect=False)
-                observed = _scope_cli(script, profile, root, source)
-                for result in (ordinary, observed):
-                    self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual([], _python_source_rows(ordinary.stdout))
-                row, = _python_source_rows(observed.stdout)
-                self.assertEqual(shadow, row["path"])
-                self.assertEqual("parsed", row["status"])
-                self.assertEqual("sha256:" + hashlib.sha256(before[shadow]).hexdigest(), row["sha256"])
-                self.assertFalse(row["grants_authority"])
-                self.assertFalse(marker.exists())
-                self.assertNotIn(str(marker), observed.stdout)
-                self.assertEqual(before, snapshot())
-
-    def test_scope_option_preserves_python_digest_and_refuses_shell_write(self):
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                _, source = self.scope_fixture(root, "src/observed.py", profile)
-                command = [sys.executable, "-B", str(script), "--root", str(root), "check"]
-                if profile == "generated":
-                    command.extend(["--profile", profile])
-                command.extend(["--input", str(source), "--scope-candidates", "--print-digest"])
-                before = source.read_bytes()
-                result = subprocess.run(command, cwd=root, capture_output=True, text=True)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual("sha256:" + hashlib.sha256(before).hexdigest() + "\n", result.stdout)
-                self.assertEqual(before, source.read_bytes())
-                self.assertEqual([], list((root / "docs/plan/active").iterdir()))
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            _, source = self.scope_fixture(root, "src/observed.py", "generated")
-            before = source.read_bytes()
-            result = subprocess.run(
-                ["sh", str(ROOT / "template/.project-agent-workflow/scripts/create-plan.sh"),
-                 "--input", str(source), "--scope-candidates"],
-                cwd=root, capture_output=True, text=True,
-            )
-            self.assertEqual(2, result.returncode)
-            self.assertEqual("", result.stdout)
-            self.assertEqual(before, source.read_bytes())
-            self.assertEqual([], list((root / "docs/plan/active").iterdir()))
-
-    def test_scope_budget_unknowns_and_unicode_framing_in_actual_clis(self):
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile):
-                _exercise_scope_budget_and_framing_cli(script, profile)
-
-    def test_scope_refuses_runtime_overlap_but_external_analyzer_observes_same_files(self):
-        for profile, accepted in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                helper = ("scripts/project_workflow/plan_scope_candidates.py" if profile == "root"
-                          else ".project-agent-workflow/scripts/plan_scope_candidates.py")
-                document, source = self.scope_fixture(root, helper, profile)
-                selected = _copy_scope_cli(root, profile, accepted)
-                marker = root / "inspected-bootstrap-must-not-execute"
-                (root / helper).write_text(
-                    "from pathlib import Path\n"
-                    + f"Path({str(marker)!r}).write_text('executed')\n"
-                    + "print('untrusted helper bootstrap')\n"
-                )
-                runtime_paths = [helper, str((selected.parent / "plan_authoring.py").relative_to(root))]
-                if profile == "root":
-                    runtime_paths[1] = "scripts/project_workflow/plan_authoring.py"
-                    runtime_paths.append("scripts/create-root-plan.py")
-                for relative in runtime_paths:
-                    document["write_paths"][0]["path"] = relative
-                    source = self.write_input(root, document)
-                    before = {str(path.relative_to(root)): path.read_bytes()
-                              for path in root.rglob("*") if path.is_file()}
-                    refused = _scope_cli(selected, profile, root, source)
-                    self.assertNotEqual(0, refused.returncode)
-                    self.assertEqual("", refused.stdout)
-                    self.assertFalse(marker.exists())
-                    external = _scope_cli(accepted, profile, root, source)
-                    self.assertEqual(0, external.returncode, external.stderr)
-                    row, = _python_source_rows(external.stdout)
-                    self.assertEqual(relative, row["path"])
-                    self.assertEqual("parsed", row["status"])
-                    self.assertEqual("sha256:" + hashlib.sha256(before[relative]).hexdigest(), row["sha256"])
-                    self.assertFalse(marker.exists())
-                    self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
-                                              for path in root.rglob("*") if path.is_file()})
-
-    def test_scope_response_and_stderr_bounds_terminate_descendant_lock_holders(self):
-        for profile, accepted in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            for channel in (1, 2):
-                with self.subTest(profile=profile, channel=channel), tempfile.TemporaryDirectory() as temporary:
-                    root = Path(temporary)
-                    _, source = self.scope_fixture(root, "src/observed.py", profile)
-                    selected = _copy_scope_cli(root, profile, accepted)
-                    helper = (selected.parent / "project_workflow/plan_scope_candidates.py" if profile == "root"
-                              else selected.with_name("plan_scope_candidates.py"))
-                    group, lock, progress = (root / name for name in ("child-group", "child-lock", "child-progress"))
-                    # A real process tree, not a mocked subprocess: the direct
-                    # child can exit while its descendant retains both pipes.
-                    helper.write_text(
-                        "import fcntl,os,signal,sys\nfrom pathlib import Path\n"
-                        + f"Path({str(group)!r}).write_text(str(os.getpid()))\n"
-                        + "sys.stdin.buffer.read()\nready,write_ready=os.pipe()\n"
-                        + "if os.fork()==0:\n    os.close(ready)\n"
-                        + f"    held=open({str(lock)!r},'wb')\n"
-                        + "    fcntl.flock(held,fcntl.LOCK_EX)\n    os.write(write_ready,b'1')\n"
-                        + "    while True: signal.pause()\n"
-                        + "os.close(write_ready)\nos.read(ready,1)\nos.close(ready)\n"
-                        + f"progress=os.open({str(progress)!r},os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600)\n"
-                        + "os.write(progress,b'R')\nfor i in range(160):\n"
-                        + "    pending=memoryview(b'x'*65536)\n"
-                        + f"    while pending: pending=pending[os.write({channel},pending):]\n"
-                        + "    os.write(progress,b'1')\n"
-                    )
-                    try:
-                        command = [sys.executable, "-B", str(selected), "--root", str(root), "check"]
-                        if profile == "generated":
-                            command.extend(["--profile", profile])
-                        result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
-                                                cwd=root, capture_output=True, text=True, timeout=60)
-                        self.assertNotEqual(0, result.returncode)
-                        self.assertEqual("", result.stdout)
-                        completed = progress.read_bytes()
-                        self.assertTrue(completed.startswith(b"R"))
-                        self.assertLess(len(completed) - 1, 160)
-                        with lock.open("r+b") as held:
-                            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            fcntl.flock(held, fcntl.LOCK_UN)
-                    finally:
-                        if group.exists():
-                            try:
-                                os.killpg(int(group.read_text()), 9)
-                            except ProcessLookupError:
-                                pass
-
-    def test_scope_refuses_future_runtime_import_and_external_runtime_observes_it(self):
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                runtime = root / "runtime"
-                venv.EnvBuilder(with_pip=False, symlinks=True).create(runtime)
-                python = runtime / "bin/python"
-                metadata = subprocess.run(
-                    [str(python), "-I", "-B", "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"],
-                    capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(0, metadata.returncode, metadata.stderr)
-                target = Path(metadata.stdout.strip()) / "yaml.py"
-                relative = target.relative_to(root).as_posix()
-                _, source = self.scope_fixture(root, relative, profile)
-                marker = root / "future-runtime-source-must-not-execute"
-                raw = ("from pathlib import Path\n"
-                       + f"Path({str(marker)!r}).write_text('executed')\n"
-                       + "raise ImportError('declared future runtime source')\n").encode()
-                target.write_bytes(raw)
-                command = [str(python), "-B", str(script), "--root", str(root), "check"]
-                if profile == "generated":
-                    command.extend(["--profile", profile])
-                before = source.read_bytes()
-                refused = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
-                                         cwd=root, capture_output=True, text=True, timeout=60)
-                self.assertNotEqual(0, refused.returncode)
-                self.assertEqual("", refused.stdout)
-                self.assertFalse(marker.exists())
-                external = _scope_cli(script, profile, root, source)
-                self.assertEqual(0, external.returncode, external.stderr)
-                row, = _python_source_rows(external.stdout)
-                self.assertEqual((relative, "parsed"), (row["path"], row["status"]))
-                self.assertEqual("sha256:" + hashlib.sha256(raw).hexdigest(), row["sha256"])
-                self.assertFalse(marker.exists())
-                self.assertEqual(raw, target.read_bytes())
-                self.assertEqual(before, source.read_bytes())
-
-    def test_successful_scope_helper_releases_closed_stdio_descendant_lock(self):
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile):
-                _exercise_scope_success_group_cli(script, profile, closed_stdio=True)
-
-    def test_successful_scope_helper_releases_inherited_stdio_descendant_lock(self):
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile):
-                _exercise_scope_success_group_cli(script, profile, closed_stdio=False)
 
     def test_fixture_cases_decide_as_recorded(self):
         module = self.module()
@@ -1966,6 +2565,140 @@ class PlanAuthoringTest(unittest.TestCase):
                     self.assertIn(message, str(caught.exception))
                     self.assertEqual(list((root / "docs/plan/active").iterdir()), [])
 
+    @staticmethod
+    def _scope_runtime(runtime: Path) -> tuple[Path, Path]:
+        """Own interpreter files and writable directories without changing the installed runtime."""
+        import sysconfig
+
+        (runtime / "bin").mkdir(parents=True)
+        (runtime / "lib").mkdir()
+        python = runtime / "bin/python"
+        shutil.copyfile(Path(sys.executable).resolve(), python)
+        python.chmod(0o700)
+        if sysconfig.get_config_var("Py_ENABLE_SHARED"):
+            library_name = sysconfig.get_config_var("INSTSONAME")
+            shutil.copyfile(Path(sysconfig.get_config_var("LIBDIR")) / library_name,
+                            runtime / "lib" / library_name)
+        stdlib = runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+        stdlib.mkdir()
+        for original in Path(sysconfig.get_path("stdlib")).iterdir():
+            copied = stdlib / original.name
+            if original.name in ("__pycache__", "site-packages"):
+                copied.mkdir()
+            else:
+                copied.symlink_to(original, target_is_directory=original.is_dir())
+        (stdlib / "site-packages").mkdir(exist_ok=True)
+        return python, stdlib
+
+    def test_scope_child_bootstrap_never_executes_declared_cold_dependency(self):
+        program = (
+            'import os,runpy,sys\n'
+            'from pathlib import Path\n'
+            'script,root,profile,source,python,helper,effect,marker=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(script));sys.executable=python\n'
+            'assert not Path(marker).exists()\n'
+            'def audit(event,args):\n'
+            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
+            'sys.addaudithook(audit)\n'
+            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "runpy.run_path(script,run_name='__main__')\n"
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                selected = _copy_scope_cli(base / "tools", profile, script)
+                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
+                                            if profile == "root" else "plan_scope_candidates.py")
+                root = base / "project"
+                _, source = self.scope_fixture(root, "data/ast-alias.bin", profile)
+                python, stdlib = self._scope_runtime(base / "runtime")
+                marker = base / "cold-dependency-executed"
+                dependency = stdlib / "ast.py"
+                dependency.unlink()  # Remove only this fixture-owned link before replacing it.
+                dependency.write_text("from pathlib import Path\n"
+                                      + f"Path({str(marker)!r}).write_text('executed')\n"
+                                      + "raise ImportError('controlled cold dependency')\n")
+                target = root / "data/ast-alias.bin"
+                target.parent.mkdir()
+                os.link(dependency, target)
+                effect = base / "actual-helper-started"
+                before = target.read_bytes()
+                result = _instrumented_scope_cli(
+                    program, [str(selected), str(root), profile, str(source), str(python),
+                              str(helper), str(effect), str(marker)], root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertTrue(effect.exists())
+                self.assertFalse(marker.exists())
+                self.assertEqual(before, target.read_bytes())
+
+    def test_scope_child_guard_remains_active_through_interpreter_shutdown(self):
+        program = (
+            'import os,runpy,sys\n'
+            'from pathlib import Path\n'
+            'script,root,profile,source,python,helper,effect,marker=sys.argv[1:]\n'
+            'sys.path.insert(0,os.path.dirname(script));sys.executable=python\n'
+            'assert not Path(marker).exists()\n'
+            'def audit(event,args):\n'
+            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
+            'sys.addaudithook(audit)\n'
+            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "runpy.run_path(script,run_name='__main__')\n"
+        )
+        for profile, script in (
+            ("root", ROOT_COMMAND),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                selected = _copy_scope_cli(base / "tools", profile, script)
+                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
+                                            if profile == "root" else "plan_scope_candidates.py")
+                root = base / "project"
+                _, source = self.scope_fixture(root, "data/exit-alias.bin", profile)
+                python, stdlib = self._scope_runtime(base / "runtime")
+                marker = base / "shutdown-dependency-executed"
+                attempt = base / "shutdown-import-attempted"
+                customizer = stdlib / "sitecustomize.py"
+                if customizer.is_symlink():
+                    customizer.unlink()  # Replace only this fixture-owned link.
+                customizer.write_text(
+                    "import atexit\nfrom pathlib import Path\n"
+                    + "def late_scope_import():\n"
+                    + f"    Path({str(attempt)!r}).write_text('attempted')\n"
+                    + "    __import__('scope_exit_dependency')\n"
+                    + "atexit.register(late_scope_import)\n")
+                dependency = stdlib / "scope_exit_dependency.py"
+                if dependency.is_symlink():
+                    dependency.unlink()
+                dependency.write_text("from pathlib import Path\n"
+                                      + f"Path({str(marker)!r}).write_text('executed')\n"
+                                      )
+                target = root / "data/exit-alias.bin"
+                target.parent.mkdir()
+                os.link(dependency, target)
+                effect = base / "actual-helper-started"
+                before = target.read_bytes()
+                control = subprocess.run(
+                    [str(python), "-I", "-B", "-c", "pass"], cwd=root,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, timeout=5, check=False,
+                )
+                self.assertEqual(0, control.returncode, control.stderr)
+                self.assertTrue(attempt.exists())
+                self.assertTrue(marker.exists())
+                attempt.unlink()
+                marker.unlink()
+                result = _instrumented_scope_cli(
+                    program, [str(selected), str(root), profile, str(source), str(python),
+                              str(helper), str(effect), str(marker)], root)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue(effect.exists())
+                self.assertTrue(attempt.exists())
+                self.assertFalse(marker.exists())
+                self.assertEqual(before, target.read_bytes())
     def test_unassigned_backlog_roundtrip_and_mixed_coverage(self):
         module = self.module()
         planlib = load_module(PLANLIB, "planlib_unassigned_authoring")
@@ -2035,7 +2768,10 @@ class PlanAuthoringTest(unittest.TestCase):
             self.assertNotIn("unfulfilled draft", report)
 
     def test_plan387_partial_command_is_never_whole_acceptance_evidence(self):
-        source = ROOT / "docs/plan/authoring/387-implement-issue18-limited-implementation-resume.json"
+        # The plan387 authoring input is retained as a test fixture under
+        # tests/fixtures/plan-authoring/ (user decision 2026-12-01); it is
+        # not a plan document of this repository.
+        source = FIXTURES / "387-implement-issue18-limited-implementation-resume.json"
         data = json.loads(source.read_text())
         module = self.module()
         document = module.build_document(data, profile="root")
@@ -2127,11 +2863,14 @@ class PlanAuthoringTest(unittest.TestCase):
                                       for path in root.rglob("*") if path.is_file()}, before)
 
     def test_plan387_complete_checked_input_regenerates_without_requirement_loss(self):
-        source = ROOT / "docs/plan/authoring/387-implement-issue18-limited-implementation-resume.json"
+        # Fixture copies (tests/fixtures/plan-authoring/) of the origin
+        # plan387 authoring input and its rendered backlog plan; neither is
+        # a plan document of this repository (user decision 2026-12-01).
+        source = FIXTURES / "387-implement-issue18-limited-implementation-resume.json"
         data = json.loads(source.read_text(encoding="utf-8"))
         document = self.module().build_document(data, profile="root")
         rendered = self.module().render_plan(document, "387")
-        self.assertEqual(rendered, (ROOT / "docs/plan/backlog/387-implement-issue18-limited-implementation-resume.md").read_text(encoding="utf-8"))
+        self.assertEqual(rendered, (FIXTURES / "387-implement-issue18-limited-implementation-resume.md").read_text(encoding="utf-8"))
         expected = ['sha256:0d7cabf5a1694a41432b61ad27875ee0c6b69fef2a86b37203c80bee57a323a2', 'sha256:2c84a36e2a222baad191de2332f4cb878a91510ec817db4737c9c521b5a41baa', 'sha256:2c30a0e1bd02f136f1741cda177f803e112048e5bdc61f37305b54b6f94ef372', 'sha256:47022777607a1553215cd75384af833bc3a754eac19a993823a82fa64e959cd2', 'sha256:edad9cbda2cc4ed9975bb1af205b31e2f7a1dd9b3f4242f7c8fb4add73b44e24']
         self.assertEqual([self.module().text_digest(item) for item in document["acceptance"]], expected)
         self.assertEqual([self.module().text_digest(document["completion_conditions"][i]["text"]) for i in document["condition_order"]], expected)
@@ -2141,691 +2880,6 @@ class PlanAuthoringTest(unittest.TestCase):
         for field in ("decisions", "tasks", "validation_notes", "integration_gates"):
             for clause in data[field]:
                 self.assertIn(clause, rendered)
-
-    @staticmethod
-    def _scope_runtime(runtime: Path) -> tuple[Path, Path]:
-        """Own interpreter files and writable directories without changing the installed runtime."""
-        import sysconfig
-
-        (runtime / "bin").mkdir(parents=True)
-        (runtime / "lib").mkdir()
-        python = runtime / "bin/python"
-        shutil.copyfile(Path(sys.executable).resolve(), python)
-        python.chmod(0o700)
-        if sysconfig.get_config_var("Py_ENABLE_SHARED"):
-            library_name = sysconfig.get_config_var("INSTSONAME")
-            shutil.copyfile(Path(sysconfig.get_config_var("LIBDIR")) / library_name,
-                            runtime / "lib" / library_name)
-        stdlib = runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
-        stdlib.mkdir()
-        for original in Path(sysconfig.get_path("stdlib")).iterdir():
-            copied = stdlib / original.name
-            if original.name in ("__pycache__", "site-packages"):
-                copied.mkdir()
-            else:
-                copied.symlink_to(original, target_is_directory=original.is_dir())
-        (stdlib / "site-packages").mkdir(exist_ok=True)
-        return python, stdlib
-
-    def test_plain_root_checks_do_not_create_ignored_command_bytecode(self):
-        for inspect in (False, True):
-            with self.subTest(inspect=inspect), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                _, source = self.scope_fixture(root, "src/a.py")
-                selected = _copy_scope_cli(root, "root", ROOT_COMMAND)
-                target = root / "src/a.py"
-                target.parent.mkdir()
-                target.write_text("value = 1\n")
-                (root / ".gitignore").write_text("__pycache__/\n*.pyc\n")
-                before = {str(path.relative_to(root)): (None if path.is_dir() else path.read_bytes())
-                          for path in root.rglob("*")}
-                environment = os.environ.copy()
-                for key in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH"):
-                    environment.pop(key, None)
-                command = [sys.executable, str(selected), "--root", str(root), "check", "--input", str(source)]
-                if inspect:
-                    command.append("--scope-candidates")
-                result = subprocess.run(command, cwd=root, env=environment,
-                                        capture_output=True, text=True, timeout=10)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(["src/a.py"] if inspect else [],
-                                 [row["path"] for row in _python_source_rows(result.stdout)])
-                self.assertEqual(before, {str(path.relative_to(root)): (None if path.is_dir() else path.read_bytes())
-                                          for path in root.rglob("*")})
-
-    def test_scope_bootstrap_physical_alias_refuses_non_python_suffix(self):
-        program = (
-            'import os,runpy,sys\n'
-            'from pathlib import Path\n'
-            'script,root,profile,source,helper,effect=sys.argv[1:]\n'
-            'sys.path.insert(0,os.path.dirname(script))\n'
-            'def audit(event,args):\n'
-            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
-            'sys.addaudithook(audit)\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
-            "runpy.run_path(script,run_name='__main__')\n"
-        )
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                selected = _copy_scope_cli(base / "tools", profile, script)
-                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                            if profile == "root" else "plan_scope_candidates.py")
-                root = base / "project"
-                _, source = self.scope_fixture(root, "data/alias.bin", profile)
-                target = root / "data/alias.bin"
-                target.parent.mkdir()
-                os.link(helper, target)
-                effect = base / "helper-started"
-                before = {str(path.relative_to(root)): path.read_bytes()
-                          for path in root.rglob("*") if path.is_file()}
-                result = _instrumented_scope_cli(
-                    program, [str(selected), str(root), profile, str(source),
-                              str(helper), str(effect)], root)
-                self.assertNotEqual(0, result.returncode)
-                self.assertFalse(effect.exists())
-                self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
-                                          for path in root.rglob("*") if path.is_file()})
-
-    def test_scope_child_bootstrap_never_executes_declared_cold_dependency(self):
-        program = (
-            'import os,runpy,sys\n'
-            'from pathlib import Path\n'
-            'script,root,profile,source,python,helper,effect,marker=sys.argv[1:]\n'
-            'sys.path.insert(0,os.path.dirname(script));sys.executable=python\n'
-            'assert not Path(marker).exists()\n'
-            'def audit(event,args):\n'
-            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
-            'sys.addaudithook(audit)\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
-            "runpy.run_path(script,run_name='__main__')\n"
-        )
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                selected = _copy_scope_cli(base / "tools", profile, script)
-                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                            if profile == "root" else "plan_scope_candidates.py")
-                root = base / "project"
-                _, source = self.scope_fixture(root, "data/ast-alias.bin", profile)
-                python, stdlib = self._scope_runtime(base / "runtime")
-                marker = base / "cold-dependency-executed"
-                dependency = stdlib / "ast.py"
-                dependency.unlink()  # Remove only this fixture-owned link before replacing it.
-                dependency.write_text("from pathlib import Path\n"
-                                      + f"Path({str(marker)!r}).write_text('executed')\n"
-                                      + "raise ImportError('controlled cold dependency')\n")
-                target = root / "data/ast-alias.bin"
-                target.parent.mkdir()
-                os.link(dependency, target)
-                effect = base / "actual-helper-started"
-                before = target.read_bytes()
-                result = _instrumented_scope_cli(
-                    program, [str(selected), str(root), profile, str(source), str(python),
-                              str(helper), str(effect), str(marker)], root)
-                self.assertNotEqual(0, result.returncode)
-                self.assertTrue(effect.exists())
-                self.assertFalse(marker.exists())
-                self.assertEqual(before, target.read_bytes())
-
-    def test_scope_child_guard_remains_active_through_interpreter_shutdown(self):
-        program = (
-            'import os,runpy,sys\n'
-            'from pathlib import Path\n'
-            'script,root,profile,source,python,helper,effect,marker=sys.argv[1:]\n'
-            'sys.path.insert(0,os.path.dirname(script));sys.executable=python\n'
-            'assert not Path(marker).exists()\n'
-            'def audit(event,args):\n'
-            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
-            'sys.addaudithook(audit)\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
-            "runpy.run_path(script,run_name='__main__')\n"
-        )
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                selected = _copy_scope_cli(base / "tools", profile, script)
-                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                            if profile == "root" else "plan_scope_candidates.py")
-                root = base / "project"
-                _, source = self.scope_fixture(root, "data/exit-alias.bin", profile)
-                python, stdlib = self._scope_runtime(base / "runtime")
-                marker = base / "shutdown-dependency-executed"
-                attempt = base / "shutdown-import-attempted"
-                packages = stdlib / "site-packages"
-                (packages / "sitecustomize.py").write_text(
-                    "import atexit\nfrom pathlib import Path\n"
-                    + "def late_scope_import():\n"
-                    + f"    Path({str(attempt)!r}).write_text('attempted')\n"
-                    + "    __import__('scope_exit_dependency')\n"
-                    + "atexit.register(late_scope_import)\n")
-                dependency = packages / "scope_exit_dependency.py"
-                dependency.write_text("from pathlib import Path\n"
-                                      + f"Path({str(marker)!r}).write_text('executed')\n"
-                                      )
-                target = root / "data/exit-alias.bin"
-                target.parent.mkdir()
-                os.link(dependency, target)
-                effect = base / "actual-helper-started"
-                before = target.read_bytes()
-                result = _instrumented_scope_cli(
-                    program, [str(selected), str(root), profile, str(source), str(python),
-                              str(helper), str(effect), str(marker)], root)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertTrue(effect.exists())
-                self.assertTrue(attempt.exists())
-                self.assertFalse(marker.exists())
-                self.assertEqual(before, target.read_bytes())
-
-    def test_scope_future_runtime_aliases_do_not_execute_declared_data(self):
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            for form in ("hardlink", "runtime_symlink", "sourceless_bytecode"):
-                with self.subTest(profile=profile, form=form), tempfile.TemporaryDirectory() as temporary:
-                    base = Path(temporary)
-                    root = base / "project"
-                    _, source = self.scope_fixture(root, "src/alias.py", profile)
-                    target = root / "src/alias.py"
-                    target.parent.mkdir()
-                    runtime = base / "runtime"
-                    venv.EnvBuilder(with_pip=False, symlinks=True).create(runtime)
-                    python = runtime / "bin/python"
-                    metadata = subprocess.run(
-                        [str(python), "-I", "-B", "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"],
-                        capture_output=True, text=True, timeout=30,
-                    )
-                    self.assertEqual(0, metadata.returncode, metadata.stderr)
-                    module = Path(metadata.stdout.strip()) / "yaml.py"
-                    marker = base / "runtime-data-executed"
-                    raw = ("from pathlib import Path\n"
-                           + f"Path({str(marker)!r}).write_text('executed')\n"
-                           + "raise ImportError('runtime alias fixture')\n").encode()
-                    module.write_bytes(raw)
-                    if form == "hardlink":
-                        os.link(module, target)
-                    elif form == "runtime_symlink":
-                        target.write_bytes(raw)
-                        module.unlink()
-                        module.symlink_to(target)
-                    else:
-                        compiled = module.with_suffix(".pyc")
-                        py_compile.compile(str(module), cfile=str(compiled),
-                                           dfile="/nonexistent/runtime-source.py", doraise=True)
-                        module.unlink()
-                        os.link(compiled, target)
-                    before = {str(path.relative_to(root)): path.read_bytes()
-                              for path in root.rglob("*") if path.is_file()}
-                    command = [str(python), "-I", "-B", str(script), "--root", str(root), "check"]
-                    if profile == "generated":
-                        command.extend(["--profile", profile])
-                    result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
-                                            cwd=root, capture_output=True, text=True, timeout=10)
-                    self.assertEqual(0, result.returncode, result.stderr)
-                    row, = _python_source_rows(result.stdout)
-                    self.assertEqual("src/alias.py", row["path"])
-                    self.assertEqual("parsed" if form == "runtime_symlink" else "unknown", row["status"])
-                    self.assertFalse(marker.exists())
-                    self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
-                                              for path in root.rglob("*") if path.is_file()})
-
-    def test_scope_runtime_metadata_paths_refuse_without_custom_dispatch(self):
-        for profile, script, helper in (
-            ("root", ROOT_COMMAND, ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py",
-             ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
-        ):
-            with self.subTest(profile=profile):
-                _exercise_runtime_metadata_paths(script, helper, profile)
-
-    def test_scope_shared_renderer_refuses_known_runtime_data_aliases(self):
-        for profile, helper in (
-            ("root", ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
-        ):
-            with self.subTest(profile=profile):
-                _exercise_shared_runtime_role_refusal(helper, profile)
-
-    def test_scope_known_interpreter_and_loaded_cache_refuse_data_aliases(self):
-        import sysconfig
-
-        program = (
-            'import importlib.util,os,runpy,sys\n'
-            'from pathlib import Path\n'
-            'script,root,profile,source,helper,effect,role,module_path,cache,opened=sys.argv[1:]\n'
-            'def audit(event,args):\n'
-            "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
-            "    if role=='loaded_module_cache' and event=='open' and isinstance(args[0],str) and args[0]==cache: Path(opened).write_text('read')\n"
-            'sys.addaudithook(audit)\n'
-            "if role=='loaded_module_cache':\n"
-            "    spec=importlib.util.spec_from_file_location('known_bootstrap_fixture',module_path)\n"
-            '    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
-            '    assert module.__cached__==cache and module.VALUE==1\n'
-            'sys.path.insert(0,os.path.dirname(script))\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
-            "runpy.run_path(script,run_name='__main__')\n"
-        )
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            for role in ("interpreter_image", "loaded_module_cache"):
-                with self.subTest(profile=profile, role=role), tempfile.TemporaryDirectory() as temporary:
-                    base = Path(temporary)
-                    selected = _copy_scope_cli(base / "tools", profile, script)
-                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                                if profile == "root" else "plan_scope_candidates.py")
-                    root = base / "project"
-                    _, source = self.scope_fixture(root, "data/runtime.bin", profile)
-                    target = root / "data/runtime.bin"
-                    target.parent.mkdir()
-                    runtime = base / "runtime"
-                    module_path = runtime / "module.py"
-                    cache = runtime / "unused.pyc"
-                    if role == "interpreter_image":
-                        venv.EnvBuilder(with_pip=False, symlinks=False).create(runtime)
-                        python = runtime / "bin/python"
-                        self.assertFalse(python.is_symlink())
-                        if sysconfig.get_config_var("Py_ENABLE_SHARED"):
-                            library_name = sysconfig.get_config_var("INSTSONAME")
-                            library_source = Path(sysconfig.get_config_var("LIBDIR")) / library_name
-                            shutil.copyfile(library_source, runtime / "lib" / library_name)
-                        os.link(python, target)
-                    else:
-                        runtime.mkdir()
-                        module_path.write_text("VALUE=1\n")
-                        cache = Path(py_compile.compile(str(module_path), doraise=True))
-                        os.link(cache, target)
-                        python = Path(sys.executable)
-                    effect = base / "helper-started"
-                    opened = base / "loaded-cache-read"
-                    before = target.read_bytes()
-                    command = [str(python), "-I", "-B", "-c", program, str(selected),
-                               str(root), profile, str(source), str(helper), str(effect),
-                               role, str(module_path), str(cache), str(opened)]
-                    result = subprocess.run(command, cwd=root, capture_output=True,
-                                            text=True, timeout=10)
-                    self.assertNotEqual(0, result.returncode)
-                    self.assertFalse(effect.exists())
-                    self.assertEqual(before, target.read_bytes())
-                    if role == "loaded_module_cache":
-                        self.assertTrue(opened.exists())
-
-    def test_scope_lost_leader_observation_refuses_without_waiting_for_input(self):
-        program = (
-            'import os,runpy,subprocess,sys\n'
-            'from pathlib import Path\n'
-            'library,root,profile,source,effect=sys.argv[1:]\n'
-            'sys.path.insert(0,os.path.dirname(library));module=runpy.run_path(library)\n'
-            "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=0.4\n"
-            "helper=str(Path(library).with_name('plan_scope_candidates.py'));real_popen=subprocess.Popen;real_waitid=os.waitid\n"
-            'def unavailable(kind,*args):\n'
-            "    if kind==os.P_PID: raise OSError(22,'child observation became unavailable')\n"
-            '    return real_waitid(kind,*args)\n'
-            'def launch(arguments,*args,**kwargs):\n'
-            '    if helper in arguments:\n'
-            "        Path(effect).write_text('started');os.waitid=unavailable\n"
-            '    return real_popen(arguments,*args,**kwargs)\n'
-            'subprocess.Popen=launch\n'
-            "raise SystemExit(module['main'](['--root',root,'check','--input',source,'--scope-candidates'],default_profile=profile))\n"
-        )
-        for profile, library in (
-            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                root = base / "project"
-                _, source = self.scope_fixture(root, "src/a.py", profile)
-                target = root / "src/a.py"
-                target.parent.mkdir()
-                target.write_text("value = 1\n")
-                effect = base / "actual-helper-started"
-                before = target.read_bytes()
-                result = _instrumented_scope_cli(
-                    program, [str(library), str(root), profile, str(source), str(effect)], root)
-                self.assertNotEqual(0, result.returncode)
-                self.assertTrue(effect.exists())
-                self.assertEqual(before, target.read_bytes())
-
-    def test_scope_native_capability_refusals_precede_command_effects(self):
-        if sys.platform != "linux" or os.uname().machine != "x86_64":
-            self.skipTest("isolated native syscall-policy fixture requires Linux x86_64")
-        program = (
-            'import ctypes,errno,json,os,platform,runpy,signal,sys\n'
-            'from pathlib import Path\n'
-            'library,root,profile,source,effect,state_path,kind=sys.argv[1:]\n'
-            'sys.path.insert(0,os.path.dirname(library));module=runpy.run_path(library)\n'
-            "assert sys.platform=='linux' and platform.machine()=='x86_64'\n"
-            'native=ctypes.CDLL(None,use_errno=True)\n'
-            "if kind=='kernel_nocldwait':\n"
-            '    class Action(ctypes.Structure):\n'
-            "        _fields_=[('handler',ctypes.c_void_p),('mask',ctypes.c_ulong*16),('flags',ctypes.c_int),('restorer',ctypes.c_void_p)]\n"
-            '    assert ctypes.sizeof(Action)==152\n'
-            '    native.sigaction.argtypes=[ctypes.c_int,ctypes.POINTER(Action),ctypes.POINTER(Action)];native.sigaction.restype=ctypes.c_int\n'
-            '    prior=Action();assert native.sigaction(signal.SIGCHLD,None,ctypes.byref(prior))==0\n'
-            '    changed=Action.from_buffer_copy(prior);changed.flags|=2\n'
-            '    assert native.sigaction(signal.SIGCHLD,ctypes.byref(changed),None)==0\n'
-            '    assert signal.getsignal(signal.SIGCHLD)==signal.SIG_DFL\n'
-            'else:\n'
-            '    class Filter(ctypes.Structure):\n'
-            "        _fields_=[('code',ctypes.c_ushort),('jt',ctypes.c_ubyte),('jf',ctypes.c_ubyte),('k',ctypes.c_uint32)]\n"
-            '    class Program(ctypes.Structure):\n'
-            "        _fields_=[('length',ctypes.c_ushort),('filters',ctypes.POINTER(Filter))]\n"
-            "    if kind=='waitid_pid_denied':\n"
-            '        rows=[(0x20,0,0,0),(0x15,0,3,247),(0x20,0,0,16),(0x15,0,1,int(os.P_PID)),(0x06,0,0,0x00050000|errno.EINVAL),(0x06,0,0,0x7fff0000)]\n'
-            "    elif kind=='pidfd_signal_kill_denied':\n"
-            '        rows=[(0x20,0,0,0),(0x15,0,3,424),(0x20,0,0,24),(0x15,0,1,9),(0x06,0,0,0x00050000|errno.EPERM),(0x06,0,0,0x7fff0000)]\n'
-            "    elif kind=='kill_group_denied':\n"
-            '        rows=[(0x20,0,0,0),(0x15,0,1,62),(0x06,0,0,0x00050000|errno.EPERM),(0x06,0,0,0x7fff0000)]\n'
-            '    else:\n'
-            '        rows=[(0x20,0,0,0),(0x15,0,1,424),(0x06,0,0,0x00050000|errno.EPERM),(0x06,0,0,0x7fff0000)]\n'
-            '    filters=(Filter*len(rows))(*(Filter(*row) for row in rows));program=Program(len(rows),filters)\n'
-            '    native.prctl.argtypes=[ctypes.c_int,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong];native.prctl.restype=ctypes.c_int\n'
-            '    assert native.prctl(38,1,0,0,0)==0\n'
-            '    assert native.prctl(22,2,ctypes.addressof(program),0,0)==0\n'
-            "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=0.4\n"
-            'def audit(event,args):\n'
-            "    if event=='subprocess.Popen': Path(effect).write_text('started')\n"
-            'sys.addaudithook(audit)\n'
-            'try:\n'
-            "    code=module['main'](['--root',root,'check','--input',source,'--scope-candidates'],default_profile=profile)\n"
-            'finally:\n'
-            '    try:\n'
-            '        child,status=os.waitpid(-1,os.WNOHANG)\n'
-            "        state={'remaining_child':True,'observed_pid':child,'observed_status':status}\n"
-            '    except ChildProcessError:\n'
-            "        state={'remaining_child':False}\n"
-            '    Path(state_path).write_text(json.dumps(state))\n'
-            'raise SystemExit(code)\n'
-        )
-        for profile, library in (
-            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            for kind in ("waitid_pid_denied", "pidfd_signal_denied",
-                         "pidfd_signal_kill_denied", "kill_group_denied", "kernel_nocldwait"):
-                with self.subTest(profile=profile, kind=kind), tempfile.TemporaryDirectory() as temporary:
-                    base = Path(temporary)
-                    root = base / "project"
-                    _, source = self.scope_fixture(root, "src/a.py", profile)
-                    target = root / "src/a.py"
-                    target.parent.mkdir()
-                    target.write_text("value = 1\n")
-                    effect = base / "command-side-subprocess"
-                    state = base / "child-state.json"
-                    before = {str(path.relative_to(root)): path.read_bytes()
-                              for path in root.rglob("*") if path.is_file()}
-                    result = _instrumented_scope_cli(
-                        program, [str(library), str(root), profile, str(source),
-                                  str(effect), str(state), kind], root)
-                    self.assertNotEqual(0, result.returncode)
-                    self.assertFalse(effect.exists())
-                    self.assertEqual({"remaining_child": False}, json.loads(state.read_text()))
-                    self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
-                                              for path in root.rglob("*") if path.is_file()})
-
-    def test_scope_probe_is_not_held_by_caller_python_fork_callbacks(self):
-        for profile, library in (
-            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                root = base / "project"
-                _, source = self.scope_fixture(root, "src/a.py", profile)
-                target = root / "src/a.py"
-                target.parent.mkdir()
-                target.write_text("value = 1\n")
-                marker = base / "held-fork-probe"
-                program = (
-                    "import os,runpy,signal,sys\nfrom pathlib import Path\n"
-                    "library,root,profile,source,marker=sys.argv[1:]\n"
-                    "def hold_child():\n"
-                    "    Path(marker).write_text(str(os.getpid()))\n"
-                    "    os.kill(os.getpid(),signal.SIGSTOP)\n"
-                    "os.register_at_fork(after_in_child=hold_child)\n"
-                    "sys.path.insert(0,os.path.dirname(library))\n"
-                    "module=runpy.run_path(library)\n"
-                    "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=1.0\n"
-                    "raise SystemExit(module['main'](['--root',root,'check','--input',source,"
-                    "'--scope-candidates'],default_profile=profile))\n"
-                )
-                before = target.read_bytes()
-                result = _instrumented_scope_cli(
-                    program, [str(library), str(root), profile, str(source), str(marker)], root)
-                self.assertEqual(0, result.returncode, result.stderr)
-                row, = _python_source_rows(result.stdout)
-                self.assertEqual(("src/a.py", "parsed"), (row["path"], row["status"]))
-                self.assertFalse(marker.exists())
-                self.assertEqual(before, target.read_bytes())
-
-    def test_scope_reader_permission_does_not_cross_threads(self):
-        program = (
-            'import importlib,json,os,py_compile,runpy,sys,threading\n'
-            'from pathlib import Path\n'
-            'helper,root,runtime,declared,profile,marker=sys.argv[1:]\n'
-            'root=Path(root);runtime=Path(runtime);runtime.mkdir();marker=Path(marker)\n'
-            'original=runtime/\'original.py\';original.write_text(\'from pathlib import Path\\nPath(\'+repr(str(marker))+\').write_text("executed")\\n\')\n'
-            "compiled=runtime/'yaml.pyc';py_compile.compile(str(original),cfile=str(compiled),dfile='/nonexistent/compiled-source.py',doraise=True);original.unlink()\n"
-            'target=root/declared;target.parent.mkdir(parents=True,exist_ok=True);os.link(compiled,target);before=target.read_bytes()\n'
-            "second_root=root.parent/'second-project';(second_root/'src').mkdir(parents=True)\n"
-            "(second_root/'src/plain.py').write_text('other = 1\\n')\n"
-            "module=runpy.run_path(helper);sys.path.insert(0,str(runtime));sys.modules.pop('yaml',None)\n"
-            'entered=threading.Event();release=threading.Event();errors=[];reports=[];original_open=os.open\n'
-            'def paused_open(path,flags,*args,**kwargs):\n'
-            "    if os.fspath(path)==target.name and kwargs.get('dir_fd') is not None and not entered.is_set():\n"
-            '        entered.set()\n'
-            "        if not release.wait(3): raise TimeoutError('owned acquisition did not resume')\n"
-            '    return original_open(path,flags,*args,**kwargs)\n'
-            'os.open=paused_open\n'
-            'def render():\n'
-            "    try: reports.append(module['render_candidates'](root,[declared],profile))\n"
-            '    except BaseException as exc: errors.append(type(exc).__name__)\n'
-            'worker=threading.Thread(target=render);worker.start();assert entered.wait(3)\n'
-            'second_module=runpy.run_path(helper)\n'
-            "second_status='not_started'\n"
-            'try:\n'
-            "    second_report=second_module['render_candidates'](second_root,['src/plain.py'],profile)\n"
-            "    second_rows=[json.loads(line.removeprefix('python-source-observation: ')) for line in second_report.splitlines() if line.startswith('python-source-observation: ')]\n"
-            "    assert len(second_rows)==1 and second_rows[0]['path']=='src/plain.py' and second_rows[0]['status']=='parsed'\n"
-            "    second_status='parsed'\n"
-            'except ImportError:\n'
-            "    second_status='conservative_refusal'\n"
-            'import_error=None\n'
-            "try: importlib.import_module('yaml')\n"
-            'except ImportError as exc: import_error=type(exc).__name__\n'
-            'finally:\n'
-            '    release.set();worker.join(3);os.open=original_open\n'
-            'assert not worker.is_alive()\n'
-            "print(json.dumps({'second_instance_status':second_status,'executed':marker.exists(),'import_error':import_error,'render_errors':errors,'render_completed':len(reports)==1,'source_unchanged':before==target.read_bytes()}))\n"
-        )
-        for profile, helper in (
-            ("root", ROOT / "scripts/project_workflow/plan_scope_candidates.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_scope_candidates.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                root = base / "project"
-                root.mkdir()
-                declared = "copier.yml" if profile == "root" else ".project-agent-workflow/ownership.yaml"
-                result = _instrumented_scope_cli(
-                    program, [str(helper), str(root), str(base / "runtime"), declared,
-                              profile, str(base / "executed")], root)
-                self.assertEqual(0, result.returncode, result.stderr)
-                observed = json.loads(result.stdout)
-                self.assertFalse(observed["executed"])
-                self.assertEqual("ImportError", observed["import_error"])
-                self.assertEqual([], observed["render_errors"])
-                self.assertTrue(observed["render_completed"])
-                self.assertTrue(observed["source_unchanged"])
-
-    def test_scope_runtime_metadata_does_not_trigger_deferred_source(self):
-        program = (
-            'import importlib.util,os,runpy,sys\n'
-            'from pathlib import Path\n'
-            'script,root,profile,source,target,marker=sys.argv[1:]\n'
-            "spec=importlib.util.spec_from_file_location('deferred_runtime_fixture',target)\n"
-            'spec.loader=importlib.util.LazyLoader(spec.loader)\n'
-            'module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
-            'assert not Path(marker).exists()\n'
-            'sys.path.insert(0,os.path.dirname(script))\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
-            "runpy.run_path(script,run_name='__main__')\n"
-        )
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                selected = _copy_scope_cli(base / "tools", profile, script)
-                root = base / "project"
-                _, source = self.scope_fixture(root, "src/deferred.py", profile)
-                target = root / "src/deferred.py"
-                target.parent.mkdir()
-                marker = base / "deferred-source-executed"
-                target.write_text("from pathlib import Path\n"
-                                  + f"Path({str(marker)!r}).write_text('executed')\n")
-                before = target.read_bytes()
-                result = _instrumented_scope_cli(
-                    program, [str(selected), str(root), profile, str(source),
-                              str(target), str(marker)], root)
-                self.assertNotEqual(0, result.returncode)
-                self.assertFalse(marker.exists())
-                self.assertEqual(before, target.read_bytes())
-
-        property_program = (
-            'import os,runpy,sys,types\n'
-            'from pathlib import Path\n'
-            'script,helper,root,profile,source,target,marker,consumer=sys.argv[1:]\n'
-            'sys.path.insert(0,os.path.dirname(script))\n'
-            'entry=runpy.run_path(script,run_name="owned_entry")\n'
-            'renderer=runpy.run_path(helper)["render_candidates"] if consumer=="shared" else None\n'
-            'class DeferredNamespace(types.ModuleType):\n'
-            '    @property\n'
-            '    def __dict__(self):\n'
-            '        Path(marker).write_text("unexpected metadata callback")\n'
-            '        raise RuntimeError("module namespace property executed")\n'
-            'module=DeferredNamespace("deferred_namespace_fixture");module.__file__=target\n'
-            'sys.modules[module.__name__]=module\n'
-            'if consumer=="shared":renderer(Path(root),["src/deferred.py"],profile)\n'
-            'else:raise SystemExit(entry["main"](["--root",root,"check"]+(["--profile",profile] if profile=="generated" else [])+["--input",source,"--scope-candidates"]))\n'
-        )
-        for profile, script in (
-            ("root", ROOT_COMMAND),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            for consumer in ("cli", "shared"):
-                with self.subTest(profile=profile, consumer=consumer), tempfile.TemporaryDirectory() as temporary:
-                    base = Path(temporary)
-                    selected = _copy_scope_cli(base / "tools", profile, script)
-                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                                if profile == "root" else "plan_scope_candidates.py")
-                    root = base / "project"
-                    _, source = self.scope_fixture(root, "src/deferred.py", profile)
-                    target = root / "src/deferred.py"
-                    target.parent.mkdir()
-                    marker = base / "namespace-property-executed"
-                    target.write_text("from pathlib import Path\n"
-                                      + f"Path({str(marker)!r}).write_text('executed')\n")
-                    before = target.read_bytes()
-                    result = _instrumented_scope_cli(
-                        property_program, [str(selected), str(helper), str(root), profile,
-                                           str(source), str(target), str(marker), consumer], root)
-                    self.assertNotEqual(0, result.returncode)
-                    self.assertFalse(marker.exists())
-                    self.assertEqual(before, target.read_bytes())
-
-    def test_scope_stopped_native_probe_is_reaped_before_helper_launch(self):
-        for profile, library in (
-            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                root = base / "project"
-                _, source = self.scope_fixture(root, "src/a.py", profile)
-                target = root / "src/a.py"
-                target.parent.mkdir()
-                target.write_text("value = 1\n")
-                probe = base / "stopped-probe"
-                helper = base / "helper-launched"
-                runtime = base / "held-runtime"
-                runtime.write_text("#!/bin/sh\nprintf '%s' $$ > " + shlex.quote(str(probe))
-                                   + "\nkill -STOP $$\nexit 0\n")
-                runtime.chmod(0o700)
-                program = (
-                    "import os,runpy,sys\nfrom pathlib import Path\n"
-                    "library,root,profile,source,runtime,helper=sys.argv[1:]\n"
-                    "sys.path.insert(0,os.path.dirname(library))\n"
-                    "module=runpy.run_path(library)\n"
-                    "module['main'].__globals__['SCOPE_DIAGNOSTIC_TIMEOUT']=1.0\n"
-                    "def audit(event,args):\n"
-                    "    if event=='subprocess.Popen' and str(Path(library).with_name("
-                    "'plan_scope_candidates.py')) in args[1]: Path(helper).write_text('started')\n"
-                    "sys.addaudithook(audit)\nsys.executable=runtime\n"
-                    "raise SystemExit(module['main'](['--root',root,'check','--input',source,"
-                    "'--scope-candidates'],default_profile=profile))\n"
-                )
-                before = {str(path.relative_to(root)): path.read_bytes()
-                          for path in root.rglob("*") if path.is_file()}
-                result = _instrumented_scope_cli(
-                    program, [str(library), str(root), profile, str(source), str(runtime), str(helper)], root)
-                self.assertNotEqual(0, result.returncode)
-                self.assertTrue(probe.exists())
-                self.assertFalse(helper.exists())
-                self.assertEqual("", result.stdout)
-                # The stopped fixed wrapper retains both captured streams until
-                # kernel termination, so communicate completing proves their closure.
-                self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
-                                          for path in root.rglob("*") if path.is_file()})
-
-    def test_scope_unavailable_child_observation_precedes_command_effects(self):
-        for profile, library in (
-            ("root", ROOT / "scripts/project_workflow/plan_authoring.py"),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"),
-        ):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                root = base / "project"
-                _, source = self.scope_fixture(root, "src/a.py", profile)
-                target = root / "src/a.py"
-                target.parent.mkdir()
-                target.write_text("value = 1\n")
-                effect = base / "command-side-subprocess"
-                program = (
-                    "import os,runpy,sys\nfrom pathlib import Path\n"
-                    "library,root,profile,source,effect=sys.argv[1:]\n"
-                    "sys.path.insert(0,os.path.dirname(library))\n"
-                    "module=runpy.run_path(library)\n"
-                    "def unavailable(*args): raise OSError(22,'unavailable child observation')\n"
-                    "os.waitid=unavailable\n"
-                    "def audit(event,args):\n"
-                    "    if event=='subprocess.Popen': Path(effect).write_text('started')\n"
-                    "sys.addaudithook(audit)\n"
-                    "raise SystemExit(module['main'](['--root',root,'check','--input',source,"
-                    "'--scope-candidates'],default_profile=profile))\n"
-                )
-                before = {str(path.relative_to(root)): path.read_bytes()
-                          for path in root.rglob("*") if path.is_file()}
-                result = _instrumented_scope_cli(
-                    program, [str(library), str(root), profile, str(source), str(effect)], root)
-                self.assertNotEqual(0, result.returncode)
-                self.assertFalse(effect.exists())
-                self.assertEqual("", result.stdout)
-                self.assertEqual(before, {str(path.relative_to(root)): path.read_bytes()
-                                          for path in root.rglob("*") if path.is_file()})
 
 
 class PlanAuthoringInRepositoryTest(unittest.TestCase):

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "source_revision": "4a29647126722d1bbb6146617d861acb635d81cc",
+  "tasks": {
+    "read-only-callers": {
+      "acceptance.md": {
+        "sha256": "sha256:ee1db9bb4a0dea65300e18925058416901bc4614ca422eb25007904f20675489",
+        "bytes": 388
+      },
+      "repository/scripts/project_workflow/agent_eval_verification.py": {
+        "sha256": "sha256:ba1519a281166f404e7d8e90566195e7b316a4505d351377f616f5cff7fc062c",
+        "bytes": 80842
+      },
+      "rubric.json": {
+        "sha256": "sha256:5a6d47f5d8a04f8aaad78b5b47bd7514863d8d3f9457404ff2b0f4bbcfdc28a9",
+        "bytes": 733
+      },
+      "task.md": {
+        "sha256": "sha256:727af0cd9ff773d7f40a39d8ccda2e3c9ffb7145caf86597e0881457f0c1f12a",
+        "bytes": 1412
+      }
+    },
+    "read-only-guarantees": {
+      "acceptance.md": {
+        "sha256": "sha256:5c491a60ca843f9cf1373487401fbd9dc3c673dc478b16517ece7b09170e8b53",
+        "bytes": 578
+      },
+      "repository/scripts/project_workflow/agent_eval_execution.py": {
+        "sha256": "sha256:4557ce4eb4f0e9a060e5480b1cf151653e34819b3684817d1fa712fa35ec9936",
+        "bytes": 61901
+      },
+      "repository/scripts/project_workflow/worker_backends.py": {
+        "sha256": "sha256:7d09f687a44e891aac13452fe3406f949bbcf953b084e067ffa94ad6895e6ba3",
+        "bytes": 46210
+      },
+      "rubric.json": {
+        "sha256": "sha256:9337c9d45150c39b5a8abe33a61bac4eb6d67a21d6120654e8cff05fb9744eb2",
+        "bytes": 1434
+      },
+      "task.md": {
+        "sha256": "sha256:692d87dc4949f3ee4f514a14bc74024abf7bd76bfd8f0e08526a618ee24997f7",
+        "bytes": 2534
+      }
+    }
+  }
+}

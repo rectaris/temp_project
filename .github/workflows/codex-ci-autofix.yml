@@ -53,36 +53,58 @@ jobs:
               set("reason", reason);
               core.notice(reason);
             };
+            const positiveId = (value) => Number.isSafeInteger(value) && value > 0;
+            const inputId = (value) => {
+              if (typeof value !== "string" || value.trim() === "") return undefined;
+              const number = Number(value);
+              return positiveId(number) ? number : undefined;
+            };
+            const failedRunProblem = (run, number) => {
+              if (!positiveId(number) || !run || !positiveId(run.id)) {
+                return "Failed CI run has no valid run or pull request identity.";
+              }
+              if (run.name !== "CI") return "Selected run is not a CI workflow.";
+              if (run.conclusion !== "failure") return "Selected CI run did not fail.";
+              if (run.status !== "completed") return "Selected CI run is not completed.";
+              if (run.event !== "pull_request") return "Selected CI run is not a pull_request run.";
+              if (run.repository?.full_name !== repository ||
+                  run.head_repository?.full_name !== repository) {
+                return "Selected CI run belongs to a fork or another repository.";
+              }
+              if (Array.isArray(run.pull_requests)) {
+                for (const pull of run.pull_requests) {
+                  if (pull?.number === number) return null;
+                }
+              }
+              return "Selected CI run is not associated with the requested pull request.";
+            };
 
             let prNumber;
             let failedRunId;
             let mode = "patch-only";
 
             if (context.eventName === "workflow_run") {
-              const run = context.payload.workflow_run;
-
-              if (run.conclusion !== "failure") {
-                return stop(`CI conclusion is ${run.conclusion}; autofix only runs on failure.`);
-              }
-              if (run.event !== "pull_request") {
-                return stop(`CI event is ${run.event}; autofix only runs for pull_request CI.`);
-              }
-              if (!run.pull_requests || run.pull_requests.length === 0) {
-                return stop("Failed CI run is not associated with a pull request.");
-              }
-              if (!run.head_repository || run.head_repository.full_name !== repository) {
-                return stop("Pull request branch is from a fork or another repository; write-token autofix is disabled.");
-              }
-
-              prNumber = run.pull_requests[0].number;
+              const run = context.payload?.workflow_run;
+              prNumber = Array.isArray(run?.pull_requests) ? run.pull_requests[0]?.number : undefined;
+              const problem = failedRunProblem(run, prNumber);
+              if (problem) return stop(problem);
               failedRunId = run.id;
-            } else {
-              prNumber = Number(core.getInput("pr_number"));
-              failedRunId = core.getInput("failed_run_id");
-
-              if (!Number.isInteger(prNumber) || prNumber <= 0) {
+            } else if (context.eventName === "workflow_dispatch") {
+              const inputs = context.payload?.inputs;
+              prNumber = inputId(inputs?.pr_number);
+              if (prNumber === undefined) {
                 return stop("workflow_dispatch requires a valid pr_number.");
               }
+              const requestedRun = inputs?.failed_run_id;
+              if (requestedRun !== undefined && typeof requestedRun !== "string") {
+                return stop("workflow_dispatch requires a string failed_run_id.");
+              }
+              if (typeof requestedRun === "string" && requestedRun.trim() !== "") {
+                failedRunId = inputId(requestedRun);
+                if (failedRunId === undefined) return stop("workflow_dispatch requires a valid failed_run_id.");
+              }
+            } else {
+              return stop("Unsupported CI autofix event.");
             }
 
             const { data: pr } = await github.rest.pulls.get({
@@ -91,11 +113,28 @@ jobs:
               pull_number: prNumber,
             });
 
-            if (pr.head.repo.full_name !== repository) {
-              return stop("Pull request branch is from a fork or another repository; write-token autofix is disabled.");
+            if (pr?.number !== prNumber || !positiveId(pr.number) ||
+                pr.head?.repo?.full_name !== repository || pr.base?.repo?.full_name !== repository) {
+              return stop("Pull request response does not match the requested same-repository pull request.");
+            }
+            if (typeof pr.head.ref !== "string" || pr.head.ref.trim() === "" ||
+                typeof pr.base.ref !== "string" || pr.base.ref.trim() === "" ||
+                typeof pr.head.sha !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(pr.head.sha)) {
+              return stop("Pull request response has no valid checkout identity.");
             }
 
-            if (!failedRunId) {
+            if (context.eventName === "workflow_dispatch" && failedRunId !== undefined) {
+              const { data: run } = await github.rest.actions.getWorkflowRun({
+                owner,
+                repo,
+                run_id: failedRunId,
+              });
+              if (run?.id !== failedRunId) return stop("Workflow run response does not match the requested id.");
+              const problem = failedRunProblem(run, prNumber);
+              if (problem) return stop(problem);
+            }
+
+            if (failedRunId === undefined) {
               const { data: runs } = await github.rest.actions.listWorkflowRunsForRepo({
                 owner,
                 repo,
@@ -104,11 +143,16 @@ jobs:
                 status: "completed",
                 per_page: 30,
               });
-              const failed = runs.workflow_runs.find((run) =>
-                run.name === "CI" &&
-                run.conclusion === "failure" &&
-                run.head_sha === pr.head.sha
-              );
+              if (!Array.isArray(runs?.workflow_runs)) return stop("Workflow run list is unavailable.");
+              let failed;
+              const limit = Math.min(30, runs.workflow_runs.length);
+              for (let index = 0; index < limit; index++) {
+                const run = runs.workflow_runs[index];
+                if (!failedRunProblem(run, prNumber) && run.head_sha === pr.head.sha) {
+                  failed = run;
+                  break;
+                }
+              }
               if (!failed) {
                 return stop("No failed CI workflow_run was found for the current PR head.");
               }

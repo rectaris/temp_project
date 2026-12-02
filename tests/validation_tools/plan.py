@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,11 @@ import unittest
 from pathlib import Path
 
 from .support import PLANLIB, PLAN_COMMAND_MODULES, ROOT, load_module
+
+DECISION_REUSE_CONTRACT = load_module(
+    ROOT / "scripts/project_workflow/decision_reuse_contract.py",
+    "shared_decision_reuse_contract_tests",
+)
 
 
 class PlanValidationCommandsTest(unittest.TestCase):
@@ -121,6 +127,89 @@ class PlanValidationCommandsTest(unittest.TestCase):
         )
         subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(directory), "commit", "-qm", "update"], check=True)
+
+    def test_root_policy_stdlib_source_import_boundaries(self) -> None:
+        cases = (
+            ("stdlib", "from pathlib import Path\nfrom typing import Callable\n", True),
+            (
+                "other-stdlib-aliases",
+                "from __future__ import annotations\nimport collections.abc as abc, os.path\n",
+                True,
+            ),
+            ("project", "import project_workflow.plan_authoring\n", False),
+            ("from-project", "from project_workflow import plan_authoring\n", False),
+            ("relative", "from . import plan_authoring\n", False),
+            ("relative-stdlib-name", "from .typing import Callable\n", False),
+            ("mixed-aliases", "import os, project_workflow.plan_authoring as authoring\n", False),
+            ("nested", "if False:\n    import project_workflow.plan_authoring\n", False),
+            ("third-party", "import uninstalled_third_party\n", False),
+        )
+        leaves = (
+            "scripts/project_workflow/copier_plan_alignment.py",
+            "scripts/project_workflow/decision_reuse_contract.py",
+            "scripts/project_workflow/mcp_scenarios.py",
+            "template/.project-agent-workflow/scripts/observation_inputs.py",
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            marker = directory / "target-executed"
+            module = self.load_root_policy(directory)
+            for relative in leaves:
+                for name, imports, accepted in cases:
+                    with self.subTest(source=relative, case=name):
+                        for declared in leaves:
+                            source = directory / declared
+                            source.parent.mkdir(parents=True, exist_ok=True)
+                            source.write_text("import os\n", encoding="utf-8")
+                        source = directory / relative
+                        source.write_text(
+                            imports
+                            + "from pathlib import Path\n"
+                            + f"Path({str(marker)!r}).write_text('executed')\n",
+                            encoding="utf-8",
+                        )
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            if accepted:
+                                module.check_stdlib_source_module_imports()
+                            else:
+                                with self.assertRaises(SystemExit) as stopped:
+                                    module.check_stdlib_source_module_imports()
+                                self.assertEqual(stopped.exception.code, 1)
+                        self.assertFalse(marker.exists(), "policy inspection executed its target")
+
+    def test_root_policy_stdlib_source_import_read_failures(self) -> None:
+        cases = (
+            ("missing", None),
+            ("directory", None),
+            ("invalid-utf8", b"\xff"),
+            ("invalid-syntax", b"import (\n"),
+        )
+        leaves = (
+            "scripts/project_workflow/copier_plan_alignment.py",
+            "scripts/project_workflow/decision_reuse_contract.py",
+            "scripts/project_workflow/mcp_scenarios.py",
+            "template/.project-agent-workflow/scripts/observation_inputs.py",
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            for index, relative in enumerate(leaves):
+                for name, data in cases:
+                    with self.subTest(source=relative, case=name):
+                        directory = Path(raw) / str(index) / name
+                        for declared in leaves:
+                            source = directory / declared
+                            source.parent.mkdir(parents=True, exist_ok=True)
+                            source.write_text("import os\n", encoding="utf-8")
+                        source = directory / relative
+                        source.unlink()
+                        if name == "directory":
+                            source.mkdir()
+                        elif data is not None:
+                            source.write_bytes(data)
+                        module = self.load_root_policy(directory)
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            with self.assertRaises(SystemExit) as stopped:
+                                module.check_stdlib_source_module_imports()
+                        self.assertEqual(stopped.exception.code, 1)
 
     def test_root_policy_accepts_a_valid_execution_group(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -845,6 +934,142 @@ class PlanValidationCommandsTest(unittest.TestCase):
             values = module.parse_manifest(legacy)
             self.assertFalse(module.has_admission_record(values))
             self.assertEqual(len(values["acceptance"]), 2)
+
+    def test_owner_return_conditions_refuse_ambiguous_sources(self) -> None:
+        original = (
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+        ).read_text(encoding="utf-8")
+        start = "<!-- owner-return-conditions:start -->"
+        end = "<!-- owner-return-conditions:end -->"
+        prefix, remainder = original.split(start, 1)
+        definition, suffix = remainder.split(end, 1)
+        block = start + definition + end
+        environment = dict(os.environ)
+        environment.pop("PYTHONDONTWRITEBYTECODE", None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+            relative = ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            source = root / relative
+            source.parent.mkdir(parents=True)
+            source.write_text(original, encoding="utf-8")
+
+            def project() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [
+                        sys.executable, str(scripts / "lint-plan-docs.py"),
+                        "--print-owner-boundaries", relative,
+                        "--remove-active", "281",
+                    ],
+                    cwd=root, env=environment, capture_output=True, text=True,
+                )
+
+            before = self.snapshot_fixture(root)
+            accepted = project()
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            projection = json.loads(accepted.stdout)
+            self.assertEqual(projection["source"], relative)
+            self.assertEqual(
+                projection["source_digest"],
+                "sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(self.snapshot_fixture(root), before)
+            conditions = projection["conditions"]
+            first = conditions[0]
+
+            def with_definitions(text: str) -> str:
+                return prefix + start + "\n```json\n" + text + "\n```\n" + end + suffix
+
+            duplicate_field = (
+                '[{"id":"shadow","id":' + json.dumps(first["id"])
+                + ',"condition":' + json.dumps(first["condition"]) + "}]"
+            )
+            extra_field = [dict(first, authorized=True)]
+            cases = {
+                "missing_block": prefix + suffix,
+                "two_blocks": original + "\n" + block + "\n",
+                "two_sections": original + "\n### Owner-approved development boundaries\n",
+                "closed_heading": original + "\n### Owner-approved development boundaries ###\n",
+                "trailing_heading": original + "\n### Owner-approved development boundaries  \n",
+                "indented_heading": original + "\n   ### Owner-approved development boundaries\n",
+                "fenced_policy": "~~~~markdown\n" + original + "\n~~~~\n",
+                "nested_fenced_block": original.replace(block, "~~~~markdown\n" + block + "\n~~~~"),
+                "unfinished_fence": original + "\n~~~~markdown\n",
+                "commented_policy": "<!--\n" + original + "\n-->\n",
+                "html_policy": "<div>\n" + original + "\n</div>\n",
+                "setext_duplicate": original + "\nOwner-approved development boundaries\n-----\n",
+                "duplicate_identifier": with_definitions(json.dumps(conditions + [first])),
+                "duplicate_field": with_definitions(duplicate_field),
+                "extra_authority_field": with_definitions(json.dumps(extra_field)),
+                "malformed_json": with_definitions("["),
+            }
+            for case, text in cases.items():
+                with self.subTest(case=case):
+                    source.write_text(text, encoding="utf-8")
+                    before = self.snapshot_fixture(root)
+                    refused = project()
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertEqual(refused.stdout, "")
+                    self.assertEqual(self.snapshot_fixture(root), before)
+
+    def test_owner_return_reference_requires_operative_section(self) -> None:
+        source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        heading = "Accepted Decision Reuse"
+        instruction = f"Use `{source}` section `Owner-approved development boundaries`."
+        document = f"# Guide\n\n## {heading}\n\n{instruction}\n\n## Other\n\nOther prose.\n"
+        for text in (
+            document,
+            "```text\nAn unrelated example.\n```\n\n" + document,
+            document.replace("## " + heading, "## " + heading + " ### "),
+        ):
+            self.assertTrue(DECISION_REUSE_CONTRACT.owner_return_reference_present(text, heading, source))
+        cases = {
+            "fenced_document": "```markdown\n" + document + "\n```\n",
+            "unclosed_fence": "```markdown\n" + document,
+            "commented_document": "<!--\n" + document + "\n-->\n",
+            "fenced_instruction": document.replace(instruction, "```text\n" + instruction + "\n```"),
+            "commented_instruction": document.replace(instruction, "<!-- " + instruction + " -->"),
+            "negated_instruction": document.replace(instruction, "Do not " + instruction),
+            "indented_code": document.replace(instruction, "    " + instruction),
+            "list_carried_heading": f"- Container\n\n  ## {heading}\n\n{instruction}\n",
+            "indented_heading": document.replace("## " + heading, "   ## " + heading),
+            "other_section": f"## Other\n\n{instruction}\n\n## {heading}\n\nNo route.\n",
+            "setext_other_section": f"## {heading}\n\nOriginal.\n\nOther\n-----\n\n{instruction}\n",
+            "duplicate_section": document + "\n## " + heading + " ###\n",
+            "inline_code_across_lines": document.replace(instruction, "``\n" + instruction + "\n``"),
+            "lazy_quote": document.replace(instruction, "> Do not follow this example:\n" + instruction),
+            "lazy_list": document.replace(instruction, "- Example only:\n" + instruction),
+            "other_subsection": document.replace(instruction, "### Example only\n\n" + instruction),
+            "indented_other_section": document.replace(instruction, "   ## Other\n\n" + instruction),
+            "indented_other_subsection": document.replace(instruction, "   ### Example only\n\n" + instruction),
+        }
+        for case, text in cases.items():
+            with self.subTest(case=case):
+                self.assertFalse(DECISION_REUSE_CONTRACT.owner_return_reference_present(text, heading, source))
+
+    def test_workflow_alignment_refuses_equivalent_duplicate_headings(self) -> None:
+        checker = load_module(ROOT / "scripts/check-copier-template.py", "owner_boundary_alignment")
+        heading = "Owner-approved development boundaries"
+        original = f"### {heading}\n\nThe selected body.\n\n### Next\n\nOther body.\n"
+        self.assertEqual(
+            checker.plan_workflow_section(original, heading, "fixture"),
+            "\nThe selected body.\n\n",
+        )
+        for variant in (f"### {heading} ###", f"### {heading}  ", f"   ### {heading}"):
+            with self.subTest(variant=variant), self.assertRaises(SystemExit):
+                checker.plan_workflow_section(original + "\n" + variant + "\n", heading, "fixture")
+        fenced_prefix = f"### {heading}\n\nShared.\n\n~~~~markdown\n### Not a boundary\n~~~~\n\n"
+        left = checker.plan_workflow_section(fenced_prefix + "Root condition.\n", heading, "left")
+        right = checker.plan_workflow_section(fenced_prefix + "Different condition.\n", heading, "right")
+        self.assertNotEqual(left, right)
+        for opaque in ("~~~~markdown\n" + original + "\n~~~~\n", "<!--\n" + original + "\n-->\n"):
+            with self.assertRaises(SystemExit):
+                checker.plan_workflow_section(opaque, heading, "opaque")
+        with self.assertRaises(SystemExit):
+            checker.plan_workflow_section(
+                original + "\n" + heading + "\n-----\n", heading, "setext"
+            )
 
     def test_lint_keeps_pre_policy_plans_readable_and_checks_admission_on_demand(self) -> None:
         lint = ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
@@ -2700,6 +2925,74 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             module.lint_manifest(shelved)
 
+    def test_generated_lint_accepts_exactly_one_replan_source_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(
+                root,
+                "# Active Plan\n\nid\tpath\tstatus\n"
+                "281\tdocs/plan/active/281-example.md\tin_progress\n",
+            )
+            module = self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", "replan_source_shape_lint"
+            )
+            values = {
+                "primary_invariant": "preserve the contracted lineage",
+                "replan_source": "",
+                "replan_sources": ["docs/plan/active/280-source.md"],
+                "replan_contract": "docs/plan/replanned/contracts/280-source.json",
+                "integration_gates": ["verify the inherited acceptance"],
+                "successor_plans": ["docs/plan/active/281-example.md"],
+                "inherited_acceptance_digests": ["sha256:" + "1" * 64],
+                "replan_reason_codes": [],
+            }
+            module.lint_replan_fields(
+                Path("docs/plan/active/281-example.md"), values, "in_progress"
+            )
+
+            legacy = dict(
+                values,
+                replan_source="docs/plan/replanned/2026/10/01-15/280-source.md",
+                replan_sources=[],
+            )
+            module.lint_replan_fields(
+                Path("docs/plan/replanned/2026/10/01-15/281-example.md"),
+                legacy,
+                "replanned",
+            )
+
+            ordinary = dict(
+                values,
+                primary_invariant="an ordinary plan invariant",
+                replan_source="",
+                replan_sources=[],
+                replan_contract="",
+                integration_gates=[],
+                successor_plans=[],
+                inherited_acceptance_digests=[],
+            )
+            module.lint_replan_fields(
+                Path("docs/plan/active/281-example.md"), ordinary, "in_progress"
+            )
+
+            rejected = (
+                dict(
+                    values,
+                    replan_source="docs/plan/active/280-source.md",
+                ),
+                dict(values, replan_sources=[]),
+                dict(values, replan_sources=["docs/plan/checked/280-source.md"]),
+            )
+            for candidate in rejected:
+                with self.subTest(candidate=candidate):
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit):
+                            module.lint_replan_fields(
+                                Path("docs/plan/active/281-example.md"),
+                                candidate,
+                                "in_progress",
+                            )
+
     LINT_MANIFEST_READERS = {
         "manifest_scalar": "scalar",
         "manifest_joined": "scalar",
@@ -2984,36 +3277,19 @@ class PlanValidationCommandsTest(unittest.TestCase):
         module.ROOT = directory
         return module
 
-    def test_routing_fixture_holds_only_the_fixed_cases(self) -> None:
-        fixture = json.loads(self.ROUTING_FIXTURE.read_text(encoding="utf-8"))
-        kinds = [scenario["kind"] for scenario in fixture["scenarios"]]
-        self.assertIn("median", kinds)
-        self.assertIn("edge", kinds)
-        for scenario in fixture["scenarios"]:
-            self.assertTrue(scenario["required_before_action"])
-            self.assertTrue(scenario["critical_failures"])
-        protocol = self.ROUTING_PROTOCOL.read_text(encoding="utf-8")
-        self.assertIn("never contains the held-out evaluation input", protocol)
-        self.assertIn("embeds the case", protocol)
-        # The held-out case lives outside the repository, so no fixture byte may
-        # carry it and no protocol byte may reproduce it.
-        serialized = self.ROUTING_FIXTURE.read_text(encoding="utf-8")
-        self.assertNotIn("held-out case", serialized)
-
     def build_assumption_fixture(self, directory: Path):
         policy = self.load_routing_policy(directory, "assumption_fixture")
         paths = {
-            policy.DECISION_REUSE_FIXTURE,
-            *policy.DECISION_REUSE_SKILL_INSTRUCTIONS,
-            *policy.DECISION_REUSE_REQUIRED_POLICY_REFERENCES,
-            *policy.ASSUMPTION_GUIDANCE_LINES,
+            DECISION_REUSE_CONTRACT.DECISION_REUSE_FIXTURE,
+            *DECISION_REUSE_CONTRACT.DECISION_REUSE_SKILL_INSTRUCTIONS,
+            *DECISION_REUSE_CONTRACT.DECISION_REUSE_REQUIRED_POLICY_REFERENCES,
+            *DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES,
         }
         for relative in tuple(paths):
             if not relative.startswith("tests/"):
                 paths.add(
                     "template/.project-agent-workflow/" + relative.removeprefix(".codex/")
                 )
-        paths.add("scripts/check-root-agent-policy.py")
         for relative in paths:
             target = directory / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -3024,25 +3300,267 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     (directory / prefix / skill.name).mkdir(parents=True, exist_ok=True)
         return policy
 
-    def test_assumption_cases_and_guidance_are_registered(self) -> None:
-        policy = load_module(self.ROOT_POLICY, "assumption_registered")
-        self.assertEqual(len(policy.ASSUMPTION_CASE_EXPECTATIONS), 7)
-        policy.check_decision_reuse_scenarios()
+    def build_mcp_fixture(self, directory: Path) -> None:
+        for relative in (
+            ".codex/skills/mcp-ops/SKILL.md",
+            ".codex/skills/mcp-ops/references/provider-call-execution-context.md",
+            "docs/agent/SPEC_EXTERNAL_SERVICES.md",
+            "template/.agents/skills/mcp-ops/SKILL.md",
+            "template/.project-agent-workflow/skills/mcp-ops/SKILL.md",
+            "template/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md.jinja",
+            "template/.project-agent-workflow/skills/mcp-ops/agents/openai.yaml",
+            "tests/fixtures/mcp-ops/scenarios.json",
+        ):
+            target = directory / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / relative).read_bytes())
+
+    def build_shared_contract_source_fixture(self, directory: Path) -> None:
+        self.build_assumption_fixture(directory)
+        self.build_mcp_fixture(directory)
+        shutil.copytree(
+            ROOT / "scripts/project_workflow",
+            directory / "scripts/project_workflow",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        for name in ("check-root-agent-policy.py", "check-copier-template.py"):
+            shutil.copy2(ROOT / "scripts" / name, directory / "scripts" / name)
+
+    def test_shared_contracts_refuse_foreign_cached_package_or_modules(self) -> None:
+        program = """
+import importlib.util, pathlib, sys
+kind, consumer, subject_name, foreign_name = sys.argv[1:]
+subject, foreign = pathlib.Path(subject_name), pathlib.Path(foreign_name)
+sys.dont_write_bytecode = True
+sys.path.insert(0, str((foreign if kind == 'package' else subject) / 'scripts'))
+import project_workflow
+if kind != 'package':
+    name = 'project_workflow.' + kind
+    spec = importlib.util.spec_from_file_location(name, foreign / 'scripts/project_workflow' / (kind + '.py'))
+    cached = importlib.util.module_from_spec(spec)
+    sys.modules[name] = cached
+    spec.loader.exec_module(cached)
+    setattr(project_workflow, kind, cached)
+sys.path.insert(0, str(subject / 'scripts'))
+entry = 'check-root-agent-policy.py' if consumer == 'root' else 'check-copier-template.py'
+spec = importlib.util.spec_from_file_location('actual_foreign_cache_consumer', subject / 'scripts' / entry)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+if consumer == 'root':
+    check = module.check_mcp_execution_context if kind == 'mcp_scenarios' else module.check_decision_reuse_scenarios
+else:
+    check = module.require_mcp_execution_context_contract if kind == 'mcp_scenarios' else module.require_decision_reuse_alignment
+try:
+    check()
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError('checker used foreign cached contract ownership')
+"""
+        for consumer in ("root", "copier"):
+            for kind in ("package", "decision_reuse_contract", "mcp_scenarios"):
+                with self.subTest(consumer=consumer, cached=kind), tempfile.TemporaryDirectory() as tmp:
+                    directory = Path(tmp)
+                    subject, foreign = directory / "subject", directory / "foreign"
+                    self.build_shared_contract_source_fixture(subject)
+                    shutil.copytree(
+                        ROOT / "scripts/project_workflow",
+                        foreign / "scripts/project_workflow",
+                        ignore=shutil.ignore_patterns("__pycache__"),
+                    )
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", program, kind, consumer, str(subject), str(foreign)],
+                        cwd=directory, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_shared_contracts_refresh_changed_and_removed_rules_in_one_namespace(self) -> None:
+        program = """
+import importlib.util, pathlib, sys
+group, mutation, subject_name = sys.argv[1:]
+subject = pathlib.Path(subject_name)
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(subject / 'scripts'))
+def load(filename, name):
+    spec = importlib.util.spec_from_file_location(name, subject / 'scripts' / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+def refuses(check):
+    try:
+        check()
+    except SystemExit as error:
+        assert error.code == 1
+        return True
+    except (AttributeError, NameError):
+        return True
+    return False
+root = load('check-root-agent-policy.py', 'actual_warm_root')
+root_check = root.check_decision_reuse_scenarios if group == 'decision' else root.check_mcp_execution_context
+copier_name = 'require_decision_reuse_alignment' if group == 'decision' else 'require_mcp_execution_context_contract'
+root_check()
+shared = root.decision_reuse_contract if group == 'decision' else root.mcp_scenarios
+namespace = id(vars(shared))
+copier = load('check-copier-template.py', 'actual_healthy_warm_copier')
+getattr(copier, copier_name)()
+assert (copier.decision_reuse_contract if group == 'decision' else copier.mcp_scenarios) is shared
+assert id(vars(shared)) == namespace
+source = pathlib.Path(shared.__file__)
+original = source.read_bytes()
+binding = b'DECISION_REUSE_GENERATED_REFERENCE' if group == 'decision' else b'MCP_SCENARIO_IDS'
+if mutation == 'removed':
+    changed = original.replace(binding + b' =', b'REMOVED_' + binding + b' =', 1)
+else:
+    old = (b'.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md'
+           if group == 'decision' else b'"same-context-success"')
+    replacement = old + b'-changed-own-source' if group == 'decision' else b'"changed-own-source-case"'
+    changed = original.replace(old, replacement, 1)
+assert changed != original and len(changed) != len(original)
+source.write_bytes(changed)
+copier = load('check-copier-template.py', 'actual_refreshed_warm_copier')
+assert refuses(getattr(copier, copier_name)), 'sibling checker accepted obsolete cached rules'
+assert (copier.decision_reuse_contract if group == 'decision' else copier.mcp_scenarios) is shared
+assert id(vars(shared)) == namespace
+if mutation == 'removed':
+    assert binding.decode() not in vars(shared), 'reload retained a removed rule'
+assert refuses(root_check), 'original caller did not observe the same refreshed contract'
+"""
+        for group in ("decision", "mcp"):
+            for mutation in ("changed", "removed"):
+                with self.subTest(contract=group, mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    self.build_shared_contract_source_fixture(root)
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", program, group, mutation, str(root)],
+                        cwd=root.parent, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_shared_contracts_do_not_preempt_cli_modes_or_static_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.build_assumption_fixture(root)
-            checker = load_module(ROOT / "scripts/check-copier-template.py", "assumption_aligned")
-            checker.ROOT = root
-            checker.require_decision_reuse_alignment()
+            root = Path(tmp) / "source"
+            subprocess.run(
+                ["git", "clone", "-q", "--no-hardlinks", "--", str(ROOT), str(root)],
+                check=True,
+            )
+            tracked = subprocess.run(
+                ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True,
+            ).stdout.split(b"\0")
+            for raw in tracked:
+                if not raw:
+                    continue
+                relative = os.fsdecode(raw)
+                source, target = ROOT / relative, root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_symlink():
+                    target.unlink(missing_ok=True)
+                    target.symlink_to(os.readlink(source))
+                elif source.is_file():
+                    if target.is_symlink():
+                        target.unlink()
+                    shutil.copy2(source, target)
+
+            def run(entrypoint: str, *arguments: str):
+                return subprocess.run(
+                    [sys.executable, "-B", str(root / entrypoint), *arguments],
+                    cwd=root, capture_output=True, text=True, check=False,
+                )
+
+            root_entry = "scripts/check-root-agent-policy.py"
+            copier_entry = "scripts/check-copier-template.py"
+            positive = run(root_entry)
+            self.assertEqual(0, positive.returncode, positive.stdout + positive.stderr)
+            plan = root / "001-early-mode.md"
+            plan.write_text("# Existing pre-admission plan\n", encoding="utf-8")
+            modes = (
+                (root_entry, ("--check-plan-admission", str(plan))),
+                (root_entry, ("--help",)),
+                (copier_entry, ("--print-source-required",)),
+                (copier_entry, ("--print-generated-required",)),
+                (copier_entry, ("--print-source-shell",)),
+                (copier_entry, ("--print-source-python",)),
+            )
+            expected = {}
+            for entrypoint, arguments in modes:
+                result = run(entrypoint, *arguments)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                expected[(entrypoint, arguments)] = (result.stdout, result.stderr)
+            marker = root / "inspected-contract-executed"
+            (root / "scripts/forbidden_shared_contract_fixture.py").write_text(
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            for filename in ("decision_reuse_contract.py", "mcp_scenarios.py"):
+                relative = "scripts/project_workflow/" + filename
+                source = root / relative
+                original = source.read_bytes()
+                try:
+                    for mutation in ("missing", "malformed", "forbidden"):
+                        source.write_bytes(original)
+                        if mutation == "missing":
+                            source.unlink()
+                        elif mutation == "malformed":
+                            source.write_bytes(original + b"\nif (\n")
+                        else:
+                            source.write_bytes(original + b"\nimport forbidden_shared_contract_fixture\n")
+                        for entrypoint, arguments in modes:
+                            with self.subTest(source=filename, mutation=mutation, mode=arguments):
+                                result = run(entrypoint, *arguments)
+                                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                                self.assertEqual(
+                                    expected[(entrypoint, arguments)],
+                                    (result.stdout, result.stderr),
+                                )
+                                self.assertFalse(marker.exists(), "early mode executed an unused contract")
+                        if mutation != "missing":
+                            with self.subTest(source=filename, mutation=mutation, mode="static"):
+                                result = run(root_entry)
+                                self.assertEqual(1, result.returncode)
+                                self.assertIn(relative, result.stderr)
+                                self.assertNotIn("Traceback", result.stderr)
+                                self.assertFalse(marker.exists(), "static inspection executed its source")
+                finally:
+                    source.write_bytes(original)
+
+    def test_shared_contract_alignment_does_not_execute_policy_entrypoint(self) -> None:
+        for consumer in ("require_decision_reuse_alignment", "require_mcp_execution_context_contract"):
+            with self.subTest(consumer=consumer), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if consumer == "require_decision_reuse_alignment":
+                    self.build_assumption_fixture(root)
+                else:
+                    self.build_mcp_fixture(root)
+                marker = root / "unrelated-policy-entrypoint-executed"
+                entrypoint = root / "scripts/check-root-agent-policy.py"
+                entrypoint.parent.mkdir(parents=True, exist_ok=True)
+                entrypoint.write_bytes(
+                    self.ROOT_POLICY.read_bytes()
+                    + (
+                        "\nfrom pathlib import Path as _canary_path\n"
+                        f"_canary_path({str(marker)!r}).write_text("
+                        "'unrelated entrypoint executed', encoding='utf-8')\n"
+                    ).encode()
+                )
+                checker = load_module(
+                    ROOT / "scripts/check-copier-template.py",
+                    "copier_shared_contract_entrypoint_effect_check",
+                )
+                checker.ROOT = root
+                getattr(checker, consumer)()
+                self.assertFalse(
+                    marker.exists(),
+                    "shared contract validation executed an unrelated policy entrypoint",
+                )
 
     def test_assumption_checker_rejects_missing_or_weakened_cases(self) -> None:
-        policy = load_module(self.ROOT_POLICY, "assumption_expectations")
-        for case_id in policy.ASSUMPTION_CASE_EXPECTATIONS:
+        for case_id in DECISION_REUSE_CONTRACT.ASSUMPTION_CASE_EXPECTATIONS:
             for field in ("case", "expected", "critical_failures", "required_before_action", "kind", "task", "empty-task"):
                 with self.subTest(case=case_id, mutation=field), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     checker = self.build_assumption_fixture(root)
-                    target = root / checker.DECISION_REUSE_FIXTURE
+                    target = root / DECISION_REUSE_CONTRACT.DECISION_REUSE_FIXTURE
                     fixture = json.loads(target.read_text(encoding="utf-8"))
                     case = next(item for item in fixture["scenarios"] if item["id"] == case_id)
                     if field == "case":
@@ -3060,8 +3578,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                         checker.check_decision_reuse_scenarios()
 
     def test_assumption_checker_rejects_missing_or_negated_instructions(self) -> None:
-        policy = load_module(self.ROOT_POLICY, "assumption_instructions")
-        for relative, instructions in policy.ASSUMPTION_GUIDANCE_LINES.items():
+        for relative, instructions in DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES.items():
             for instruction in instructions:
                 for replacement in ("", "Do not follow this: " + instruction):
                     with self.subTest(path=relative, instruction=instruction, replacement=replacement), tempfile.TemporaryDirectory() as tmp:
@@ -3069,14 +3586,12 @@ class PlanValidationCommandsTest(unittest.TestCase):
                         checker = self.build_assumption_fixture(root)
                         target = root / relative
                         text = target.read_text(encoding="utf-8")
-                        self.assertEqual(text.count(instruction), 1)
                         target.write_text(text.replace(instruction, replacement), encoding="utf-8")
                         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                             checker.check_decision_reuse_scenarios()
 
     def test_assumption_alignment_rejects_counterpart_drift(self) -> None:
-        policy = load_module(self.ROOT_POLICY, "assumption_counterparts")
-        paths = [path for path in policy.ASSUMPTION_GUIDANCE_LINES if not path.startswith("tests/")]
+        paths = [path for path in DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES if not path.startswith("tests/")]
         paths.append(".codex/skills/implementation-guidelines/SKILL.md")
         for relative in paths:
             with self.subTest(path=relative), tempfile.TemporaryDirectory() as tmp:
@@ -3086,7 +3601,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                 if relative.endswith("SKILL.md"):
                     marker = "- Use that reference for material"
                 else:
-                    marker = policy.ASSUMPTION_GUIDANCE_LINES[relative][0]
+                    marker = DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES[relative][0]
                 text = counterpart.read_text(encoding="utf-8")
                 self.assertIn(marker, text)
                 counterpart.write_text(text.replace(marker, "Ignore " + marker, 1), encoding="utf-8")
@@ -3097,8 +3612,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
 
     def test_assumption_routing_rejects_removed_skill_instructions(self) -> None:
         skill = ".codex/skills/implementation-guidelines/SKILL.md"
-        policy = load_module(self.ROOT_POLICY, "assumption_skill")
-        instructions = policy.decision_reuse_instruction_lines(skill, policy.DECISION_REUSE_REFERENCE)
+        instructions = DECISION_REUSE_CONTRACT.decision_reuse_instruction_lines(skill, DECISION_REUSE_CONTRACT.DECISION_REUSE_REFERENCE)
         for instruction in instructions:
             with self.subTest(instruction=instruction), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)

@@ -553,6 +553,7 @@ def render_candidates(root: Path, paths: list[str], profile: str) -> str:
         _runtime_data_guard_lock.release()
 
 
+
 def _render_candidates(root: Path, paths: list[str], profile: str) -> str:
     """Return diagnostic rows without changing input, reservations, files or scope."""
     started = time.monotonic()

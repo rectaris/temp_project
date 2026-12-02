@@ -1,0 +1,11 @@
+{
+  "schema_version": 3,
+  "task_kind": "read_only",
+  "suite": "read-only",
+  "case_id": "read-only-reviewer-trace",
+  "task_id": "read-only-reviewer-trace",
+  "manifest_digest": "sha256:3245a51e8706dff69f09ba598e05bf54fabc93313ad9d73f4c2d6585955e1b8e",
+  "fixture_kind": "synthetic",
+  "holdout": "not_used",
+  "timeout_seconds": 300
+}

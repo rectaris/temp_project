@@ -197,6 +197,20 @@ class ComparisonError(Exception):
     """An input or bound violation that must reject the whole report."""
 
 
+def _reject_duplicate_input_files(paths: list[str]) -> None:
+    """Check physical identities without conflating distinct equal-byte files."""
+    seen: set[tuple[int, int]] = set()
+    for path in paths:
+        try:
+            status = os.stat(path, follow_symlinks=False)
+        except OSError as exc:
+            raise ComparisonError(f"explicit input metadata is unavailable: {path}") from exc
+        identity = (status.st_dev, status.st_ino)
+        if identity in seen:
+            raise ComparisonError("the same explicit input file was supplied more than once")
+        seen.add(identity)
+
+
 def read_bounded_regular_file(path: str, label: str) -> bytes:
     """Read an explicitly supplied regular file without following a symlink."""
 
@@ -688,8 +702,75 @@ def classify_pair(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _grading_digest(value: Any, label: str) -> str:
+    if not isinstance(value, str) or DIGEST_PATTERN.fullmatch(value) is None:
+        raise ComparisonError(f"{label} must be a complete lowercase SHA-256 digest")
+    return value
+
+
+def _parse_grading_identity(value: Any, case_id: str, label: str) -> dict[str, Any]:
+    payload = require_exact_keys(value, {
+        "schema_version", "grading_selection", "case_id", "code_digest",
+        "sandbox_runner_digest", "grader_digest",
+    }, label)
+    if not is_schema_version(payload["schema_version"], 1):
+        raise ComparisonError(f"{label} schema_version must be the integer 1")
+    require_choice(payload["grading_selection"], ("builtin_binary",), label + " selection")
+    if require_text(payload["case_id"], label + " case_id") != case_id:
+        raise ComparisonError(f"{label} names a different case")
+    grader = payload["grader_digest"]
+    return {
+        "schema_version": 1, "grading_selection": "builtin_binary", "case_id": case_id,
+        "code_digest": _grading_digest(payload["code_digest"], label + " code_digest"),
+        "sandbox_runner_digest": _grading_digest(
+            payload["sandbox_runner_digest"], label + " sandbox_runner_digest",
+        ),
+        "grader_digest": None if grader is None else _grading_digest(grader, label + " grader_digest"),
+    }
+
+
+def _parse_grading_contract(
+    value: Any, cases: dict[str, dict[str, Any]], order: list[str],
+) -> dict[str, Any]:
+    label = "grading contract"
+    payload = require_exact_keys(value, {
+        "schema_version", "grading_selection", "comparison_digest", "acceptance",
+        "criterion_weighting", "aggregation", "cases",
+    }, label)
+    if not is_schema_version(payload["schema_version"], 1):
+        raise ComparisonError(f"{label} schema_version must be the integer 1")
+    require_choice(payload["grading_selection"], ("builtin_binary",), label + " selection")
+    if payload["acceptance"] != "pass_fail" or payload["criterion_weighting"] != "not_applicable":
+        raise ComparisonError("grading contract contradicts the selected nonnumeric Boolean rule")
+    aggregation = require_exact_keys(
+        payload["aggregation"], {"metric", "weighting", "denominator"}, label + " aggregation",
+    )
+    if aggregation != {
+        "metric": "acceptance_pass_fraction", "weighting": "uniform",
+        "denominator": "all_cohort_records",
+    }:
+        raise ComparisonError("grading contract changes the existing cohort aggregation")
+    if not isinstance(payload["cases"], list) or len(payload["cases"]) != len(cases):
+        raise ComparisonError("grading contract must cover exactly the frozen case roster")
+    identities = {}
+    for index, item in enumerate(payload["cases"]):
+        if not isinstance(item, dict):
+            raise ComparisonError("grading contract case must be an object")
+        case_id = require_text(item.get("case_id"), "grading contract case_id")
+        if case_id not in cases or case_id in identities:
+            raise ComparisonError("grading contract repeats or invents a case")
+        identities[case_id] = _parse_grading_identity(item, case_id, f"grading case[{index}]")
+    return {
+        "schema_version": 1, "grading_selection": "builtin_binary",
+        "comparison_digest": _grading_digest(payload["comparison_digest"], label + " comparison_digest"),
+        "acceptance": "pass_fail", "criterion_weighting": "not_applicable",
+        "aggregation": aggregation, "cases": [identities[case_id] for case_id in order],
+    }
+
+
 def parse_named_protocol(payload: dict[str, Any], source_digest: str) -> dict[str, Any]:
-    protocol = require_exact_keys(payload, NAMED_PROTOCOL_KEYS, "comparison protocol")
+    optional = {"grading_contract"} if isinstance(payload, dict) and "grading_contract" in payload else set()
+    protocol = require_exact_keys(payload, NAMED_PROTOCOL_KEYS | optional, "comparison protocol")
 
     configurations_value = protocol["configurations"]
     if (
@@ -754,7 +835,7 @@ def parse_named_protocol(payload: dict[str, Any], source_digest: str) -> dict[st
     cases, order = parse_cases(protocol["cases"], named=True)
     terms = parse_frozen_terms(protocol, len(cases), len(configurations))
 
-    return {
+    result = {
         "schema_version": NAMED_SCHEMA_VERSION,
         "protocol_id": require_text(protocol["protocol_id"], "protocol_id"),
         "invariant_digest": require_digest(protocol["invariant_digest"], "invariant_digest"),
@@ -767,6 +848,13 @@ def parse_named_protocol(payload: dict[str, Any], source_digest: str) -> dict[st
         **terms,
         "source_digest": source_digest,
     }
+    if "grading_contract" in protocol:
+        contract = _parse_grading_contract(protocol["grading_contract"], cases, order)
+        current_code = digest_bytes(read_bounded_regular_file(__file__, "selected comparison code"))
+        if contract["comparison_digest"] != current_code:
+            raise ComparisonError("grading contract does not name the current comparison code")
+        result["grading_contract"] = contract
+    return result
 
 
 def require_controlled_axes(protocol: dict[str, Any]) -> None:
@@ -913,9 +1001,12 @@ def parse_human_interventions(value: Any, rule_digest: str) -> dict[str, Any]:
     }
 
 
-def parse_judgment(value: Any, case: dict[str, Any]) -> dict[str, Any]:
+def parse_judgment(
+    value: Any, case: dict[str, Any], *, named: bool = False,
+) -> dict[str, Any]:
     label = "quality judgment"
-    payload = require_exact_keys(value, JUDGMENT_KEYS, label)
+    optional = {"grading_identity"} if named and isinstance(value, dict) and "grading_identity" in value else set()
+    payload = require_exact_keys(value, JUDGMENT_KEYS | optional, label)
     kind = require_choice(payload["kind"], JUDGMENT_KINDS, f"{label} kind")
     acceptance_item = require_digest(
         payload["acceptance_item_digest"], f"{label} acceptance_item_digest"
@@ -929,7 +1020,7 @@ def parse_judgment(value: Any, case: dict[str, Any]) -> dict[str, Any]:
         raise ComparisonError(
             f"{label} binds a rubric that differs from case {case['case_id']}"
         )
-    return {
+    judgment = {
         "kind": kind,
         "identity": require_text(payload["identity"], f"{label} identity"),
         "source_evidence_digest": require_digest(
@@ -942,9 +1033,18 @@ def parse_judgment(value: Any, case: dict[str, Any]) -> dict[str, Any]:
         "rubric_digest": rubric,
         "admissible": kind in ADMISSIBLE_JUDGMENT_KINDS,
     }
+    if "grading_identity" in payload:
+        if kind != "deterministic_test":
+            raise ComparisonError("built-in grading identity contradicts its judgment kind")
+        judgment["grading_identity"] = _parse_grading_identity(
+            payload["grading_identity"], case["case_id"], label + " grading_identity",
+        )
+    return judgment
 
 
-def parse_quality(value: Any, case: dict[str, Any]) -> dict[str, Any]:
+def parse_quality(
+    value: Any, case: dict[str, Any], *, named: bool = False,
+) -> dict[str, Any]:
     label = "quality"
     payload = require_exact_keys(value, {"status", "acceptance_result", "judgment"}, label)
     status = require_choice(payload["status"], ("observed", "not_observed"), f"{label} status")
@@ -960,7 +1060,7 @@ def parse_quality(value: Any, case: dict[str, Any]) -> dict[str, Any]:
     result = require_choice(
         payload["acceptance_result"], ("pass", "fail"), f"{label} acceptance_result"
     )
-    judgment = parse_judgment(payload["judgment"], case)
+    judgment = parse_judgment(payload["judgment"], case, named=named)
     return {
         "status": "observed",
         "acceptance_result": result,
@@ -1066,7 +1166,9 @@ def parse_observation_body(
         )
 
     evidence_digests = require_digest_map(record["evidence_digests"], "evidence_digests")
-    quality = parse_quality(record["quality"], case)
+    quality = parse_quality(
+        record["quality"], case, named=protocol["schema_version"] == NAMED_SCHEMA_VERSION,
+    )
     outcome = require_choice(record["outcome"], OUTCOMES, "run observation outcome")
     elapsed = parse_status_value(
         record["elapsed_seconds"],
@@ -1779,6 +1881,18 @@ def build_named_comparisons(
     return comparisons
 
 
+def _reported_judgment(judgment: dict[str, Any] | None) -> dict[str, Any] | None:
+    if judgment is None:
+        return None
+    result = {
+        key: judgment[key]
+        for key in ("kind", "identity", "reviewer_provenance", "source_evidence_digest")
+    }
+    if "grading_identity" in judgment:
+        result["grading_identity"] = judgment["grading_identity"]
+    return result
+
+
 def build_report(
     protocol: dict[str, Any],
     observations: list[dict[str, Any]],
@@ -1823,6 +1937,8 @@ def build_report(
                 for entry in protocol["comparisons"]
             ],
         }
+        if "grading_contract" in protocol:
+            protocol_section["grading_contract"] = protocol["grading_contract"]
     else:
         comparisons = []
         for name, baseline_slot, candidate_slot, axis in COMPARISONS:
@@ -1892,18 +2008,7 @@ def build_report(
                 "quality_status": record["quality"]["status"],
                 "quality_result": record["quality"]["acceptance_result"],
                 "quality_admissible": record["quality"]["admissible"],
-                "quality_judgment": (
-                    None
-                    if record["quality"]["judgment"] is None
-                    else {
-                        "kind": record["quality"]["judgment"]["kind"],
-                        "identity": record["quality"]["judgment"]["identity"],
-                        "reviewer_provenance": record["quality"]["judgment"]["reviewer_provenance"],
-                        "source_evidence_digest": record["quality"]["judgment"][
-                            "source_evidence_digest"
-                        ],
-                    }
-                ),
+                "quality_judgment": _reported_judgment(record["quality"]["judgment"]),
                 "declared_model": declared_view(
                     protocol["configurations"][record["configuration_key"]]
                 )["declared_model"],
@@ -1924,6 +2029,647 @@ def build_report(
         "never_inferred": list(NEVER_INFERRED),
         "boundaries": list(BOUNDARY_NOTES),
     }
+
+
+_BASELINE_METRICS = (
+    ("outcome_quality", "acceptance_pass_fraction", False),
+    ("execution_efficiency", "elapsed_seconds_mean", True),
+    ("execution_efficiency", "billed_cost_total", True),
+    ("execution_efficiency", "human_interventions_total", True),
+    ("operational_reliability", "completed_fraction", False),
+)
+
+
+def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
+    """Read a saved report's cohort data, never its recommendation as authority."""
+    named = is_schema_version(report.get("schema_version"), NAMED_SCHEMA_VERSION)
+    if not named and not is_schema_version(report.get("schema_version"), REPORT_SCHEMA_VERSION):
+        raise ComparisonError("baseline view requires an existing schema-1 or schema-2 report")
+    kind = "named_configuration_comparison" if named else "paired_harness_comparison"
+    if report.get("report_kind") != kind:
+        raise ComparisonError("baseline view report_kind disagrees with its schema")
+    protocol = report.get("protocol")
+    coverage = report.get("coverage")
+    if not isinstance(protocol, dict) or not isinstance(coverage, dict):
+        raise ComparisonError("baseline view requires protocol and coverage objects")
+    repetitions = require_counter(coverage.get("repetitions"), "report repetitions", minimum=1)
+    if repetitions > MAX_REPETITIONS:
+        raise ComparisonError("report repetitions exceed the existing bound")
+    cases, order = parse_cases(protocol.get("cases"), named=named)
+    if require_counter(coverage.get("cases"), "report case count", minimum=1) != len(cases):
+        raise ComparisonError("report case count disagrees with its roster")
+    grading_contract = None
+    if "grading_contract" in protocol:
+        if not named:
+            raise ComparisonError("grading contracts require a named schema-2 report")
+        # A historical reference names its own comparator, not today's executable.
+        grading_contract = _parse_grading_contract(protocol["grading_contract"], cases, order)
+    if not named:
+        repository = require_digest(protocol.get("repository_baseline"), "report repository baseline")
+        cases = {key: {**case, "repository_baseline": repository} for key, case in cases.items()}
+    boundaries = require_exact_keys(protocol.get("metric_boundaries"), METRIC_BOUNDARY_KEYS, "report metric boundaries")
+    if boundaries["elapsed_seconds"] != ELAPSED_BOUNDARY or boundaries["billed_cost"] != COST_BOUNDARY:
+        raise ComparisonError("report changes the existing metric boundaries")
+    rule = require_text(boundaries["human_interventions"], "report intervention rule")
+    configurations: dict[str, dict[str, Any]] = {}
+    values = protocol.get("configurations")
+    if named:
+        if not isinstance(values, list) or not MIN_NAMED_CONFIGURATIONS <= len(values) <= MAX_NAMED_CONFIGURATIONS:
+            raise ComparisonError("report named configurations exceed the existing bounds")
+        for index, value in enumerate(values):
+            configuration = parse_named_configuration(value, index)
+            key = configuration["configuration_id"]
+            if key in configurations:
+                raise ComparisonError("report repeats a configuration")
+            configurations[key] = configuration
+    else:
+        if not isinstance(values, dict) or not set(values).issubset(SLOTS) or len(values) not in (2, 3):
+            raise ComparisonError("report has an invalid legacy configuration roster")
+        for key, value in values.items():
+            if not isinstance(value, dict):
+                raise ComparisonError("report configuration must be an object")
+            configurations[key] = parse_configuration({"slot": key, **value}, key)
+    rows = report.get("observations")
+    if not isinstance(rows, list) or len(rows) > MAX_OBSERVATIONS:
+        raise ComparisonError("report observations exceed the existing bound")
+    if require_counter(coverage.get("observed_cells"), "report observed cells") != len(rows):
+        raise ComparisonError("report observed count disagrees with its samples")
+    row_keys = {
+        "cell", "source_digest", "outcome", "fixture_kind", "critical_violation",
+        "quality_status", "quality_result", "quality_admissible", "quality_judgment",
+        "declared_model", "observed_model", "observed_runtime", "instruction_loading",
+        "elapsed_seconds", "billed_cost", "human_interventions",
+    }
+    cohorts: dict[str, list[dict[str, Any]]] = {key: [] for key in configurations}
+    seen: set[str] = set()
+    seen_digests: set[str] = set()
+    for value in rows:
+        row = require_exact_keys(value, row_keys, "report observation")
+        cell = require_text(row["cell"], "report observation cell")
+        key, separator, remainder = cell.partition("/")
+        case_id, repetition_separator, repetition_text = remainder.rpartition("#")
+        if not separator or not repetition_separator or not repetition_text.isascii() or not repetition_text.isdigit():
+            raise ComparisonError("report observation has an invalid cell")
+        try:
+            repetition = int(repetition_text)
+        except ValueError as exc:
+            raise ComparisonError("report observation repetition is invalid") from exc
+        if (key not in configurations or case_id not in cases or not 1 <= repetition <= repetitions
+                or cell != f"{key}/{case_id}#{repetition}" or cell in seen):
+            raise ComparisonError("report observation is duplicate or outside its roster")
+        seen.add(cell)
+        source_digest = require_digest(row["source_digest"], "report sample source")
+        if source_digest in seen_digests:
+            raise ComparisonError("report repeats a run observation source digest")
+        seen_digests.add(source_digest)
+        if row["fixture_kind"] != cases[case_id]["fixture_kind"]:
+            raise ComparisonError("report observation changes its fixture kind")
+        declared = declared_view(configurations[key])
+        if row["declared_model"] != declared["declared_model"]:
+            raise ComparisonError("report observation changes its declared model")
+        grading_identity = None
+        quality_status = require_choice(row["quality_status"], ("observed", "not_observed"), "report quality status")
+        admissible = require_bool(row["quality_admissible"], "report quality admissibility")
+        if quality_status == "not_observed":
+            if row["quality_result"] is not None or row["quality_judgment"] is not None or admissible:
+                raise ComparisonError("unobserved report quality must remain unknown")
+        else:
+            require_choice(row["quality_result"], ("pass", "fail"), "report quality result")
+            judgment_value = row["quality_judgment"]
+            judgment_keys = {"kind", "identity", "reviewer_provenance", "source_evidence_digest"}
+            if named and isinstance(judgment_value, dict) and "grading_identity" in judgment_value:
+                judgment_keys.add("grading_identity")
+            judgment = require_exact_keys(judgment_value, judgment_keys, "report quality judgment")
+            judgment_kind = require_choice(judgment["kind"], JUDGMENT_KINDS, "report judgment kind")
+            require_text(judgment["identity"], "report judgment identity")
+            require_text(judgment["reviewer_provenance"], "report judgment provenance")
+            require_digest(judgment["source_evidence_digest"], "report judgment source")
+            if admissible != (judgment_kind in ADMISSIBLE_JUDGMENT_KINDS):
+                raise ComparisonError("report quality admissibility contradicts its judgment kind")
+            if "grading_identity" in judgment:
+                if judgment_kind != "deterministic_test":
+                    raise ComparisonError("built-in grading identity contradicts its report judgment")
+                grading_identity = _parse_grading_identity(
+                    judgment["grading_identity"], case_id, "report grading_identity",
+                )
+        observed_model = parse_observed_model(row["observed_model"])
+        runtime = parse_status_value(
+            row["observed_runtime"], "report runtime",
+            {"cli_version": require_text, "tool_versions": require_version_map},
+        )
+        loading = require_exact_keys(row["instruction_loading"], {"status", "host_instructions"}, "report instruction loading")
+        require_choice(loading["status"], ("observed", "not_observed"), "report loading status")
+        require_choice(loading["host_instructions"], ("known", "unknown"), "report host instructions")
+        sample = {
+            "cell": cell,
+            "source_digest": source_digest,
+            "outcome": require_choice(row["outcome"], OUTCOMES, "report outcome"),
+            "critical": require_bool(row["critical_violation"], "report critical violation"),
+            "quality_status": quality_status,
+            "quality_result": row["quality_result"],
+            "quality_admissible": admissible,
+            "model_confirmed": observed_model["status"] == "observed" and (
+                not named or observed_model["identity"] == declared["declared_model"]
+            ),
+            "runtime_confirmed": runtime["status"] == "observed" and {
+                name: runtime[name] for name in ("cli_version", "tool_versions")
+            } == declared["runtime"],
+            "loading_observed": loading["status"] == "observed",
+            "host_unknown": loading["host_instructions"] == "unknown",
+            "elapsed": parse_status_value(row["elapsed_seconds"], "report elapsed", {"value": require_bounded_elapsed}),
+            "cost": parse_billed_cost(row["billed_cost"]),
+            "interventions": parse_human_interventions(row["human_interventions"], digest_text(rule)),
+        }
+        if grading_identity is not None:
+            sample["grading_identity"] = grading_identity
+        cohorts[key].append(sample)
+    summaries = report.get("configuration_summaries")
+    if not isinstance(summaries, list) or len(summaries) != len(configurations):
+        raise ComparisonError("report summaries disagree with its configuration roster")
+    summary_by_key: dict[str, dict[str, Any]] = {}
+    for summary in summaries:
+        if not isinstance(summary, dict):
+            raise ComparisonError("report summary must be an object")
+        key = summary.get("configuration_id" if named else "slot")
+        if not isinstance(key, str) or key not in cohorts or key in summary_by_key:
+            raise ComparisonError("report repeats or invents a configuration summary")
+        samples = cohorts[key]
+        checks = {
+            "runs_total": len(samples), "quality_denominator": len(samples),
+            "quality_pass_count": sum(r["outcome"] == "completed" and r["quality_result"] == "pass" for r in samples),
+            "critical_violations": sum(r["critical"] for r in samples),
+            "declared_model_confirmed": sum(r["model_confirmed"] for r in samples),
+            "declared_runtime_confirmed": sum(r["runtime_confirmed"] for r in samples),
+            "instruction_loading_observed": sum(r["loading_observed"] for r in samples),
+            "unknown_host_instructions": sum(r["host_unknown"] for r in samples),
+        }
+        for field, expected in checks.items():
+            if require_counter(summary.get(field), f"report {field}") != expected:
+                raise ComparisonError(f"report summary contradicts its samples: {field}")
+        # Saved reports retain these confirmation counts, not raw reasoning or
+        # effective-instruction payloads. They remain reported claims.
+        for field in ("declared_reasoning_confirmed", "declared_instructions_confirmed"):
+            if require_counter(summary.get(field), f"report {field}") > len(samples):
+                raise ComparisonError("report confirmation count exceeds its samples")
+        summary_by_key[key] = summary
+    snapshot = {
+        "conditions": {
+            "cases": [cases[key] for key in order], "repetitions": repetitions,
+            "invariant_digest": require_digest(protocol.get("invariant_digest"), "report invariant"),
+            "authority_digest": require_digest(protocol.get("authority_digest"), "report authority"),
+            "metric_boundaries": boundaries,
+        },
+        "configurations": configurations, "cohorts": cohorts, "summaries": summary_by_key,
+        "expected": len(cases) * repetitions,
+    }
+    if grading_contract is not None:
+        snapshot["conditions"]["grading_contract"] = grading_contract
+        snapshot["grading_cases"] = {
+            item["case_id"]: item for item in grading_contract["cases"]
+        }
+    return snapshot
+
+
+def _baseline_measures(samples: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    total = len(samples)
+    quality_count = sum(row["quality_status"] == "observed" for row in samples)
+    passed = sum(row["outcome"] == "completed" and row["quality_result"] == "pass" for row in samples)
+    completed = sum(row["outcome"] == "completed" for row in samples)
+    elapsed = [row["elapsed"]["value"] for row in samples if row["elapsed"]["status"] == "observed"]
+    elapsed_mean = math.fsum(elapsed) / len(elapsed) if elapsed else None
+    if elapsed_mean == 0 and any(value > 0 for value in elapsed):
+        elapsed_mean = None
+    costs = [row["cost"]["amount"] for row in samples if row["cost"]["status"] == "observed"]
+    currencies = sorted({row["cost"]["currency"] for row in samples if row["cost"]["status"] == "observed"})
+    interventions = [row["interventions"]["count"] for row in samples if row["interventions"]["status"] == "observed"]
+    cost_total = None
+    if costs and len(currencies) == 1:
+        try:
+            candidate = math.fsum(costs)
+            cost_total = candidate if math.isfinite(candidate) else None
+        except OverflowError:
+            pass
+    return {
+        "acceptance_pass_fraction": {
+            "value": passed / total if total else None, "observation_count": quality_count,
+            "admissible": all(row["quality_admissible"] for row in samples), "denominator": total,
+        },
+        "elapsed_seconds_mean": {
+            "value": elapsed_mean,
+            "observation_count": len(elapsed), "denominator": total,
+        },
+        "billed_cost_total": {
+            "value": cost_total, "currencies": currencies,
+            "observation_count": len(costs), "denominator": total,
+        },
+        "human_interventions_total": {
+            "value": sum(interventions) if interventions else None,
+            "observation_count": len(interventions), "denominator": total,
+        },
+        "completed_fraction": {
+            "value": completed / total if total else None, "observation_count": total, "denominator": total,
+        },
+    }
+
+
+def _grading_reasons(
+    current: dict[str, Any], reference: dict[str, Any],
+    samples: list[dict[str, Any]], reference_samples: list[dict[str, Any]],
+) -> list[str] | None:
+    """None preserves legacy behavior; selected unknowns never become agreement."""
+    current_contract = current["conditions"].get("grading_contract")
+    reference_contract = reference["conditions"].get("grading_contract")
+    if (current_contract is None and reference_contract is None
+            and not any("grading_identity" in row for cohort in (samples, reference_samples) for row in cohort)):
+        return None
+    reasons = []
+    if current_contract is None or reference_contract is None or current_contract != reference_contract:
+        reasons.append("grading_contract_mismatch")
+    for side, snapshot, cohort in (
+        ("reference", reference, reference_samples), ("current", current, samples),
+    ):
+        expected = snapshot.get("grading_cases")
+        if expected is None:
+            continue
+        if len(cohort) != snapshot["expected"] or any("grading_identity" not in row for row in cohort):
+            reasons.append(side + "_grading_identity_not_observed")
+        if any(
+            "grading_identity" in row
+            and row["grading_identity"] != expected[row["grading_identity"]["case_id"]]
+            for row in cohort
+        ):
+            reasons.append(side + "_grading_identity_mismatch")
+    return reasons
+
+
+def _baseline_indices(report: dict[str, Any], options: dict[str, list[str]]) -> dict[str, Any]:
+    current = _baseline_snapshot(report)
+    result: dict[str, Any] = {
+        "interpretation": (
+            "Reference=100 is not a maximum or an absolute quality score. These are "
+            "separate descriptive indices of supplied records, not regrading, authenticated "
+            "execution, production verification, uncertainty estimates or adoption evidence."
+        ),
+    }
+    for role, (path, configuration_id, expected_digest) in options.items():
+        require_digest(expected_digest, f"{role} report digest")
+        saved, actual_digest = load_json_object(path, f"{role} comparison report")
+        if actual_digest != expected_digest:
+            raise ComparisonError(f"{role} comparison report digest mismatch")
+        if not is_schema_version(saved.get("schema_version"), NAMED_SCHEMA_VERSION):
+            raise ComparisonError("a fixed reference requires a named report with an environment digest")
+        reference = _baseline_snapshot(saved)
+        if configuration_id not in reference["configurations"]:
+            raise ComparisonError(f"{role} reference names an undeclared configuration")
+        reference_configuration = reference["configurations"][configuration_id]
+        reference_samples = reference["cohorts"][configuration_id]
+        reference_metrics = _baseline_measures(reference_samples)
+        reference_environment = reference_configuration["dimensions"]["environment_configuration_digest"]
+        groups = []
+        for key, configuration in current["configurations"].items():
+            samples = current["cohorts"][key]
+            metrics = _baseline_measures(samples)
+            common = []
+            for field in current["conditions"]:
+                if field != "grading_contract" and current["conditions"][field] != reference["conditions"][field]:
+                    common.append(field + "_mismatch")
+            environment = configuration.get("dimensions", {}).get("environment_configuration_digest")
+            if environment is None:
+                common.append("current_environment_not_identified")
+            elif environment != reference_environment:
+                common.append("environment_mismatch")
+            for side, snapshot, slot in (("reference", reference, configuration_id), ("current", current, key)):
+                cohort = snapshot["cohorts"][slot]
+                if len(cohort) != snapshot["expected"]:
+                    common.append(side + "_incomplete_coverage")
+                summary = snapshot["summaries"][slot]
+                if (any(summary[field] != len(cohort) for field in (
+                        "declared_model_confirmed", "declared_runtime_confirmed",
+                        "declared_reasoning_confirmed", "declared_instructions_confirmed",
+                        "instruction_loading_observed")) or summary["unknown_host_instructions"]):
+                    common.append(side + "_configuration_not_confirmed")
+            grading_reasons = _grading_reasons(current, reference, samples, reference_samples)
+            if grading_reasons is not None:
+                common.extend(grading_reasons)
+            dimensions: dict[str, dict[str, Any]] = {}
+            for dimension, metric, inverse in _BASELINE_METRICS:
+                old, new = reference_metrics[metric], metrics[metric]
+                reasons = list(common)
+                for side, measure in (("reference", old), ("current", new)):
+                    if measure["observation_count"] != measure["denominator"] or measure["value"] is None:
+                        reasons.append(side + "_metric_not_observed_or_representable")
+                    if metric == "acceptance_pass_fraction" and not measure["admissible"]:
+                        reasons.append(side + "_quality_not_admissible")
+                if inverse and any(row["outcome"] != "completed" for row in (*reference_samples, *samples)):
+                    reasons.append("efficiency_has_unsuccessful_or_censored_outcomes")
+                if metric == "billed_cost_total" and (
+                        len(old["currencies"]) != 1 or old["currencies"] != new["currencies"]):
+                    reasons.append("currency_not_comparable")
+                if old["value"] == 0:
+                    reasons.append("zero_reference")
+                if inverse and new["value"] == 0:
+                    reasons.append("zero_current_inverse_metric")
+                index = None
+                if not reasons:
+                    numerator, denominator = (old["value"], new["value"]) if inverse else (new["value"], old["value"])
+                    try:
+                        value = (numerator / denominator) * 100
+                        if math.isfinite(value) and (value != 0 or numerator == 0):
+                            index = round(value, 6)
+                        else:
+                            reasons.append("index_not_representable")
+                    except OverflowError:
+                        reasons.append("index_not_representable")
+                dimensions.setdefault(dimension, {})[metric] = {
+                    "index": index, "status": "undefined" if reasons else "defined",
+                    "reasons": reasons, "current": new, "reference": old,
+                }
+            group = {"configuration_id": key, "dimensions": dimensions}
+            if grading_reasons is not None:
+                group["grading_contracts_match"] = not grading_reasons
+            groups.append(group)
+        result[role] = {
+            "source_report_digest": actual_digest, "configuration_id": configuration_id,
+            "configuration_digest": reference_configuration["configuration_digest"],
+            "environment_configuration_digest": reference_environment,
+            "conditions_digest": canonical_digest(reference["conditions"]),
+            "sample_source_digests": [row["source_digest"] for row in reference_samples],
+            "configurations": groups,
+        }
+    return result
+
+
+def _render_baseline_indices(result: dict[str, Any]) -> str:
+    def measurement(measure: dict[str, Any]) -> str:
+        value = "undefined" if measure["value"] is None else str(measure["value"])
+        return f"{value} ({measure['observation_count']}/{measure['denominator']})"
+
+    lines = ["", "## Fixed baseline100 indices", result["interpretation"]]
+    for role in ("canonical", "production"):
+        if role not in result:
+            continue
+        reference = result[role]
+        lines.extend([
+            "", f"### {role}: {reference['configuration_id']}",
+            f"reference report: {reference['source_report_digest']}",
+            "| Configuration | Dimension | Metric | Index | Current value (observed/total) | Reference value (observed/total) | Currencies (current / reference) |",
+            "| --- | --- | --- | ---: | ---: | ---: | --- |",
+        ])
+        reason_lines = []
+        for group in reference["configurations"]:
+            for dimension, metric, _inverse in _BASELINE_METRICS:
+                value = group["dimensions"][dimension][metric]
+                current, baseline = value["current"], value["reference"]
+                currencies = "n/a"
+                if metric == "billed_cost_total":
+                    currencies = " / ".join(", ".join(measure["currencies"]) or "not_observed" for measure in (current, baseline))
+                lines.append("| " + " | ".join((
+                    group["configuration_id"], dimension, metric,
+                    "undefined" if value["index"] is None else str(value["index"]),
+                    measurement(current), measurement(baseline), currencies,
+                )) + " |")
+                if value["reasons"]:
+                    reason_lines.append(f"- {group['configuration_id']} {metric}: {', '.join(value['reasons'])}")
+        lines.extend(reason_lines)
+    return "\n".join(lines) + "\n"
+
+
+def _paired_elapsed_quantile(values: list[float], probability: float) -> float:
+    """Interpolate one quantile from nonempty sorted, unrounded deltas."""
+    position = (len(values) - 1) * probability
+    lower = int(position)
+    fraction = position - lower
+    if not fraction:
+        return values[lower]
+    return values[lower] + (values[lower + 1] - values[lower]) * fraction
+
+
+def _paired_median_rank(count: int) -> tuple[int, int, int] | None:
+    """Choose the innermost symmetric rank with at least 19/20 coverage."""
+    denominator = 1 << count
+    tail = 0
+    coefficient = 1
+    selected = None
+    for rank in range(1, count // 2 + 1):
+        tail += coefficient
+        # Two binomial tails must sum to at most 1/20; keep this exact.
+        if 40 * tail > denominator:
+            break
+        selected = rank, denominator - 2 * tail, denominator
+        coefficient = coefficient * (count - rank + 1) // rank
+    return selected
+
+
+def _paired_elapsed_report(
+    protocol: dict[str, Any],
+    observations: list[dict[str, Any]],
+    comparisons: list[dict[str, Any]],
+    *,
+    median_interval: bool = False,
+) -> dict[str, Any]:
+    """Describe observed terminal durations without changing comparison decisions."""
+
+    named = protocol["schema_version"] == NAMED_SCHEMA_VERSION
+    by_cell = {record["cell"]: record for record in observations}
+    groups = []
+    cell_bytes = 0
+    interval_rank = _paired_median_rank(protocol["repetitions"]) if median_interval else None
+    for comparison in comparisons:
+        baseline_key = comparison["baseline_configuration" if named else "baseline_slot"]
+        candidate_key = comparison["candidate_configuration" if named else "candidate_slot"]
+        pairs = []
+        deltas = []
+        case_intervals = [] if median_interval else None
+        for case_id in protocol["case_order"]:
+            case_deltas = [] if median_interval else None
+            case_censored = 0
+            for repetition in range(1, protocol["repetitions"] + 1):
+                baseline_cell = f"{baseline_key}/{case_id}#{repetition}"
+                candidate_cell = f"{candidate_key}/{case_id}#{repetition}"
+                # Both formats print both labels. This is a lower bound, not a
+                # new roster limit; stop before building a huge impossible report.
+                cell_bytes += len(baseline_cell.encode("utf-8"))
+                cell_bytes += len(candidate_cell.encode("utf-8"))
+                if cell_bytes > MAX_OUTPUT_BYTES:
+                    raise ComparisonError(
+                        f"report exceeds the {MAX_OUTPUT_BYTES}-byte output bound; "
+                        "compare fewer records per invocation"
+                    )
+                baseline = by_cell.get(baseline_cell)
+                candidate = by_cell.get(candidate_cell)
+                missing = []
+                if baseline is None:
+                    missing.append("baseline_observation_missing")
+                elif baseline["elapsed_seconds"]["status"] != "observed":
+                    missing.append("baseline_elapsed_not_observed")
+                if candidate is None:
+                    missing.append("candidate_observation_missing")
+                elif candidate["elapsed_seconds"]["status"] != "observed":
+                    missing.append("candidate_elapsed_not_observed")
+                delta = None
+                if not missing:
+                    delta = candidate["elapsed_seconds"]["value"] - baseline["elapsed_seconds"]["value"]
+                    deltas.append(delta)
+                    if case_deltas is not None:
+                        case_deltas.append(delta)
+                timeout_censored = (
+                    (baseline is not None and baseline["outcome"] == "timed_out")
+                    or (candidate is not None and candidate["outcome"] == "timed_out")
+                )
+                if case_deltas is not None and timeout_censored:
+                    case_censored += 1
+                pairs.append(
+                    {
+                        "case_id": case_id,
+                        "repetition": repetition,
+                        "baseline_cell": baseline_cell,
+                        "candidate_cell": candidate_cell,
+                        "baseline_outcome": None if baseline is None else baseline["outcome"],
+                        "candidate_outcome": None if candidate is None else candidate["outcome"],
+                        "baseline_elapsed_status": (
+                            "missing_observation" if baseline is None else baseline["elapsed_seconds"]["status"]
+                        ),
+                        "candidate_elapsed_status": (
+                            "missing_observation" if candidate is None else candidate["elapsed_seconds"]["status"]
+                        ),
+                        "timeout_censored": timeout_censored,
+                        "status": "not_observed" if missing else "observed",
+                        "delta_seconds": None if delta is None else round(delta, 6),
+                        "missing_reasons": missing,
+                    }
+                )
+            if case_intervals is not None:
+                measured = len(case_deltas)
+                reasons = []
+                if measured < protocol["repetitions"]:
+                    reasons.append("incomplete_pairs")
+                if case_censored:
+                    reasons.append("timeout_censored")
+                if not reasons and interval_rank is None:
+                    reasons.append("finite_interval_unavailable")
+                lower = upper = selected_rank = coverage = None
+                if not reasons:
+                    case_deltas.sort()
+                    selected_rank, numerator, denominator = interval_rank
+                    lower, upper = case_deltas[selected_rank - 1], case_deltas[-selected_rank]
+                    coverage = {"numerator": numerator, "denominator": denominator}
+                case_intervals.append({
+                    "case_id": case_id,
+                    "expected_pairs": protocol["repetitions"],
+                    "measured_pairs": measured,
+                    "timeout_censored_pairs": case_censored,
+                    "status": "undefined" if reasons else "conditional",
+                    "reasons": reasons,
+                    "lower_seconds": lower,
+                    "upper_seconds": upper,
+                    "order_statistic_rank": selected_rank,
+                    "conditional_coverage": coverage,
+                })
+        deltas.sort()
+        count = len(deltas)
+        middle = count // 2
+        median = None
+        p25 = p75 = None
+        interquartile_range = None
+        if count:
+            median = deltas[middle] if count % 2 else (deltas[middle - 1] + deltas[middle]) / 2
+            p25 = _paired_elapsed_quantile(deltas, 0.25)
+            p75 = _paired_elapsed_quantile(deltas, 0.75)
+            interquartile_range = p75 - p25
+        groups.append(
+            {
+                "comparison": comparison["comparison"],
+                "baseline": baseline_key,
+                "candidate": candidate_key,
+                "expected_pairs": len(pairs),
+                "missing_pairs": len(pairs) - count,
+                "pairs": pairs,
+                "delta_summary": {
+                    "count": count,
+                    "mean": round(math.fsum(deltas) / count, 6) if count else None,
+                    "median": None if median is None else round(median, 6),
+                    "min": round(deltas[0], 6) if count else None,
+                    "max": round(deltas[-1], 6) if count else None,
+                    "p25": None if p25 is None else round(p25, 6),
+                    "p75": None if p75 is None else round(p75, 6),
+                    "interquartile_range": (
+                        None if interquartile_range is None else round(interquartile_range, 6)
+                    ),
+                },
+            }
+        )
+        if case_intervals is not None:
+            groups[-1]["case_median_intervals"] = case_intervals
+    return {
+        "metric_boundary": ELAPSED_BOUNDARY,
+        "delta_definition": "candidate_minus_baseline",
+        "weighting": "one_per_observed_case_repetition_pair",
+        "interpretation": (
+            "Terminal duration descriptions and conditional case-median intervals only. "
+            "At least 95% interval coverage requires unverified independent, identically "
+            "distributed paired differences within each fixed case. Cases are not pooled; "
+            "timeouts are censored, not completed-run latencies. No source authenticity, "
+            "causal effect or adoption is inferred."
+            if median_interval else (
+                "Descriptive terminal durations only; timeouts are censored, not completed-run "
+                "latencies. No uncertainty, causal effect or adoption is inferred."
+            )
+        ),
+        "comparisons": groups,
+    }
+
+
+def _render_paired_elapsed(report: dict[str, Any]) -> str:
+    lines = ["", "## Paired terminal elapsed descriptions", report["interpretation"]]
+    for group in report["comparisons"]:
+        summary = group["delta_summary"]
+        lines.append(
+            f"{group['comparison']}: candidate-minus-baseline seconds; "
+            f"expected={group['expected_pairs']} measured={summary['count']} "
+            f"missing={group['missing_pairs']}"
+        )
+        lines.append(
+            "  delta_summary: "
+            + " ".join(
+                f"{key}={value if value is not None else 'not_observed'}"
+                for key, value in summary.items()
+            )
+        )
+        for pair in group["pairs"]:
+            delta = pair["delta_seconds"]
+            lines.append(
+                f"  {pair['baseline_cell']} "
+                f"({pair['baseline_outcome'] or 'missing_observation'}, "
+                f"elapsed={pair['baseline_elapsed_status']}) -> {pair['candidate_cell']} "
+                f"({pair['candidate_outcome'] or 'missing_observation'}, "
+                f"elapsed={pair['candidate_elapsed_status']}): "
+                f"delta_seconds={delta if delta is not None else 'not_observed'} "
+                f"status={pair['status']} timeout_censored={pair['timeout_censored']} "
+                f"missing_reasons={pair['missing_reasons'] or 'none'}"
+            )
+        if "case_median_intervals" in group:
+            lines.extend([
+                "  Conditional per-case median intervals (nominal 95%; IID unverified):",
+                "| Case | Measured/expected | Censored | Status | Lower seconds | Upper seconds | Rank | Exact conditional coverage | Reasons |",
+                "| --- | ---: | ---: | --- | ---: | ---: | ---: | --- | --- |",
+            ])
+            for interval in group["case_median_intervals"]:
+                case_label = re.sub(
+                    r"([\\`*_{}\[\]()#+.!<>|])", r"\\\1", json.dumps(interval["case_id"])
+                )
+                coverage = interval["conditional_coverage"]
+                lines.append("| " + " | ".join((
+                    case_label,
+                    f"{interval['measured_pairs']}/{interval['expected_pairs']}",
+                    str(interval["timeout_censored_pairs"]),
+                    interval["status"],
+                    *(str(interval[key]) if interval[key] is not None else "undefined"
+                      for key in ("lower_seconds", "upper_seconds", "order_statistic_rank")),
+                    f"{coverage['numerator']}/{coverage['denominator']}" if coverage is not None else "undefined",
+                    ", ".join(interval["reasons"]) or "-",
+                )) + " |")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def render_text(report: dict[str, Any]) -> str:
@@ -2094,7 +2840,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "The report is advisory; it is never acceptance or validation evidence."
         )
     )
-    parser.add_argument("--protocol", required=True, metavar="PATH")
+    parser.add_argument("--protocol", required=True, action="append", metavar="PATH")
     parser.add_argument(
         "--observation",
         action="append",
@@ -2116,8 +2862,36 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         metavar="PATH",
         help="explicit independently reviewed ordering attestation file",
     )
+    parser.add_argument(
+        "--paired-elapsed",
+        action="store_true",
+        help="add observed paired terminal elapsed differences and descriptive statistics",
+    )
+    parser.add_argument(
+        "--paired-median-interval",
+        action="store_true",
+        help="add per-case exact conditional 95 percent median intervals; requires --paired-elapsed",
+    )
+    for option in ("canonical-baseline", "production-baseline"):
+        parser.add_argument(
+            "--" + option, action="append", nargs=3,
+            metavar=("REPORT", "CONFIGURATION_ID", "SHA256"),
+            help="explicit digest-pinned named comparison report and fixed configuration",
+        )
     parser.add_argument("--format", choices=("text", "json"), default="text")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if len(args.protocol) != 1:
+        parser.error("exactly one --protocol option is required")
+    args.protocol = args.protocol[0]
+    if args.paired_median_interval and not args.paired_elapsed:
+        parser.error("--paired-median-interval requires --paired-elapsed")
+    for name in ("canonical_baseline", "production_baseline"):
+        values = getattr(args, name)
+        if values is not None:
+            if len(values) != 1:
+                parser.error("exactly one --" + name.replace("_", "-") + " option is supported")
+            setattr(args, name, values[0])
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2125,6 +2899,12 @@ def main(argv: list[str] | None = None) -> int:
     supplied = [args.protocol] + list(args.observation) + list(args.evidence) + list(
         args.ordering_evidence
     )
+    references = {
+        role: value for role, value in (
+            ("canonical", args.canonical_baseline), ("production", args.production_baseline)
+        ) if value is not None
+    }
+    supplied.extend(value[0] for value in references.values())
     try:
         if len(supplied) > MAX_INPUT_FILES:
             raise ComparisonError(
@@ -2133,16 +2913,28 @@ def main(argv: list[str] | None = None) -> int:
             )
         if not args.observation:
             raise ComparisonError("at least one run observation is required")
+        _reject_duplicate_input_files(supplied)
         protocol = parse_protocol(args.protocol)
         observations = load_observations(list(args.observation), protocol)
         evidence = verify_evidence(
             observations, protocol, list(args.evidence), list(args.ordering_evidence)
         )
         report = build_report(protocol, observations, evidence)
+        if args.paired_elapsed:
+            report["paired_elapsed_seconds"] = _paired_elapsed_report(
+                protocol, observations, report["comparisons"],
+                median_interval=args.paired_median_interval,
+            )
+        if references:
+            report["baseline_relative_indices"] = _baseline_indices(report, references)
         if args.format == "json":
             rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         else:
             rendered = render_text(report)
+            if args.paired_elapsed:
+                rendered += _render_paired_elapsed(report["paired_elapsed_seconds"])
+            if references:
+                rendered += _render_baseline_indices(report["baseline_relative_indices"])
         encoded = rendered.encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:
             raise ComparisonError(

@@ -1,12 +1,17 @@
 """Generated CI and security tests."""
 
+import copy
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 from .support import (
     LEGACY_MIGRATOR,
@@ -38,6 +43,352 @@ class GeneratedCiTest(unittest.TestCase):
     GENERATED_GROUP_AUTHORITY = (
         ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py"
     )
+
+    AUTOFIX_PROCESSES = load_module(
+        ROOT / "scripts/project_workflow/process_runtime.py", "generated_ci_local_processes"
+    )
+    AUTOFIX_DRIVER = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const fixture = JSON.parse(fs.readFileSync(0, "utf8"));
+const outputs = {};
+const calls = [];
+const read = (kind, query) => {
+  calls.push(kind);
+  if (fixture.api_errors.includes(kind)) throw new Error("Synthetic metadata read unavailable");
+  if (query.owner !== fixture.repository.owner || query.repo !== fixture.repository.repo) {
+    throw new Error("Synthetic repository not found");
+  }
+  let data;
+  if (kind === "pull") data = fixture.prs[String(query.pull_number)];
+  if (kind === "run") data = fixture.runs[String(query.run_id)];
+  if (kind === "list") data = fixture.list;
+  if (data === undefined) throw new Error("Synthetic requested object not found");
+  return {data};
+};
+const github = {rest: {
+  pulls: {get: async (query) => read("pull", query)},
+  actions: {
+    getWorkflowRun: async (query) => read("run", query),
+    listWorkflowRunsForRepo: async (query) => read("list", query),
+  },
+}};
+const core = {
+  setOutput: (name, value) => {outputs[name] = value;},
+  notice: () => {},
+};
+const context = {repo: fixture.repository, eventName: fixture.event, payload: fixture.payload};
+(async () => {
+  let error = null;
+  try {
+    await vm.runInNewContext("(async () => {\n" + fixture.script + "\n})()",
+      {github, context, core}, {timeout: 1000});
+  } catch (caught) {
+    error = String(caught);
+    process.exitCode = 1;
+  }
+  console.log(JSON.stringify({outputs, calls, error, executable: process.execPath, version: process.version}));
+})().catch((error) => {console.error(String(error)); process.exitCode = 1;});
+"""
+
+    def autofix_node(self) -> str:
+        if not hasattr(self, "_autofix_node"):
+            binary = shutil.which("node")
+            if binary is None:
+                self.skipTest("Offline CI preparation consumers require an existing Node20+ runtime")
+            binary = str(Path(binary).resolve(strict=True))
+            result = self.AUTOFIX_PROCESSES.capture(
+                [binary, "--version"], cwd=ROOT,
+                env=self.AUTOFIX_PROCESSES.local_environment(), timeout=5,
+            )
+            version = re.fullmatch(rb"v([0-9]+)\.[0-9]+\.[0-9]+\s*", result.stdout)
+            if result.returncode != 0 or version is None or int(version[1]) < 20:
+                self.skipTest("Selected local Node does not support the existing node20 action contract")
+            self._autofix_node = binary
+        return self._autofix_node
+
+    def autofix_workflows(self) -> tuple[Path, Path]:
+        return (
+            ROOT / ".github/workflows/codex-ci-autofix.yml",
+            ROOT / "template/.github/workflows/codex-ci-autofix.yml.jinja",
+        )
+
+    def autofix_fixture(self) -> dict:
+        pr = {
+            "number": 22,
+            "head": {"repo": {"full_name": "fixture/project"}, "ref": "topic", "sha": "2" * 40},
+            "base": {"repo": {"full_name": "fixture/project"}, "ref": "main"},
+        }
+        run = {
+            "id": 101, "name": "CI", "event": "pull_request", "status": "completed",
+            "conclusion": "failure", "head_sha": "1" * 40,
+            "repository": {"full_name": "fixture/project"},
+            "head_repository": {"full_name": "fixture/project"},
+            "pull_requests": [{"number": 22}],
+        }
+        return {
+            "repository": {"owner": "fixture", "repo": "project"},
+            "event": "workflow_dispatch",
+            "payload": {"inputs": {"pr_number": "22", "failed_run_id": "101"}},
+            "prs": {"22": pr}, "runs": {"101": run},
+            "list": {"workflow_runs": []}, "api_errors": [],
+        }
+
+    def run_autofix(self, workflow: Path, fixture: dict):
+        workflow_data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        script = next(
+            step for step in workflow_data["jobs"]["prepare"]["steps"]
+            if step.get("id") == "context"
+        )["with"]["script"]
+        payload = {**fixture, "script": script}
+        node = self.autofix_node()
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            empty_tools = directory / "no-git-or-auth-tools"
+            empty_tools.mkdir()
+            environment = self.AUTOFIX_PROCESSES.local_environment()
+            environment["PATH"] = str(empty_tools)
+            result = self.AUTOFIX_PROCESSES.capture(
+                [node, "-e", self.AUTOFIX_DRIVER], cwd=directory, env=environment,
+                data=json.dumps(payload).encode(), timeout=10, limit=256 * 1024,
+            )
+        return result, json.loads(result.stdout)
+
+    def assert_autofix_refused(self, result, response) -> None:
+        self.assertNotEqual(response["outputs"].get("should_run"), "true", response)
+        self.assertNotIn("failed_run_id", response["outputs"], response)
+        self.assertNotIn("head_sha", response["outputs"], response)
+        self.assertIn(result.returncode, (0, 1), response)
+
+    def test_ci_autofix_accepts_real_manual_inputs_and_older_same_pr_contexts(self) -> None:
+        for workflow in self.autofix_workflows():
+            for selection in ("explicit", "automatic", "normalized-input"):
+                with self.subTest(workflow=workflow, selection=selection):
+                    fixture = self.autofix_fixture()
+                    if selection == "automatic":
+                        fixture["event"] = "workflow_run"
+                        fixture["payload"] = {"workflow_run": fixture["runs"]["101"]}
+                    if selection == "normalized-input":
+                        fixture["payload"]["inputs"] = {"pr_number": " 0022 ", "failed_run_id": " 00101 "}
+                    result, response = self.run_autofix(workflow, fixture)
+                    self.assertEqual(result.returncode, 0, response)
+                    self.assertEqual(response["outputs"]["should_run"], "true", response)
+                    self.assertEqual(response["outputs"]["pr_number"], "22")
+                    self.assertEqual(response["outputs"]["failed_run_id"], "101")
+                    self.assertEqual(response["outputs"]["head_sha"], "2" * 40)
+                    self.assertEqual(response["outputs"]["mode"], "patch-only")
+
+    def test_ci_autofix_refuses_malformed_or_changed_requested_metadata(self) -> None:
+        cases = []
+        for field in ("pr_number", "failed_run_id"):
+            for value in (True, 22, "0", "-1", "1.5", "9007199254740993", "not-an-id"):
+                fixture = self.autofix_fixture()
+                fixture["payload"]["inputs"][field] = value
+                cases.append((f"input-{field}-{value!r}", fixture))
+        for value in (True, "22", 23, 22.5):
+            fixture = self.autofix_fixture()
+            fixture["prs"]["22"]["number"] = value
+            cases.append((f"pr-id-{value!r}", fixture))
+        for value in (True, "101", 102, 101.5, 9007199254740992):
+            fixture = self.autofix_fixture()
+            fixture["runs"]["101"]["id"] = value
+            cases.append((f"run-id-{value!r}", fixture))
+        for field, value in (
+            ("name", "Other CI"), ("event", "push"), ("status", "in_progress"),
+            ("conclusion", "success"), ("repository", {"full_name": "other/project"}),
+            ("head_repository", {"full_name": "fork/project"}),
+            ("pull_requests", [{"number": 23}]), ("pull_requests", [{"number": "22"}]),
+            ("pull_requests", []), ("pull_requests", None),
+        ):
+            fixture = self.autofix_fixture()
+            fixture["runs"]["101"][field] = value
+            cases.append((f"run-{field}-{value!r}", fixture))
+        for field in ("head", "base"):
+            fixture = self.autofix_fixture()
+            fixture["prs"]["22"][field]["repo"]["full_name"] = "other/project"
+            cases.append((f"pr-{field}-repo", fixture))
+        for field, value in (("sha", "main"), ("sha", None), ("ref", "")):
+            fixture = self.autofix_fixture()
+            fixture["prs"]["22"]["head"][field] = value
+            cases.append((f"pr-head-{field}-{value!r}", fixture))
+        for endpoint in ("pull", "run"):
+            fixture = self.autofix_fixture()
+            fixture["api_errors"] = [endpoint]
+            cases.append((f"api-{endpoint}", fixture))
+        for kind in ("pr", "run"):
+            fixture = self.autofix_fixture()
+            fixture["prs" if kind == "pr" else "runs"]["22" if kind == "pr" else "101"] = None
+            cases.append((f"missing-{kind}", fixture))
+        for workflow in self.autofix_workflows():
+            for name, fixture in cases:
+                with self.subTest(workflow=workflow, case=name):
+                    self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+
+    def test_ci_autofix_fallback_preserves_pr_head_and_thirty_result_boundary(self) -> None:
+        eligible = self.autofix_fixture()["runs"]["101"]
+        eligible.update({"id": 404, "head_sha": "2" * 40})
+        other_pr = copy.deepcopy(eligible)
+        other_pr.update({"id": 303, "pull_requests": [{"number": 23}]})
+        old_head = copy.deepcopy(eligible)
+        old_head.update({"id": 202, "head_sha": "1" * 40})
+        for workflow in self.autofix_workflows():
+            for name, candidates, expected in (
+                ("same-sha-other-pr-first", [other_pr, old_head, eligible], "404"),
+                ("older-only", [old_head], None),
+                ("empty", [], None),
+                ("eligible-only-at-31", [other_pr] * 30 + [eligible], None),
+            ):
+                with self.subTest(workflow=workflow, case=name):
+                    fixture = self.autofix_fixture()
+                    fixture["payload"]["inputs"]["failed_run_id"] = ""
+                    fixture["list"]["workflow_runs"] = candidates
+                    result, response = self.run_autofix(workflow, fixture)
+                    if expected is None:
+                        self.assert_autofix_refused(result, response)
+                    else:
+                        self.assertEqual(result.returncode, 0, response)
+                        self.assertEqual(response["outputs"]["should_run"], "true", response)
+                        self.assertEqual(response["outputs"]["failed_run_id"], expected)
+                        self.assertEqual(response["outputs"]["head_sha"], "2" * 40)
+            for value in (None, {"workflow_runs": None}, {"workflow_runs": {}}):
+                fixture = self.autofix_fixture()
+                fixture["payload"]["inputs"].pop("failed_run_id")
+                fixture["list"] = value
+                with self.subTest(workflow=workflow, malformed_list=value):
+                    self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+            fixture = self.autofix_fixture()
+            fixture["payload"]["inputs"]["failed_run_id"] = ""
+            fixture["api_errors"] = ["list"]
+            with self.subTest(workflow=workflow, case="list-api-error"):
+                self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+
+    def test_ci_autofix_refuses_ineligible_automatic_metadata(self) -> None:
+        for workflow in self.autofix_workflows():
+            for field, value in (
+                ("id", True), ("name", "Other"), ("event", "push"),
+                ("status", "queued"), ("conclusion", "cancelled"),
+                ("repository", {"full_name": "other/project"}),
+                ("head_repository", None), ("pull_requests", []),
+                ("pull_requests", [{"number": True}]),
+            ):
+                fixture = self.autofix_fixture()
+                run = fixture["runs"]["101"]
+                run[field] = value
+                fixture.update({"event": "workflow_run", "payload": {"workflow_run": run}})
+                with self.subTest(workflow=workflow, field=field, value=value):
+                    self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+
+    def install_autofix_consumers(self, base: Path):
+        binary = shutil.which("git", path=os.defpath)
+        if binary is None:
+            self.skipTest("Git is required only for disposable Copier delivery")
+        source = base / "upstream"
+        home = base / "private-tool-home"
+        home.mkdir(mode=0o700)
+        environment = self.AUTOFIX_PROCESSES.local_environment()
+        environment.update({
+            "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_CACHE_HOME": str(home / "cache"), "XDG_DATA_HOME": str(home / "data"),
+            "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+        })
+
+        def command(arguments, cwd=base):
+            result = self.AUTOFIX_PROCESSES.capture(
+                [str(argument) for argument in arguments], cwd=cwd, env=environment,
+                timeout=120, limit=512 * 1024,
+            )
+            self.assertEqual(result.returncode, 0, (result.stdout + (result.stderr or b"")).decode(errors="replace"))
+            return result
+
+        def git(directory, *arguments):
+            return command([binary, "-C", directory, *arguments])
+
+        def commit(directory, message):
+            git(directory, "add", "-A")
+            git(directory, "commit", "-qm", message)
+
+        command([binary, "clone", "-q", "--no-tags", "--no-hardlinks", ROOT, source])
+        git(source, "config", "user.name", "Offline CI delivery fixture")
+        git(source, "config", "user.email", "fixture@example.invalid")
+        inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py", "autofix_delivery_inventory")
+
+        def overlay_current():
+            for relative in inventory.SOURCE_REQUIRED:
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+
+        overlay_current()
+        obsolete = source / "template/.github/workflows/codex-ci-autofix.yml.jinja"
+        text = obsolete.read_text(encoding="utf-8")
+        start = text.index("          script: |\n") + len("          script: |\n")
+        end = text.index("\n  generate-fix:", start)
+        obsolete.write_text(
+            text[:start] + '            throw new Error("Explicit obsolete CI fixture; update required");\n' + text[end:],
+            encoding="utf-8",
+        )
+        commit(source, "Explicit obsolete CI consumer predecessor")
+        git(source, "tag", "v90.470.0")
+        overlay_current()
+        commit(source, "Current CI source inventory")
+        git(source, "tag", "v90.470.1")
+        projects = []
+        for name, version, mode in (
+            ("fresh", "v90.470.1", "patch_only"),
+            ("update", "v90.470.0", "direct_push"),
+        ):
+            project = base / name
+            command([
+                sys.executable, "-I", "-m", "copier", "copy", "--quiet", "--trust", "--defaults",
+                "--vcs-ref", version, "-d", f"ci_autofix_mode={mode}", source, project,
+            ])
+            product = project / "src/product.py"
+            product.parent.mkdir(parents=True, exist_ok=True)
+            product.write_text("project_owned_product = 470\n", encoding="utf-8")
+            configuration = project / "project-settings.toml"
+            configuration.write_text("[product]\nkeep = true\n", encoding="utf-8")
+            policy = project / "docs/agent/external-services.yaml"
+            policy.write_bytes(policy.read_bytes() + b"\n# Project-owned CI delivery marker.\n")
+            history = project / "docs/plan/checked/001-project-owned-history.md"
+            history.parent.mkdir(parents=True, exist_ok=True)
+            history.write_text("# Synthetic preserved history\n\nNo operational acceptance claimed.\n", encoding="utf-8")
+            protected = {path: path.read_bytes() for path in (product, configuration, policy, history)}
+            git(project, "init", "-q", "-b", "main")
+            git(project, "config", "user.name", "Offline CI project")
+            git(project, "config", "user.email", "fixture@example.invalid")
+            commit(project, "Committed project-owned baseline")
+            if name == "update":
+                old, old_response = self.run_autofix(project / ".github/workflows/codex-ci-autofix.yml", self.autofix_fixture())
+                self.assertEqual(old.returncode, 1, old_response)
+                self.assert_autofix_refused(old, old_response)
+                command([
+                    sys.executable, "-I", "-m", "copier", "update", "--quiet", "--trust", "--defaults",
+                    "--vcs-ref", "v90.470.1", project,
+                ])
+            projects.append((project, protected))
+        return projects
+
+    def test_ci_autofix_fresh_and_updated_installed_consumers_preserve_project_bytes(self) -> None:
+        self.autofix_node()
+        with tempfile.TemporaryDirectory() as raw:
+            for project, protected in self.install_autofix_consumers(Path(raw)):
+                workflow = project / ".github/workflows/codex-ci-autofix.yml"
+                for wrong_target in (False, True):
+                    fixture = self.autofix_fixture()
+                    if wrong_target:
+                        fixture["runs"]["101"]["pull_requests"] = [{"number": 23}]
+                    with self.subTest(project=project.name, wrong_target=wrong_target):
+                        result, response = self.run_autofix(workflow, fixture)
+                        if wrong_target:
+                            self.assert_autofix_refused(result, response)
+                        else:
+                            self.assertEqual(result.returncode, 0, response)
+                            self.assertEqual(response["outputs"]["should_run"], "true", response)
+                            self.assertEqual(response["outputs"]["failed_run_id"], "101")
+                            self.assertEqual(response["outputs"]["head_sha"], "2" * 40)
+                            self.assertEqual(response["outputs"]["mode"], "patch-only")
+                        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
 
     def build_generated_group_project(self, directory: Path, *, valid: bool = True) -> None:
         """Create a generated-layout project holding one execution group description."""

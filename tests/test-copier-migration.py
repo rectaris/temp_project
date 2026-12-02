@@ -1569,37 +1569,21 @@ class CopierRepositoryContextValidationTest(unittest.TestCase):
     )
 
     def setUp(self) -> None:
-        self.environment = {
-            "PATH": os.defpath, "LANG": "C", "LC_ALL": "C",
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_SYSTEM": os.devnull, "GIT_TERMINAL_PROMPT": "0",
-        }
+        self.processes = VALIDATOR._local_processes()
+        self.environment = self.processes.local_environment()
         self.git = shutil.which("git", path=os.defpath)
         if self.git is None:
             raise RuntimeError("system Git is required for repository-context fixtures")
 
-    def capture(self, argv, *, cwd, env, timeout=5):
-        with subprocess.Popen(
-            argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True,
-        ) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-            except BaseException:
-                if process.returncode is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.communicate(timeout=5)
-                raise
-            return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
-
     def run_cli(self, repository: Path, *mode: str):
-        return self.capture(
+        return self.processes.capture(
             [sys.executable, "-I", "-S", "-B", str(VALIDATOR_PATH),
              "--destination", str(repository), *mode],
-            cwd=repository, env=self.environment)
+            cwd=repository,
+            env=self.environment,
+            timeout=5,
+            description="private Copier validation fixture",
+        )
 
     def test_copy_mode_is_explicit_and_exclusive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1609,7 +1593,8 @@ class CopierRepositoryContextValidationTest(unittest.TestCase):
             self.assertEqual(copied.returncode, 0, copied.stderr)
             self.assertEqual(self.run_cli(repository, "--before-update").returncode, 1)
             self.assertEqual(
-                self.run_cli(repository, "--initial-copy", "--before-update").returncode, 2)
+                self.run_cli(repository, "--initial-copy", "--before-update").returncode, 2
+            )
 
     def test_copy_refuses_worktree_bare_and_enclosing_repositories(self) -> None:
         temporary, repository = self.make_repository()
@@ -1624,9 +1609,11 @@ class CopierRepositoryContextValidationTest(unittest.TestCase):
                 self.assertEqual(self.run_cli(nested, *mode).returncode, 1)
         with tempfile.TemporaryDirectory() as tmp:
             bare = Path(tmp)
-            initialized = self.capture(
+            initialized = self.processes.capture(
                 [self.git, "init", "--bare", "-q", str(bare)],
-                cwd=bare, env=self.environment)
+                cwd=bare, env=self.environment, timeout=5,
+                description="private bare repository fixture",
+            )
             self.assertEqual(initialized.returncode, 0, initialized.stderr)
             for mode in ((), ("--initial-copy",)):
                 with self.subTest(topology="bare", mode=mode):
@@ -1734,10 +1721,12 @@ class CopierRepositoryContextValidationTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         with tempfile.TemporaryDirectory() as tmp:
             destination = Path(tmp) / "project "
-            cloned = self.capture(
+            cloned = self.processes.capture(
                 [self.git, "clone", "--local", "--no-hardlinks", "-q",
                  str(repository), str(destination)],
-                cwd=Path(tmp), env=self.environment)
+                cwd=Path(tmp), env=self.environment, timeout=5,
+                description="private whitespace-root fixture",
+            )
             self.assertEqual(cloned.returncode, 0, cloned.stderr)
             result = self.run_cli(destination)
             self.assertEqual(result.returncode, 0, result.stderr)

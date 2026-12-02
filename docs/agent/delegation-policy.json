@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "policy_version": "necessity-1",
+  "repeat_policy": "necessity",
+  "execution_mode": "parent_direct",
+  "owner_instruction": "旧回数制限は必要ないので新仕様で進めて良い。",
+  "owner_source": "https://github.com/rectaris/temp_project/issues/18",
+  "controller_adoption_commit": "e5eddc7e13cd7b92aa84714ece39f0b1eb59924b",
+  "safety": {
+    "independent_review": true,
+    "mandatory_validation": true,
+    "subscription_only": true,
+    "new_payment": false,
+    "scope_expansion": false,
+    "refusal_bypass": false
+  },
+  "historical_references": [
+    "docs/plan/active/448-implement-issue18-shared-execution-control.md",
+    "docs/plan/active/449-connect-bounded-read-only-execution-evidence.md",
+    ".agent-artifacts/issue18-resume-20261010-preserved/historical-artifact-availability.json"
+  ],
+  "unknown_historical_consumption": true
+}

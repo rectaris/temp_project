@@ -70,8 +70,12 @@ The caller cannot replace the fixed root policy with an alternate `--policy` arg
 
 ## OpenCode Go inference
 
-Service `opencode_go` covers delegated inference through the OpenCode Go plan at `https://opencode.ai/zen/go/v1/chat/completions`.
+Service `opencode_go` covers delegated inference through the OpenCode Go plan at `https://opencode.ai/inference/go/openai/v1/chat/completions`.
 Its only operation is `inference.chat_completions`, its only access class is `read`, and its only admissible effect is `ordinary`.
+
+The fixed destination follows the [Console Harnesses documentation](https://opencode.ai/v2/docs/console/harnesses/); no other Go or pay-as-you-go route is a fallback.
+The URL alone does not establish subscription entitlement, remaining quota, Extra Usage settings, or data terms.
+Establish the task's required facts in the actual provider-call context before inference.
 
 The plan credential is a denied payload, not a task input.
 Never place it in a prompt, a delegated task description, a sandbox environment, a repository file, a plan, a log, or a provider payload, and never hand it to delegated code that the current session does not control.
@@ -82,6 +86,7 @@ It refuses a destination other than the fixed upstream, discards downstream auth
 
 Authorize each relayed request separately before it reaches the provider.
 The target is the exact upstream URL with the exact requested model, so a model the request did not declare is a different target and a different authorization.
+A changed upstream URL requires fresh preflight and authorization; approval for another URL or model does not carry over.
 A failed, ambiguous, or erroring authorization denies the request.
 
 ## TypeSafe structured decisions

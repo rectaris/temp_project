@@ -11,12 +11,11 @@ import argparse
 import datetime
 import hashlib
 import json
-import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 
@@ -45,6 +44,8 @@ MAX_PLANS = 4096
 MAX_PLAN_BYTES = 256 * 1024
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 300
+MAX_GIT_METADATA_BYTES = MAX_REPORT_BYTES
+LOCAL_PROCESSES: ModuleType | None = None
 TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 MANIFEST_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):(.*)$")
@@ -78,28 +79,38 @@ class ManifestField:
     end: int
 
 
-def git_environment() -> dict[str, str]:
-    environment = {
-        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
-    }
-    environment["GIT_CONFIG_NOSYSTEM"] = "1"
-    environment["GIT_OPTIONAL_LOCKS"] = "0"
-    return environment
+def _local_processes() -> ModuleType:
+    global LOCAL_PROCESSES
+    if LOCAL_PROCESSES is None:
+        path = Path(__file__).resolve().parent / "project_workflow/process_runtime.py"
+        if path.is_symlink() or not path.is_file():
+            raise QuestionSetError("required local process support is unavailable")
+        with path.open("rb") as stream:
+            source = stream.read(2 * 1024 * 1024 + 1)
+        if len(source) > 2 * 1024 * 1024:
+            raise QuestionSetError("local process support exceeds its resource bound")
+        module = ModuleType(__name__ + "_local_processes")
+        module.__file__ = str(path)
+        sys.modules[module.__name__] = module
+        exec(compile(source, str(path), "exec"), module.__dict__)
+        LOCAL_PROCESSES = module
+    return LOCAL_PROCESSES
 
 
-def git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
+def _git_query(repo: Path, *args: str, stdin: bytes | None = None,
+               limit: int = MAX_GIT_METADATA_BYTES):
     try:
-        completed = subprocess.run(
-            ["git", "-C", str(repo), "-c", "core.quotePath=true", *args],
-            input=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=git_environment(),
-            timeout=GIT_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _local_processes().immutable_git_capture(
+            repo, "-c", "core.quotePath=true", *args, data=stdin,
+            timeout=GIT_TIMEOUT_SECONDS, limit=limit,
+            stderr_limit=MAX_GIT_METADATA_BYTES)
+    except (OSError, RuntimeError) as exc:
         raise QuestionSetError(f"git {args[0]} failed: {exc}") from exc
+
+
+def git(repo: Path, *args: str, stdin: bytes | None = None,
+        limit: int = MAX_GIT_METADATA_BYTES) -> bytes:
+    completed = _git_query(repo, *args, stdin=stdin, limit=limit)
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", "replace").strip().splitlines()
         raise QuestionSetError(f"git {args[0]} failed: {detail[-1] if detail else completed.returncode}")
@@ -128,17 +139,7 @@ def plan_files_at(repo: Path, commit: str) -> dict[str, list[str]]:
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
-    try:
-        completed = subprocess.run(
-            ["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            env=git_environment(),
-            timeout=GIT_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise QuestionSetError(f"git merge-base failed: {exc}") from exc
+    completed = _git_query(repo, "merge-base", "--is-ancestor", ancestor, descendant)
     if completed.returncode not in (0, 1):
         raise QuestionSetError(f"git merge-base failed: {completed.stderr.decode('utf-8', 'replace').strip()}")
     return completed.returncode == 0
@@ -211,20 +212,24 @@ def first_additions(repo: Path, commit: str) -> tuple[dict[str, SourceRevision],
     return additions, ambiguous
 
 
-def blob_ids(repo: Path, specs: list[str]) -> dict[str, str]:
-    if not specs:
-        return {}
+def _blob_metadata(repo: Path, specs: list[str]) -> list[tuple[str, int]]:
     request = "".join(spec + "\n" for spec in specs).encode("utf-8", "surrogateescape")
     lines = git(repo, "cat-file", "--batch-check", stdin=request).decode("utf-8", "surrogateescape").splitlines()
     if len(lines) != len(specs):
         raise QuestionSetError("git cat-file returned an unexpected number of records")
-    identifiers: dict[str, str] = {}
+    metadata = []
     for spec, line in zip(specs, lines):
         fields = line.split(" ")
-        if len(fields) != 3 or fields[1] != "blob":
+        if len(fields) != 3 or fields[1] != "blob" or not fields[2].isdigit():
             raise QuestionSetError(f"committed plan record is not a readable blob: {spec}")
-        identifiers[spec] = fields[0]
-    return identifiers
+        metadata.append((fields[0], int(fields[2])))
+    return metadata
+
+
+def blob_ids(repo: Path, specs: list[str]) -> dict[str, str]:
+    if not specs:
+        return {}
+    return {spec: oid for spec, (oid, _size) in zip(specs, _blob_metadata(repo, specs))}
 
 
 def read_blobs(repo: Path, specs: list[str]) -> dict[str, bytes | None]:
@@ -232,20 +237,29 @@ def read_blobs(repo: Path, specs: list[str]) -> dict[str, bytes | None]:
 
     if not specs:
         return {}
-    request = "".join(spec + "\n" for spec in specs).encode("utf-8", "surrogateescape")
-    output = git(repo, "cat-file", "--batch", stdin=request)
-    blobs: dict[str, bytes | None] = {}
+    metadata = _blob_metadata(repo, specs)
+    admitted = [(spec, oid, size) for spec, (oid, size) in zip(specs, metadata)
+                if size <= MAX_PLAN_BYTES]
+    blobs: dict[str, bytes | None] = {spec: None for spec in specs}
+    if not admitted:
+        return blobs
+    request = "".join(spec + "\n" for spec, _oid, _size in admitted).encode("utf-8", "surrogateescape")
+    budget = sum(len(f"{oid} blob {size}\n".encode()) + size + 1
+                 for _spec, oid, size in admitted)
+    output = git(repo, "cat-file", "--batch", stdin=request, limit=budget)
     offset = 0
-    for spec in specs:
-        header_end = output.index(b"\n", offset)
-        header = output[offset:header_end].decode("utf-8", "surrogateescape").split(" ")
-        offset = header_end + 1
-        if len(header) != 3 or header[1] != "blob":
-            raise QuestionSetError(f"committed plan record is not a readable blob: {spec}")
-        size = int(header[2])
-        data = output[offset : offset + size]
-        offset += size + 1
-        blobs[spec] = data if size <= MAX_PLAN_BYTES else None
+    for spec, oid, size in admitted:
+        header = f"{oid} blob {size}\n".encode()
+        if output[offset:offset + len(header)] != header:
+            raise QuestionSetError(f"committed plan record changed during batch read: {spec}")
+        offset += len(header)
+        end = offset + size
+        if output[end:end + 1] != b"\n":
+            raise QuestionSetError(f"committed plan record has incomplete batch framing: {spec}")
+        blobs[spec] = output[offset:end]
+        offset = end + 1
+    if offset != len(output):
+        raise QuestionSetError("git cat-file returned unexpected trailing batch data")
     return blobs
 
 
@@ -625,7 +639,10 @@ def main(argv: list[str] | None = None) -> int:
     build = commands.add_parser("build", help="print the question set report to stdout")
     build.add_argument("--repo", help="repository to read; defaults to the current directory")
     build.add_argument("--revision", default="HEAD", help="revision whose plan files are enumerated")
-    build.add_argument("--holdout-from", default=DEFAULT_HOLDOUT_FROM, help="UTC cutoff, " + TIMESTAMP_FORMAT)
+    build.add_argument(
+        "--holdout-from", default=DEFAULT_HOLDOUT_FROM,
+        help="UTC cutoff, " + TIMESTAMP_FORMAT.replace("%", "%%"),
+    )
     build.add_argument("--min-class-count", type=int, default=DEFAULT_MIN_CLASS_COUNT)
     verify = commands.add_parser("verify", help="regenerate a saved report from committed history")
     verify.add_argument("report", type=Path)

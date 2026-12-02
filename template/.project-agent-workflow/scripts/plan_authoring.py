@@ -242,7 +242,7 @@ PROFILE_REQUIRED_KEYS = {
 }
 PROFILE_OPTIONAL_KEYS = {
     PROFILE_ROOT: ("implementation_risk", "implementation_ambiguity", "preservation_scope"),
-    PROFILE_GENERATED: (),
+    PROFILE_GENERATED: ("primary_invariant",),
 }
 LEGACY_PLACEHOLDER_KEYS = frozenset(
     {
@@ -693,10 +693,11 @@ def build_document(
                 "standing_continuation_authorization must stay on one line"
             )
         document["standing_continuation_authorization"] = standing
-    if profile == PROFILE_ROOT:
+    if "primary_invariant" in data:
         document["primary_invariant"] = bounded_text(
             data["primary_invariant"], "primary_invariant", MAX_TEXT_BYTES
         )
+    if profile == PROFILE_ROOT:
         tier = data["implementation_tier"]
         if tier not in IMPLEMENTATION_TIER_VALUES:
             raise AuthoringError("implementation_tier must be 0, 1, or 2")
@@ -1097,7 +1098,7 @@ def locate_validation_commands() -> Any:
             continue
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        exec(compile(candidate.read_bytes(), str(candidate), "exec"), module.__dict__)
         return module
     raise AuthoringError("could not locate plan_validation_commands.py beside this command")
 
@@ -1189,6 +1190,8 @@ def render_root_plan(document: dict[str, Any]) -> str:
 def render_generated_plan(document: dict[str, Any]) -> str:
     lines = [f"# {document['summary']}", ""]
     lines.append(f"status: {document['status']}")
+    if "primary_invariant" in document:
+        lines.append(f"primary_invariant: {document['primary_invariant']}")
     lines.extend(manifest_list("task_types", document["task_types"]))
     lines.append(f"review_class: {document['review_class']}")
     lines.append(f"human_design_required: {document['human_design_required']}")
@@ -1478,23 +1481,6 @@ def reject_symlinked_declared_paths(root: Path, document: dict[str, Any]) -> Non
             reject_symlinked_components(root, relative, label)
 
 
-def _scope_child_observation_deadline() -> float:
-    """Prove diagnostic child ownership before command-side Git or reservations."""
-    import ctypes
-    import signal
-    import time
-
-    required = ("waitpid", "waitid", "getpgid", "getsid", "killpg",
-                "P_PID", "WEXITED", "WNOHANG", "WNOWAIT", "CLD_EXITED")
-    if not all(hasattr(os, name) for name in required):
-        raise AuthoringError("scope diagnostic requires non-reaping POSIX child observation")
-    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
-        raise AuthoringError("scope diagnostic requires default SIGCHLD ownership")
-    deadline = time.monotonic() + SCOPE_DIAGNOSTIC_TIMEOUT
-    _probe_scope_child_observation(deadline, ctypes)
-    return deadline
-
-
 def _probe_scope_child_observation(deadline: float, ctypes_module: Any) -> None:
     """Prove observation and signalling through an atomically acquired process FD."""
     import errno
@@ -1627,6 +1613,22 @@ def _probe_scope_child_observation(deadline: float, ctypes_module: Any) -> None:
         finally:
             os.close(descriptor)
 
+
+def _scope_child_observation_deadline() -> float:
+    """Prove diagnostic child ownership before command-side Git or reservations."""
+    import ctypes
+    import signal
+    import time
+
+    required = ("waitpid", "waitid", "getpgid", "getsid", "killpg",
+                "P_PID", "WEXITED", "WNOHANG", "WNOWAIT", "CLD_EXITED")
+    if not all(hasattr(os, name) for name in required):
+        raise AuthoringError("scope diagnostic requires non-reaping POSIX child observation")
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise AuthoringError("scope diagnostic requires default SIGCHLD ownership")
+    deadline = time.monotonic() + SCOPE_DIAGNOSTIC_TIMEOUT
+    _probe_scope_child_observation(deadline, ctypes)
+    return deadline
 
 def _scope_candidate_report(root: Path, paths: list[str], profile: str, deadline: float) -> str:
     import selectors
@@ -1798,6 +1800,7 @@ def _scope_candidate_report(root: Path, paths: list[str], profile: str, deadline
             + (detail[-1] if detail else f"exit {process.returncode}")
         )
     return buffers["stdout"].decode("utf-8")
+
 
 
 def check_authoring_input(
@@ -1999,7 +2002,7 @@ def main(argv: list[str] | None = None, *, default_profile: str | None = None) -
     check.add_argument("--input", required=True)
     check.add_argument("--print-digest", action="store_true")
     check.add_argument("--scope-candidates", action="store_true",
-                       help="report advisory scope candidates; no write authority")
+                       help="report advisory scope candidates from existing registrations; no write authority")
 
     write = commands.add_parser("write", help="render the plan from the exact checked bytes")
     write.add_argument("--input", required=True)

@@ -58,9 +58,13 @@ These rules detect selected I/O, assertion, condition and name errors; they are
 not full bug coverage or type checking.
 
 Check mode never fixes files or writes a Ruff cache.
-The wrapper removes Ruff-specific environment overrides (`RUFF_*`), including
-`RUFF_OUTPUT_FILE`, so Ruff diagnostics go to stdout rather than creating or
-overwriting another file. Other caller environment settings are retained.
+Ruff receives only the platform's default tool path and the fixed C locale
+(plus `SystemRoot` on Windows), not caller credentials, account directories,
+loader settings or `RUFF_*` overrides. Diagnostics therefore stay on stdout;
+`RUFF_OUTPUT_FILE` cannot create or overwrite another file.
+Version queries use bounded local capture where POSIX `waitid(WNOWAIT)` is
+available; standalone checks retain their existing direct-process query profile
+elsewhere. Ordinary scans continue streaming, without the finite-query output cap.
 Missing tools, another Ruff version, altered managed settings, empty scope and
 symlinked targets fail rather than silently skipping checks.
 Every required caller launches the wrapper with `-I`. Interpreter startup runs
@@ -79,6 +83,11 @@ Every operand is admitted before Ruff writes, and a directory, duplicate,
 out-of-scope path, symlink or hard-linked file refuses the whole request.
 The caller still owns the task's per-file authority; the guard proves worktree
 ownership, not a direct task's write scope.
+The isolated guard query additionally retains the presence and exact values of
+`PROJECT_AGENT_WORKFLOW_REQUIRE_TASK_WORKTREE`,
+`PROJECT_AGENT_WORKFLOW_SESSION_ID` and `CODEX_THREAD_ID`. They carry existing
+worktree/session enforcement, not provider authorization. Unrelated caller
+settings do not reach that child.
 Validation manifests admit only the isolated no-argument check: never `--fix`,
 and never a launch that omits `-I`.
 

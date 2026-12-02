@@ -5,7 +5,8 @@
       "id": "repository_exploration",
       "access": "read_only",
       "implementations": [
-        {"backend": "codex", "kind": "native_profile", "profiles": ["repo_explorer"]}
+        {"backend": "codex", "kind": "native_profile", "profiles": ["repo_explorer"]},
+        {"backend": "opencode-go", "kind": "read_only_process"}
       ]
     },
     {

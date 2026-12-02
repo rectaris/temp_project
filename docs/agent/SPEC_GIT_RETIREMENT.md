@@ -39,6 +39,21 @@ A worktree prepared by `scripts/manage-plan-worktrees.py` for the current task i
 
 Every other worktree stays under this specification: retirement remains an explicit operator action for any worktree not proven to be the exact successfully published current task.
 
+### Additional History From An Accepted Base
+
+For an existing ungrouped serial task, `prepare`, `resume`, `inspect`, and ordinary `publish` may pair `--accepted-base-ref` with `--accepted-base-commit`. The parent must already have accepted that source and must check its repository, permissions, scope and remote freshness separately. These inputs do not fetch, accept a source, adopt a controller, or grant publication authority.
+
+The ref must be a full, direct branch below `refs/remotes/origin/`, not `origin/HEAD`, a short or local ref, or a symbolic ref. Its raw object must equal the full selected commit and must itself be a commit, not a tag peeled to one. The base must occur in the candidate and share ancestry with the bound start.
+
+Both modes retain `start <= accepted_tip <= tip`. Explicit selection checks every parent in `start..tip`: only descendants of the original start and the selected base itself or its ancestors are allowed. At least one parent must need this additional allowance; an unused selection is refused. Third, newer and unrelated histories remain closed. Without the inputs, the existing `accepted_tip..tip` rule is unchanged.
+
+Explicit renewal updates the owner lease but does not advance the ownership record's `accepted_tip` or change its schema. A later default call or old manager therefore still refuses the additional history. The parent supplies and validates its selection on every call; renewal creates no persisted acceptance or permission record.
+
+Historical publication payloads remain readable unchanged. Only explicit publication adds the strict two-key `accepted_base` record (`ref` and `commit`) to that journal and its digest. Replay of that publication requires the identical pair, including the ref name even when an alias points to the same SHA. Refusal preserves existing ownership and resume/publication journals and product/source state. Pins are checked under the task lock before effects and rechecked before ordinary publication; this is not atomic remote freshness or a same-user sandbox.
+
+Neither input is available to `create` or `retire`, or usable with fresh `prepare`, either schema of grouped members, session operations, or retained-worktree transitions. Existing validation, acceptance, ownership, publication and retirement permissions still apply.
+
+
 ## Command Boundary
 
 `scripts/retire-merged-worktrees.py scan` is read-only and `scripts/retire-merged-worktrees.py apply-local` is an explicit local effect.

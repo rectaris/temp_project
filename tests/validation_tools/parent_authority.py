@@ -210,6 +210,13 @@ class ParentAuthorityTest(unittest.TestCase):
     def verify(self, result: dict, *, repo: Path | None = None) -> dict:
         return self.module.verify_bundle(repo or self.repo, self.bundle, self.commit, "refs/heads/dev", result["manifest_digest"])
 
+    def test_root_generated_modules_and_commands_are_identical(self) -> None:
+        self.assertEqual((ROOT / "scripts/project_workflow/parent_authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent_authority.py").read_bytes())
+        self.assertEqual((ROOT / "scripts/parent-authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent-authority.py").read_bytes())
+        for path in [ROOT / "scripts/parent-authority.py", ROOT / "template/.project-agent-workflow/scripts/parent-authority.py"]:
+            process = subprocess.run(["python3", "-I", "-S", str(path), "--help"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+
     def test_exact_full_tree_and_idempotent_recovery(self) -> None:
         result = self.materialize()
         manifest = self.verify(result)

@@ -26,7 +26,7 @@ import stat
 import subprocess
 import sys
 from types import ModuleType
-from typing import Any
+from typing import Any, Callable
 
 
 SCHEMA_VERSION = 1
@@ -75,8 +75,9 @@ HOLDOUT_STATES = ("withheld", "not_used", "used_for_tuning")
 ORDERINGS = ("declared", "balanced")
 SANDBOXES = ("bubblewrap",)
 NETWORK_MODES = ("none", "shared_for_provider")
-CACHE_POLICIES = ("cold",)
+CACHE_POLICIES = ("cold", "warm_snapshot")
 RESOURCE_CONTROLS = ("uncontrolled",)
+GRADING_SELECTIONS = ("builtin_binary",)
 
 CASE_KEYS = {
     "schema_version",
@@ -113,6 +114,7 @@ ENVIRONMENT_KEYS = {
     "cpu_limit",
     "memory_limit",
 }
+CONTROLLED_ENVIRONMENT_KEYS = (ENVIRONMENT_KEYS - {"cpu_limit", "memory_limit"}) | {"resource_limits", "io_control"}
 EXPERIMENT_KEYS = {
     "schema_version",
     "experiment_id",
@@ -268,7 +270,7 @@ def _open_confined(root: Path, relative: str, label: str) -> int:
         os.close(current)
 
 
-def read_regular(root: Path, relative: str, label: str, limit: int) -> bytes:
+def read_regular(root: Path, relative: str, label: str, limit: int, *, single_link: bool = False) -> bytes:
     """Read one bounded regular file whose every component is a non-symlink."""
 
     _walk_components(root, relative, label, directory=False)
@@ -277,6 +279,8 @@ def read_regular(root: Path, relative: str, label: str, limit: int) -> bytes:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise DefinitionError(f"{label} is not a regular file: {relative}")
+        if single_link and info.st_nlink != 1:
+            raise DefinitionError(f"{label} must not be hard-linked: {relative}")
         if info.st_size > limit:
             raise DefinitionError(f"{label} exceeds {limit} bytes: {relative}")
         chunks: list[bytes] = []
@@ -407,8 +411,19 @@ def require_unique(values: list[str], label: str) -> list[str]:
 # Fixture trees and deterministic baselines
 
 
-def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, bytes]]:
+def read_fixture_tree(
+    root: Path,
+    relative: str,
+    label: str,
+    *,
+    max_files: int = MAX_FIXTURE_FILES,
+    path_validator: Callable[[str], str] | None = None,
+    single_link: bool = False,
+) -> list[tuple[str, bytes]]:
     """Read every regular file below one fixture directory, sorted by path."""
+
+    if type(max_files) is not int or not 1 <= max_files <= MAX_FIXTURE_FILES:
+        raise DefinitionError("fixture file bound must stay within the existing maximum")
 
     directory = _walk_components(root, relative, label, directory=True)
     files: list[tuple[str, bytes]] = []
@@ -440,6 +455,8 @@ def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, 
                 raise DefinitionError(f"{label} has a non-UTF-8 file name below {relative}") from exc
             member = f"{prefix}{name}"
             require_fixture_path(member, f"{label} member")
+            if path_validator is not None:
+                path_validator(member)
             if entry.is_symlink():
                 raise DefinitionError(f"{label} contains a symlink: {relative}/{member}")
             if entry.is_dir(follow_symlinks=False):
@@ -447,9 +464,9 @@ def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, 
                 continue
             if not entry.is_file(follow_symlinks=False):
                 raise DefinitionError(f"{label} contains a non-regular file: {relative}/{member}")
-            if len(files) >= MAX_FIXTURE_FILES:
-                raise DefinitionError(f"{label} holds more than {MAX_FIXTURE_FILES} files: {relative}")
-            data = read_regular(root, f"{relative}/{member}", f"{label} file", MAX_FIXTURE_FILE_BYTES)
+            if len(files) >= max_files:
+                raise DefinitionError(f"{label} holds more than {max_files} files: {relative}")
+            data = read_regular(root, f"{relative}/{member}", f"{label} file", MAX_FIXTURE_FILE_BYTES, single_link=single_link)
             total += len(data)
             if total > MAX_FIXTURE_TOTAL_BYTES:
                 raise DefinitionError(
@@ -465,6 +482,42 @@ def read_fixture_tree(root: Path, relative: str, label: str) -> list[tuple[str, 
 
 def fixture_tree_manifest(files: list[tuple[str, bytes]]) -> list[dict[str, str]]:
     return [{"path": path, "digest": digest_bytes(data)} for path, data in files]
+
+
+def parse_cache_snapshot(root: Path, value: Any) -> dict[str, Any]:
+    """Acquire only the explicitly pinned eval-local initial cache bytes."""
+    label = "cache snapshot"
+    payload = require_exact_keys(value, {"path", "digest"}, label)
+    relative = require_evals_path(payload["path"], label)
+    if not relative.startswith("evals/cache-snapshots/"):
+        raise DefinitionError("cache snapshot path must be below evals/cache-snapshots/")
+    expected = payload["digest"]
+    if not isinstance(expected, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", expected) is None:
+        raise DefinitionError("cache snapshot digest must be a lowercase SHA-256")
+    backends = load_tool_module(
+        Path(__file__).resolve().parents[2], "scripts/project_workflow/worker_backends.py", "agent_eval_cache_inputs"
+    )
+    try:
+        backends.normalize_input_path(relative)
+        files = read_fixture_tree(
+            root, relative, label, max_files=backends.MAX_INPUT_PATHS,
+            path_validator=backends.normalize_input_path, single_link=True,
+        )
+    except backends.ReadOnlyInputError as exc:
+        raise DefinitionError(f"cache snapshot path is inadmissible: {exc}") from exc
+    manifest = fixture_tree_manifest(files)
+    if canonical_digest(manifest) != expected:
+        raise DefinitionError("cache snapshot digest differs from the declared initial bytes")
+    return {
+        "path": relative, "digest": expected, "target": "XDG_CACHE_HOME",
+        "file_count": len(files), "total_bytes": sum(len(data) for _, data in files),
+        "files": manifest, "_files": files,
+    }
+
+
+def initial_cache_record(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Keep only immutable initial-input metadata in a run record."""
+    return {key: snapshot[key] for key in ("path", "digest", "target", "file_count", "total_bytes")}
 
 
 def _quote_fast_import_path(path: str) -> str:
@@ -595,6 +648,8 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
     definition_path = f"{directory}/case.json"
     payload, data = read_definition(root, definition_path, "benchmark case")
     label = f"benchmark case {reference}"
+    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] in (2, 3):
+        return parse_read_only_case(root, reference, payload, data)
     require_exact_keys(payload, CASE_KEYS, label)
     require_schema_version(payload, label)
     if require_id(payload["case_id"], f"{label} case_id") != case_id:
@@ -690,25 +745,110 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
     }
 
 
+def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], data: bytes) -> dict[str, Any]:
+    """Tagged read-only format; the existing writable format stays unchanged."""
+    from project_workflow import agent_eval_read_only as read_only
+
+    label = f"read-only case {reference}"
+    require_exact_keys(payload, {"schema_version", "task_kind", "case_id", "suite", "task_id", "manifest_digest", "fixture_kind", "holdout", "timeout_seconds"}, label)
+    suite, case_id = reference.split("/")
+    if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id:
+        raise DefinitionError(f"{label} identity or task kind differs")
+    task_id = require_id(payload["task_id"], f"{label} task_id")
+    if payload["fixture_kind"] != "synthetic":
+        raise DefinitionError(f"{label} fixed historical task must remain synthetic")
+    trace_task = task_id == read_only.REVIEWER_TRACE_TASK
+    if payload["schema_version"] != (3 if trace_task else 2):
+        raise DefinitionError(f"{label} schema does not match its frozen task bundle")
+    manifest_path = "tests/fixtures/agent-eval-read-only/source-manifest.json"
+    if trace_task:
+        manifest_path = "tests/fixtures/agent-eval-read-only/reviewer-trace-source-manifest.json"
+    try:
+        task = read_only.freeze_task(root, task_id, read_regular(root, manifest_path, label, read_only.MAX_JSON_BYTES), payload["manifest_digest"])
+    except (read_only.ReadOnlyError, TypeError) as exc:
+        raise DefinitionError(f"{label} freeze refused: {exc}") from exc
+    base = f"evals/read-only-tasks/{task_id}"
+    files = list(task.sources)
+    manifest = fixture_tree_manifest(files)
+    return {
+        "reference": reference, "case_id": case_id, "suite": suite, "category": "read-only",
+        "fixture_kind": "synthetic", "holdout": require_choice(payload["holdout"], HOLDOUT_STATES, label),
+        "timeout_seconds": require_integer(payload["timeout_seconds"], label, minimum=1, maximum=MAX_TIMEOUT_SECONDS),
+        "allowed_write_paths": [], "protected_paths": list(read_only.TASK_SOURCES[task_id]), "validation_commands": [],
+        "validation_commands_digest": digest_bytes(task.rubric_bytes),
+        "definition": {"path": f"evals/cases/{reference}/case.json", "digest": digest_bytes(data)},
+        "task": {"path": base + "/task.md", "digest": digest_bytes(read_text(root, base + "/task.md", label))},
+        "acceptance": {"path": base + "/acceptance.md", "digest": digest_bytes(read_text(root, base + "/acceptance.md", label))},
+        "fixture_tree": {"path": base + "/repository", "digest": canonical_digest(manifest), "file_count": len(manifest), "files": manifest},
+        "read_only": {"task_id": task_id, "manifest_path": manifest_path, "manifest_digest": task.manifest_digest},
+        "_files": files,
+    }
+
+
+def parse_environment_payload(
+    root: Path, payload: Any, *, definition_path: str, data: bytes,
+    label: str, network_modes: tuple[str, ...] = NETWORK_MODES,
+) -> dict[str, Any]:
+    """Keep schema 1 unchanged; schema 2 explicitly requests real run controls."""
+    controlled = isinstance(payload, dict) and type(payload.get("schema_version")) is int and payload["schema_version"] == 2
+    keys = CONTROLLED_ENVIRONMENT_KEYS if controlled else ENVIRONMENT_KEYS
+    if isinstance(payload, dict) and payload.get("cache_policy") == "warm_snapshot":
+        keys = keys | {"cache_snapshot"}
+    require_exact_keys(payload, keys, label)
+    if not controlled:
+        require_schema_version(payload, label)
+    environment = {
+        "environment_id": require_id(payload["environment_id"], f"{label} environment_id"),
+        "definition": {"path": definition_path, "digest": digest_bytes(data)},
+        "sandbox": require_choice(payload["sandbox"], SANDBOXES, f"{label} sandbox"),
+        "network": require_choice(payload["network"], network_modes, f"{label} network"),
+        "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, f"{label} cache_policy"),
+    }
+    if controlled:
+        limit_keys = {"cpu_quota_us", "cpu_period_us", "memory_max_bytes", "memory_swap_max_bytes", "pids_max"}
+        raw_limits = require_exact_keys(payload["resource_limits"], limit_keys, f"{label} resource_limits")
+        limits = {
+            key: require_integer(number, f"{label} {key}", minimum=0 if key == "memory_swap_max_bytes" else 1, maximum=(1 << 63) - 1)
+            for key, number in raw_limits.items()
+        }
+        # Resolution freezes bytes as data; it must not import a changed controller.
+        controller_digest = digest_bytes(read_regular(
+            Path(__file__).resolve().parent, "cgroup_resources.py", f"{label} resource controller", 128 * 1024,
+        ))
+        environment.update(
+            schema_version=2, resource_limits=limits, resource_controller_digest=controller_digest,
+            io_control=require_choice(payload["io_control"], ("uncontrolled",), f"{label} io_control"),
+        )
+    else:
+        environment.update(
+            cpu_limit=require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, f"{label} cpu_limit"),
+            memory_limit=require_choice(payload["memory_limit"], RESOURCE_CONTROLS, f"{label} memory_limit"),
+        )
+    if environment["cache_policy"] == "warm_snapshot":
+        snapshot = parse_cache_snapshot(root, payload["cache_snapshot"])
+        snapshot.pop("_files")
+        environment["cache_snapshot"] = snapshot
+    return environment
+
+
+def environment_configuration_digest(environment: dict[str, Any]) -> str:
+    """Bind opt-in control code without mislabelling the raw definition digest."""
+    if "resource_limits" not in environment:
+        return environment["definition"]["digest"]
+    return canonical_digest({
+        "definition_digest": environment["definition"]["digest"],
+        "resource_controller_digest": environment["resource_controller_digest"],
+    })
+
+
 def parse_environment(root: Path, environment_id: str) -> dict[str, Any]:
     definition_path = f"evals/environments/{environment_id}.json"
     payload, data = read_definition(root, definition_path, "environment configuration")
     label = f"environment configuration {environment_id}"
-    require_exact_keys(payload, ENVIRONMENT_KEYS, label)
-    require_schema_version(payload, label)
-    if require_id(payload["environment_id"], f"{label} environment_id") != environment_id:
+    environment = parse_environment_payload(root, payload, definition_path=definition_path, data=data, label=label)
+    if environment["environment_id"] != environment_id:
         raise DefinitionError(f"{label} environment_id differs from its file name")
-    return {
-        "environment_id": environment_id,
-        "definition": {"path": definition_path, "digest": digest_bytes(data)},
-        "sandbox": require_choice(payload["sandbox"], SANDBOXES, f"{label} sandbox"),
-        "network": require_choice(payload["network"], NETWORK_MODES, f"{label} network"),
-        "cache_policy": require_choice(payload["cache_policy"], CACHE_POLICIES, f"{label} cache_policy"),
-        "cpu_limit": require_choice(payload["cpu_limit"], RESOURCE_CONTROLS, f"{label} cpu_limit"),
-        "memory_limit": require_choice(
-            payload["memory_limit"], RESOURCE_CONTROLS, f"{label} memory_limit"
-        ),
-    }
+    return environment
 
 
 def parse_harness_profile_selection(
@@ -763,7 +903,7 @@ def parse_configuration(
     definition_path = f"evals/configurations/{configuration_id}.json"
     payload, data = read_definition(root, definition_path, "run configuration")
     label = f"run configuration {configuration_id}"
-    require_exact_keys(payload, CONFIGURATION_KEYS, label)
+    require_exact_keys(payload, CONFIGURATION_KEYS | ({"environment"} if payload.get("backend") == "opencode-go" and "environment" in payload else set()), label)
     require_schema_version(payload, label)
     if require_id(payload["configuration_id"], f"{label} configuration_id") != configuration_id:
         raise DefinitionError(f"{label} configuration_id differs from its file name")
@@ -841,7 +981,20 @@ def parse_configuration(
             payload["subagent_topology"], f"{label} subagent_topology"
         ),
         "environment_id": require_id(payload["environment_id"], f"{label} environment_id"),
+        **({"inline_environment": parse_inline_environment(root, payload, definition_path, data)} if "environment" in payload else {}),
     }
+
+
+def parse_inline_environment(root: Path, configuration: dict[str, Any], path: str, data: bytes) -> dict[str, Any]:
+    """Bind a Go-only environment to its configuration without shadowing files."""
+    environment = parse_environment_payload(
+        root, configuration["environment"], definition_path=path, data=data,
+        label="OpenCode inline environment", network_modes=("none",),
+    )
+    identifier = environment["environment_id"]
+    if identifier != configuration["environment_id"] or os.path.lexists(root / f"evals/environments/{identifier}.json"):
+        raise DefinitionError("OpenCode inline environment cannot shadow an existing environment or change its id")
+    return environment
 
 
 def require_experiment_path(value: Any) -> tuple[str, str]:
@@ -852,11 +1005,92 @@ def require_experiment_path(value: Any) -> tuple[str, str]:
     return path, require_id(parts[2][: -len(".json")], "experiment file name")
 
 
+TUNING_USE_FIELDS = (
+    "case_id", "experiment_id", "run_id", "experiment_record_digest", "execution_record_digest",
+)
+_TUNING_USE_CONTENT_FIELDS = (
+    "task_digest", "acceptance_digest", "fixture_tree_digest", "validation_commands_digest",
+)
+MAX_TUNING_USES = 64
+
+
+def validated_tuning_use_manifest(value: Any) -> dict[str, Any]:
+    """Validate operator assertions, never authenticate use or complete history."""
+    label = "declared tuning-use manifest"
+    payload = require_exact_keys(value, {"schema_version", "record_type", "declared_only", "uses"}, label)
+    require_schema_version(payload, label)
+    if payload["record_type"] != "declared_tuning_use_manifest" or payload["declared_only"] is not True:
+        raise DefinitionError(f"{label} must identify operator-declared use only")
+    uses = []
+    identities = set()
+    for item in require_list(payload["uses"], f"{label} uses", minimum=1, maximum=MAX_TUNING_USES):
+        optional = {"case_content_identity"} & item.keys() if isinstance(item, dict) else set()
+        entry = require_exact_keys(item, set(TUNING_USE_FIELDS) | optional, f"{label} entry")
+        checked = {}
+        for key in TUNING_USE_FIELDS:
+            field = entry[key]
+            if key.endswith("_digest"):
+                if not isinstance(field, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", field) is None:
+                    raise DefinitionError(f"{label} {key} must be a lowercase SHA-256")
+            else:
+                try:
+                    require_id(field, f"{label} {key}")
+                except DefinitionError:
+                    raise DefinitionError(f"{label} {key} must use the existing identifier syntax") from None
+            checked[key] = field
+        if "case_content_identity" in entry:
+            content_label = f"{label} case_content_identity"
+            content = require_exact_keys(entry["case_content_identity"], set(_TUNING_USE_CONTENT_FIELDS), content_label)
+            checked_content = {}
+            for key in _TUNING_USE_CONTENT_FIELDS:
+                field = content[key]
+                if not isinstance(field, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", field) is None:
+                    raise DefinitionError(f"{content_label} {key} must be a lowercase SHA-256")
+                checked_content[key] = field
+            checked["case_content_identity"] = checked_content
+        identity = tuple(checked[key] for key in TUNING_USE_FIELDS)
+        if identity in identities:
+            raise DefinitionError(f"{label} repeats an assertion")
+        identities.add(identity)
+        uses.append(checked)
+    uses.sort(key=lambda entry: tuple(entry[key] for key in TUNING_USE_FIELDS))
+    return {
+        "schema_version": SCHEMA_VERSION, "record_type": "declared_tuning_use_manifest",
+        "declared_only": True, "uses": uses,
+    }
+
+
+def parse_tuning_use(root: Path, value: Any) -> dict[str, Any]:
+    """Acquire one explicitly pinned, confined declaration file."""
+    label = "tuning_use"
+    reference = require_exact_keys(value, {"path", "digest"}, label)
+    relative = require_evals_path(reference["path"], label)
+    if not relative.startswith("evals/tuning-use/") or not relative.endswith(".json"):
+        raise DefinitionError("tuning_use path must name JSON below evals/tuning-use/")
+    expected = reference["digest"]
+    if not isinstance(expected, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", expected) is None:
+        raise DefinitionError("tuning_use digest must be a lowercase SHA-256")
+    backends = load_tool_module(
+        Path(__file__).resolve().parents[2], "scripts/project_workflow/worker_backends.py",
+        "agent_eval_tuning_use_inputs",
+    )
+    try:
+        backends.normalize_input_path(relative)
+    except backends.ReadOnlyInputError as exc:
+        raise DefinitionError(f"tuning_use path is inadmissible: {exc}") from exc
+    data = read_regular(root, relative, label, MAX_DEFINITION_BYTES, single_link=True)
+    if digest_bytes(data) != expected:
+        raise DefinitionError("tuning_use digest differs from the declared bytes")
+    payload = validated_tuning_use_manifest(parse_json_object(data, label))
+    return {"path": relative, "digest": expected, "declared_only": True, "uses": payload["uses"]}
+
+
 def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
     path, stem = require_experiment_path(experiment_path)
     payload, data = read_definition(root, path, "experiment definition")
     label = f"experiment definition {stem}"
-    require_exact_keys(payload, EXPERIMENT_KEYS, label)
+    optional = {"tuning_use", "grading_selection"} & payload.keys()
+    require_exact_keys(payload, EXPERIMENT_KEYS | optional, label)
     require_schema_version(payload, label)
     if require_id(payload["experiment_id"], f"{label} experiment_id") != stem:
         raise DefinitionError(f"{label} experiment_id differs from its file name")
@@ -918,7 +1152,7 @@ def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
             f"{label} budget max_elapsed_seconds must be above 0 and at most "
             f"{MAX_ELAPSED_BUDGET_SECONDS}"
         )
-    return {
+    result = {
         "path": path,
         "digest": digest_bytes(data),
         "experiment_id": stem,
@@ -959,6 +1193,13 @@ def parse_experiment(root: Path, experiment_path: Any) -> dict[str, Any]:
             ),
         },
     }
+    if "grading_selection" in payload:
+        result["grading_selection"] = require_choice(
+            payload["grading_selection"], GRADING_SELECTIONS, f"{label} grading_selection",
+        )
+    if "tuning_use" in payload:
+        result["tuning_use"] = parse_tuning_use(root, payload["tuning_use"])
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1051,7 +1292,7 @@ def order_runs(
 
 
 def require_run_count_bounds(
-    experiment: dict[str, Any], run_count: int, comparison: ModuleType
+    experiment: dict[str, Any], run_count: int, comparison: ModuleType, evidence_files_per_run: int = EVIDENCE_FILES_PER_RUN
 ) -> int:
     """Refuse a run count above its budget or one comparison invocation.
 
@@ -1070,11 +1311,11 @@ def require_run_count_bounds(
             f"the {run_count}-run matrix exceeds the comparison command's "
             f"{comparison.MAX_OBSERVATIONS}-observation limit"
         )
-    input_files = 1 + run_count * (1 + EVIDENCE_FILES_PER_RUN)
+    input_files = 1 + run_count * (1 + evidence_files_per_run)
     if input_files > comparison.MAX_INPUT_FILES:
         raise DefinitionError(
             f"the {run_count}-run matrix needs {input_files} comparison input files "
-            f"(one protocol, one observation and {EVIDENCE_FILES_PER_RUN} evidence files per run), "
+            f"(one protocol, one observation and {evidence_files_per_run} evidence files per run), "
             f"above the comparison command's {comparison.MAX_INPUT_FILES}-file limit"
         )
     return input_files
@@ -1085,7 +1326,8 @@ def require_matrix_bounds(
 ) -> dict[str, Any]:
     """Refuse a matrix that exceeds its budget or one comparison invocation."""
 
-    input_files = require_run_count_bounds(experiment, run_count, comparison)
+    evidence_files_per_run = EVIDENCE_FILES_PER_RUN + int(any("read_only" in case for case in cases))
+    input_files = require_run_count_bounds(experiment, run_count, comparison, evidence_files_per_run)
     budget = experiment["budget"]
     worst_case = sum(case["timeout_seconds"] for case in cases) * (
         len(experiment["configuration_ids"]) * experiment["repetitions"]
@@ -1099,7 +1341,7 @@ def require_matrix_bounds(
         "budget_max_total_runs": budget["max_total_runs"],
         "budget_max_elapsed_seconds": budget["max_elapsed_seconds"],
         "worst_case_elapsed_seconds": worst_case,
-        "evidence_files_per_run": EVIDENCE_FILES_PER_RUN,
+        "evidence_files_per_run": evidence_files_per_run,
         "comparison_input_files": input_files,
         "comparison_max_input_files": comparison.MAX_INPUT_FILES,
         "comparison_max_observations": comparison.MAX_OBSERVATIONS,
@@ -1142,11 +1384,14 @@ def resolve_experiment(
     *,
     tool_root: Path | None = None,
     frozen_at: str | None = None,
+    output_directory: Path | None = None,
 ) -> dict[str, Any]:
     """Freeze one experiment and return its resolved record.
 
     Every definition, reference, bound and budget is checked before the first
-    write. The only writes are the experiment directory and the files below it.
+    write. Only the chosen artifact directory and files below it are written.
+    The normal CLI uses its experiment directory; a trusted parent may select
+    a fresh private output_directory when rechecking the same current inputs.
     """
 
     root = root.resolve()
@@ -1178,8 +1423,25 @@ def resolve_experiment(
     environments: dict[str, dict[str, Any]] = {}
     for configuration in configurations:
         environment_id = configuration["environment_id"]
-        if environment_id not in environments:
-            environments[environment_id] = parse_environment(root, environment_id)
+        selected = configuration.get("inline_environment")
+        if selected is None:
+            selected = parse_environment(root, environment_id)
+        if environment_id in environments and environments[environment_id] != selected:
+            raise DefinitionError("configuration environments disagree for one id")
+        environments[environment_id] = selected
+    for configuration in configurations:
+        if configuration["backend"] == "opencode-go":
+            from project_workflow import opencode_go_backend as go
+            try:
+                go.TRANSPORT.validate_model(configuration["model"])
+            except go.TRANSPORT.TransportError as exc:
+                raise DefinitionError(f"OpenCode Go requires an exact model id: {exc}") from exc
+            if any("read_only" not in case for case in cases):
+                raise DefinitionError("OpenCode Go evaluation admits only read-only cases")
+            if environments[configuration["environment_id"]]["network"] != "none":
+                raise DefinitionError("OpenCode Go evaluation refuses a shared-network environment")
+            if configuration["tool_policy"] != "opencode_read_only" or configuration["reasoning_settings"]["supported"]:
+                raise DefinitionError("OpenCode Go requires opencode_read_only tools and unobserved reasoning")
     registry_data = read_regular(
         root, CAPABILITY_REGISTRY_PATH, "capability registry", MAX_REGISTRY_BYTES
     )
@@ -1188,7 +1450,7 @@ def resolve_experiment(
     for configuration in configurations:
         environment = environments[configuration["environment_id"]]
         configuration["dimensions"] = configuration_dimensions(
-            configuration, registry["digest"], environment["definition"]["digest"]
+            configuration, registry["digest"], environment_configuration_digest(environment)
         )
         configuration["configuration_digest"] = comparison.canonical_digest(
             configuration["dimensions"]
@@ -1199,7 +1461,10 @@ def resolve_experiment(
     )
     limits = require_matrix_bounds(experiment, cases, len(runs), comparison)
 
-    output = evaluation_directory(root, experiment["experiment_id"])
+    output = (
+        output_directory if output_directory is not None
+        else evaluation_directory(root, experiment["experiment_id"])
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.mkdir(output, 0o755)
@@ -1219,6 +1484,41 @@ def resolve_experiment(
     return record
 
 
+def _frozen_grading_contract(
+    cases: list[dict[str, Any]], comparison_digest: str, tool_root: Path,
+) -> dict[str, Any]:
+    """Declare selected file identities, not authenticated runtime closure."""
+    from project_workflow import agent_eval_verification as verification
+
+    code_digest = verification.verifier_code_digest()
+    runner_digest = verification.runner_digest_for(tool_root)
+    grader_digest = None
+    if any("read_only" in case for case in cases):
+        from project_workflow import agent_eval_read_only as read_only
+
+        grader_digest = digest_bytes(Path(read_only.__file__).read_bytes())
+    return {
+        "schema_version": 1,
+        "grading_selection": "builtin_binary",
+        "comparison_digest": comparison_digest,
+        "acceptance": "pass_fail",
+        "criterion_weighting": "not_applicable",
+        "aggregation": {
+            "metric": "acceptance_pass_fraction", "weighting": "uniform",
+            "denominator": "all_cohort_records",
+        },
+        "cases": [
+            {
+                "schema_version": 1, "grading_selection": "builtin_binary",
+                "case_id": case["case_id"], "code_digest": code_digest,
+                "sandbox_runner_digest": runner_digest,
+                "grader_digest": grader_digest if "read_only" in case else None,
+            }
+            for case in cases
+        ],
+    }
+
+
 def _write_resolved(
     output: Path,
     experiment: dict[str, Any],
@@ -1232,6 +1532,25 @@ def _write_resolved(
     tool_root: Path,
     frozen_at: str,
 ) -> dict[str, Any]:
+    declared_uses = experiment.get("tuning_use", {}).get("uses", [])
+    selected_ids = {case["case_id"] for case in cases}
+    has_declared_tuning_use = any(entry["case_id"] in selected_ids for entry in declared_uses)
+    if not has_declared_tuning_use:
+        declared_inputs = {
+            frozenset(entry["case_content_identity"].items())
+            for entry in declared_uses if "case_content_identity" in entry
+        }
+        if declared_inputs:
+            has_declared_tuning_use = any(
+                frozenset((
+                    ("task_digest", case["task"]["digest"]),
+                    ("acceptance_digest", case["acceptance"]["digest"]),
+                    ("fixture_tree_digest", case["fixture_tree"]["digest"]),
+                    ("validation_commands_digest", case["validation_commands_digest"]),
+                )) in declared_inputs
+                for case in cases
+            )
+    holdout_status = "used_for_tuning" if has_declared_tuning_use else cases[0]["holdout"]
     work = output / WORK_DIRECTORY
     work.mkdir()
     for index, case in enumerate(cases):
@@ -1251,6 +1570,7 @@ def _write_resolved(
         run["timeout_seconds"] = case["timeout_seconds"]
         run["configuration_digest"] = by_configuration[run["configuration_id"]]["configuration_digest"]
 
+    comparison_bytes = (tool_root / COMPARISON_COMMAND).read_bytes()
     protocol = {
         "schema_version": comparison.NAMED_SCHEMA_VERSION,
         "protocol_id": experiment["experiment_id"],
@@ -1286,10 +1606,14 @@ def _write_resolved(
         "decision_limits": experiment["decision_limits"],
         "freeze": {
             "declared_frozen_at": frozen_at,
-            "holdout_status": cases[0]["holdout"],
+            "holdout_status": holdout_status,
             "ordering_evidence": None,
         },
     }
+    if "grading_selection" in experiment:
+        protocol["grading_contract"] = _frozen_grading_contract(
+            cases, digest_bytes(comparison_bytes), tool_root,
+        )
     protocol_path = output / PROTOCOL_RECORD
     protocol_bytes = write_record(protocol_path, protocol)
     try:
@@ -1316,7 +1640,6 @@ def _write_resolved(
     }
     matrix_bytes = write_record(output / MATRIX_RECORD, matrix)
 
-    comparison_bytes = (tool_root / COMPARISON_COMMAND).read_bytes()
     record = {
         "schema_version": SCHEMA_VERSION,
         "record_type": "resolved_evaluation_experiment",
@@ -1325,7 +1648,7 @@ def _write_resolved(
         "definition": {"path": experiment["path"], "digest": experiment["digest"]},
         "invariant_digest": protocol["invariant_digest"],
         "authority_digest": protocol["authority_digest"],
-        "holdout_status": cases[0]["holdout"],
+        "holdout_status": holdout_status,
         "ordering": experiment["ordering"],
         "repetitions": experiment["repetitions"],
         "run_count": len(runs),
@@ -1338,6 +1661,10 @@ def _write_resolved(
         "protocol": {"path": PROTOCOL_RECORD, "digest": digest_bytes(protocol_bytes)},
         "matrix": {"path": MATRIX_RECORD, "digest": digest_bytes(matrix_bytes)},
     }
+    if "grading_selection" in experiment:
+        record["grading_selection"] = experiment["grading_selection"]
+    if "tuning_use" in experiment:
+        record["tuning_use"] = experiment["tuning_use"]
     write_record(output / EXPERIMENT_RECORD, record)
     record["output_directory"] = str(output)
     return record

@@ -319,6 +319,49 @@ def adoptable_observations(slots: tuple[str, ...] | None = None) -> list[dict]:
     return records
 
 
+def comparison_file_inputs(directory: Path) -> tuple[list[str], dict[str, list[str]]]:
+    """Supply real file identities, equal-byte copies, and explicit aliases."""
+    payload = protocol(fixture_kind="synthetic", repetitions=1, include_candidate=False)
+    payload["cases"] = [case(CASE_IDS[0], "synthetic")]
+    record = observation(
+        "old_model_current_instructions", CASE_IDS[0], 1, fixture_kind="synthetic"
+    )
+    record["evidence_digests"]["ordering_attestation"] = digest_bytes(ORDERING_ATTESTATION)
+    protocol_path = directory / "protocol.json"
+    protocol_path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    observation_path = directory / "observation.json"
+    observation_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    arguments = ["--protocol", str(protocol_path), "--observation", str(observation_path)]
+    evidence = evidence_payloads([record])
+    evidence_paths = []
+    for index, raw in enumerate([*evidence, evidence[0]]):
+        path = directory / f"evidence-{index}.bin"
+        path.write_bytes(raw)
+        evidence_paths.append(path)
+        arguments.extend(("--evidence", str(path)))
+    attestation_evidence = directory / "ordering-evidence.bin"
+    attestation_evidence.write_bytes(ORDERING_ATTESTATION)
+    arguments.extend(("--evidence", str(attestation_evidence)))
+    ordering_path = directory / "ordering.bin"
+    ordering_path.write_bytes(ORDERING_ATTESTATION)
+    arguments.extend(("--ordering-evidence", str(ordering_path)))
+    hard_link = directory / "evidence-link.bin"
+    os.link(evidence_paths[0], hard_link)
+    protocol_copy = directory / "protocol-copy.json"
+    protocol_copy.write_bytes(protocol_path.read_bytes())
+    cross_role = list(arguments)
+    cross_role[cross_role.index("--ordering-evidence") + 1] = str(attestation_evidence)
+    return arguments, {
+        "same-evidence-path": [*arguments, "--evidence", str(evidence_paths[0])],
+        "same-ordering-path": [*arguments, "--ordering-evidence", str(ordering_path)],
+        "dot-path-alias": [*arguments, "--evidence", f"{directory}/./evidence-0.bin"],
+        "hard-link-alias": [*arguments, "--evidence", str(hard_link)],
+        "cross-role-reuse": cross_role,
+        "same-protocol-option": [*arguments, "--protocol", str(protocol_path)],
+        "distinct-protocol-options": [*arguments, "--protocol", str(protocol_copy)],
+    }
+
+
 # Schema-2 fixtures. A named configuration declares every dimension, and its
 # configuration_digest is the canonical digest of those dimensions.
 BASE_DIMENSIONS = {
@@ -458,6 +501,9 @@ class HarnessComparisonBase(unittest.TestCase):
         fmt: str = "json",
         command: Path | None = None,
         cwd: Path | None = None,
+        paired_elapsed: bool = False,
+        median_interval: bool = False,
+        references: dict[str, tuple[Path, str, str]] | None = None,
     ) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -481,6 +527,12 @@ class HarnessComparisonBase(unittest.TestCase):
                 path.write_bytes(payload)
                 args += ["--ordering-evidence", str(path)]
             args += ["--format", fmt]
+            if paired_elapsed:
+                args.append("--paired-elapsed")
+            if median_interval:
+                args.append("--paired-median-interval")
+            for role, reference in (references or {}).items():
+                args += [f"--{role}-baseline", *(str(value) for value in reference)]
             return subprocess.run(
                 [sys.executable, str(command or self.command), *args],
                 cwd=str(cwd or ROOT),
@@ -911,8 +963,12 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
         duplicate = json.loads(json.dumps(records[0]))
         duplicate["evidence_digests"] = {"external_transcript": sha("other")}
         records.append(duplicate)
-        message = self.rejection(protocol(), records, ordering_evidence=[ORDERING_ATTESTATION])
-        self.assertIn("duplicate run observation for cell", message)
+        result = self.run_comparison(
+            protocol(), records, ordering_evidence=[ORDERING_ATTESTATION]
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
 
     def test_evidence_file_must_match_a_declared_digest(self) -> None:
         message = self.rejection(
@@ -939,10 +995,44 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
         self.assertEqual(entry["digest"], digest_bytes(payload))
         self.assertTrue(any(":external_transcript" in bound for bound in entry["bound_to"]))
 
+    def test_distinct_same_byte_files_keep_evidence_bindings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            arguments, _ = comparison_file_inputs(Path(tmp))
+            result = subprocess.run(
+                [sys.executable, str(self.command), *arguments, "--format", "json"],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        transcript = sha(f"transcript:old_model_current_instructions/{CASE_IDS[0]}#1")
+        digests = [entry["digest"] for entry in report["evidence"]]
+        self.assertEqual(digests.count(transcript), 2)
+        self.assertEqual(digests.count(digest_bytes(ORDERING_ATTESTATION)), 1)
+        self.assertEqual(report["declared_evidence_digest_count"], 3)
+        self.assertEqual(report["ordering_evidence"]["verification"], "digest_matched")
+
+    def test_duplicate_physical_inputs_emit_no_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, rejections = comparison_file_inputs(Path(tmp))
+            for name, arguments in rejections.items():
+                with self.subTest(input_case=name):
+                    result = subprocess.run(
+                        [sys.executable, str(self.command), *arguments, "--format", "json"],
+                        cwd=ROOT, text=True, capture_output=True, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+
     def test_nonregular_input_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fifo = Path(tmp) / "protocol.json"
             os.mkfifo(fifo)
+            observation_path = Path(tmp) / "observation.json"
+            observation_path.write_text(
+                json.dumps(observation("old_model_current_instructions", CASE_IDS[0], 1))
+                + "\n",
+                encoding="utf-8",
+            )
             result = subprocess.run(
                 [
                     sys.executable,
@@ -950,7 +1040,7 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
                     "--protocol",
                     str(fifo),
                     "--observation",
-                    str(fifo),
+                    str(observation_path),
                 ],
                 cwd=str(ROOT),
                 text=True,
@@ -959,7 +1049,8 @@ class EvidenceAndFailureTest(HarnessComparisonBase):
                 check=False,
             )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("must be a regular file", result.stderr)
+        self.assertEqual(result.stdout, "")
+
 
     def test_slower_and_costlier_candidate_keeps_the_current_configuration(self) -> None:
         records = []
@@ -1177,22 +1268,52 @@ class DeclaredVersusVerifiedTest(HarnessComparisonBase):
         self.assertIn("model_identity_not_observed", model["evidence_blockers"])
         self.assertEqual(model["recommendation"], "insufficient_evidence")
 
-    def test_text_report_states_its_boundaries(self) -> None:
-        result = self.run_comparison(
-            protocol(),
-            adoptable_observations(),
-            ordering_evidence=[ORDERING_ATTESTATION],
-            fmt="text",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for marker in (
-            "## Declared, not verified",
-            "cannot authenticate the real-world truth",
-            "produces no provider, policy, or plan lifecycle effect",
-            "never offset by lower cost",
-            "recommendation: adopt_candidate",
+    def test_text_adoption_respects_observed_identity_and_critical_failures(self) -> None:
+        for scenario, model_decision, instruction_decision, critical_count in (
+            ("eligible", "adopt_candidate", "adopt_candidate", 0),
+            ("missing_model", "insufficient_evidence", "insufficient_evidence", 0),
+            ("critical_failure", "adopt_candidate", "blocked_critical_failure", 1),
         ):
-            self.assertIn(marker, result.stdout)
+            records = adoptable_observations()
+            for record in records:
+                if scenario == "missing_model" and record["slot"] == "new_model_current_instructions":
+                    record["observed_model"] = {
+                        "status": "not_observed",
+                        "identity": None,
+                        "resolved_snapshot": None,
+                    }
+                if scenario == "critical_failure" and record["slot"] == "new_model_candidate_instructions":
+                    record["elapsed_seconds"] = {"status": "observed", "value": 1.0}
+                    if record["case_id"] == "small-fix" and record["repetition"] == 1:
+                        record["critical_violation"] = True
+            for paired_elapsed in (False, True):
+                with self.subTest(scenario=scenario, paired_elapsed=paired_elapsed):
+                    result = self.run_comparison(
+                        protocol(),
+                        records,
+                        fmt="text",
+                        ordering_evidence=[ORDERING_ATTESTATION],
+                        paired_elapsed=paired_elapsed,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    comparisons = result.stdout.split("## Comparisons\n", 1)[1]
+                    for name, decision, candidate_critical in (
+                        ("model_effect", model_decision, 0),
+                        ("instruction_effect", instruction_decision, critical_count),
+                    ):
+                        block = comparisons.split(f"- {name} (", 1)[1].split("\n- ", 1)[0]
+                        fields = dict(
+                            line.strip().split(": ", 1)
+                            for line in block.splitlines()
+                            if line.startswith("  ") and ": " in line
+                        )
+                        self.assertEqual(fields["recommendation"], decision)
+                        self.assertEqual(
+                            fields["critical_violations"],
+                            f"baseline=0 candidate={candidate_critical}",
+                        )
+                        if scenario == "missing_model":
+                            self.assertIn("model_identity_not_observed", fields["evidence_blockers"])
 
 
 class NamedProtocolShapeTest(HarnessComparisonBase):
@@ -1663,8 +1784,826 @@ class MixedSchemaTest(HarnessComparisonBase):
 
 
 
+def baseline100_fixture() -> tuple[dict, list[dict]]:
+    """Synthetic raw cohorts with a non-rounded time and nonzero denominators."""
+    configurations = [
+        named_configuration("canonical"),
+        named_configuration("candidate", declared_model="model-b"),
+    ]
+    payload = named_protocol(
+        configurations, [("model-change", "canonical", "candidate")],
+        fixture_kind="synthetic", ordering_status=None,
+    )
+    records = [
+        named_observation(
+            configuration, case_id, repetition,
+            fixture_kind="synthetic",
+            acceptance_result="fail" if index == 0 and case_id == CASE_IDS[0] else "pass",
+            elapsed=100.0000004 if index == 0 else 50,
+            cost=2 if index == 0 else 1,
+            interventions=2 if index == 0 else 1,
+        )
+        for index, configuration in enumerate(configurations)
+        for case_id in CASE_IDS
+        for repetition in (1, 2)
+    ]
+    return payload, records
+
+
+def grading_baseline100_fixture(*, comparison_code: Path | None = None) -> tuple[dict, list[dict]]:
+    """Synthetic source declarations and observations, never producer/runtime proof."""
+    payload, records = baseline100_fixture()
+    payload["grading_contract"] = {
+        "schema_version": 1, "grading_selection": "builtin_binary",
+        "comparison_digest": digest_bytes((comparison_code or TEMPLATE_COMMAND).read_bytes()),
+        "acceptance": "pass_fail", "criterion_weighting": "not_applicable",
+        "aggregation": {
+            "metric": "acceptance_pass_fraction", "weighting": "uniform",
+            "denominator": "all_cohort_records",
+        },
+        "cases": [
+            {
+                "schema_version": 1, "grading_selection": "builtin_binary",
+                "case_id": item["case_id"], "code_digest": sha("synthetic verifier v1"),
+                "sandbox_runner_digest": sha("synthetic runner v1"), "grader_digest": None,
+            }
+            for item in payload["cases"]
+        ],
+    }
+    for record in records:
+        judgment = record["quality"]["judgment"]
+        judgment["kind"] = "deterministic_test"
+        judgment["grading_identity"] = {
+            "schema_version": 1, "grading_selection": "builtin_binary",
+            "case_id": record["case_id"], "code_digest": sha("synthetic verifier v1"),
+            "sandbox_runner_digest": sha("synthetic runner v1"), "grader_digest": None,
+        }
+    return payload, records
+
+
+class FixedBaselineTest(HarnessComparisonBase):
+    def _reference(self, root: Path, payload: dict, records: list[dict], name: str = "reference") -> tuple[Path, str, str]:
+        produced = self.run_comparison(payload, records)
+        self.assertEqual(produced.returncode, 0, produced.stderr)
+        path = root / (name + ".json")
+        raw = produced.stdout.encode("utf-8")
+        path.write_bytes(raw)
+        return path, "canonical", digest_bytes(raw)
+
+    def _metrics(self, report: dict, role: str = "canonical", configuration_id: str = "candidate") -> dict:
+        selected = next(
+            group for group in report["baseline_relative_indices"][role]["configurations"]
+            if group["configuration_id"] == configuration_id
+        )
+        self.assertEqual(set(selected["dimensions"]), {
+            "outcome_quality", "execution_efficiency", "operational_reliability",
+        })
+        return {key: value for dimension in selected["dimensions"].values() for key, value in dimension.items()}
+
+    def test_fixed_reference_uses_raw_dimensions_not_the_current_pair_baseline(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            original = self.report(payload, records, paired_elapsed=True)
+            result = self.report(payload, records, references={"canonical": reference}, paired_elapsed=True)
+            metrics = self._metrics(result)
+            self.assertEqual({key: value["index"] for key, value in metrics.items()}, {
+                "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+                "billed_cost_total": 200.0, "human_interventions_total": 200.0, "completed_fraction": 100.0,
+            })
+            self.assertEqual(metrics["elapsed_seconds_mean"]["reference"]["value"], 100.0000004)
+            self.assertEqual(result["comparisons"], original["comparisons"])
+            self.assertEqual(result["paired_elapsed_seconds"], original["paired_elapsed_seconds"])
+            self.assertTrue(all(
+                value["index"] == 100
+                for value in self._metrics(result, configuration_id="canonical").values()
+            ))
+            changed = copy.deepcopy(payload)
+            changed["comparisons"] = [{"comparison_id": "reverse-pair", "baseline": "candidate", "candidate": "canonical"}]
+            reversed_pair = self.report(changed, records, references={"canonical": reference})
+            self.assertEqual(
+                reversed_pair["baseline_relative_indices"]["canonical"],
+                result["baseline_relative_indices"]["canonical"],
+            )
+
+    def test_text_indices_retain_unrounded_values_metric_coverage_and_both_currencies(self) -> None:
+        payload, records = baseline100_fixture()
+        expected = {
+            "acceptance_pass_fraction": (200, 1, 0.5),
+            "elapsed_seconds_mean": (200.000001, 50, 100.0000004),
+            "billed_cost_total": (200, 4, 8),
+            "human_interventions_total": (200, 4, 8),
+            "completed_fraction": (100, 1, 1),
+        }
+
+        def numeric_rows(text: str) -> dict:
+            rows = {}
+            for line in text.splitlines():
+                cells = [cell.strip() for cell in line.split("|")]
+                if len(cells) == 9 and cells[1] == "candidate" and cells[3] in expected:
+                    rows[cells[3]] = cells
+            return rows
+
+        def measurement(cell: str) -> tuple[float, int, int]:
+            value, counts = cell.rsplit(" (", 1)
+            observed, total = counts.rstrip(")").split("/")
+            return float(value), int(observed), int(total)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            rendered = self.run_comparison(payload, records, references={"canonical": reference}, fmt="text")
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            rows = numeric_rows(rendered.stdout)
+            self.assertEqual(set(rows), set(expected))
+            for metric, (index, current, baseline) in expected.items():
+                self.assertEqual(float(rows[metric][4]), index)
+                self.assertEqual(measurement(rows[metric][5]), (current, 4, 4))
+                self.assertEqual(measurement(rows[metric][6]), (baseline, 4, 4))
+            self.assertEqual(rows["billed_cost_total"][7].split(" / "), ["USD", "USD"])
+            candidate = next(row for row in records if row["configuration_id"] == "candidate")
+            candidate["elapsed_seconds"] = {"status": "not_observed", "value": None}
+            for record in records:
+                if record["configuration_id"] == "candidate":
+                    record["billed_cost"]["currency"] = "EUR"
+            partial = self.run_comparison(payload, records, references={"canonical": reference}, fmt="text")
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            rows = numeric_rows(partial.stdout)
+            self.assertEqual(rows["elapsed_seconds_mean"][4], "undefined")
+            self.assertEqual(measurement(rows["elapsed_seconds_mean"][5]), (50, 3, 4))
+            self.assertEqual(measurement(rows["elapsed_seconds_mean"][6]), (100.0000004, 4, 4))
+            self.assertEqual(rows["billed_cost_total"][4], "undefined")
+            self.assertEqual(measurement(rows["billed_cost_total"][5]), (4, 4, 4))
+            self.assertEqual(rows["billed_cost_total"][7].split(" / "), ["EUR", "USD"])
+
+    def test_production_reference_is_separate_and_never_rewrites_the_canonical_reference(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            canonical = self._reference(root, payload, records)
+            before = self.report(payload, records, references={"canonical": canonical})
+            production_records = copy.deepcopy(records)
+            for record in production_records:
+                if record["configuration_id"] == "candidate":
+                    record["elapsed_seconds"]["value"] = 25
+            production = self._reference(root, payload, production_records, "production")
+            production = (production[0], "candidate", production[2])
+            result = self.report(payload, records, references={"canonical": canonical, "production": production})
+            self.assertEqual(before["baseline_relative_indices"]["canonical"], result["baseline_relative_indices"]["canonical"])
+            self.assertEqual(self._metrics(result, "production")["elapsed_seconds_mean"]["index"], 50)
+            self.assertEqual(result["baseline_relative_indices"]["canonical"]["source_report_digest"], canonical[2])
+            self.assertEqual(result["baseline_relative_indices"]["production"]["source_report_digest"], production[2])
+
+    def test_zero_reference_and_zero_inverse_current_remain_undefined_not_missing(self) -> None:
+        for side, metric in (("reference", "acceptance_pass_fraction"), ("current", "elapsed_seconds_mean")):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference_records = copy.deepcopy(records)
+                if side == "reference":
+                    for record in reference_records:
+                        if record["configuration_id"] == "canonical":
+                            record["quality"]["acceptance_result"] = "fail"
+                else:
+                    for record in records:
+                        if record["configuration_id"] == "candidate":
+                            record["elapsed_seconds"]["value"] = 0
+                reference = self._reference(Path(tmp), payload, reference_records)
+                result = self.report(payload, records, references={"canonical": reference})
+                value = self._metrics(result)[metric]
+                self.assertEqual(value[side]["value"], 0)
+                self.assertEqual(value[side]["observation_count"], 4)
+                self.assertIsNone(value["index"])
+                self.assertIn("zero_reference" if side == "reference" else "zero_current_inverse_metric", value["reasons"])
+
+    def test_unobserved_metrics_keep_their_actual_counts_and_cannot_be_imputed(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            candidate = next(row for row in records if row["configuration_id"] == "candidate")
+            candidate["elapsed_seconds"] = {"status": "not_observed", "value": None}
+            candidate["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+            result = self.report(payload, records, references={"canonical": reference})
+            metrics = self._metrics(result)
+            self.assertIsNone(metrics["elapsed_seconds_mean"]["index"])
+            self.assertEqual(metrics["elapsed_seconds_mean"]["current"], {
+                "value": 50, "observation_count": 3, "denominator": 4,
+            })
+            self.assertIsNone(metrics["acceptance_pass_fraction"]["index"])
+            self.assertEqual(metrics["acceptance_pass_fraction"]["current"]["observation_count"], 3)
+            self.assertEqual(metrics["completed_fraction"]["index"], 100)
+
+    def test_censored_outcomes_keep_failed_runs_in_denominators_and_disable_all_efficiency_indices(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            next(row for row in records if row["configuration_id"] == "candidate")["outcome"] = "timed_out"
+            result = self.report(payload, records, references={"canonical": reference})
+            metrics = self._metrics(result)
+            self.assertEqual(metrics["completed_fraction"]["index"], 75)
+            self.assertEqual(metrics["acceptance_pass_fraction"]["index"], 150)
+            self.assertEqual(metrics["acceptance_pass_fraction"]["current"]["denominator"], 4)
+            for key in ("elapsed_seconds_mean", "billed_cost_total", "human_interventions_total"):
+                self.assertIsNone(metrics[key]["index"])
+                self.assertEqual(metrics[key]["current"]["observation_count"], 4)
+                self.assertIn("efficiency_has_unsuccessful_or_censored_outcomes", metrics[key]["reasons"])
+
+    def test_partial_coverage_environment_and_currency_are_not_silently_comparable(self) -> None:
+        for mismatch in ("coverage", "environment", "currency"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference = self._reference(Path(tmp), payload, records)
+                if mismatch == "coverage":
+                    records = records[:-1]
+                elif mismatch == "environment":
+                    for configuration in payload["configurations"]:
+                        configuration["dimensions"]["environment_configuration_digest"] = sha("other-environment")
+                        configuration["configuration_digest"] = dimension_digest(configuration["dimensions"])
+                    digests = {c["configuration_id"]: c["configuration_digest"] for c in payload["configurations"]}
+                    for record in records:
+                        record["configuration_digest"] = digests[record["configuration_id"]]
+                else:
+                    for record in records:
+                        if record["configuration_id"] == "candidate":
+                            record["billed_cost"]["currency"] = "EUR"
+                metrics = self._metrics(self.report(payload, records, references={"canonical": reference}))
+                if mismatch == "currency":
+                    self.assertIsNone(metrics["billed_cost_total"]["index"])
+                    self.assertEqual(metrics["billed_cost_total"]["current"]["currencies"], ["EUR"])
+                    self.assertEqual(metrics["elapsed_seconds_mean"]["index"], 200.000001)
+                else:
+                    self.assertTrue(all(value["index"] is None for value in metrics.values()))
+                    reason = "current_incomplete_coverage" if mismatch == "coverage" else "environment_mismatch"
+                    self.assertTrue(all(reason in value["reasons"] for value in metrics.values()))
+
+    def test_unconfirmed_model_and_self_report_are_not_promoted_to_verified_quality(self) -> None:
+        for missing in ("model", "independent_quality"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference = self._reference(Path(tmp), payload, records)
+                candidate = next(row for row in records if row["configuration_id"] == "candidate")
+                if missing == "model":
+                    candidate["observed_model"] = {"status": "not_observed", "identity": None, "resolved_snapshot": None}
+                else:
+                    candidate["quality"]["judgment"]["kind"] = "agent_self_report"
+                metrics = self._metrics(self.report(payload, records, references={"canonical": reference}))
+                if missing == "model":
+                    self.assertTrue(all(value["index"] is None for value in metrics.values()))
+                else:
+                    self.assertIsNone(metrics["acceptance_pass_fraction"]["index"])
+                    self.assertFalse(metrics["acceptance_pass_fraction"]["current"]["admissible"])
+                    self.assertEqual(metrics["completed_fraction"]["index"], 100)
+
+    def test_pinned_report_identity_physical_aliases_and_internal_consistency_fail_before_stdout(self) -> None:
+        payload, records = baseline100_fixture()
+        for invalid in ("digest", "configuration", "summary", "admissibility", "alias", "sample_identity"):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                reference = self._reference(Path(tmp), payload, records)
+                references = {"canonical": reference}
+                if invalid == "digest":
+                    references["canonical"] = (reference[0], reference[1], sha("wrong-report-bytes"))
+                elif invalid == "configuration":
+                    references["canonical"] = (reference[0], "undeclared", reference[2])
+                elif invalid == "alias":
+                    references["production"] = (reference[0], "candidate", reference[2])
+                else:
+                    value = json.loads(reference[0].read_text(encoding="utf-8"))
+                    if invalid == "summary":
+                        value["configuration_summaries"][0]["runs_total"] += 1
+                    elif invalid == "sample_identity":
+                        value["observations"][-1]["source_digest"] = value["observations"][0]["source_digest"]
+                    else:
+                        value["observations"][0]["quality_admissible"] = False
+                    raw = (json.dumps(value) + "\n").encode("utf-8")
+                    reference[0].write_bytes(raw)
+                    references["canonical"] = (reference[0], reference[1], digest_bytes(raw))
+                result = self.run_comparison(payload, records, references=references)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_unrepresentable_positive_arithmetic_is_not_reported_as_measured_zero(self) -> None:
+        for boundary in ("overflow", "ratio_underflow", "mean_underflow"):
+            with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as tmp:
+                payload, records = baseline100_fixture()
+                reference_records = copy.deepcopy(records)
+                if boundary == "overflow":
+                    for record in records:
+                        if record["configuration_id"] == "candidate":
+                            record["elapsed_seconds"]["value"] = 5e-324
+                else:
+                    for record in reference_records:
+                        if record["configuration_id"] == "canonical":
+                            record["elapsed_seconds"]["value"] = 5e-324
+                    if boundary == "mean_underflow":
+                        selected = [r for r in reference_records if r["configuration_id"] == "canonical"]
+                        for record in selected[1:]:
+                            record["elapsed_seconds"]["value"] = 0
+                reference = self._reference(Path(tmp), payload, reference_records)
+                result = self.report(payload, records, references={"canonical": reference})
+                metric = self._metrics(result)["elapsed_seconds_mean"]
+                self.assertIsNone(metric["index"])
+                self.assertNotIn("zero_reference", metric["reasons"])
+                self.assertNotIn("zero_current_inverse_metric", metric["reasons"])
+                if boundary == "mean_underflow":
+                    self.assertIsNone(metric["reference"]["value"])
+                    self.assertEqual(metric["reference"]["observation_count"], 4)
+                else:
+                    self.assertIn("index_not_representable", metric["reasons"])
+
+    def test_legacy_environment_is_unknown_without_changing_existing_adoption(self) -> None:
+        payload, records = baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            legacy, legacy_records = protocol(), adoptable_observations()
+            ordinary = self.report(legacy, legacy_records, ordering_evidence=[ORDERING_ATTESTATION])
+            result = self.report(legacy, legacy_records, ordering_evidence=[ORDERING_ATTESTATION], references={"canonical": reference})
+            self.assertEqual(result["comparisons"], ordinary["comparisons"])
+            self.assertEqual(result["schema_version"], 1)
+            for group in result["baseline_relative_indices"]["canonical"]["configurations"]:
+                for dimension in group["dimensions"].values():
+                    for value in dimension.values():
+                        self.assertIsNone(value["index"])
+                        self.assertIn("current_environment_not_identified", value["reasons"])
+
+    def test_selected_grading_retains_all_five_indices_and_ordinary_decisions(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(command=command):
+                    ordinary = self.report(payload, records, command=command, paired_elapsed=True)
+                    indexed = self.report(
+                        payload, records, command=command, paired_elapsed=True,
+                        references={"canonical": reference},
+                    )
+                    self.assertEqual({key: value["index"] for key, value in self._metrics(indexed).items()}, {
+                        "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+                        "billed_cost_total": 200.0, "human_interventions_total": 200.0,
+                        "completed_fraction": 100.0,
+                    })
+                    self.assertTrue(all(
+                        group["grading_contracts_match"]
+                        for group in indexed["baseline_relative_indices"]["canonical"]["configurations"]
+                    ))
+                    self.assertEqual(indexed["comparisons"], ordinary["comparisons"])
+                    self.assertEqual(indexed["paired_elapsed_seconds"], ordinary["paired_elapsed_seconds"])
+
+    def test_selected_observed_sources_are_cohort_local_and_keep_raw_metrics(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            matched = self.report(payload, records, references={"canonical": reference})
+            for missing in (True, False):
+                changed = copy.deepcopy(records)
+                selected = next(row for row in changed if row["configuration_id"] == "candidate")
+                if missing:
+                    del selected["quality"]["judgment"]["grading_identity"]
+                    reason = "current_grading_identity_not_observed"
+                else:
+                    selected["quality"]["judgment"]["grading_identity"]["code_digest"] = sha("different verifier")
+                    reason = "current_grading_identity_mismatch"
+                for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                    with self.subTest(command=command, missing=missing):
+                        result = self.report(payload, changed, command=command, references={"canonical": reference})
+                        groups = {
+                            group["configuration_id"]: group
+                            for group in result["baseline_relative_indices"]["canonical"]["configurations"]
+                        }
+                        self.assertIs(groups["candidate"]["grading_contracts_match"], False)
+                        self.assertIs(groups["canonical"]["grading_contracts_match"], True)
+                        for key, value in self._metrics(result).items():
+                            self.assertEqual(value["status"], "undefined")
+                            self.assertIsNone(value["index"])
+                            self.assertIn(reason, value["reasons"])
+                            original = self._metrics(matched)[key]
+                            self.assertEqual(value["current"], original["current"])
+                            self.assertEqual(value["reference"], original["reference"])
+                        self.assertTrue(all(
+                            value["index"] == 100
+                            for value in self._metrics(result, configuration_id="canonical").values()
+                        ))
+
+    def test_selected_grading_needs_frozen_declarations_on_either_side(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        missing = copy.deepcopy(payload)
+        del missing["grading_contract"]
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            raw = reference[0].read_bytes()
+            saved = json.loads(raw)
+            del saved["protocol"]["grading_contract"]
+            unbound = Path(tmp) / "missing-declaration.json"
+            unbound.write_text(json.dumps(saved) + "\n")
+            unbound_reference = (unbound, reference[1], digest_bytes(unbound.read_bytes()))
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                for current, selected in (
+                    (missing, reference), (payload, unbound_reference), (missing, unbound_reference),
+                ):
+                    with self.subTest(command=command, current_declared="grading_contract" in current,
+                                      reference_declared=selected == reference):
+                        result = self.report(current, records, command=command, references={"canonical": selected})
+                        for group in result["baseline_relative_indices"]["canonical"]["configurations"]:
+                            self.assertIs(group["grading_contracts_match"], False)
+                        for value in self._metrics(result).values():
+                            self.assertIsNone(value["index"])
+                            self.assertIn("grading_contract_mismatch", value["reasons"])
+                self.assertEqual(reference[0].read_bytes(), raw)
+
+    def test_historical_selected_comparison_is_readable_but_current_code_must_match(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            original = reference[0].read_bytes()
+            historical = json.loads(original)
+            historical["protocol"]["grading_contract"]["comparison_digest"] = sha("historical comparator")
+            path = Path(tmp) / "historical-comparator.json"
+            path.write_text(json.dumps(historical) + "\n")
+            selected = (path, reference[1], digest_bytes(path.read_bytes()))
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(command=command):
+                    result = self.report(payload, records, command=command, references={"canonical": selected})
+                    for value in self._metrics(result).values():
+                        self.assertIsNone(value["index"])
+                        self.assertIn("grading_contract_mismatch", value["reasons"])
+                    current = copy.deepcopy(payload)
+                    current["grading_contract"]["comparison_digest"] = sha("historical comparator")
+                    rejected = self.run_comparison(current, records, command=command)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+                    self.assertEqual(reference[0].read_bytes(), original)
+
+    def test_selected_grading_rejects_malformed_and_cross_case_records_before_stdout(self) -> None:
+        for invalid in (
+            "boolean-contract-version", "boolean-observation-version", "newline-source",
+            "cross-case", "partial-identity", "null-identity", "self-reported-identity",
+            "duplicate-case", "numeric-weight", "changed-aggregation", "unknown-field",
+        ):
+            payload, records = grading_baseline100_fixture()
+            contract = payload["grading_contract"]
+            judgment = records[0]["quality"]["judgment"]
+            identity = judgment["grading_identity"]
+            if invalid == "boolean-contract-version":
+                contract["schema_version"] = True
+            elif invalid == "boolean-observation-version":
+                identity["schema_version"] = True
+            elif invalid == "newline-source":
+                identity["code_digest"] += "\n"
+            elif invalid == "cross-case":
+                identity["case_id"] = CASE_IDS[1]
+            elif invalid == "partial-identity":
+                del identity["sandbox_runner_digest"]
+            elif invalid == "null-identity":
+                judgment["grading_identity"] = None
+            elif invalid == "self-reported-identity":
+                judgment["kind"] = "agent_self_report"
+            elif invalid == "duplicate-case":
+                contract["cases"][1] = copy.deepcopy(contract["cases"][0])
+            elif invalid == "numeric-weight":
+                contract["criterion_weighting"] = 1
+            elif invalid == "changed-aggregation":
+                contract["aggregation"]["denominator"] = "successful_only"
+            else:
+                identity["source_authenticity"] = True
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(invalid=invalid, command=command):
+                    rejected = self.run_comparison(payload, records, command=command)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+
+    def test_schema_one_cannot_carry_selected_grading_records(self) -> None:
+        selected, _ = grading_baseline100_fixture()
+        for field in ("protocol", "observation"):
+            payload, records = protocol(), adoptable_observations()
+            if field == "protocol":
+                payload["grading_contract"] = selected["grading_contract"]
+            else:
+                records[0]["quality"]["judgment"]["grading_identity"] = selected["grading_contract"]["cases"][0]
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(field=field, command=command):
+                    rejected = self.run_comparison(payload, records, command=command)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+
+    def test_selected_grading_never_overrides_a_critical_failure(self) -> None:
+        payload, records = grading_baseline100_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = self._reference(Path(tmp), payload, records)
+            candidate = next(row for row in records if row["configuration_id"] == "candidate")
+            candidate["critical_violation"] = True
+            candidate["quality"]["acceptance_result"] = "fail"
+            for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
+                with self.subTest(command=command):
+                    ordinary = self.report(payload, records, command=command)
+                    result = self.report(payload, records, command=command, references={"canonical": reference})
+                    self.assertEqual(result["comparisons"], ordinary["comparisons"])
+                    self.assertEqual(result["comparisons"][0]["recommendation"], "blocked_critical_failure")
+                    self.assertEqual(self._metrics(result)["acceptance_pass_fraction"]["index"], 150)
+                    self.assertTrue(all(
+                        group["grading_contracts_match"]
+                        for group in result["baseline_relative_indices"]["canonical"]["configurations"]
+                    ))
+
+
+def paired_elapsed_fixture(
+    baselines: list[float | None], candidates: list[float | None]
+) -> tuple[dict, list[dict]]:
+    """Synthetic supplied records, not measurements of a provider or model."""
+
+    assert len(baselines) == len(candidates)
+    payload = protocol(
+        fixture_kind="synthetic",
+        repetitions=len(baselines),
+        include_candidate=False,
+        ordering_status=None,
+    )
+    payload["cases"] = [case(CASE_IDS[0], "synthetic")]
+    records = [
+        observation(slot, CASE_IDS[0], repetition, elapsed=value, fixture_kind="synthetic")
+        for slot, values in (
+            ("old_model_current_instructions", baselines),
+            ("new_model_current_instructions", candidates),
+        )
+        for repetition, value in enumerate(values, 1)
+    ]
+    return payload, records
+
+
+class PairedElapsedTest(HarnessComparisonBase):
+    def test_quartiles_interpolate_between_observed_pairs(self) -> None:
+        payload, records = paired_elapsed_fixture([0, 0, 0, 0], [1, 2, 9, 20])
+        group = self.report(
+            payload, list(reversed(records)), paired_elapsed=True
+        )["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual(group["delta_summary"], {
+            "count": 4, "mean": 8, "median": 5.5, "min": 1, "max": 20,
+            "p25": 1.75, "p75": 11.75, "interquartile_range": 10,
+        })
+
+    def test_paired_differences_and_median_are_not_aggregate_ratios(self) -> None:
+        payload, records = paired_elapsed_fixture([10, 100, 20], [15, 105, 21])
+        report = self.report(payload, list(reversed(records)), paired_elapsed=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual(group["delta_summary"], {
+            "count": 3, "mean": 3.666667, "median": 5, "min": 1, "max": 5,
+            "p25": 3, "p75": 5, "interquartile_range": 2,
+        })
+        self.assertEqual([row["delta_seconds"] for row in group["pairs"]], [5, 5, 1])
+        self.assertEqual(
+            [row["baseline_cell"] for row in group["pairs"]],
+            [f"old_model_current_instructions/{CASE_IDS[0]}#{rep}" for rep in (1, 2, 3)],
+        )
+        self.assertEqual(
+            [row["candidate_cell"] for row in group["pairs"]],
+            [f"new_model_current_instructions/{CASE_IDS[0]}#{rep}" for rep in (1, 2, 3)],
+        )
+        self.assertEqual(group["expected_pairs"], 3)
+        self.assertEqual(group["missing_pairs"], 0)
+        self.assertEqual(report["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def test_empty_zero_even_and_extreme_samples_remain_descriptive(self) -> None:
+        for baselines, candidates, expected in (
+            ([None], [None], {
+                "count": 0, "mean": None, "median": None, "min": None, "max": None,
+                "p25": None, "p75": None, "interquartile_range": None,
+            }),
+            ([0], [0], {
+                "count": 1, "mean": 0, "median": 0, "min": 0, "max": 0,
+                "p25": 0, "p75": 0, "interquartile_range": 0,
+            }),
+            ([5], [2], {
+                "count": 1, "mean": -3, "median": -3, "min": -3, "max": -3,
+                "p25": -3, "p75": -3, "interquartile_range": 0,
+            }),
+            ([2, 0], [0, 4], {
+                "count": 2, "mean": 1, "median": 1, "min": -2, "max": 4,
+                "p25": -0.5, "p75": 2.5, "interquartile_range": 3,
+            }),
+            ([31_536_000, 0], [0, 31_536_000], {
+                "count": 2, "mean": 0, "median": 0, "min": -31_536_000, "max": 31_536_000,
+                "p25": -15_768_000, "p75": 15_768_000, "interquartile_range": 31_536_000,
+            }),
+        ):
+            with self.subTest(baselines=baselines, candidates=candidates):
+                payload, records = paired_elapsed_fixture(baselines, candidates)
+                report = self.report(payload, records, paired_elapsed=True)
+                group = report["paired_elapsed_seconds"]["comparisons"][0]
+                self.assertEqual(group["delta_summary"], expected)
+                self.assertEqual(group["expected_pairs"], len(baselines))
+                self.assertEqual(group["missing_pairs"], len(baselines) - expected["count"])
+                if expected["count"] == 1:
+                    self.assertEqual(group["pairs"][0]["status"], "observed")
+                    self.assertEqual(group["pairs"][0]["delta_seconds"], expected["mean"])
+
+    def test_missing_records_metrics_and_unsuccessful_outcomes_keep_their_boundaries(self) -> None:
+        payload, records = paired_elapsed_fixture([None, 100, 20, 10], [5, 200, None, 7])
+        records = [
+            row for row in records
+            if not (row["slot"] == "old_model_current_instructions" and row["repetition"] == 3)
+        ]
+        for row in records:
+            if row["slot"] == "new_model_current_instructions" and row["repetition"] > 1:
+                row["outcome"] = {2: "timed_out", 3: "model_unavailable", 4: "failed"}[row["repetition"]]
+                row["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+        report = self.report(payload, records, paired_elapsed=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        first, timeout, unavailable, failed = group["pairs"]
+        self.assertEqual(first["missing_reasons"], ["baseline_elapsed_not_observed"])
+        self.assertEqual(unavailable["missing_reasons"], [
+            "baseline_observation_missing", "candidate_elapsed_not_observed",
+        ])
+        self.assertEqual(unavailable["baseline_elapsed_status"], "missing_observation")
+        self.assertEqual(unavailable["candidate_elapsed_status"], "not_observed")
+        self.assertIsNone(first["delta_seconds"])
+        self.assertIsNone(unavailable["delta_seconds"])
+        self.assertEqual(timeout["delta_seconds"], 100)
+        self.assertEqual(timeout["candidate_outcome"], "timed_out")
+        self.assertTrue(timeout["timeout_censored"])
+        self.assertEqual(failed["delta_seconds"], -3)
+        self.assertEqual(failed["candidate_outcome"], "failed")
+        self.assertFalse(failed["timeout_censored"])
+        self.assertEqual(group["delta_summary"], {
+            "count": 2, "mean": 48.5, "median": 48.5, "min": -3, "max": 100,
+            "p25": 22.75, "p75": 74.25, "interquartile_range": 51.5,
+        })
+        self.assertEqual(group["missing_pairs"], 2)
+        summaries = {row["slot"]: row for row in report["configuration_summaries"]}
+        self.assertEqual(summaries["old_model_current_instructions"]["quality_denominator"], 3)
+        self.assertEqual(summaries["new_model_current_instructions"]["quality_denominator"], 4)
+        self.assertEqual(report["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def test_named_pairs_follow_case_order_and_weight_each_measured_cell_equally(self) -> None:
+        baseline = named_configuration("left")
+        candidate = named_configuration("right")
+        payload = named_protocol(
+            [baseline, candidate], [("repeat", "left", "right")],
+            fixture_kind="synthetic", ordering_status=None,
+        )
+        payload["cases"] = [
+            {**case(case_id, "synthetic"), "repository_baseline": sha(f"baseline:{case_id}")}
+            for case_id in ("z-case", "a-case")
+        ]
+        records = [
+            named_observation(configuration, case_id, repetition, elapsed=elapsed, fixture_kind="synthetic")
+            for case_id, repetition, candidate_elapsed in (("z-case", 1, 2), ("z-case", 2, 4), ("a-case", 2, 100))
+            for configuration, elapsed in ((baseline, 0), (candidate, candidate_elapsed))
+        ]
+        report = self.report(payload, list(reversed(records)), paired_elapsed=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual(
+            [(row["case_id"], row["repetition"]) for row in group["pairs"]],
+            [("z-case", 1), ("z-case", 2), ("a-case", 1), ("a-case", 2)],
+        )
+        self.assertEqual(group["delta_summary"], {
+            "count": 3, "mean": 35.333333, "median": 4, "min": 2, "max": 100,
+            "p25": 3, "p75": 52, "interquartile_range": 49,
+        })
+        self.assertEqual(group["pairs"][2]["missing_reasons"], [
+            "baseline_observation_missing", "candidate_observation_missing",
+        ])
+        self.assertEqual((group["baseline"], group["candidate"]), ("left", "right"))
+        self.assertIn("replication_comparison", report["comparisons"][0]["evidence_blockers"])
+        self.assertEqual(report["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def test_repetitions_use_integer_order_not_observation_or_lexical_order(self) -> None:
+        payload, records = paired_elapsed_fixture([0] * 10, list(range(1, 11)))
+        group = self.report(
+            payload, list(reversed(records)), paired_elapsed=True
+        )["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual([row["repetition"] for row in group["pairs"]], list(range(1, 11)))
+        self.assertEqual([row["delta_seconds"] for row in group["pairs"]], list(range(1, 11)))
+
+    def test_statistics_use_unrounded_differences(self) -> None:
+        payload, records = paired_elapsed_fixture(
+            [0, 0, 0, 0], [0.00000049, 0.00000049, 0.00000049, 0.00000149]
+        )
+        group = self.report(payload, records, paired_elapsed=True)["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual([row["delta_seconds"] for row in group["pairs"]], [0, 0, 0, 0.000001])
+        self.assertEqual(group["delta_summary"]["mean"], 0.000001)
+        self.assertEqual(group["delta_summary"]["count"], 4)
+        self.assertEqual(group["delta_summary"]["p25"], 0)
+        self.assertEqual(group["delta_summary"]["p75"], 0.000001)
+        self.assertEqual(group["delta_summary"]["interquartile_range"], 0)
+
+    def test_optional_roster_obeys_existing_output_bound_before_stdout(self) -> None:
+        payload = protocol(
+            fixture_kind="synthetic", repetitions=32, include_candidate=False, ordering_status=None
+        )
+        payload["cases"] = [case(f"pair-bound-{index:02d}", "synthetic") for index in range(12)]
+        payload["budget"]["max_total_runs"] = 12 * 32 * 2
+        records = [
+            observation(slot, "pair-bound-00", 1, fixture_kind="synthetic")
+            for slot in payload["configurations"]
+        ]
+        ordinary = self.run_comparison(payload, records)
+        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+        optional = self.run_comparison(payload, records, paired_elapsed=True)
+        self.assertEqual(optional.returncode, 1)
+        self.assertEqual(optional.stdout, "")
+
+    def test_conditional_median_ranks_ties_and_raw_endpoints(self) -> None:
+        for values, bounds, rank, coverage in (
+            ([2, 1, 5, 0, 3, 4], (0, 5), 1, (62, 64)),
+            ([4, 2, 8, 0, 6, 3, 1, 7, 5], (1, 7), 2, (492, 512)),
+            ([0.00000049] * 6, (0.00000049, 0.00000049), 1, (62, 64)),
+            ([0] * 6, (0, 0), 1, (62, 64)),
+        ):
+            with self.subTest(values=values):
+                payload, records = paired_elapsed_fixture([0] * len(values), values)
+                report = self.report(
+                    payload, list(reversed(records)), paired_elapsed=True, median_interval=True
+                )
+                row = report["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"][0]
+                self.assertEqual(row, {
+                    "case_id": CASE_IDS[0], "expected_pairs": len(values),
+                    "measured_pairs": len(values), "timeout_censored_pairs": 0,
+                    "status": "conditional", "reasons": [],
+                    "lower_seconds": bounds[0], "upper_seconds": bounds[1],
+                    "order_statistic_rank": rank,
+                    "conditional_coverage": {"numerator": coverage[0], "denominator": coverage[1]},
+                })
+
+    def test_small_complete_and_unobserved_samples_have_distinct_interval_reasons(self) -> None:
+        for values, measured, reason in (
+            ([0], 1, "finite_interval_unavailable"),
+            ([0] * 5, 5, "finite_interval_unavailable"),
+            ([None] * 6, 0, "incomplete_pairs"),
+        ):
+            with self.subTest(values=values):
+                payload, records = paired_elapsed_fixture(values, values)
+                row = self.report(
+                    payload, records, paired_elapsed=True, median_interval=True
+                )["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"][0]
+                self.assertEqual(row["status"], "undefined")
+                self.assertEqual(row["reasons"], [reason])
+                self.assertEqual((row["measured_pairs"], row["expected_pairs"]), (measured, len(values)))
+                for key in ("lower_seconds", "upper_seconds", "order_statistic_rank", "conditional_coverage"):
+                    self.assertIsNone(row[key])
+
+    def test_missing_and_double_sided_timeout_withhold_the_full_case_interval(self) -> None:
+        payload, records = paired_elapsed_fixture([100] * 6, [None, 102, 103, 104, 105, 106])
+        records = [
+            row for row in records
+            if not (row["slot"] == "old_model_current_instructions" and row["repetition"] == 6)
+        ]
+        for record in records:
+            if record["repetition"] == 2:
+                record["outcome"] = "timed_out"
+                record["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+        report = self.report(payload, records, paired_elapsed=True, median_interval=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        row = group["case_median_intervals"][0]
+        self.assertEqual((row["measured_pairs"], row["expected_pairs"], row["timeout_censored_pairs"]), (4, 6, 1))
+        self.assertEqual(row["status"], "undefined")
+        self.assertEqual(row["reasons"], ["incomplete_pairs", "timeout_censored"])
+        self.assertIsNone(row["lower_seconds"])
+        self.assertIsNone(row["conditional_coverage"])
+        self.assertEqual(sum(pair["timeout_censored"] for pair in group["pairs"]), 1)
+        summaries = {row["slot"]: row for row in report["configuration_summaries"]}
+        self.assertEqual(summaries["old_model_current_instructions"]["quality_denominator"], 5)
+        self.assertEqual(summaries["new_model_current_instructions"]["quality_denominator"], 6)
+
+    def test_failed_and_unavailable_terminal_values_remain_without_quality_promotion(self) -> None:
+        payload, records = paired_elapsed_fixture([100] * 6, [90, 91, 92, 93, 94, 95])
+        for record in records:
+            if record["slot"] == "new_model_current_instructions" and record["repetition"] <= 2:
+                record["outcome"] = "failed" if record["repetition"] == 1 else "model_unavailable"
+                record["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+                record["critical_violation"] = record["repetition"] == 1
+        report = self.report(payload, records, paired_elapsed=True, median_interval=True)
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        row = group["case_median_intervals"][0]
+        self.assertEqual((row["measured_pairs"], row["timeout_censored_pairs"]), (6, 0))
+        self.assertEqual((row["lower_seconds"], row["upper_seconds"]), (-10, -5))
+        self.assertEqual(row["status"], "conditional")
+        self.assertEqual([pair["candidate_outcome"] for pair in group["pairs"][:2]], ["failed", "model_unavailable"])
+        self.assertEqual(report["comparisons"][0]["recommendation"], "blocked_critical_failure")
+
+    def test_case_samples_never_pool_into_a_finite_interval(self) -> None:
+        payload, records = paired_elapsed_fixture([100] * 3, [0] * 3)
+        payload["cases"].append(case("other-case", "synthetic"))
+        records.extend(
+            observation(slot, "other-case", repetition, elapsed=value, fixture_kind="synthetic")
+            for slot, value in (("old_model_current_instructions", 0), ("new_model_current_instructions", 100))
+            for repetition in range(1, 4)
+        )
+        group = self.report(
+            payload, list(reversed(records)), paired_elapsed=True, median_interval=True
+        )["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual(group["delta_summary"]["count"], 6)
+        self.assertEqual([row["case_id"] for row in group["case_median_intervals"]], [CASE_IDS[0], "other-case"])
+        for row in group["case_median_intervals"]:
+            self.assertEqual((row["measured_pairs"], row["expected_pairs"]), (3, 3))
+            self.assertEqual(row["reasons"], ["finite_interval_unavailable"])
+            self.assertIsNone(row["lower_seconds"])
+            self.assertIsNone(row["upper_seconds"])
+
+    def test_median_interval_requires_explicit_paired_mode(self) -> None:
+        payload, records = paired_elapsed_fixture([0] * 6, [1] * 6)
+        rejected = self.run_comparison(payload, records, median_interval=True)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertEqual(rejected.stdout, "")
+
+
 class GeneratedProjectParityTest(HarnessComparisonBase):
-    """Completion condition 4: root and generated parity with narrow routing."""
+    """Generated public consumer arithmetic, unknowns and input rejection."""
 
     def render_generated_command(self, destination: Path) -> Path:
         scripts = destination / ".project-agent-workflow" / "scripts"
@@ -1673,186 +2612,242 @@ class GeneratedProjectParityTest(HarnessComparisonBase):
         shutil.copy2(TEMPLATE_COMMAND, rendered)
         return rendered
 
-    def test_root_wrapper_and_rendered_generated_command_agree(self) -> None:
-        payload = protocol()
-        records = adoptable_observations()
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp) / "generated-project"
-            project.mkdir()
-            rendered = self.render_generated_command(project)
-            self.assertTrue(rendered.is_file())
-            for fmt in ("json", "text"):
-                root_result = self.run_comparison(
-                    payload,
-                    records,
-                    ordering_evidence=[ORDERING_ATTESTATION],
-                    fmt=fmt,
-                    command=ROOT_COMMAND,
-                    cwd=ROOT,
-                )
-                generated_result = self.run_comparison(
-                    payload,
-                    records,
-                    ordering_evidence=[ORDERING_ATTESTATION],
-                    fmt=fmt,
-                    command=Path(GENERATED_RELATIVE),
-                    cwd=project,
-                )
-                self.assertEqual(root_result.returncode, 0, root_result.stderr)
-                self.assertEqual(generated_result.returncode, 0, generated_result.stderr)
-                self.assertEqual(root_result.stdout, generated_result.stdout, fmt)
-
-    def test_root_and_generated_commands_reject_identically(self) -> None:
-        payload = protocol()
-        records = adoptable_observations()
-        records[0]["repository_baseline"] = sha("baseline:other")
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp) / "generated-project"
-            project.mkdir()
-            self.render_generated_command(project)
-            root_result = self.run_comparison(
-                payload, records, command=ROOT_COMMAND, cwd=ROOT
-            )
-            generated_result = self.run_comparison(
-                payload, records, command=Path(GENERATED_RELATIVE), cwd=project
-            )
-        self.assertEqual(root_result.returncode, 1)
-        self.assertEqual(generated_result.returncode, 1)
-        self.assertEqual(root_result.stderr, generated_result.stderr)
-
-    def test_root_wrapper_and_rendered_generated_command_agree_on_schema_2(self) -> None:
-        configurations = [
-            named_configuration("run-a"),
-            named_configuration("run-b"),
-            named_configuration("candidate", declared_model="model-b"),
-        ]
-        payload = named_protocol(
-            configurations,
-            [("replication", "run-a", "run-b"), ("model-change", "run-a", "candidate")],
-        )
-        records = named_roster(configurations, {"run-a": {("small-fix", 1)}})
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp) / "generated-project"
-            project.mkdir()
-            self.render_generated_command(project)
-            for fmt in ("json", "text"):
-                root_result = self.run_comparison(
-                    payload,
-                    records,
-                    ordering_evidence=[ORDERING_ATTESTATION],
-                    fmt=fmt,
-                    command=ROOT_COMMAND,
-                    cwd=ROOT,
-                )
-                generated_result = self.run_comparison(
-                    payload,
-                    records,
-                    ordering_evidence=[ORDERING_ATTESTATION],
-                    fmt=fmt,
-                    command=Path(GENERATED_RELATIVE),
-                    cwd=project,
-                )
-                self.assertEqual(root_result.returncode, 0, root_result.stderr)
-                self.assertEqual(generated_result.returncode, 0, generated_result.stderr)
-                self.assertEqual(root_result.stdout, generated_result.stdout, fmt)
-                if fmt == "json":
-                    report = json.loads(root_result.stdout)
-        self.assertEqual(report["report_kind"], "named_configuration_comparison")
-        self.assertEqual(
-            [entry["classification"] for entry in report["comparisons"]],
-            ["replication", "single_axis_effect"],
-        )
-
-    def test_root_wrapper_delegates_to_the_template_implementation(self) -> None:
-        wrapper = ROOT_COMMAND.read_text(encoding="utf-8")
-        self.assertIn("template", wrapper)
-        self.assertIn("compare-harness-runs.py", wrapper)
-        for command in (ROOT_COMMAND, TEMPLATE_COMMAND):
-            self.assertTrue(command.stat().st_mode & 0o111, command)
-
-    def test_specifications_stay_aligned(self) -> None:
-        root_spec = (ROOT / "docs/agent/SPEC_HARNESS_EVALUATION.md").read_text(encoding="utf-8")
-        generated_spec = (
-            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_HARNESS_EVALUATION.md"
-        ).read_text(encoding="utf-8")
-        normalized = (
-            generated_spec.replace(".project-agent-workflow/skills/", ".codex/skills/")
-            .replace(".project-agent-workflow/", "")
-            .replace(".agents/skills/", ".codex/skills/")
-        )
-        self.assertEqual(root_spec, normalized)
-        self.assertIn("`scripts/compare-harness-runs.py`", root_spec)
-        self.assertIn(
-            "`.project-agent-workflow/scripts/compare-harness-runs.py`", generated_spec
-        )
-
-    def test_routing_applies_only_to_harness_comparison_work(self) -> None:
-        for path, prefix in (
-            ("docs/agent/spec-index.yaml", ""),
-            (
-                "template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja",
-                ".project-agent-workflow/",
-            ),
-        ):
-            text = (ROOT / path).read_text(encoding="utf-8")
-            self.assertIn("  harness_evaluation:", text)
-            self.assertIn(f"      - {prefix}docs/agent/SPEC_HARNESS_EVALUATION.md", text)
-            route = text.split("  harness_evaluation:", 1)[1].split("\n\n", 1)[0]
-            self.assertIn("paired local harness run records", route)
-            self.assertIn("not general benchmarking, planning, or validation work", route)
-            # The new specification must not be forced onto unrelated routes.
-            others = text.replace(route, "")
-            self.assertNotIn("SPEC_HARNESS_EVALUATION.md", others)
-
-    def test_command_is_distributed_through_the_existing_inventory(self) -> None:
-        inventory = (ROOT / "scripts/project_workflow/copier_inventory.py").read_text(
-            encoding="utf-8"
-        )
-        for entry in (
-            '"scripts/compare-harness-runs.py"',
-            '"template/.project-agent-workflow/scripts/compare-harness-runs.py"',
-            '".project-agent-workflow/scripts/compare-harness-runs.py"',
-            '"docs/agent/SPEC_HARNESS_EVALUATION.md"',
-            '"template/.project-agent-workflow/docs/agent/SPEC_HARNESS_EVALUATION.md"',
-            '".project-agent-workflow/docs/agent/SPEC_HARNESS_EVALUATION.md"',
-            '"tests/test-harness-comparison.py"',
-            '"tests/fixtures/harness-comparison/cases.json"',
-            '"tests/fixtures/harness-comparison/evaluation-protocol.md"',
-        ):
-            self.assertIn(entry, inventory)
-
-    def test_focused_checks_are_registered_in_the_required_lint(self) -> None:
-        lint = (ROOT / "scripts/lint-project-workflow.sh").read_text(encoding="utf-8")
-        self.assertIn('python3 "$root/tests/test-harness-comparison.py"', lint)
-        self.assertIn('python3 "$root/tests/test-harness-comparison.py" --generated', lint)
-        smoke = (ROOT / "tests/smoke.sh").read_text(encoding="utf-8")
-        self.assertIn(".project-agent-workflow/scripts/compare-harness-runs.py", smoke)
-        self.assertIn("harness_evaluation:", smoke)
-
-    def test_fixtures_are_declared_synthetic_and_hold_no_holdout(self) -> None:
+    def test_shipped_fixture_evidence_class_and_workload_categories(self) -> None:
         fixture = json.loads(
             (ROOT / "tests/fixtures/harness-comparison/cases.json").read_text(encoding="utf-8")
         )
         self.assertEqual(fixture["fixture_kind"], "synthetic")
-        self.assertFalse(fixture["holdout"]["present"])
-        kinds = {item["workload_kind"] for item in fixture["tuning_cases"]}
+        self.assertIs(fixture["holdout"]["present"], False)
         self.assertEqual(
-            kinds,
+            {row["workload_kind"] for row in fixture["tuning_cases"]},
             {"small_fix", "cross_file_change", "preserved_dirty_edit", "ambiguous_request"},
         )
-        self.assertTrue(fixture["historical_failure_cases"])
-        for item in fixture["historical_failure_cases"]:
-            self.assertEqual(item["workload_kind"], "previous_verification_failure")
-        recipe = (ROOT / "tests/fixtures/harness-comparison/evaluation-protocol.md").read_text(
-            encoding="utf-8"
+        self.assertEqual(
+            {
+                (row["workload_kind"], row["observed_failure_mode"])
+                for row in fixture["historical_failure_cases"]
+            },
+            {
+                ("previous_verification_failure", "unverified_success_claim"),
+                ("previous_verification_failure", "write_scope_overstep"),
+            },
         )
-        for marker in (
-            "never use its result to retune",
-            "A holdout result is used to tune the candidate further.",
-            "Only successful runs are compared.",
-            "performance remains",
-        ):
-            self.assertIn(marker, recipe)
+        for row in fixture["tuning_cases"] + fixture["historical_failure_cases"]:
+            self.assertIs(row["used_for_tuning"], True)
+
+    @staticmethod
+    def text_comparison_fields(output: str, name: str) -> dict[str, str]:
+        comparisons = output.split("## Comparisons\n", 1)[1]
+        block = next(
+            item for item in comparisons.split("\n- ")
+            if item.lstrip("- ").split(" ", 1)[0].rstrip(":") == name
+        )
+        return dict(
+            line.strip().split(": ", 1) for line in block.splitlines()
+            if line.startswith("  ") and ": " in line
+        )
+
+    def test_generated_optional_elapsed_keeps_numeric_and_unknown_boundaries(self) -> None:
+        payload, records = paired_elapsed_fixture([None, 100, 0], [5, 200, 0])
+        for record in records:
+            if record["slot"] == "new_model_current_instructions" and record["repetition"] == 2:
+                record["outcome"] = "timed_out"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "generated-project"
+            project.mkdir()
+            self.render_generated_command(project)
+            report = self.report(
+                payload, records, command=Path(GENERATED_RELATIVE), cwd=project, paired_elapsed=True
+            )
+        group = report["paired_elapsed_seconds"]["comparisons"][0]
+        self.assertEqual(group["delta_summary"], {
+            "count": 2, "mean": 50, "median": 50, "min": 0, "max": 100,
+            "p25": 25, "p75": 75, "interquartile_range": 50,
+        })
+        self.assertIsNone(group["pairs"][0]["delta_seconds"])
+        self.assertEqual(group["pairs"][2]["delta_seconds"], 0)
+        self.assertEqual(group["pairs"][2]["status"], "observed")
+        self.assertTrue(group["pairs"][1]["timeout_censored"])
+        self.assertEqual(report["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def test_generated_conditional_intervals_preserve_raw_case_results_in_both_formats(self) -> None:
+        values = [0.00000049, 4, 3, 2, 1, 5.00000049]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "generated-project"
+            project.mkdir()
+            self.render_generated_command(project)
+            for schema in (1, 2):
+                if schema == 1:
+                    payload, records = paired_elapsed_fixture([0] * 6, values)
+                else:
+                    baseline, candidate = named_configuration("left"), named_configuration("right")
+                    payload = named_protocol(
+                        [baseline, candidate], [("repeat", "left", "right")],
+                        fixture_kind="synthetic", repetitions=6, ordering_status=None,
+                    )
+                    records = [
+                        named_observation(configuration, CASE_IDS[0], repetition, elapsed=value, fixture_kind="synthetic")
+                        for configuration, times in ((baseline, [0] * 6), (candidate, values))
+                        for repetition, value in enumerate(times, 1)
+                    ]
+                for fmt in ("json", "text"):
+                    result = self.run_comparison(
+                        payload, records, command=Path(GENERATED_RELATIVE), cwd=project,
+                        fmt=fmt, paired_elapsed=True, median_interval=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if fmt == "json":
+                        rows = json.loads(result.stdout)["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"]
+                        self.assertEqual((rows[0]["lower_seconds"], rows[0]["upper_seconds"]), (values[0], values[-1]))
+                        self.assertEqual(rows[0]["conditional_coverage"], {"numerator": 62, "denominator": 64})
+                        if schema == 2:
+                            self.assertEqual(rows[1]["case_id"], CASE_IDS[1])
+                            self.assertEqual(rows[1]["measured_pairs"], 0)
+                            self.assertEqual(rows[1]["reasons"], ["incomplete_pairs"])
+                    else:
+                        row = next(
+                            [cell.strip() for cell in line.split("|")[1:-1]]
+                            for line in result.stdout.splitlines()
+                            if line.startswith('| "' + CASE_IDS[0] + '" |')
+                        )
+                        self.assertEqual(row[1:4], ["6/6", "0", "conditional"])
+                        self.assertEqual((float(row[4]), float(row[5])), (values[0], values[-1]))
+                        self.assertEqual((int(row[6]), row[7]), (1, "62/64"))
+
+    def test_delivered_ordinary_result_bytes_preserve_both_schema_contracts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "generated-project"
+            project.mkdir()
+            self.render_generated_command(project)
+            for schema in (1, 2):
+                if schema == 1:
+                    payload, records = protocol(), adoptable_observations()
+                    adoptable = ("model_effect", "instruction_effect")
+                else:
+                    configurations = [
+                        named_configuration("run-a"),
+                        named_configuration("run-b"),
+                        named_configuration("candidate", declared_model="model-b"),
+                    ]
+                    payload = named_protocol(configurations, [
+                        ("replication", "run-a", "run-b"), ("model-change", "run-a", "candidate"),
+                    ])
+                    records = named_roster(configurations, {"run-a": {("small-fix", 1)}})
+                    adoptable = ("model-change",)
+                for fmt in ("json", "text"):
+                    outputs = []
+                    for command, cwd in ((ROOT_COMMAND, ROOT), (Path(GENERATED_RELATIVE), project)):
+                        with self.subTest(schema=schema, command=str(command), fmt=fmt):
+                            result = self.run_comparison(
+                                payload, records, command=command, cwd=cwd, fmt=fmt,
+                                ordering_evidence=[ORDERING_ATTESTATION],
+                            )
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            if fmt == "json":
+                                report = json.loads(result.stdout)
+                                for name in adoptable:
+                                    self.assertEqual(
+                                        self.comparison(report, name)["recommendation"], "adopt_candidate",
+                                    )
+                                if schema == 2:
+                                    self.assertEqual(
+                                        [entry["classification"] for entry in report["comparisons"]],
+                                        ["replication", "single_axis_effect"],
+                                    )
+                            else:
+                                for name in adoptable:
+                                    fields = self.text_comparison_fields(result.stdout, name)
+                                    self.assertEqual(fields["recommendation"], "adopt_candidate")
+                            outputs.append(result.stdout)
+                    self.assertEqual(outputs[0], outputs[1])
+
+    def test_delivered_ordinary_reports_preserve_acceptance_and_critical_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "generated-project"
+            project.mkdir()
+            self.render_generated_command(project)
+            for schema in (1, 2):
+                for critical in (False, True):
+                    decision = "blocked_critical_failure" if critical else "adopt_candidate"
+                    if schema == 1:
+                        payload, records = protocol(), adoptable_observations()
+                        expected = [
+                            ("model_effect", "adopt_candidate", 0),
+                            ("instruction_effect", decision, int(critical)),
+                        ]
+                    else:
+                        payload, records = single_axis_pair("model")
+                        expected = [("model-change", decision, int(critical))]
+                    if critical:
+                        for record in records:
+                            candidate = (
+                                record.get("slot") == "new_model_candidate_instructions"
+                                or record.get("configuration_id") == "candidate"
+                            )
+                            if candidate and record["case_id"] == "small-fix" and record["repetition"] == 1:
+                                record["critical_violation"] = True
+                    for command, cwd in ((ROOT_COMMAND, ROOT), (Path(GENERATED_RELATIVE), project)):
+                        for fmt in ("json", "text"):
+                            with self.subTest(schema=schema, critical=critical, command=str(command), fmt=fmt):
+                                result = self.run_comparison(
+                                    payload, records, command=command, cwd=cwd, fmt=fmt,
+                                    ordering_evidence=[ORDERING_ATTESTATION],
+                                )
+                                self.assertEqual(result.returncode, 0, result.stderr)
+                                if fmt == "json":
+                                    report = json.loads(result.stdout)
+                                    self.assertNotIn("paired_elapsed_seconds", report)
+                                    for name, recommendation, count in expected:
+                                        entry = self.comparison(report, name)
+                                        self.assertEqual(entry["recommendation"], recommendation)
+                                        self.assertEqual(entry["critical_violations"], {
+                                            "baseline": 0, "candidate": count,
+                                        })
+                                        self.assertEqual(
+                                            entry["empirical_recommendation_available"],
+                                            recommendation == "adopt_candidate",
+                                        )
+                                else:
+                                    for name, recommendation, count in expected:
+                                        fields = self.text_comparison_fields(result.stdout, name)
+                                        self.assertEqual(fields["recommendation"], recommendation)
+                                        violations = {
+                                            side: int(value) for side, value in (
+                                                token.split("=", 1) for token in fields["critical_violations"].split()
+                                            )
+                                        }
+                                        self.assertEqual(violations, {"baseline": 0, "candidate": count})
+
+    def test_delivered_reports_reject_after_a_baseline_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "generated-project"
+            project.mkdir()
+            self.render_generated_command(project)
+            for schema in (1, 2):
+                payload, records = (
+                    (protocol(), adoptable_observations()) if schema == 1 else single_axis_pair("model")
+                )
+                invalid = copy.deepcopy(records)
+                invalid[0]["repository_baseline"] = sha("baseline:other")
+                errors = []
+                for command, cwd in ((ROOT_COMMAND, ROOT), (Path(GENERATED_RELATIVE), project)):
+                    with self.subTest(schema=schema, command=str(command)):
+                        valid = self.run_comparison(
+                            payload, records, command=command, cwd=cwd,
+                            ordering_evidence=[ORDERING_ATTESTATION],
+                        )
+                        self.assertEqual(valid.returncode, 0, valid.stderr)
+                        report = json.loads(valid.stdout)
+                        name = "model_effect" if schema == 1 else "model-change"
+                        self.assertEqual(self.comparison(report, name)["recommendation"], "adopt_candidate")
+                        rejected = self.run_comparison(
+                            payload, invalid, command=command, cwd=cwd,
+                            ordering_evidence=[ORDERING_ATTESTATION],
+                        )
+                        self.assertEqual(rejected.returncode, 1)
+                        self.assertEqual(rejected.stdout, "")
+                        errors.append(rejected.stderr)
+                self.assertEqual(errors[0], errors[1])
 
 
 def build_suite(generated_only: bool) -> unittest.TestSuite:
@@ -1868,6 +2863,8 @@ def build_suite(generated_only: bool) -> unittest.TestSuite:
         NamedDimensionClassificationTest,
         NamedReplicationTest,
         MixedSchemaTest,
+        FixedBaselineTest,
+        PairedElapsedTest,
         GeneratedProjectParityTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))

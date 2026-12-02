@@ -26,6 +26,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_log_manifest  # noqa: E402
+import observation_inputs  # noqa: E402
+import omp_session_observations  # noqa: E402
+import execution_journal_observations  # noqa: E402
 
 
 MAX_INPUT_FILES = 32
@@ -34,22 +37,13 @@ MAX_OUTPUT_BYTES = 256 * 1024
 REPORT_SCHEMA_VERSION = 1
 
 RESOURCE_OBSERVATION_SCHEMA_VERSION = 1
-CANDIDATE_MANIFEST_SCHEMA_VERSION = 2
+CANDIDATE_MANIFEST_SCHEMA_VERSION = 3
+LEGACY_CANDIDATE_MANIFEST_SCHEMA_VERSION = 2
 CANDIDATE_TELEMETRY_SCHEMA_VERSION = 1
 EXECUTION_STATE_SCHEMA_VERSION = 6
 
 TELEMETRY_MAX_DURATION_SECONDS = 31_536_000.0
 
-RESOURCE_METRICS = (
-    "provider_input_tokens",
-    "provider_cached_input_tokens",
-    "provider_output_tokens",
-    "provider_reasoning_tokens",
-    "model_response_count",
-    "compaction_count",
-    "helper_turn_count",
-    "tool_call_count",
-)
 EVIDENCE_SOURCES = ("external_transcript", "codex_hooks")
 # The model contract is owned by agent_log_manifest, which produces every
 # summary this command reports. Sourcing the constants and the source scan from
@@ -136,6 +130,15 @@ EXECUTION_REASON_FIELDS = (
     "descope_pending_reason_codes",
     "review_reason_codes",
 )
+PROJECTION_COUNTERS = (
+    "review_requests", "formal_reviews", "corrections_started",
+    "corrections_completed", "diagnosis_attempts", "reconstructions",
+)
+PROJECTION_REFERENCE_SLOTS = (
+    "route", "preflight", "review", "assessment", "open_review", "open_correction",
+    "failure", "diagnosis", "focused", "authoritative", "hold", "accepted",
+    "classification", "interrupted_correction",
+)
 
 # Values this command never derives. A reader sees each one only when a supplied
 # record observes it directly, so an unobserved quantity never becomes a total.
@@ -201,10 +204,53 @@ def digest_bytes(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def load_json_object(path: str) -> dict[str, Any]:
+def read_raw_digest_inputs(paths: list[str], label: str) -> list[dict[str, Any]]:
+    """Hash explicit opaque bytes without parsing or authenticating their contents."""
+    inputs = []
+    for number, path in enumerate(paths, 1):
+        source = Path(path).absolute()
+        if ".." in source.parts:
+            raise SummaryError(f"{label} input {number} has ambiguous path components")
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with observation_inputs.acquire_source(source, number) as descriptor:
+                status = os.fstat(descriptor)
+                if not stat.S_ISREG(status.st_mode):
+                    raise SummaryError(f"{label} input {number} must be a regular file")
+                if status.st_size > MAX_INPUT_BYTES:
+                    raise SummaryError(f"{label} input {number} exceeds the input byte bound")
+                while True:
+                    chunk = os.read(descriptor, min(65536, MAX_INPUT_BYTES + 1 - size))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_INPUT_BYTES:
+                        raise SummaryError(f"{label} input {number} exceeds the input byte bound")
+                    digest.update(chunk)
+        except (OSError, observation_inputs.ObservationError) as exc:
+            raise SummaryError(
+                f"{label} input {number} could not be acquired consistently"
+            ) from exc
+        inputs.append({
+            "input_number": number, "source_digest": "sha256:" + digest.hexdigest(),
+            "source_bytes": size,
+        })
+    return inputs
+
+
+def load_json_object(path: str, *, unique_schema8_objects: bool = False) -> dict[str, Any]:
     data = read_bounded_regular_file(path, "input record")
     try:
-        value = json.loads(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        value = json.loads(text)
+        if (unique_schema8_objects and isinstance(value, dict)
+                and value.get("schema_version") == 8
+                and classify(value, path) == "execution_state"):
+            # Preserve other record decoders; recheck only opt-in snapshots
+            # from the same text, releasing the first tree before replacement.
+            del value
+            value = json.loads(text, object_pairs_hook=observation_inputs.unique_object)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise SummaryError(f"input record is not valid UTF-8 JSON: {path}") from exc
     if not isinstance(value, dict):
@@ -589,10 +635,10 @@ def parse_run_manifest(payload: dict[str, Any], path: str, source_digest: str) -
     }
 
     raw_metrics = observations["metrics"]
-    if not isinstance(raw_metrics, dict) or set(raw_metrics) != set(RESOURCE_METRICS):
+    if not isinstance(raw_metrics, dict) or set(raw_metrics) != set(agent_log_manifest.RESOURCE_METRICS):
         raise SummaryError("resource observation metrics have an invalid exact field shape")
     metrics: dict[str, dict[str, Any]] = {}
-    for metric in RESOURCE_METRICS:
+    for metric in agent_log_manifest.RESOURCE_METRICS:
         observation = raw_metrics[metric]
         if not isinstance(observation, dict) or set(observation) != {"status", "value", "provenance"}:
             raise SummaryError(f"resource metric {metric} has an invalid exact field shape")
@@ -627,7 +673,10 @@ def parse_run_manifest(payload: dict[str, Any], path: str, source_digest: str) -
 
 
 def parse_candidate_manifest(payload: dict[str, Any], path: str, source_digest: str) -> dict[str, Any]:
-    if payload.get("schema_version") != CANDIDATE_MANIFEST_SCHEMA_VERSION:
+    if payload.get("schema_version") not in (
+        CANDIDATE_MANIFEST_SCHEMA_VERSION,
+        LEGACY_CANDIDATE_MANIFEST_SCHEMA_VERSION,
+    ):
         raise SummaryError(
             f"candidate manifest has an unsupported schema version: {payload.get('schema_version')}"
         )
@@ -676,8 +725,184 @@ def parse_candidate_manifest(payload: dict[str, Any], path: str, source_digest: 
     }
 
 
-def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str) -> dict[str, Any]:
-    if payload.get("schema_version") != EXECUTION_STATE_SCHEMA_VERSION:
+def _projection_digest(
+    value: Any, label: str, *, nullable: bool = False, empty: bool = False,
+) -> str | None:
+    if nullable and value is None:
+        return None
+    if empty and value == "":
+        return ""
+    if not isinstance(value, str) or not DIGEST_PATTERN.fullmatch(value):
+        raise SummaryError(f"execution projection {label} must be a sha256 digest")
+    return value
+
+
+def _projection_commit(value: Any, label: str, *, empty: bool = False) -> str | None:
+    if value is None or (empty and value == ""):
+        return value
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{40}", value) is None:
+        raise SummaryError(f"execution projection {label} must be a commit identifier")
+    return value
+
+
+def _parse_execution_projection(
+    payload: dict[str, Any], *, include_review_receipt: bool = False,
+    include_command_outputs: bool = False,
+    include_diagnosis_references: bool = False,
+    include_accepted_source_references: bool = False,
+) -> dict[str, Any]:
+    """Select declared metadata, not journal/receipt verification or policy gates."""
+    if type(payload["schema_version"]) is not int or payload.get("events") != []:
+        raise SummaryError("execution projection requires schema8 and no embedded history")
+    journal, work = payload.get("journal"), payload.get("current_work")
+    if not isinstance(journal, dict) or not isinstance(work, dict):
+        raise SummaryError("execution projection requires journal and current_work metadata")
+    if set(work) != set(PROJECTION_COUNTERS) | set(PROJECTION_REFERENCE_SLOTS):
+        raise SummaryError("execution projection current_work slots are missing or unsupported")
+    count = require_bounded_counter(journal.get("event_count"), "journal event_count")
+    references: list[dict[str, Any]] = []
+    null_slots: list[str] = []
+    sequences: dict[int, tuple[Any, Any]] = {}
+    digests: dict[str, int] = {}
+    command_counts: dict[str, int] = {}
+    command_values: dict[tuple[str, int, str], Any] = {}
+
+    def reference(raw: Any, pointer: str, *, review: bool = False) -> None:
+        if (not isinstance(raw, dict)
+                or not {"sequence", "event_digest", "target_digest", "evidence"} <= raw.keys()
+                or not isinstance(raw["evidence"], dict)):
+            raise SummaryError("execution projection reference metadata is malformed")
+        sequence = require_bounded_counter(raw["sequence"], "reference sequence")
+        if not 1 <= sequence <= count:
+            raise SummaryError("execution projection reference sequence is outside journal count")
+        event = _projection_digest(raw["event_digest"], "event_digest")
+        target = _projection_digest(raw["target_digest"], "target_digest", empty=True)
+        identity = (event, target)
+        if ((sequence in sequences and sequences[sequence] != identity)
+                or (event in digests and digests[event] != sequence)):
+            raise SummaryError("execution projection has conflicting reference identities")
+        sequences[sequence], digests[event] = identity, sequence
+        row = {"pointer": pointer, "sequence": sequence, "event_digest": event,
+               "target_digest": target}
+        if review:
+            evidence = raw["evidence"]
+            severities = evidence.get("finding_severities")
+            if (not isinstance(severities, list)
+                    or severities != [s for s in ("High", "Medium", "Low") if s in severities]):
+                raise SummaryError("execution projection review severities are malformed")
+            row["finding_severities"] = list(severities)
+            row["manifest_digest"] = _projection_digest(
+                evidence.get("manifest_digest"), "manifest_digest", nullable=True,
+            )
+            if include_review_receipt:
+                row["receipt_digest"] = _projection_digest(
+                    evidence.get("receipt_digest"), "receipt_digest", nullable=True,
+                )
+        if include_diagnosis_references and pointer == "/current_work/diagnosis":
+            evidence = raw["evidence"]
+            declared = {
+                key: _projection_digest(evidence.get(key), "diagnosis " + key, nullable=True)
+                for key in ("failure_digest", "review_receipt_digest", "invariant_digest",
+                            "reproduction_digest")
+            }
+            result = evidence.get("result")
+            if result is not None and result not in ("confirmed", "inconclusive", "disputed"):
+                raise SummaryError("execution projection diagnosis result is malformed")
+            row["diagnosis_references"] = {**declared, "result": result}
+        if include_command_outputs and pointer in (
+            "/current_work/focused", "/current_work/authoritative", "/current_work/failure",
+        ):
+            row["command_outputs"] = None
+            commands = raw["evidence"].get("commands")
+            if commands is not None:
+                if not isinstance(commands, list):
+                    raise SummaryError("execution projection command array is malformed")
+                if event in command_counts and command_counts[event] != len(commands):
+                    raise SummaryError("execution projection has conflicting command counts")
+                command_counts[event] = len(commands)
+                outputs = []
+                for index, command in enumerate(commands, 1):
+                    if not isinstance(command, dict):
+                        raise SummaryError("execution projection command metadata is malformed")
+                    output = _projection_digest(
+                        command.get("output_digest"), "command output_digest", nullable=True,
+                    )
+                    status = command.get("exit_status")
+                    if status is not None and type(status) is not int:
+                        raise SummaryError("execution projection command exit_status is malformed")
+                    for field, value in (("output_digest", output), ("exit_status", status)):
+                        if value is not None:
+                            key = (event, index, field)
+                            if key in command_values and command_values[key] != value:
+                                raise SummaryError("execution projection has conflicting command metadata")
+                            command_values[key] = value
+                    outputs.append({"command_index": index, "output_digest": output,
+                                    "exit_status": status})
+                row["command_outputs"] = outputs
+        references.append(row)
+
+    for slot in PROJECTION_REFERENCE_SLOTS:
+        raw, pointer = work[slot], "/current_work/" + slot
+        if raw is None:
+            null_slots.append(pointer)
+        elif slot == "interrupted_correction":
+            if not isinstance(raw, dict) or set(raw) != {"start", "disposition"}:
+                raise SummaryError("execution projection interrupted correction is malformed")
+            for part in ("start", "disposition"):
+                reference(raw[part], pointer + "/" + part)
+        else:
+            reference(raw, pointer, review=slot == "review")
+    references.sort(key=lambda row: (row["sequence"], row["pointer"]))
+    projection = {
+        "verification": "declared_only", "history": "not_loaded",
+        "journal_verified": "not_observed", "execution_authority": "not_observed",
+        "causal_attribution": "not_observed", "event_count_source": "declared_journal",
+        "genesis_digest": _projection_digest(payload.get("genesis_digest"), "genesis_digest"),
+        "journal_event_count": count, "counts_scope": "current_work_only",
+        "run_counts": {
+            key: require_bounded_counter(work[key], "current_work " + key)
+            for key in PROJECTION_COUNTERS
+        },
+        "null_slots": null_slots, "retained_references": references,
+    }
+    if include_accepted_source_references:
+        snapshot_commit = _projection_commit(
+            payload.get("accepted_source_head"), "accepted source head", empty=True,
+        )
+        accepted = work["accepted"]
+        retained_commit = None
+        retained = None
+        if accepted is not None:
+            retained_commit = _projection_commit(
+                accepted["evidence"].get("accepted_source_head"), "accepted reference commit",
+            )
+            retained = {
+                "pointer": "/current_work/accepted/evidence/accepted_source_head",
+                "value": retained_commit,
+                "sequence": accepted["sequence"],
+                "event_digest": accepted["event_digest"],
+                "target_digest": accepted["target_digest"],
+            }
+        if snapshot_commit and retained_commit and snapshot_commit != retained_commit:
+            raise SummaryError("execution projection accepted source declarations conflict")
+        projection["accepted_source_references"] = {
+            "snapshot": {"pointer": "/accepted_source_head", "value": snapshot_commit},
+            "retained": retained,
+            "correspondence": (
+                "matching_metadata" if snapshot_commit and retained_commit else "not_observed"
+            ),
+        }
+    return projection
+
+
+def parse_execution_state(
+    payload: dict[str, Any], path: str, source_digest: str, *,
+    include_review_receipt: bool = False,
+    include_command_outputs: bool = False,
+    include_diagnosis_references: bool = False,
+    include_accepted_source_references: bool = False,
+) -> dict[str, Any]:
+    if payload.get("schema_version") not in (EXECUTION_STATE_SCHEMA_VERSION, 8):
         raise SummaryError(
             f"execution state has an unsupported schema version: {payload.get('schema_version')}"
         )
@@ -704,6 +929,15 @@ def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str
         if event.get("event_type") != "elapsed_checkpoint":
             continue
         elapsed.append(require_duration(event.get("elapsed_seconds"), "elapsed checkpoint"))
+    projection = (
+        _parse_execution_projection(
+            payload, include_review_receipt=include_review_receipt,
+            include_command_outputs=include_command_outputs,
+            include_diagnosis_references=include_diagnosis_references,
+            include_accepted_source_references=include_accepted_source_references,
+        )
+        if payload["schema_version"] == 8 else None
+    )
     return {
         "kind": "execution_state",
         "path": path,
@@ -713,8 +947,9 @@ def parse_execution_state(payload: dict[str, Any], path: str, source_digest: str
         "state": state,
         "counters": counters,
         "reason_codes": reasons,
-        "event_count": len(events),
+        "event_count": projection["journal_event_count"] if projection else len(events),
         "elapsed_checkpoint_seconds": elapsed,
+        **({"projection": projection} if projection else {}),
     }
 
 
@@ -725,18 +960,39 @@ PARSERS = {
 }
 
 
-def load_records(paths: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Parse each explicit input once, deduplicating by identity and source digest."""
+def load_records(
+    paths: list[str], *, include_review_receipt: bool = False,
+    include_command_outputs: bool = False,
+    include_diagnosis_references: bool = False,
+    include_accepted_source_references: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read each explicit input once, deduplicating by identity and source digest."""
 
     records: list[dict[str, Any]] = []
     inventory: list[dict[str, Any]] = []
     seen: dict[tuple[str, str], str] = {}
     for path in paths:
-        loaded = load_json_object(path)
+        loaded = load_json_object(
+            path, unique_schema8_objects=(
+                include_review_receipt or include_command_outputs or include_diagnosis_references
+                or include_accepted_source_references
+            ),
+        )
         payload = loaded["payload"]
         source_digest = loaded["source_digest"]
         kind = classify(payload, path)
-        record = PARSERS[kind](payload, path, source_digest)
+        record = (
+            parse_execution_state(
+                payload, path, source_digest, include_review_receipt=include_review_receipt,
+                include_command_outputs=include_command_outputs,
+                include_diagnosis_references=include_diagnosis_references,
+                include_accepted_source_references=include_accepted_source_references,
+            )
+            if (include_review_receipt or include_command_outputs or include_diagnosis_references
+                or include_accepted_source_references)
+            and kind == "execution_state"
+            else PARSERS[kind](payload, path, source_digest)
+        )
         key = (record["kind"], record["identity"])
         previous = seen.get(key)
         if previous is None:
@@ -831,7 +1087,7 @@ def verify_evidence(
 def summarize_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     manifests = [record for record in records if record["kind"] == "run_manifest"]
     summary: dict[str, Any] = {}
-    for metric in RESOURCE_METRICS:
+    for metric in agent_log_manifest.RESOURCE_METRICS:
         buckets: dict[str, dict[str, Any]] = {}
         observed = 0
         for record in manifests:
@@ -1300,8 +1556,17 @@ def build_report(
     inventory: list[dict[str, Any]],
     evidence: list[dict[str, Any]],
     recomputed: set[str],
+    *,
+    review_receipts: list[dict[str, Any]] | None = None,
+    command_output_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    return {
+    manifests = {record["source_digest"] for record in records if record["kind"] == "run_manifest"}
+    output_numbers: dict[str, list[int]] | None = None
+    if command_output_inputs is not None:
+        output_numbers = {}
+        for source in command_output_inputs:
+            output_numbers.setdefault(source["source_digest"], []).append(source["input_number"])
+    report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "report_kind": "observed_run_resources",
         "inputs": inventory,
@@ -1336,20 +1601,20 @@ def build_report(
             if record["kind"] == "candidate_manifest"
         ],
         "execution_runs": [
-            {
-                "run_id": record["identity"],
-                "source_digest": record["source_digest"],
-                "plan_path": record["plan_path"],
-                "state": record["state"],
-                "event_count": record["event_count"],
-                "counters": record["counters"],
-                "reason_codes": record["reason_codes"],
-            }
+            execution_journal_observations.build_execution_run(
+                record, manifests, review_receipts=review_receipts,
+                command_output_numbers=output_numbers,
+            )
             for record in records
             if record["kind"] == "execution_state"
         ],
         "never_inferred": list(NEVER_INFERRED),
     }
+    if review_receipts is not None:
+        report["review_receipt_inputs"] = review_receipts
+    if command_output_inputs is not None:
+        report["command_output_inputs"] = command_output_inputs
+    return report
 
 
 def render_text(report: dict[str, Any]) -> str:
@@ -1526,7 +1791,58 @@ def render_text(report: dict[str, Any]) -> str:
             f"- {run['run_id']}: state={run['state']} events={run['event_count']} "
             f"stop_reason_codes={stops or 'none'} source_digest={run['source_digest']}"
         )
+        if "projection" in run:
+            projection = run["projection"]
+            lines.append(
+                "  projection: verification=declared_only history=not_loaded "
+                "journal_verified=not_observed execution_authority=not_observed "
+                "causal_attribution=not_observed event_count_source=declared_journal "
+                f"genesis_digest={projection['genesis_digest']}"
+            )
+            lines.append(f"  current_work_only counts: {projection['run_counts']}")
+            lines.append(f"  null_slots: {projection['null_slots']}")
+            if "receipt_verified" in projection:
+                lines.append(f"  receipt_verified={projection['receipt_verified']}")
+            if "accepted_source_references" in projection:
+                lines.append("  accepted_source_references=" + json.dumps(
+                    projection["accepted_source_references"], sort_keys=True,
+                ))
+            for reference in projection["retained_references"]:
+                lines.append(
+                    f"  {reference['pointer']}: sequence={reference['sequence']} "
+                    f"event_digest={reference['event_digest']} "
+                    f"target_digest={reference['target_digest'] or 'not_observed'} "
+                    f"finding_severities={reference.get('finding_severities', 'not_observed')} "
+                    f"manifest_digest={reference.get('manifest_digest') or 'not_observed'} "
+                    f"manifest_input_match={reference['manifest_input_match']}"
+                )
+                if "receipt_input_match" in reference:
+                    lines.append(
+                        f"    receipt_digest={reference['receipt_digest'] or 'not_observed'} "
+                        f"receipt_input_match={reference['receipt_input_match']} "
+                        f"receipt_input_numbers={reference['receipt_input_numbers']}"
+                    )
+                if "command_outputs" in reference:
+                    lines.append("    command_outputs=" + json.dumps(reference["command_outputs"], sort_keys=True))
+                if "diagnosis_references" in reference:
+                    lines.append("    diagnosis_references=" + json.dumps(reference["diagnosis_references"], sort_keys=True))
     lines.append("")
+    if "review_receipt_inputs" in report:
+        lines.append("## Explicit review receipt byte inputs")
+        for source in report["review_receipt_inputs"]:
+            lines.append(
+                f"- input {source['input_number']}: source_digest={source['source_digest']} "
+                f"source_bytes={source['source_bytes']}"
+            )
+        lines.append("")
+    if "command_output_inputs" in report:
+        lines.append("## Explicit command output byte inputs")
+        for source in report["command_output_inputs"]:
+            lines.append(
+                f"- input {source['input_number']}: source_digest={source['source_digest']} "
+                f"source_bytes={source['source_bytes']}"
+            )
+        lines.append("")
 
     billed = report["billed_cost"]
     lines.append("## Billed cost")
@@ -1558,7 +1874,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "inputs",
-        nargs="+",
+        nargs="*",
         help="explicit local run manifest, candidate manifest, or execution state files",
     )
     parser.add_argument(
@@ -1568,28 +1884,133 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         metavar="PATH",
         help="explicit raw evidence file to hash and bind to a declared evidence digest",
     )
+    parser.add_argument(
+        "--review-receipt", action="append", default=[], metavar="PATH",
+        help="explicit raw bytes to compare with a schema-8 review digest, never receipt verification",
+    )
+    parser.add_argument(
+        "--diagnosis-references", action="store_true",
+        help="project declared retained schema-8 diagnosis metadata, never diagnosis verification",
+    )
+    parser.add_argument(
+        "--accepted-source-references", action="store_true",
+        help="project declared schema-8 accepted source commits, never acceptance verification",
+    )
+    parser.add_argument(
+        "--command-output", action="append", default=[], metavar="PATH",
+        help="explicit opaque bytes to compare with retained schema-8 command output digests",
+    )
+    parser.add_argument(
+        "--command-references", action="store_true",
+        help="project retained schema-8 command declarations without raw files, never execution verification",
+    )
+    parser.add_argument(
+        "--omp-session", action="append", default=[], metavar="PATH",
+        help="explicit local OMP version-3 JSONL; metadata-only observations, never authority",
+    )
+    parser.add_argument(
+        "--execution-journal", action="append", default=[], metavar="PATH",
+        help="explicit schema-8 journal JSONL; source metadata only, never controller replay",
+    )
+    parser.add_argument(
+        "--reconstruction-links", action="store_true",
+        help="relate declared reconstruction metadata using only explicit execution journals",
+    )
+    parser.add_argument(
+        "--prior-execution-links", action="store_true",
+        help="relate declared accepted/null-transition source metadata using only explicit journals",
+    )
+    parser.add_argument(
+        "--parent-timeout-links", action="store_true",
+        help="relate declared parent-validation-timeout source metadata using only explicit journals",
+    )
+    parser.add_argument(
+        "--checked-repair-links", action="store_true",
+        help="relate declared checked-repair identities using only explicit journals, never repair verification",
+    )
+    parser.add_argument(
+        "--review-request-links", action="store_true",
+        help="relate declared review reservation digests within each explicit journal prefix, never review verification",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.reconstruction_links and not args.execution_journal:
+        parser.error("--reconstruction-links requires --execution-journal")
+    if args.prior_execution_links and not args.execution_journal:
+        parser.error("--prior-execution-links requires --execution-journal")
+    if args.parent_timeout_links and not args.execution_journal:
+        parser.error("--parent-timeout-links requires --execution-journal")
+    if args.checked_repair_links and not args.execution_journal:
+        parser.error("--checked-repair-links requires --execution-journal")
+    if args.review_request_links and not args.execution_journal:
+        parser.error("--review-request-links requires --execution-journal")
+    if not args.inputs and not args.omp_session and not args.execution_journal:
+        parser.error("at least one explicit input is required")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    supplied = list(args.inputs) + list(args.evidence)
+    supplied = (
+        list(args.inputs) + list(args.evidence) + list(args.omp_session)
+        + list(args.execution_journal) + list(args.review_receipt)
+        + list(args.command_output)
+    )
     try:
         if len(supplied) > MAX_INPUT_FILES:
             raise SummaryError(
                 f"at most {MAX_INPUT_FILES} explicit input files are supported; "
                 f"{len(supplied)} were supplied"
             )
-        records, inventory = load_records(list(args.inputs))
+        records, inventory = load_records(
+            list(args.inputs), include_review_receipt=bool(args.review_receipt),
+            include_command_outputs=bool(args.command_output) or args.command_references,
+            include_diagnosis_references=args.diagnosis_references,
+            include_accepted_source_references=args.accepted_source_references,
+        )
+        if args.review_receipt and not any("projection" in record for record in records):
+            raise SummaryError("--review-receipt requires an explicitly supplied schema-8 snapshot")
+        if args.command_output and not any("projection" in record for record in records):
+            raise SummaryError("--command-output requires an explicitly supplied schema-8 snapshot")
+        if args.command_references and not any("projection" in record for record in records):
+            raise SummaryError("--command-references requires an explicitly supplied schema-8 snapshot")
+        if args.diagnosis_references and not any("projection" in record for record in records):
+            raise SummaryError("--diagnosis-references requires an explicitly supplied schema-8 snapshot")
+        if args.accepted_source_references and not any("projection" in record for record in records):
+            raise SummaryError("--accepted-source-references requires an explicitly supplied schema-8 snapshot")
         evidence, supplied = verify_evidence(records, list(args.evidence))
         recomputed = verify_model_observations(records, supplied)
-        report = build_report(records, inventory, evidence, recomputed)
+        review_receipts = (
+            read_raw_digest_inputs(args.review_receipt, "review receipt") if args.review_receipt else None
+        )
+        command_outputs = (
+            read_raw_digest_inputs(args.command_output, "command output") if args.command_output else None
+        )
+        report = build_report(
+            records, inventory, evidence, recomputed, review_receipts=review_receipts,
+            command_output_inputs=command_outputs,
+        )
+        if args.omp_session:
+            report["omp_sessions"] = omp_session_observations.summarize(args.omp_session)
+        if args.execution_journal:
+            report["execution_journals"] = execution_journal_observations.summarize(
+                args.execution_journal, report["execution_runs"],
+                reconstruction_links=args.reconstruction_links,
+                prior_execution_links=args.prior_execution_links,
+                parent_timeout_links=args.parent_timeout_links,
+                checked_repair_links=args.checked_repair_links,
+                review_request_links=args.review_request_links,
+                review_request_byte_limit=MAX_OUTPUT_BYTES if args.review_request_links else None,
+            )
         try:
             if args.format == "json":
                 rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
             else:
                 rendered = render_text(report)
+                if args.omp_session:
+                    rendered += "\n" + omp_session_observations.render(report["omp_sessions"]) + "\n"
+                if args.execution_journal:
+                    rendered += "\n" + execution_journal_observations.render(report["execution_journals"]) + "\n"
         except (ValueError, OverflowError, RecursionError, MemoryError) as exc:
             raise SummaryError(f"report could not be rendered: {exc}") from exc
         try:
@@ -1601,7 +2022,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"report exceeds the {MAX_OUTPUT_BYTES}-byte output bound; "
                 "summarize fewer records per invocation"
             )
-    except SummaryError as exc:
+    except (SummaryError, observation_inputs.ObservationError) as exc:
         print(f"summarize-agent-run failed: {exc}", file=sys.stderr)
         return 1
     # The encoded bytes were already checked, so writing them avoids failing
@@ -1613,7 +2034,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         stream.write(encoded)
         stream.flush()
-    return 0
+    incomplete = (
+        (args.omp_session and not report["omp_sessions"]["complete_jsonl_inputs"])
+        or (args.execution_journal and not report["execution_journals"]["complete"])
+    )
+    return 1 if incomplete else 0
 
 
 if __name__ == "__main__":

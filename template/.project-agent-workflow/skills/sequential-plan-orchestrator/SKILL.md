@@ -1,13 +1,23 @@
 ---
 name: sequential-plan-orchestrator
-description: Execute numbered files in docs/plan/active sequentially by delegating one bounded plan at a time to the generated sequential_plan_worker agent, then reviewing, accepting, and updating dependent plans. Use when a project needs parent-controlled orchestration of multiple active implementation plans.
+description: Restore current work and execute numbered active plans sequentially under the effective project policy, with parent-owned acceptance and lifecycle. Use when starting or resuming parent-controlled orchestration of implementation plans.
 ---
 
 # Sequential Plan Orchestrator
 
-Process active plans as a parent-owned sequence. Keep implementation in the worker, keep acceptance and lifecycle decisions in the parent, and stop when a plan cannot be safely accepted.
+Process authorized work as a parent-owned sequence. Select implementation and delegation from the effective policy, not from historical skill instructions. Keep acceptance and lifecycle decisions in the parent.
 
-## Workflow
+## Startup And Resume
+
+1. Read `../decision-audit/references/implementation-preflight.md`, section Startup And Resume From Maintained State, before selecting work or reopening a decision. Use the existing current-work CLI or complete startup/resume advisory; do not reconstruct state from conversation or create another summary.
+2. For adopted `necessity-1`, use serial parent-direct execution under `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`, not the historical worker workflow below. Retain findings, holds, cumulative observations and unknown effects/history. Missing, stale, contradictory or unadopted evidence never selects a legacy fallback or grants permission.
+3. Reuse the admitted current execution when its gates permit the requested operation. Use existing `prepare-parent-direct` only for a genuinely new, published and admissible plan, from its exact managed task worktree with the canonical reviewer registry. Do not reinitialize a stopped or accepted run because the session changed; use only the formal transition reported by maintained state and verified by the existing gates.
+4. The parent owns exact-scope implementation, actual consumer smoke checks, independent exact-target review, every declared validation, product acceptance, commits, completion/archive and managed local publication. Current-work is advisory; each effect-facing gate still checks live ownership, source, policy and operation authority. Publication is complete only after the exact task worktree and temporary branch are removed.
+5. After acceptance, follow the maintained next action and current owner priority to select the next legitimately startable requirement. A pending published plan is not an initialized execution; an archived accepted plan is history, not unfinished implementation. Reuse unchanged approvals, but never infer new effects, control adoption or permission from a task name, candidate, empty view or old count.
+
+## Historical Worker Workflow
+
+Use this section only when the verified original governing policy actually requires the legacy bounded-worker path. Its worker, count and epoch instructions preserve that historical path; they do not govern prospective `necessity-1` work or supply a fallback for refused restoration.
 
 1. Read the active-plan index (`docs/plan/plan.md`) and select the one row whose `status` column is `in_progress` and whose plan file also declares `status: in_progress`.
    Reject zero or multiple runnable rows, duplicate ids or paths, index/file status mismatch, malformed rows, and a selected plan with unresolved predecessor inputs.
@@ -45,7 +55,7 @@ Process active plans as a parent-owned sequence. Keep implementation in the work
 9. After acceptance, re-read the active-plan index, select the next runnable plan by index status, and repeat.
    Finish with consolidated validation and remaining-risk reporting.
 
-## Boundaries
+## Historical Worker Boundaries
 
 - Finish a successful plan with `.project-agent-workflow/scripts/manage-plan-worktrees.py publish <plan>`, so the accepted commit reaches the source branch and neither the task worktree nor its temporary branch remains. Do not report success while either remains.
 - The worker may modify only the assigned plan's explicit write scope: unlisted clone paths, including `.git`, are read-only during execution, and the parent independently admits only an in-scope candidate patch.

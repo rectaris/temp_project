@@ -50,7 +50,7 @@ Run copy and update operations from a clean repository or a disposable clone so 
 
 The generated recurring update wrapper enforces that clean starting state and uses committed `HEAD` as the before-update content baseline.
 
-The default `python3 .project-agent-workflow/scripts/validate-copier-update.py --destination .` command and `validate(path)` library call require the exact-root Git worktree and committed ownership baseline. Git absence is not an implicit copy exemption. `--before-update` continues to require an exact-root, clean worktree.
+The default `python3 .project-agent-workflow/scripts/validate-copier-update.py --destination .` command and `validate(path)` library call require the exact-root Git worktree and committed ownership baseline. Git absence is no longer an implicit copy exemption. `--before-update` continues to require an exact-root, clean worktree.
 
 Only a deliberate fresh copy before Git initialization uses `--initial-copy` or `validate(path, initial_copy=True)`. The CLI flag is mutually exclusive with `--before-update`; never use it for an update. Copy mode refuses existing or enclosing Git repositories.
 
