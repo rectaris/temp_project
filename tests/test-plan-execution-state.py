@@ -15257,6 +15257,30 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
         return guard
 
+    def test_necessity_admission_refuses_unassigned_verification_before_effects(self):
+        self.setup_policy()
+        record = json.dumps({"acceptance_sha256": digest("Test acceptance."),
+                             "reason": "Live integration verification is not designed."})
+        text = self.f.plan.read_text()
+        self.assertIn("\n## Tasks\n", text)
+        self.f.plan.write_text(text.replace(
+            "\n## Tasks\n", f"validation_witness_unassigned:\n  - {record}\n\n## Tasks\n", 1))
+        self.source = self.commit("Publish pending verification")
+        refused = self.initialize(check=False)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("unassigned verification", refused.stderr)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+        prepared = self.cli("prepare-parent-direct", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry,
+            "--continuation-registry", self.base / "unused-unassigned-continuations.jsonl",
+            check=False)
+        self.assertNotEqual(prepared.returncode, 0, prepared.stdout)
+        self.assertIn("unassigned verification", prepared.stderr)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+
     def test_serial_file_edit_startup_rejects_guard_drift_before_callbacks(self):
         self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
                           validation=["git diff --check"], single=True)

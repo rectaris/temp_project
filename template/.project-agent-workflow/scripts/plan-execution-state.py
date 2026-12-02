@@ -6009,6 +6009,30 @@ def require_free_preparation_destinations(
             raise StateError(f"{label} destination is already occupied")
 
 
+def reject_unassigned_verification(plan_text: str) -> None:
+    """Refuse execution start while any acceptance item lacks a witness.
+
+    Match the canonical manifest reader's nonempty-list condition without
+    loading another controller. Refuse before any group claim or registry.
+    """
+
+    unassigned = False
+    for raw in plan_text.splitlines():
+        line = raw.rstrip()
+        if line.startswith("## "):
+            break
+        if not line.strip():
+            continue
+        if ":" in line and not line.startswith(" "):
+            key, rest = line.split(":", 1)
+            unassigned = key.strip() == "validation_witness_unassigned"
+            pending = unassigned and bool(rest.strip())
+        else:
+            pending = unassigned and line.lstrip().startswith("- ")
+        if pending:
+            raise StateError("unassigned verification cannot authorize execution start")
+
+
 def require_committed_active_plan(plan_arg: str, source_head: str) -> dict[str, str]:
     """Bind preparation to the exact committed bytes of one active plan.
 
@@ -6051,23 +6075,7 @@ def require_committed_active_plan(plan_arg: str, source_head: str) -> dict[str, 
         plan_text = plan_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise StateError("execution plan must be UTF-8") from exc
-    # Match the canonical manifest reader's nonempty-list condition without
-    # loading another controller. Refuse before any group claim or registry.
-    unassigned = False
-    for raw in plan_text.splitlines():
-        line = raw.rstrip()
-        if line.startswith("## "):
-            break
-        if not line.strip():
-            continue
-        if ":" in line and not line.startswith(" "):
-            key, rest = line.split(":", 1)
-            unassigned = key.strip() == "validation_witness_unassigned"
-            pending = unassigned and bool(rest.strip())
-        else:
-            pending = unassigned and line.lstrip().startswith("- ")
-        if pending:
-            raise StateError("unassigned verification cannot authorize execution start")
+    reject_unassigned_verification(plan_text)
     statuses = re.findall(r"^status: (.+)$", plan_text, flags=re.MULTILINE)
     if statuses[:1] != ["in_progress"]:
         raise StateError("parent-direct preparation requires an in_progress active plan")
@@ -11304,6 +11312,7 @@ def necessity_init(args: argparse.Namespace) -> None:
     plan = root / args.plan
     reject_symlink_ancestors(plan, include_target=True)
     text = plan.read_text(encoding="utf-8")
+    reject_unassigned_verification(text)
     manifest = text.split("\n## ", 1)[0]
     invariants = re.findall(r"^primary_invariant: (.+)$", manifest, re.MULTILINE)
     modes = re.findall(r"^implementation_mode: (.+)$", manifest, re.MULTILINE)
