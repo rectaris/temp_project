@@ -434,3 +434,6 @@ id	path
 581	docs/plan/checked/2026/11/16-31/581-bound-required-specification-reads-during-group-startup.md
 583	docs/plan/checked/2026/11/16-31/583-make-public-startup-capture-fixture-mask-independent.md
 582	docs/plan/checked/2026/11/16-31/582-bind-accepted-maintenance-to-retained-repair-source.md
+411	docs/plan/checked/2026/10/16-31/411-publish-advisory-python-scope-diagnostics.md
+412	docs/plan/checked/2026/10/16-31/412-correct-public-scope-diagnostic-runtime-boundary.md
+413	docs/plan/checked/2026/10/16-31/413-resolve-pr43-public-base-conflicts.md

@@ -2054,35 +2054,37 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
 
     def test_scope_candidates_find_project_owned_seed_counterparts_in_both_directions(self):
-        root_path = "docs/agent/opencode-go.json"
-        template_path = "template/docs/agent/opencode-go.json.jinja"
-        for reverse in (False, True):
-            with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                declared, counterpart = ((template_path, root_path) if reverse else
-                                         (root_path, template_path))
-                document, source = self.scope_fixture(root, declared)
-                before = source.read_bytes()
-                digest, _ = self.module().check_authoring_input(root, source, profile="root")
-                same_digest, report = self.module().check_authoring_input(
-                    root, source, profile="root", scope_candidates=True
-                )
-                rows = self.scope_rows(report)
-                candidate = next(item for item in rows if item["relation"] == "counterpart"
-                                 and item["path"] == counterpart)
-                self.assertEqual("review_required", candidate["status"])
-                generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
-                                 and item["related_path"] == root_path)
-                self.assertEqual("unknown", generated["status"])
-                registration = next(item for item in rows if item["relation"] == "update_registration"
+        for root_path, template_path in (
+            ("docs/agent/opencode-go.json", "template/docs/agent/opencode-go.json.jinja"),
+            ("docs/agent/git-retirement.yaml", "template/docs/agent/git-retirement.yaml.jinja"),
+        ):
+            for reverse in (False, True):
+                with self.subTest(root_path=root_path, reverse=reverse), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    declared, counterpart = ((template_path, root_path) if reverse else
+                                             (root_path, template_path))
+                    document, source = self.scope_fixture(root, declared)
+                    before = source.read_bytes()
+                    digest, _ = self.module().check_authoring_input(root, source, profile="root")
+                    same_digest, report = self.module().check_authoring_input(
+                        root, source, profile="root", scope_candidates=True
+                    )
+                    rows = self.scope_rows(report)
+                    candidate = next(item for item in rows if item["relation"] == "counterpart"
+                                     and item["path"] == counterpart)
+                    self.assertEqual("review_required", candidate["status"])
+                    generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
+                                     and item["related_path"] == root_path)
+                    self.assertEqual("unknown", generated["status"])
+                    registration = next(item for item in rows if item["relation"] == "update_registration"
+                                        and item["related_path"] == template_path)
+                    self.assertEqual("covered", registration["status"])
+                    consumer = next(item for item in rows if item["relation"] == "update_consumer"
                                     and item["related_path"] == template_path)
-                self.assertEqual("covered", registration["status"])
-                consumer = next(item for item in rows if item["relation"] == "update_consumer"
-                                and item["related_path"] == template_path)
-                self.assertEqual("unknown", consumer["status"])
-                self.assertEqual(digest, same_digest)
-                self.assertEqual(before, source.read_bytes())
-                self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
+                    self.assertEqual("unknown", consumer["status"])
+                    self.assertEqual(digest, same_digest)
+                    self.assertEqual(before, source.read_bytes())
+                    self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
 
     def test_scope_candidates_respect_actual_ownership_byte_boundary(self):
         for index, profile in enumerate(("root", "generated")):

@@ -3113,6 +3113,7 @@ assert_capability_distribution "$browser_legacy_out"
 opencode_go_out="$tmp/opencode-go-fresh-copy"
 run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
   --data-file "$root/tests/fixtures/broad.answers.yml" "$update_source" "$opencode_go_out" >/dev/null
+run_python_source_case "$opencode_go_out"
 test -f "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
 cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
   "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"

@@ -1823,6 +1823,8 @@ def check_authoring_input(
     render_plan(document, plan_id)
     report = render_report(document, digest, next_plan_id=plan_id, plan_path=relative)
     if scope_candidates:
+        # The ordinary human report can also contain admitted Unicode line
+        # separators; do not let those inject diagnostic-prefixed records.
         report = report.translate({0x85: r"\u0085", 0x2028: r"\u2028", 0x2029: r"\u2029"})
         report += _scope_candidate_report(root, document["write_scope"], profile, scope_deadline)
     return digest, report
