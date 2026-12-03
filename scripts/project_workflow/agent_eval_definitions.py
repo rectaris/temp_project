@@ -1232,18 +1232,26 @@ def configuration_dimensions(
 ) -> dict[str, Any]:
     selection = configuration["harness_profile_selection"]
     asset_digests = {asset["path"]: asset["digest"] for asset in configuration["instruction_assets"]}
+    # The prompt concatenates the assets in their declared order, so the
+    # effective order is part of what the configuration is. The digest map
+    # alone cannot tell two orders apart, so the order is bound beside it:
+    # declared assets first, then the selected revisions, exactly as the
+    # prompt builder concatenates them.
+    asset_order = [asset["path"] for asset in configuration["instruction_assets"]]
     if selection is not None:
         # The selected supplemental assets are instructions the configuration
         # uses, so they are bound beside its declared assets.
         asset_digests.update(
             {item["asset_path"]: item["content_digest"] for item in selection["selected_revisions"]}
         )
+        asset_order.extend(item["asset_path"] for item in selection["selected_revisions"])
     return {
         "harness": {"backend": configuration["backend"], "runtime": configuration["runtime"]},
         "declared_model": configuration["model"],
         "reasoning_settings": configuration["reasoning_settings"],
         "instructions": {
             "instruction_asset_digests": asset_digests,
+            "instruction_asset_order": asset_order,
             "harness_profile_selection_digest": None if selection is None else selection["digest"],
         },
         "capability_registry_digest": registry_digest,
