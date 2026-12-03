@@ -953,6 +953,33 @@ class ResolveTest(ResolverFixture):
         digests = [item["configuration_digest"] for item in parsed["configurations"].values()]
         self.assertEqual(len(set(digests)), 2)
 
+    def test_instruction_asset_order_changes_the_configuration_identity(self) -> None:
+        # The prompt concatenates the assets in declared order, so two
+        # configurations holding the same assets in opposite orders are
+        # different configurations, not a replication pair.
+        (self.root / "evals/prompts/advice.md").write_text(
+            "# Advice\n\n- Keep changes small.\n", encoding="utf-8"
+        )
+        assets = ["evals/prompts/task-frame-v1.md", "evals/prompts/advice.md"]
+        edit_json(self.root, CONFIGURATION, lambda v: v.update(instruction_assets=assets))
+        edit_json(self.root, REPLICA, lambda v: v.update(instruction_assets=list(reversed(assets))))
+        record = self.assert_resolves()
+        current, replica = record["configurations"]
+        self.assertEqual(
+            current["dimensions"]["instructions"]["instruction_asset_digests"],
+            replica["dimensions"]["instructions"]["instruction_asset_digests"],
+        )
+        self.assertEqual(current["dimensions"]["instructions"]["instruction_asset_order"], assets)
+        self.assertEqual(
+            replica["dimensions"]["instructions"]["instruction_asset_order"], list(reversed(assets))
+        )
+        self.assertNotEqual(current["configuration_digest"], replica["configuration_digest"])
+        parsed = comparison.parse_protocol(str(self.output / "protocol.json"))
+        entry = parsed["comparisons"][0]
+        self.assertEqual(
+            (entry["classification"], entry["axis"]), ("single_axis_effect", "instructions")
+        )
+
     def cells(self) -> list[tuple]:
         matrix = read_json(self.output, "matrix.json")
         return [(run["repetition"], run["case_id"], run["configuration_id"]) for run in matrix["runs"]]

@@ -370,6 +370,7 @@ BASE_DIMENSIONS = {
     "reasoning_settings": {"supported": True, "effort": "medium"},
     "instructions": {
         "instruction_asset_digests": {"AGENTS.md": sha("instructions-current")},
+        "instruction_asset_order": ["AGENTS.md"],
         "harness_profile_selection_digest": sha("harness-profile:empty"),
     },
     "capability_registry_digest": sha("capability-registry:1"),
@@ -385,6 +386,7 @@ SINGLE_AXIS_CHANGES = {
     "instructions": {
         "instructions": {
             "instruction_asset_digests": {"AGENTS.md": sha("instructions-candidate")},
+            "instruction_asset_order": ["AGENTS.md"],
             "harness_profile_selection_digest": sha("harness-profile:candidate"),
         }
     },
@@ -1547,6 +1549,37 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
         self.assertEqual(entry["axis"], "instructions")
         self.assertIn("instruction_change_not_observed", entry["evidence_blockers"])
         self.assertEqual(entry["recommendation"], "insufficient_evidence")
+
+    def test_an_instruction_order_only_change_is_an_instructions_axis_effect(self) -> None:
+        # The digest map is identical on both sides: only the order the
+        # prompt concatenates the assets differs, so the pair must not be
+        # classified as a replication.
+        digests = {"AGENTS.md": sha("instructions-a"), "docs/guide.md": sha("instructions-b")}
+        baseline_instructions = {
+            "instruction_asset_digests": digests,
+            "instruction_asset_order": ["AGENTS.md", "docs/guide.md"],
+            "harness_profile_selection_digest": sha("harness-profile:empty"),
+        }
+        candidate_instructions = {
+            "instruction_asset_digests": digests,
+            "instruction_asset_order": ["docs/guide.md", "AGENTS.md"],
+            "harness_profile_selection_digest": sha("harness-profile:empty"),
+        }
+        configurations = [
+            named_configuration("baseline", instructions=baseline_instructions),
+            named_configuration("candidate", instructions=candidate_instructions),
+        ]
+        self.assertNotEqual(
+            configurations[0]["configuration_digest"], configurations[1]["configuration_digest"]
+        )
+        payload = named_protocol(configurations, [("order", "baseline", "candidate")])
+        records = named_roster(configurations, {"baseline": {("small-fix", 1)}})
+        entry = self.comparison(
+            self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION]), "order"
+        )
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "instructions")
+        self.assertEqual(entry["differing_dimensions"], ["instructions"])
 
     def test_two_differing_dimensions_are_a_configuration_comparison(self) -> None:
         configurations = [
