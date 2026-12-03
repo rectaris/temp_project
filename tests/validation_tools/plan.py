@@ -849,6 +849,95 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     with self.assertRaises(module.PlanError):
                         module.validate_admission_record(values)
 
+    def light_plan_text(self, **overrides: str) -> str:
+        """Render one light Tier 1 plan manifest on the reduced admission set."""
+
+        fields = {
+            "plan_purpose": "plan_purpose: implementation\n",
+            "light_tier_1": "light_tier_1: true\n",
+            "implementation_tier": "implementation_tier: 1\n",
+            "primary_invariant": (
+                "primary_invariant: The loader keeps rejecting malformed configuration.\n"
+            ),
+            "write_scope": "write_scope:\n  - scripts/tool.py\n",
+            "focused_validation": "focused_validation:\n  - python3 tests/focused.py\n",
+            "acceptance": "acceptance:\n  - The loader rejects the malformed value.\n",
+        }
+        fields.update(overrides)
+        return (
+            "status: in_progress\n"
+            + "".join(fields[key] for key in fields)
+            + "validation:\n  - git diff --check\n\n## Tasks\n"
+        )
+
+    def test_planlib_admits_a_light_tier_one_plan_on_the_reduced_set(self) -> None:
+        module = load_module(PLANLIB, "light_admission_planlib")
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.md"
+            plan.write_text(self.light_plan_text(), encoding="utf-8")
+            values = module.parse_manifest(plan)
+            self.assertTrue(module.has_admission_record(values))
+            self.assertEqual(module.validate_admission_record(values), [])
+
+    def test_planlib_rejects_light_admission_mutations(self) -> None:
+        module = load_module(PLANLIB, "light_admission_mutation_planlib")
+        mutations = {
+            "tier two": {"implementation_tier": "implementation_tier: 2\n"},
+            "missing invariant": {"primary_invariant": "primary_invariant:\n"},
+            "placeholder invariant": {"primary_invariant": "primary_invariant: TBD\n"},
+            "evidence present": {
+                "feasibility_evidence": (
+                    "feasibility_evidence:\n"
+                    '  - {"kind":"existing_mechanism","evidence":"The loader already rejects it."}\n'
+                )
+            },
+            "conditions present": {
+                "completion_conditions": (
+                    "completion_conditions:\n  - The loader rejects the malformed value.\n"
+                )
+            },
+            "completion witness map present": {
+                "completion_witness_map": (
+                    'completion_witness_map:\n  - {"condition_sha256":"%s","witness":"python3 tests/focused.py"}\n'
+                    % self.witness_digest("The loader rejects the malformed value.")
+                )
+            },
+            "validation witness map present": {
+                "validation_witness_map": (
+                    'validation_witness_map:\n  - {"acceptance_sha256":"%s","stage":"focused","witness":"python3 tests/focused.py"}\n'
+                    % self.witness_digest("The loader rejects the malformed value.")
+                )
+            },
+            "validation witness schema present": {
+                "validation_witness_schema": "validation_witness_schema: 1\n"
+            },
+            "integration gates": {
+                "integration_gates": (
+                    "integration_gates:\n  - Merge after the companion plan checks.\n"
+                )
+            },
+            "zero acceptance items": {"acceptance": "acceptance:\n"},
+            "two acceptance items": {
+                "acceptance": (
+                    "acceptance:\n"
+                    "  - The loader rejects the malformed value.\n"
+                    "  - A second acceptance item.\n"
+                )
+            },
+            "missing focused validation": {"focused_validation": "focused_validation:\n"},
+            "plan lifecycle only scope": {
+                "write_scope": "write_scope:\n  - docs/plan/active/900-record.md\n"
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.md"
+            for label, overrides in mutations.items():
+                with self.subTest(mutation=label):
+                    plan.write_text(self.light_plan_text(**overrides), encoding="utf-8")
+                    values = module.parse_manifest(plan)
+                    with self.assertRaises(module.PlanError):
+                        module.validate_admission_record(values)
+
     def tier_one_plan_text(self, acceptance: list[str]) -> str:
         """Render one admitted Tier 1 plan carrying the given acceptance items."""
 
