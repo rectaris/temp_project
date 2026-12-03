@@ -2529,6 +2529,36 @@ class PlanAuthoringTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             policy.check_plan_admission(relative, policy.parse_plan_manifest(smuggled))
 
+        gated = text.replace(
+            "write_scope:", "integration_gates:\n  - Merge after the companion plan.\nwrite_scope:", 1
+        )
+        with self.assertRaises(SystemExit):
+            policy.check_plan_admission(relative, policy.parse_plan_manifest(gated))
+
+    def test_created_plan_admission_accepts_the_reduced_light_set(self):
+        restructure = load_module(
+            ROOT / "scripts/restructure-plan.py", "restructure_for_light_admission"
+        )
+        module = self.module()
+        for profile in ("root", "generated"):
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, self.light_input(profile))
+                    digest, _ = module.check_authoring_input(root, source, profile=profile)
+                    path = module.write_authoring_input(
+                        root, source, expected_digest=digest, profile=profile
+                    )
+                    text = (root / path).read_text(encoding="utf-8")
+                manifest = restructure.parse_manifest(text)
+                restructure.validate_created_plan_admission(manifest, "light plan")
+
+                heavy_text = text.replace("light_tier_1: true\n", "")
+                with self.assertRaises(restructure.RestructureError):
+                    restructure.validate_created_plan_admission(
+                        restructure.parse_manifest(heavy_text), "unmarked plan"
+                    )
+
     def test_claim_wording_does_not_change_the_structural_decision(self):
         """The check proves references and digests, never that a witness establishes a condition."""
 
