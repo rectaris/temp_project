@@ -67,6 +67,7 @@ ADMISSION_SCALAR_KEYS = {
     "implementation_tier",
     "light_tier_1",
     "primary_invariant",
+    "validation_witness_schema",
 }
 ADMISSION_LIST_KEYS = {
     "acceptance",
@@ -76,6 +77,8 @@ ADMISSION_LIST_KEYS = {
     "completion_conditions",
     "completion_witness_map",
     "validation_witness_unassigned",
+    "integration_gates",
+    "validation_witness_map",
 }
 TIER_ONE_VALUE = "1"
 PLAN_FILE_RE = re.compile(r"([0-9]{3})-[a-z0-9][a-z0-9-]*\.md")
@@ -3428,9 +3431,21 @@ def check_light_plan_admission(relative: str, values: dict[str, str | list[str]]
     invariant = values.get("primary_invariant", "")
     if not bounded_admission_text(invariant, 400):
         fail(f"{relative} a light Tier 1 plan requires a bounded primary_invariant")
-    for field in ("feasibility_evidence", "completion_conditions", "completion_witness_map"):
+    for field in (
+        "feasibility_evidence",
+        "completion_conditions",
+        "completion_witness_map",
+        "validation_witness_map",
+    ):
         if values[field]:
             fail(f"{relative} a light Tier 1 plan omits {field}")
+    if values.get("validation_witness_schema", ""):
+        fail(f"{relative} a light Tier 1 plan omits validation_witness_schema")
+    if values["integration_gates"]:
+        fail(
+            f"{relative} a light Tier 1 plan declares no integration gates; "
+            "integration work follows the full admission contract"
+        )
     if values.get("validation_witness_unassigned"):
         fail(f"{relative} a light Tier 1 plan cannot leave its verification unassigned")
     acceptance = values["acceptance"]

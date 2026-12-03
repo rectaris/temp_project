@@ -209,6 +209,9 @@ if [ "$light_tier_1" = "1" ]; then
     echo "exactly one --acceptance item, and at least one --focused-validation command" >&2
     exit 2
   fi
+elif [ -n "$acceptance_items" ] || [ -n "$focused_items" ] || [ -n "$primary_invariant" ]; then
+  echo "--acceptance, --focused-validation and --primary-invariant require --light-tier-1" >&2
+  exit 2
 elif [ -z "$purpose" ] || [ -z "$write_scope_items" ] || [ -z "$feasibility_items" ] \
   || [ -z "$completion_items" ] || [ -z "$witness_items" ]; then
   usage
