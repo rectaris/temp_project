@@ -66,6 +66,7 @@ SCALAR_KEYS = {
     "implementation_risk",
     "implementation_ambiguity",
     "implementation_tier",
+    "light_tier_1",
     "expected_output",
     "checked_summary_ja",
     "completion_deferred_reason",
@@ -1944,6 +1945,65 @@ def product_changing_write_scope(write_scope: list[str]) -> list[str]:
     ]
 
 
+def validate_light_admission_record(
+    values: dict[str, str | list[str]],
+) -> list[dict[str, str]]:
+    """Validate the reduced admission contract of one light Tier 1 plan.
+
+    A light plan declares that its change satisfies every light-boundary
+    condition, and that declaration replaces the admission fields it omits.
+    The reduced set is admitted only while the plan stays inside that
+    declaration: exactly one acceptance item, no integration gates, and none
+    of the omitted fields present. Anything else is the full contract below.
+    """
+
+    tier = manifest_scalar(values, "implementation_tier").strip()
+    if tier and tier != TIER_ONE_VALUE:
+        raise PlanError("a light Tier 1 plan requires implementation_tier: 1")
+    invariant = manifest_scalar(values, "primary_invariant").strip()
+    bounded_admission_text(invariant, "primary_invariant", 400)
+    for field in (
+        "feasibility_evidence",
+        "completion_conditions",
+        "completion_witness_map",
+        "validation_witness_map",
+    ):
+        if values.get(field) not in (None, "", []):
+            raise PlanError(f"a light Tier 1 plan omits {field}")
+    if manifest_scalar(values, "validation_witness_schema").strip():
+        raise PlanError("a light Tier 1 plan omits validation_witness_schema")
+    integration_gates = values.get("integration_gates", [])
+    if not isinstance(integration_gates, list):
+        raise PlanError("plan integration_gates must be a list")
+    if integration_gates:
+        raise PlanError(
+            "a light Tier 1 plan declares no integration gates; integration "
+            "work follows the full admission contract"
+        )
+    acceptance = values.get("acceptance", [])
+    if not isinstance(acceptance, list):
+        raise PlanError("plan acceptance must be a list")
+    if len(acceptance) != 1:
+        raise PlanError(
+            "a light Tier 1 plan requires exactly one acceptance item, not "
+            f"{len(acceptance)}; a plan that needs several acceptance items is Tier 2"
+        )
+    focused = values.get("focused_validation", [])
+    if not isinstance(focused, list) or not focused:
+        raise PlanError("a light Tier 1 plan declares focused_validation commands")
+    for index, command in enumerate(focused, start=1):
+        bounded_admission_text(command, f"focused_validation entry {index}", 400)
+    write_scope = values.get("write_scope", [])
+    if not isinstance(write_scope, list):
+        raise PlanError("plan write_scope must be a list")
+    if not product_changing_write_scope(write_scope):
+        raise PlanError(
+            "plan_purpose: implementation requires a write_scope path outside "
+            "plan-lifecycle records"
+        )
+    return []
+
+
 def validate_admission_record(
     values: dict[str, str | list[str]],
 ) -> list[dict[str, str]]:
@@ -1952,6 +2012,8 @@ def validate_admission_record(
     purpose = manifest_scalar(values, "plan_purpose").strip()
     if purpose not in PLAN_PURPOSE_VALUES:
         raise PlanError("plan_purpose must be implementation")
+    if manifest_scalar(values, "light_tier_1").strip() == "true":
+        return validate_light_admission_record(values)
 
     for key in ("feasibility_evidence", "completion_conditions", "completion_witness_map",
                 "focused_validation", "write_scope"):

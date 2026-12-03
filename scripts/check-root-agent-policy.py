@@ -60,7 +60,14 @@ ADMISSION_LIFECYCLE_PREFIXES = (
     ".agent-logs/",
     ".agent-artifacts/",
 )
-ADMISSION_SCALAR_KEYS = {"status", "plan_purpose", "execution_group", "implementation_tier"}
+ADMISSION_SCALAR_KEYS = {
+    "status",
+    "plan_purpose",
+    "execution_group",
+    "implementation_tier",
+    "light_tier_1",
+    "primary_invariant",
+}
 ADMISSION_LIST_KEYS = {
     "acceptance",
     "write_scope",
@@ -392,7 +399,7 @@ TIER_ZERO_FILE_MENTIONS = 8
 # fails until it is re-reviewed here. Both specs share one digest because this
 # section carries no command path for the generated rewrite to change.
 TIER_ZERO_SECTION_DIGEST = (
-    "sha256:734d9a1632c0c54710229919359dfc5baf9430f243b07da489ca975501572779"
+    "sha256:8dea24a76914faae2f03c6f26f444dea3af53fb897a26718951e796bfe21626b"
 )
 
 
@@ -641,10 +648,13 @@ def check_validation_witness_migration_policy() -> None:
 def validation_witness_map_policy_statement(
     relative: str, markers: tuple[str, ...]
 ) -> str:
+    # The admission rule also names the map while stating the light Tier 1
+    # exception, so the policy statement is the line that carries the schema
+    # declaration, not every line that mentions the field.
     matches = [
         line.strip().lower()
         for line in read(relative).splitlines()
-        if VALIDATION_WITNESS_MAP_MARKER in line
+        if VALIDATION_WITNESS_MAP_MARKER in line and "validation_witness_schema: 1" in line
     ]
     if len(matches) != 1:
         fail(
@@ -3404,6 +3414,51 @@ def admission_digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def check_light_plan_admission(relative: str, values: dict[str, str | list[str]]) -> None:
+    """Require the reduced authorization a light Tier 1 plan declares.
+
+    The declaration that the light-boundary conditions hold replaces the
+    omitted fields, so admission checks the reduced set itself: Tier 1, a
+    bounded primary invariant, exactly one acceptance item, declared focused
+    commands, a product-changing write scope, and none of the omitted fields.
+    """
+
+    if values.get("implementation_tier", "") != TIER_ONE_VALUE:
+        fail(f"{relative} a light Tier 1 plan requires implementation_tier: 1")
+    invariant = values.get("primary_invariant", "")
+    if not bounded_admission_text(invariant, 400):
+        fail(f"{relative} a light Tier 1 plan requires a bounded primary_invariant")
+    for field in ("feasibility_evidence", "completion_conditions", "completion_witness_map"):
+        if values[field]:
+            fail(f"{relative} a light Tier 1 plan omits {field}")
+    if values.get("validation_witness_unassigned"):
+        fail(f"{relative} a light Tier 1 plan cannot leave its verification unassigned")
+    acceptance = values["acceptance"]
+    assert isinstance(acceptance, list)
+    if len(acceptance) != 1:
+        fail(
+            f"{relative} a light Tier 1 plan requires exactly one acceptance "
+            f"item, not {len(acceptance)}; a plan that needs several acceptance "
+            "items is Tier 2"
+        )
+    focused = values["focused_validation"]
+    assert isinstance(focused, list)
+    if not focused:
+        fail(f"{relative} a light Tier 1 plan declares focused_validation commands")
+    write_scope = values["write_scope"]
+    assert isinstance(write_scope, list)
+    if not [
+        path
+        for path in write_scope
+        if not admission_placeholder(path)
+        and not path.startswith(ADMISSION_LIFECYCLE_PREFIXES)
+    ]:
+        fail(
+            f"{relative} plan_purpose: implementation requires a write_scope path "
+            "outside plan-lifecycle records"
+        )
+
+
 def check_plan_admission(relative: str, values: dict[str, str | list[str]]) -> None:
     """Require one bounded implementation-start authorization for a numbered plan."""
 
@@ -3421,6 +3476,9 @@ def check_plan_admission(relative: str, values: dict[str, str | list[str]]) -> N
     purpose = values.get("plan_purpose", "")
     if purpose not in PLAN_PURPOSE_VALUES:
         fail(f"{relative} must declare plan_purpose: implementation")
+    if values.get("light_tier_1", "") == "true":
+        check_light_plan_admission(relative, values)
+        return
     evidence_items = values["feasibility_evidence"]
     conditions = values["completion_conditions"]
     raw_map = values["completion_witness_map"]

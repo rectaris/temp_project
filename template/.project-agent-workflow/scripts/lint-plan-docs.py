@@ -298,7 +298,9 @@ def lint_manifest(path: Path) -> None:
         missing_specs = sorted(
             planlib.required_specs_for(task_types, spec_index) - set(required_specs)
         )
-        if missing_specs:
+        # A light Tier 1 plan names only the specifications its change
+        # directly touches, so the route-derived enumeration is not owed.
+        if missing_specs and planlib.manifest_scalar(values, "light_tier_1").strip() != "true":
             fail(f"{path} required_specs is missing routed specs: {', '.join(missing_specs)}")
     if not is_legacy_checked:
         write_scope = values["write_scope"]
