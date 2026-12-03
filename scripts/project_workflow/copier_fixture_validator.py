@@ -532,17 +532,9 @@ JOB_NAME_OPTION = "-p"
 LAUNCHER_COMMANDS = frozenset(
     {
         "command",
-        "builtin",
         "env",
         "exec",
-        "nohup",
-        "setsid",
-        "stdbuf",
-        "sudo",
-        "time",
         "timeout",
-        "xargs",
-        "busybox",
     }
 )
 # A launcher that runs what it is given in its own process. Nothing it runs can
@@ -551,13 +543,7 @@ LAUNCHER_COMMANDS = frozenset(
 FORKING_LAUNCHERS = frozenset(
     {
         "env",
-        "nohup",
-        "setsid",
-        "stdbuf",
-        "sudo",
         "timeout",
-        "xargs",
-        "busybox",
     }
 )
 # A shell resolves a command word carrying a slash as a pathname, so such a word
@@ -646,7 +632,7 @@ COPIER_SUBCOMMANDS = frozenset({"copy", "recopy", "update"})
 # An asynchronous list does not make the command it starts skippable.
 STARTED_ANYWAY = frozenset({ASYNC_LIST})
 INTERPRETER_PATTERN = re.compile(r"^(?:ba|da|k|z)?sh[0-9.]*$|^python[0-9.]*$")
-COMMAND_PREFIXES = frozenset({"nice", "stdbuf", "timeout", "uv"})
+COMMAND_PREFIXES = frozenset({"nice", "timeout", "uv"})
 POSITIONAL_PATTERN = re.compile(r"\$\{?[0-9@*]")
 TAG_VALUE_OPTIONS = frozenset({"-F", "-m", "-u", "--file", "--local-user", "--message"})
 TAG_VALUE_LETTERS = "Fmu"
@@ -6923,7 +6909,7 @@ def _hashed_lookups(fixture: _Fixture) -> list[Finding]:
     `hash -p path name` is consulted before `PATH`, so it rebinds a name
     without declaring anything and without writing a file the search path
     reaches. Every word is read rather than the resolved command name alone,
-    because a launcher such as `command` or `builtin` carries the same entry,
+    because a launcher such as `command` carries the same entry,
     and the words that follow are read as written rather than as the options
     this checker can settle, because a word it cannot read may be that option.
     A body reached only by a call the graph cannot resolve is read as well,
@@ -7610,11 +7596,6 @@ def _script_commands(name: str | None, written: str) -> str:
         for index in range(match.end(), stop):
             letters[index] = " "
         place = max(stop, match.end() + 1)
-
-
-# A command that supplies the operands of the command it runs from what it
-# reads. The file such a run creates is named by nothing written.
-WORD_SUPPLYING_COMMANDS = frozenset({"xargs"})
 
 
 def _resolved_command(words: tuple[Token, ...]) -> str | None:
@@ -8757,34 +8738,6 @@ def _deferred_redirections(declaration: object) -> tuple[str, ...]:
     return tuple(targets)
 
 
-def _writes_where_no_word_names(fixture: _Fixture) -> bool:
-    """Report whether the fixture puts a file in place without writing where.
-
-    A command that puts a file in place takes its destination from the words
-    it is written with, and `xargs` supplies those words from what it reads
-    instead. Such a command creates a file no written text names at all, so
-    nothing about it says the file is not a helper, and the fixture is read
-    the way one whose search path this checker cannot place is read.
-    """
-
-    for operation in _every_operation(fixture):
-        recorded = _operation_words(operation)
-        if _resolved_command(recorded) not in HELPER_WRITING_COMMANDS:
-            continue
-        literals = _word_literals(recorded)
-        if not any(
-            literal is not None and _basename(literal) in WORD_SUPPLYING_COMMANDS
-            for literal in literals
-        ):
-            # A command written with no destination of its own and nothing to
-            # supply one creates no file.
-            continue
-        created, inside, words, _ = _helper_paths(fixture, operation)
-        if not created and not inside and not words:
-            return True
-    return False
-
-
 def _every_operation(fixture: _Fixture) -> tuple[_Operation, ...]:
     """Return every command this checker reads, including unmodelled bodies."""
 
@@ -8845,9 +8798,7 @@ def _shadowing_helpers(fixture: _Fixture) -> list[Finding]:
     found, so every helper they name is rejected on the name the word is
     written with. A word this checker cannot read at all is refused rather
     than settled, because an interpreter given a program text creates the
-    files that text writes, and a command that takes its destination from what
-    it reads names no file at all, so the fixture is then read for every
-    helper name it writes anywhere. A redirection written on a group or a loop
+    files that text writes. A redirection written on a group or a loop
     carries no command of its own, so it is read from the written records as
     well.
     """
@@ -8855,8 +8806,6 @@ def _shadowing_helpers(fixture: _Fixture) -> list[Finding]:
     searched, unplaced = _searched_directories(fixture)
     if not searched and not unplaced:
         return []
-    unnamed = _writes_where_no_word_names(fixture)
-    unplaced = unplaced or unnamed
     findings: dict[tuple[str, int | None], Finding] = {}
 
     def record(name: str, position: Position | None) -> None:
@@ -8871,25 +8820,6 @@ def _shadowing_helpers(fixture: _Fixture) -> list[Finding]:
             ),
         )
 
-    if unnamed:
-        # The file that command creates is named by nothing written, so every
-        # helper name the fixture writes anywhere may be the name it takes.
-        for operation in _every_operation(fixture):
-            recorded = _operation_words(operation)
-            literals = _word_literals(recorded)
-            # The word a launcher chain runs is a command name rather than a
-            # path, so the reading starts after the command this run resolves.
-            start = max(
-                _command_index(literals, OBSERVED_COMMANDS),
-                _command_index(literals, HELPER_WRITING_COMMANDS),
-                0,
-            )
-            for place, token in enumerate(recorded):
-                if place <= start:
-                    continue
-                name = _written_name(token.text)
-                if name in SHADOWED_HELPER_COMMANDS:
-                    record(name, operation.position)
     for operation in fixture.operations:
         if not operation.reachable:
             continue
