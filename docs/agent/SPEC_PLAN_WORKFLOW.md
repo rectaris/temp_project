@@ -59,6 +59,8 @@ A numbered plan is implementation-start authorization. Admission decides whether
 - Refuse admission when `write_scope` declares no path outside plan-lifecycle records. A scope confined to `docs/plan/`, `.agent-logs/`, or `.agent-artifacts/` is not implementation work.
 - Keep investigation, feasibility discovery, value evaluation, re-verification, stopping, candidate preservation, and execution-context reset outside numbered plans. They remain unnumbered evidence or lifecycle operations.
 - Do not add the admission fields to the globally required manifest field set. Pre-policy active, backlog, checked, replanned, and shelved plans stay readable without a migration, because admission is enforced at the creation, promotion, and reconstruction boundaries instead of by changing historical bytes.
+- Light Tier 1 admission: a numbered Tier 1 plan that satisfies every light-boundary condition in Implementation Tiers is admitted on a reduced field set. It declares `plan_purpose`, `primary_invariant`, `write_scope`, exactly one `acceptance` item, and `focused_validation`, and it omits `feasibility_evidence`, `completion_conditions`, `completion_witness_map`, and `validation_witness_map`. Absence of an omitted field is not an admission defect for such a plan, and no digest or witness map is derived for it. Every other numbered plan keeps the full admission field set above.
+- For a light Tier 1 plan, `required_specs` names only the specifications the change directly touches. The full route-derived enumeration stays required for every other plan.
 
 ## Checked Authoring Input
 
@@ -82,6 +84,18 @@ Classify every change into exactly one tier before creating plan artifacts. Plan
 - Tier 0: one file, reversible, already covered by an existing validation command, with no new external effect and an unchanged security boundary. Implement directly and commit without a plan file.
 - Tier 1: bounded multi-file change whose security boundary, validation authority, and external-effect authority are unchanged. Use a short active plan carrying `primary_invariant`, `write_scope`, `validation`, and exactly one `acceptance` item. New admission accepts exactly one item and rejects zero or several; a plan that needs several acceptance items is Tier 2.
 - Tier 2: security-boundary change, irreversible effect, external write authority, lifecycle or validation-authority change, or a write scope that cannot be enumerated as exact paths. Use the full manifest contract, review gates, and restructuring contract.
+
+A Tier 1 plan is light when its change satisfies all five light-boundary conditions:
+
+- a failure cannot damage user files: every write target is a generated artifact, a test, a document, or a reversible configuration value;
+- it does not touch authority or isolation: parent authority, sandboxed execution, the capability registry, and delegation policy are unchanged;
+- it does not change what the machinery refuses: validation and admission predicates keep their current conditions, although code that merely uses those predicates may change;
+- it does not change the shape of what is distributed to generated projects: the generated project layout and the update flow are unchanged;
+- it has no external write: no network publication, no account change, and no other write outside the repository.
+
+A light Tier 1 plan carries exactly four procedural items: `primary_invariant`, `write_scope`, exactly one `acceptance` item, and `focused_validation`. It omits `feasibility_evidence`, `completion_conditions`, `completion_witness_map`, and `validation_witness_map`. The single acceptance item is checked directly against the declared `focused_validation` commands by the reviewer, without a digest-bound map. Declaring that the boundary conditions hold takes the place of feasibility evidence, because the conditions themselves record that the change finishes inside existing mechanisms.
+
+- When any light-boundary condition fails, or its satisfaction is in doubt, the plan is not light: a Tier 1 plan then keeps the full admission contract, and a change that crosses a Tier 2 boundary stays Tier 2. Lightness lowers no review, validation, or security requirement beyond the omitted fields, and it never applies retroactively to an already admitted plan.
 
 Count one exact mirrored pair as one Tier 0 file. A single mechanical edit and the same edit in that file's established counterpart, such as a source document and its generated copy, stay Tier 0 together when every remaining Tier 0 condition holds for both files.
 
