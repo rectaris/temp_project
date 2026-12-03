@@ -12,8 +12,15 @@ usage() {
   echo "          --feasibility <kind>:<evidence> [--feasibility ...]..." >&2
   echo "          --completion <text> --witness <command> [--completion ... --witness ...]..." >&2
   echo "          [--summary <text>] [--summary-ja <text>]" >&2
+  echo "       $0 <active|backlog> <slug> --purpose implementation --light-tier-1" >&2
+  echo "          --write-scope <path> [--write-scope <path>]..." >&2
+  echo "          --primary-invariant <text> --acceptance <text>" >&2
+  echo "          --focused-validation <command> [--focused-validation <command>]..." >&2
   echo "A numbered plan authorizes bounded implementation, so feasibility evidence" >&2
   echo "and plan-local completion witnesses are creation inputs, not later edits." >&2
+  echo "A light Tier 1 plan declares the light boundary instead: it carries one" >&2
+  echo "acceptance item and its focused validation commands, and omits feasibility" >&2
+  echo "evidence, completion conditions, and both witness maps." >&2
   echo "--check reports the requirement-to-scope-to-condition-to-witness correspondence" >&2
   echo "and writes nothing; the argument interface is converted to the same input." >&2
 }
@@ -86,6 +93,10 @@ write_scope_items=""
 feasibility_items=""
 completion_items=""
 witness_items=""
+light_tier_1=0
+focused_items=""
+acceptance_items=""
+primary_invariant=""
 
 append_item() {
   case "$2" in
@@ -149,6 +160,29 @@ while [ "$#" -gt 0 ]; do
       witness_items="$witness_items$1
 "
       ;;
+    --light-tier-1)
+      light_tier_1=1
+      ;;
+    --focused-validation)
+      shift
+      [ "$#" -gt 0 ] || { usage; exit 2; }
+      append_item "--focused-validation" "$1"
+      focused_items="$focused_items$1
+"
+      ;;
+    --acceptance)
+      shift
+      [ "$#" -gt 0 ] || { usage; exit 2; }
+      append_item "--acceptance" "$1"
+      acceptance_items="$acceptance_items$1
+"
+      ;;
+    --primary-invariant)
+      shift
+      [ "$#" -gt 0 ] || { usage; exit 2; }
+      append_item "--primary-invariant" "$1"
+      primary_invariant=$1
+      ;;
     *) usage; exit 2 ;;
   esac
   shift
@@ -163,7 +197,19 @@ case "$summary_ja" in
 "*) echo "summary-ja must be a single line" >&2; exit 2 ;;
 esac
 
-if [ -z "$purpose" ] || [ -z "$write_scope_items" ] || [ -z "$feasibility_items" ] \
+if [ "$light_tier_1" = "1" ]; then
+  if [ -n "$feasibility_items" ] || [ -n "$completion_items" ] || [ -n "$witness_items" ]; then
+    echo "--light-tier-1 omits --feasibility, --completion and --witness" >&2
+    exit 2
+  fi
+  acceptance_count=$(printf "%s" "$acceptance_items" | wc -l)
+  if [ -z "$purpose" ] || [ -z "$write_scope_items" ] || [ -z "$focused_items" ] \
+    || [ -z "$primary_invariant" ] || [ "$acceptance_count" != "1" ]; then
+    echo "--light-tier-1 requires --purpose, --write-scope, --primary-invariant," >&2
+    echo "exactly one --acceptance item, and at least one --focused-validation command" >&2
+    exit 2
+  fi
+elif [ -z "$purpose" ] || [ -z "$write_scope_items" ] || [ -z "$feasibility_items" ] \
   || [ -z "$completion_items" ] || [ -z "$witness_items" ]; then
   usage
   exit 2
@@ -181,6 +227,10 @@ PLAN_ADMISSION_WRITE_SCOPE="$write_scope_items" \
 PLAN_ADMISSION_FEASIBILITY="$feasibility_items" \
 PLAN_ADMISSION_COMPLETIONS="$completion_items" \
 PLAN_ADMISSION_WITNESSES="$witness_items" \
+PLAN_AUTHORING_LIGHT_TIER_1="$light_tier_1" \
+PLAN_ADMISSION_FOCUSED_VALIDATION="$focused_items" \
+PLAN_ADMISSION_ACCEPTANCE="$acceptance_items" \
+PLAN_AUTHORING_PRIMARY_INVARIANT="$primary_invariant" \
   python3 "$authoring" legacy-input --profile generated --output "$input"
 
 render_from_input "$input" legacy_arguments
