@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -58,6 +59,51 @@ def install_executable(repository: Path, relative: str) -> Path:
     path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _accepted_base_state(repository: Path, allowed_root: Path, paths: dict) -> dict:
+    """Observe owned fixture data, not lock-file timestamps or Git internals."""
+
+    def files(root: Path) -> dict | None:
+        if not root.exists():
+            return None
+        observed = {}
+        for parent, directories, names in os.walk(root, followlinks=False):
+            directories[:] = sorted(name for name in directories if name != ".git")
+            for name in sorted(directories + names):
+                if name == ".git":
+                    continue
+                path = Path(parent) / name
+                metadata = path.lstat()
+                value = (
+                    ("link", os.readlink(path)) if path.is_symlink()
+                    else ("file", path.read_bytes()) if path.is_file()
+                    else ("directory",)
+                )
+                observed[str(path.relative_to(root))] = (metadata.st_mode, value)
+        return observed
+
+    records = {}
+    for key in ("record", "journal", "publication"):
+        path = paths[key]
+        if path.exists():
+            metadata = path.stat()
+            records[key] = (
+                path.read_bytes(), metadata.st_mode, metadata.st_ino,
+                metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_nlink,
+            )
+        else:
+            records[key] = None
+    return {
+        "records": records,
+        "refs": git(repository, "for-each-ref", "--format=%(refname) %(objectname)").stdout,
+        "worktrees": git(repository, "worktree", "list", "--porcelain").stdout,
+        "source_index": git(repository, "diff", "--cached", "--binary", "HEAD").stdout,
+        "source": files(repository),
+        "managed": files(allowed_root),
+    }
+
+
 
 
 class ManagedPlanWorktreesTest(unittest.TestCase):
@@ -133,6 +179,140 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
 
     def record_path(self, result: subprocess.CompletedProcess[str]) -> Path:
         return Path(json.loads(result.stdout)["record"])
+
+    def session_description(
+        self, first_scope: str | list[str], *, partner_input: str = "none",
+        partner_validation: str | None = None,
+    ) -> tuple:
+        group = GUARD_MODULE.parallel_group_module()
+        second = "docs/plan/active/279-partner.md"
+        label = "docs/plan/execution-groups/session-pair.json"
+        documents = (
+            (self.plan, first_scope, "none"),
+            (second, "src/partner.py", partner_input),
+        )
+        members = []
+        for path, scope, required in documents:
+            scope = [scope] if isinstance(scope, str) else scope
+            scope_text = "\n".join(f"  - {entry}" for entry in scope)
+            content = (
+                "status: in_progress\nplan_purpose: implementation\n"
+                f"write_scope:\n{scope_text}\nrequired_specs:\n  - {required}\n"
+                f"execution_group: {label}\n"
+            )
+            if path == second and partner_validation:
+                content += f"focused_validation:\n  - {partner_validation}\n"
+            (self.repository / path).write_text(content, encoding="utf-8")
+            members.append({
+                "plan_id": Path(path).name[:3], "plan_path": path,
+                "plan_digest": group.digest(content),
+                "write_scope_digest": group.canonical_digest(scope),
+                "implementation_mode": "parent_direct",
+            })
+        description = {
+            "schema_version": 2, "group_id": "session-pair",
+            "target_ref": SOURCE_REF,
+            "declared_independence": "independent product changes with reviewed input scopes",
+            "members": members,
+        }
+        return group, description, label
+
+    def test_session_scope_admits_product_tooling_but_rejects_partner_specs(self) -> None:
+        for path in (
+            "scripts/product-tool.py", "scripts/project_workflow/product.py",
+            ".project-agent-workflow/scripts/product-tool.py",
+            "template/.project-agent-workflow/scripts/product-tool.py",
+            "template/.project-agent-workflow/docs/agent/PROJECT_PRODUCT.md",
+            ["scripts/product-tool.py", "template/.project-agent-workflow/scripts/product-tool.py"],
+            "src/planlib.py", "docs/product/SPEC_SECURITY.md",
+            "template/.project-agent-workflow/src/planlib.py",
+            "template/.project-agent-workflow/docs/product/SPEC_SECURITY.md",
+        ):
+            with self.subTest(path=path):
+                group, description, label = self.session_description(path)
+                self.assertEqual(len(group.resolve_group_members(self.repository, description, label)), 2)
+        group, description, label = self.session_description(
+            "docs/agent/PROJECT_PRODUCT.md", partner_input="docs/agent/PROJECT_PRODUCT.md",
+        )
+        with self.assertRaisesRegex(group.GroupError, "partner input"):
+            group.resolve_group_members(self.repository, description, label)
+
+    def test_session_scope_preserves_candidate_denials_and_shared_controls(self) -> None:
+        group, description, label = self.session_description("docs/agent/PROJECT_PRODUCT.md")
+        self.assertEqual(len(group.resolve_group_members(self.repository, description, label)), 2)
+        description["schema_version"] = 1
+        for member in description["members"]:
+            member.pop("implementation_mode")
+        with self.assertRaisesRegex(group.GroupError, "authority"):
+            group.resolve_group_members(self.repository, description, label)
+        for path in (
+            "scripts/manage-plan-worktrees.py", ".githooks/pre-commit",
+            "docs/agent/SPEC_PLAN_WORKFLOW.md", "scripts/plan-execution-state.py",
+            "template/.project-agent-workflow/scripts/manage-plan-worktrees.py",
+            "template/.project-agent-workflow/scripts/worktree_guard.py",
+            "template/.project-agent-workflow/scripts/security_rules.py",
+            "template/.project-agent-workflow/scripts/agent_log_manifest.py",
+            "template/.project-agent-workflow/scripts/lint-python.py",
+            "scripts/project_workflow/worktree_guard.py",
+            "scripts/project_workflow/plan_authoring.py",
+            "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py",
+            "template/.githooks/pre-commit", "template/AGENTS.md.jinja",
+        ):
+            with self.subTest(path=path):
+                group, description, label = self.session_description(path)
+                with self.assertRaisesRegex(group.GroupError, "authority"):
+                    group.resolve_group_members(self.repository, description, label)
+
+    def test_session_scope_protects_every_validation_path_operand(self) -> None:
+        cases = (
+            ("pytest tests/focused.py", "tests/focused.py"),
+            ("python3 -m pytest tests/focused.py::TestCase", "tests/focused.py"),
+            ("uv run pytest tests/first.py tests/focused.py", "tests/focused.py"),
+            ("pytest", "tests/focused.py"),
+            ("python3 -m py_compile scripts/first.py scripts/focused.py", "scripts/focused.py"),
+            ("python3 scripts/project_workflow/copier_fixture.py --check tests/copier-update.sh",
+             "tests/copier-update.sh"),
+            ("bash -n scripts/product.sh", "scripts/product.sh"),
+            ("npm run test", "package.json"),
+            ("uv run pytest tests/first.py", "uv.lock"),
+        )
+        for command, path in cases:
+            with self.subTest(command=command, path=path):
+                group, description, label = self.session_description(
+                    path, partner_validation=command,
+                )
+                with self.assertRaisesRegex(group.GroupError, "partner input"):
+                    group.resolve_group_members(self.repository, description, label)
+
+    def test_validation_input_extraction_uses_each_installed_parser(self) -> None:
+        for script, command, expected in (
+            (ROOT / "scripts/parallel-plan-state.py",
+             "python3 -I scripts/lint-python.py", {"scripts/lint-python.py"}),
+            (ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py",
+             "python3 -I .project-agent-workflow/scripts/lint-python.py",
+             {".project-agent-workflow/scripts/lint-python.py"}),
+            (ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py",
+             "python3 -m py_compile first.py second.py", {"first.py", "second.py"}),
+            (ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py",
+             "sh -n product.sh", {"product.sh"}),
+        ):
+            with self.subTest(script=script):
+                spec = importlib.util.spec_from_file_location("validation_input_fixture", script)
+                group = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(group)
+                manifest = {
+                    "context_files": ["context.txt"], "required_specs": ["policy.md"],
+                    "validation_authority_scope": ["transitive.py"],
+                    "focused_validation": [command], "validation": ["git diff --check"],
+                }
+                self.assertEqual(
+                    group.member_read_inputs(manifest),
+                    expected | {"context.txt", "policy.md", "transitive.py"},
+                )
+                manifest["validation"] = ["python3 unapproved.py"]
+                with self.assertRaisesRegex(group.GroupError, "not allowlisted"):
+                    group.member_read_inputs(manifest)
 
     def interrupt_before_hook_normalization(self) -> subprocess.CompletedProcess[str]:
         crash = self.base / "interrupt-hook-normalization.py"
@@ -1186,6 +1366,324 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
         self.assertIn("bound commits", result.stderr)
 
 
+class ParentDirectMemberHandoffTest(unittest.TestCase):
+    """A frozen member handoff must close member writing in one exact checkout.
+
+    Every scenario uses a disposable local repository and locally started
+    Python processes that stand in for operator-started sessions. No live
+    external agent, network, model or credential is used.
+    """
+
+    PLAN = "docs/plan/active/278-example.md"
+    PARTNER = "docs/plan/active/279-partner.md"
+    LABEL = "docs/plan/execution-groups/session-pair.json"
+    ADAPTER = ROOT / "scripts/run-parallel-plans.py"
+    AUTHORITY = ROOT / "scripts/parallel-plan-state.py"
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.repository = self.base / "repository"
+        self.allowed_root = self.base / "managed"
+        self.repository.mkdir()
+        self.allowed_root.mkdir(mode=0o700)
+        git(self.repository, "init", "-q", "-b", "dev")
+        git(self.repository, "config", "user.name", "Worktree Test")
+        git(self.repository, "config", "user.email", "worktree@example.invalid")
+        git(self.repository, "remote", "add", "origin", "git@github.com:example/project.git")
+        (self.repository / "file.txt").write_text("baseline\n", encoding="utf-8")
+        # A uv-locked project: member worktrees must still prepare, hand off
+        # and retire, which a provisioned .venv would block.
+        for name in ("pyproject.toml", "uv.lock"):
+            (self.repository / name).write_text(f"# fixture {name}\n", encoding="utf-8")
+        self.group = GUARD_MODULE.parallel_group_module()
+        members = []
+        for path, scope in ((self.PLAN, "file.txt"), (self.PARTNER, "src/partner.py")):
+            content = (
+                "status: in_progress\nplan_purpose: implementation\n"
+                f"primary_invariant: invariant {Path(path).name[:3]}\n"
+                f"write_scope:\n  - {scope}\nrequired_specs:\n  - none\n"
+                f"execution_group: {self.LABEL}\n"
+            )
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            members.append({
+                "plan_id": Path(path).name[:3], "plan_path": path,
+                "plan_digest": self.group.digest(content),
+                "write_scope_digest": self.group.canonical_digest([scope]),
+                "implementation_mode": "parent_direct",
+            })
+        description = self.repository / self.LABEL
+        description.parent.mkdir(parents=True, exist_ok=True)
+        description.write_text(json.dumps({
+            "schema_version": 2, "group_id": "session-pair", "target_ref": SOURCE_REF,
+            "declared_independence": "independent product changes with reviewed input scopes",
+            "members": members,
+        }, indent=2) + "\n", encoding="utf-8")
+        git(self.repository, "add", "-A")
+        git(self.repository, "commit", "-qm", "session fixture")
+        self.head = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        self.state = self.group.session_state_path(self.repository, "session-pair")
+        for path in (self.state, self.state.with_name(self.state.name + ".lock")):
+            self.addCleanup(path.unlink, missing_ok=True)
+        for plan in (self.PLAN, self.PARTNER):
+            paths = WORKTREE_MODULE.metadata_paths(
+                WORKTREE_MODULE.repository_identity(self.repository), plan_selector(plan),
+            )
+            for key in ("record", "journal", "lock", "publication"):
+                self.addCleanup(paths[key].unlink, missing_ok=True)
+        initialized = self.run_tool(
+            self.AUTHORITY, "group-init", str(self.state), "--group-description", self.LABEL,
+            "--target-ref", SOURCE_REF, "--start-commit", self.head,
+            "--integration-session-id", "integration-session",
+            "--integration-session-pid", str(os.getpid()),
+        )
+        self.assertEqual(initialized.returncode, 0, initialized.stderr)
+        self.probe = self.base / "guard_probe.py"
+        self.probe.write_text(
+            "import importlib.util, sys\n"
+            "from pathlib import Path\n"
+            f"spec = importlib.util.spec_from_file_location('probe_guard', {str(ROOT / 'scripts/project_workflow/worktree_guard.py')!r})\n"
+            "guard = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(guard)\n"
+            "try:\n"
+            "    guard.assert_task_worktree(\n"
+            "        Path(sys.argv[1]), kind=guard.PLAN_TASK, plan=sys.argv[2],\n"
+            "        action='member product write', session_id=sys.argv[3],\n"
+            "    )\n"
+            "except guard.GuardError as error:\n"
+            "    print(str(error))\n"
+            "    raise SystemExit(1)\n"
+            "print('member product write is allowed')\n",
+            encoding="utf-8",
+        )
+
+    # -- fixture helpers ------------------------------------------------
+
+    def run_tool(self, script: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(script), *arguments],
+            cwd=self.repository, text=True, check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def session(self, identity: str) -> subprocess.Popen:
+        process = subprocess.Popen(
+            [
+                sys.executable, "-u", "-c",
+                "import json,os,subprocess,sys\n"
+                "for line in sys.stdin:\n"
+                " request=json.loads(line)\n"
+                " command=[sys.executable,request['script'],*request['arguments']]\n"
+                " if request.get('owner',True):\n"
+                "  command+=['--session-id',sys.argv[1],'--session-pid',str(os.getpid())]\n"
+                " result=subprocess.run(command,cwd=request['cwd'],text=True,"
+                "stdout=subprocess.PIPE,stderr=subprocess.PIPE)\n"
+                " print(json.dumps({'returncode':result.returncode,"
+                "'stdout':result.stdout,'stderr':result.stderr}),flush=True)\n",
+                identity,
+            ],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(lambda: process.communicate(timeout=30))
+        return process
+
+    def in_session(
+        self, process: subprocess.Popen, script: Path, *arguments: str,
+        owner: bool = True, cwd: Path | None = None,
+    ) -> dict:
+        process.stdin.write(json.dumps({
+            "script": str(script), "arguments": list(arguments),
+            "cwd": str(cwd or self.repository), "owner": owner,
+        }) + "\n")
+        process.stdin.flush()
+        return json.loads(process.stdout.readline())
+
+    def payload(self) -> dict:
+        return json.loads(self.state.read_text(encoding="utf-8"))
+
+    def start_member(self, process: subprocess.Popen) -> Path:
+        started = self.in_session(
+            process, self.ADAPTER, "member-start", "--state", str(self.state),
+            "--plan", self.PLAN, "--allowed-root", str(self.allowed_root),
+        )
+        self.assertEqual(started["returncode"], 0, started)
+        return Path(json.loads(started["stdout"])["worktree"])
+
+    def guard_probe(self, process: subprocess.Popen, worktree: Path, identity: str) -> dict:
+        return self.in_session(
+            process, self.probe, str(worktree), self.PLAN, identity,
+            owner=False, cwd=worktree,
+        )
+
+    # -- cases ----------------------------------------------------------
+
+    def test_accepted_base_session_operations_remain_closed(self) -> None:
+        member = self.session("session-278")
+        paths = WORKTREE_MODULE.metadata_paths(
+            WORKTREE_MODULE.repository_identity(self.repository), plan_selector(self.PLAN),
+        )
+        owner = "parent"
+        script = getattr(self, "manager_script", SCRIPT)
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", self.head)
+        for command in ("prepare", "resume"):
+            variants = (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                        ["--accepted-base-commit", self.head],
+                        ["--accepted-base-ref", "refs/remotes/origin/dev", "--accepted-base-commit", self.head])
+            for options in variants:
+                before = _accepted_base_state(self.repository, self.allowed_root, paths)
+                state = self.state.read_bytes()
+                result = self.in_session(
+                    member, script, command, self.PLAN, "--allowed-root", str(self.allowed_root),
+                    "--owner-id", owner, *options,
+                )
+                self.assertNotEqual(result["returncode"], 0, result)
+                self.assertEqual(self.state.read_bytes(), state)
+                self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, paths), before)
+            control = self.in_session(
+                member, script, command, self.PLAN, "--allowed-root", str(self.allowed_root),
+                "--owner-id", owner,
+            )
+            self.assertEqual(control["returncode"], 0, control)
+            if command == "prepare":
+                stopped = self.in_session(
+                    member, self.AUTHORITY, "session-stop", str(self.state),
+                    "--member", self.PLAN, "--session-id", "session-278", owner=False,
+                )
+                self.assertEqual(stopped["returncode"], 0, stopped)
+
+
+    def test_member_worktree_of_a_uv_locked_project_is_not_provisioned(self) -> None:
+        member = self.session("session-278")
+        started = self.in_session(
+            member, self.ADAPTER, "member-start", "--state", str(self.state),
+            "--plan", self.PLAN, "--allowed-root", str(self.allowed_root),
+        )
+        self.assertEqual(started["returncode"], 0, started)
+        # The fixture project files are not a real uv project, so any sync
+        # attempt would have failed this member start.
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        self.assertTrue((worktree / "uv.lock").is_file())
+        self.assertFalse((worktree / ".venv").exists())
+
+    def test_handoff_freezes_the_result_and_closes_member_writing(self) -> None:
+        member = self.session("session-278")
+        worktree = self.start_member(member)
+        open_write = self.guard_probe(member, worktree, "session-278")
+        self.assertEqual(open_write["returncode"], 0, open_write)
+        self.assertIn("allowed", open_write["stdout"])
+        (worktree / "file.txt").write_text("member result\n", encoding="utf-8")
+        output = self.base / "handoff.json"
+        ready = self.in_session(
+            member, self.ADAPTER, "member-ready", "--state", str(self.state),
+            "--plan", self.PLAN, "--worktree", str(worktree), "--output", str(output),
+        )
+        self.assertEqual(ready["returncode"], 0, ready)
+        report = json.loads(ready["stdout"])
+        self.assertEqual(report["changed_paths"], ["file.txt"])
+        self.assertFalse(report["member_writing_open"])
+        self.assertEqual(report["acceptance"], "not_accepted")
+        self.assertFalse(report["publication_enabled"])
+        record = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(record["base_commit"], self.head)
+        self.assertIn(b"member result", Path(record["patch_path"]).read_bytes())
+        # The exact submitted bytes stay frozen: the worktree keeps its own
+        # commits and files, and the recorded digests keep naming them.
+        self.assertEqual((worktree / "file.txt").read_text(encoding="utf-8"), "member result\n")
+        stored = self.payload()["members"][self.PLAN]["handoff"]
+        self.assertEqual(stored["record_digest"], record["record_digest"])
+        self.assertEqual(stored["patch_digest"], record["patch_digest"])
+        closed = self.guard_probe(member, worktree, "session-278")
+        self.assertNotEqual(closed["returncode"], 0, closed)
+        self.assertIn("closed its writing claim", closed["stdout"])
+        self.assertIn("integration owns the result", closed["stdout"])
+
+    def test_duplicate_member_ledger_and_publication_refuse(self) -> None:
+        member = self.session("session-278")
+        self.start_member(member)
+        claim = ("session-ledger-claim", str(self.state), "--member", self.PLAN)
+        destinations = ("--execution-state", "--lifecycle-state")
+        first = self.in_session(
+            member, self.AUTHORITY, *claim, "--session-id", "session-278",
+            "--run-id", "plan-278-run-001",
+            *[item for pair in zip(destinations, (
+                str(self.base / "execution.json"), str(self.base / "lifecycle.json"),
+            )) for item in pair],
+            owner=False,
+        )
+        self.assertEqual(first["returncode"], 0, first)
+        before = self.state.read_bytes()
+        duplicate = self.in_session(
+            member, self.AUTHORITY, *claim, "--session-id", "session-278",
+            "--run-id", "plan-278-run-002",
+            *[item for pair in zip(destinations, (
+                str(self.base / "second-execution.json"),
+                str(self.base / "second-lifecycle.json"),
+            )) for item in pair],
+            owner=False,
+        )
+        self.assertNotEqual(duplicate["returncode"], 0, duplicate)
+        self.assertIn("a second initialization is refused", duplicate["stderr"])
+        self.assertEqual(before, self.state.read_bytes())
+        for operation in ("publish", "retire"):
+            refused = self.run_tool(
+                Path(SCRIPT), operation, self.PLAN, "--allowed-root", str(self.allowed_root),
+                *(("--owner-id", "parent") if operation == "publish" else ()),
+            )
+            self.assertNotEqual(refused.returncode, 0, refused.stdout)
+            self.assertIn("Members never publish, accept or retire", refused.stderr)
+            self.assertIn("member-ready", refused.stderr)
+        bypass = self.in_session(
+            member,
+            str(ROOT / "scripts" / "plan-execution-state.py"),
+            "init", str(self.base / "second-execution.json"),
+            "--run-id", "plan-278-run-002",
+            "--plan", self.PLAN,
+            "--plan-digest", "sha256:" + "0" * 64,
+            "--source-head", "0" * 40,
+            "--primary-invariant-digest", "sha256:" + "0" * 64,
+            "--lifecycle-state", str(self.base / "second-lifecycle.json"),
+            "--implementation-mode", "parent_direct",
+            "--group-state", str(self.state),
+            owner=False,
+        )
+        self.assertNotEqual(bypass["returncode"], 0, bypass)
+        self.assertIn("never replenishes its budget", bypass["stderr"])
+
+    def test_root_and_generated_instructions_state_the_same_member_rules(self) -> None:
+        for statement, sources in (
+            (
+                "members never publish",
+                ("scripts/parallel-plan-state.py",
+                 "template/.project-agent-workflow/scripts/parallel-plan-state.py"),
+            ),
+            (
+                "Members never publish, accept or retire their own result.",
+                ("scripts/manage-plan-worktrees.py",
+                 "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+            ),
+            (
+                "member-ready",
+                ("AGENTS.md", "template/AGENTS.md.jinja",
+                 "template/.project-agent-workflow/AGENTS.md.jinja",
+                 "docs/agent/SPEC_PLAN_WORKFLOW.md",
+                 "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+                 "references/orchestration.md",
+                 "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"),
+            ),
+            (
+                "closes member writing",
+                ("docs/agent/SPEC_PLAN_WORKFLOW.md",
+                 "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"),
+            ),
+        ):
+            for source in sources:
+                with self.subTest(statement=statement, source=source):
+                    self.assertIn(statement, (ROOT / source).read_text(encoding="utf-8"))
+
+
 class TaskWorktreeGuardTest(unittest.TestCase):
     """Disposable-repository tests for the shared task-worktree assertion."""
 
@@ -1225,11 +1723,13 @@ class TaskWorktreeGuardTest(unittest.TestCase):
         self.created.append(paths)
         return paths
 
-    def run_command(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+    def run_command(
+        self, *arguments: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *arguments],
+            [sys.executable, str(getattr(self, "manager_script", SCRIPT)), *arguments],
             cwd=self.repository,
-            env={**os.environ, "HOME": str(self.home)},
+            env={**os.environ, "HOME": str(self.home), **(env or {})},
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1350,6 +1850,102 @@ class TaskWorktreeGuardTest(unittest.TestCase):
             with self.assertRaises(GUARD_MODULE.WorktreeError):
                 GUARD_MODULE.normalize_direct_task(candidate)
 
+    def test_direct_task_purpose_byte_boundary_is_readable(self) -> None:
+        for layout, manager in (
+            ("root", SCRIPT),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+        ):
+            self.manager_script = manager
+            for operation in ("prepare", "create"):
+                for encoding, purpose in (("ascii", "a" * 400), ("utf8", "あ" * 133 + "a")):
+                    with self.subTest(layout=layout, operation=operation, encoding=encoding):
+                        task_id = f"purpose-boundary-{layout}-{operation}-{encoding}"
+                        self.track({"kind": GUARD_MODULE.DIRECT_TASK, "identity": {"id": task_id}})
+                        arguments = [
+                            operation, "--direct-task", task_id, "--purpose", purpose,
+                            "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+                        ]
+                        if operation == "create":
+                            arguments.extend([
+                                "--worktree", str(self.allowed_root / task_id),
+                                "--branch", f"task/{task_id}",
+                            ])
+                        created = self.run_command(*arguments)
+                        self.assertEqual(created.returncode, 0, created.stderr)
+                        worktree = Path(json.loads(created.stdout)["worktree"])
+                        inspected = self.run_command(
+                            "inspect", "--direct-task", task_id,
+                            "--allowed-root", str(self.allowed_root),
+                        )
+                        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+                        record = json.loads(inspected.stdout)["record"]
+                        self.assertEqual(record["task"]["identity"]["purpose"], purpose)
+                        binding = GUARD_MODULE.assert_task_worktree(worktree)
+                        self.assertEqual(binding.label, f"direct:{task_id}")
+                        if operation == "prepare":
+                            resumed = self.run_command(*arguments)
+                            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                            self.assertEqual(json.loads(resumed.stdout)["outcome"], "resumed")
+
+    def test_invalid_direct_task_purpose_has_no_task_effects(self) -> None:
+        for layout, manager in (
+            ("root", SCRIPT),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+        ):
+            self.manager_script = manager
+            for operation in ("prepare", "create"):
+                for label, purpose in (
+                    ("ascii", "a" * 401),
+                    ("utf8", "あ" * 133 + "aa"),
+                    ("blank", " \t\n"),
+                ):
+                    with self.subTest(layout=layout, operation=operation, purpose=label):
+                        task_id = f"purpose-invalid-{layout}-{operation}-{label}"
+                        paths = self.track(
+                            {"kind": GUARD_MODULE.DIRECT_TASK, "identity": {"id": task_id}}
+                        )
+                        before = _accepted_base_state(self.repository, self.allowed_root, paths)
+                        arguments = [
+                            operation, "--direct-task", task_id, "--purpose", purpose,
+                            "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+                        ]
+                        if operation == "create":
+                            arguments.extend([
+                                "--worktree", str(self.allowed_root / task_id),
+                                "--branch", f"task/{task_id}",
+                            ])
+                        refused = self.run_command(*arguments)
+                        self.assertEqual(refused.returncode, 1, refused.stderr)
+                        self.assertEqual(
+                            _accepted_base_state(self.repository, self.allowed_root, paths), before
+                        )
+                        self.assertFalse(paths["lock"].exists())
+
+    def test_invalid_direct_task_purpose_preserves_existing_record(self) -> None:
+        for layout, manager in (
+            ("root", SCRIPT),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+        ):
+            self.manager_script = manager
+            task_id = f"purpose-existing-{layout}"
+            created = self.prepare_direct(task_id)
+            paths = WORKTREE_MODULE.metadata_paths(
+                self.identity, {"kind": GUARD_MODULE.DIRECT_TASK, "identity": {"id": task_id}}
+            )
+            for encoding, purpose in (("ascii", "a" * 401), ("utf8", "あ" * 133 + "aa")):
+                with self.subTest(layout=layout, encoding=encoding):
+                    before = _accepted_base_state(self.repository, self.allowed_root, paths)
+                    refused = self.run_command(
+                        "prepare", "--direct-task", task_id, "--purpose", purpose,
+                        "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+                    )
+                    self.assertEqual(refused.returncode, 1, refused.stderr)
+                    self.assertEqual(
+                        _accepted_base_state(self.repository, self.allowed_root, paths), before
+                    )
+                    binding = GUARD_MODULE.assert_task_worktree(Path(created["worktree"]))
+                    self.assertEqual(binding.label, f"direct:{task_id}")
+
     def test_prepare_requires_exactly_one_task_selector(self) -> None:
         neither = self.run_command(
             "prepare", "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a"
@@ -1407,6 +2003,294 @@ class TaskWorktreeGuardTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must differ from the source ref", result.stderr)
 
+    def commit_uv_project(self, *names: str) -> None:
+        for name in names:
+            (self.repository / name).write_text(f"# fixture {name}\n", encoding="utf-8")
+        git(self.repository, "add", ".")
+        git(self.repository, "commit", "-qm", "uv project files")
+
+    def fake_uv_environment(self, *, exit_status: int = 0) -> dict[str, str]:
+        """Put a recording uv first on PATH and poison the inherited selection."""
+
+        tools = self.base / "tools"
+        tools.mkdir(exist_ok=True)
+        uv = tools / "uv"
+        uv.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$*\" = '--no-config cache dir' ]; then\n"
+            "  printf '%s %s\\n' \"${UV_CONFIG_FILE-unset}\" \"${UV_CACHE_DIR-unset}\""
+            " >> \"$FAKE_UV_LOG.cache\"\n"
+            "  echo \"$FAKE_UV_CACHE\"; exit 0\n"
+            "fi\n"
+            "{\n"
+            "  printf 'argv=%s\\n' \"$*\"\n"
+            "  printf 'cwd=%s\\n' \"$(pwd -P)\"\n"
+            "  printf 'VIRTUAL_ENV=%s\\n' \"${VIRTUAL_ENV-unset}\"\n"
+            "  printf 'UV_PROJECT_ENVIRONMENT=%s\\n' \"${UV_PROJECT_ENVIRONMENT-unset}\"\n"
+            "  printf 'UV_PROJECT=%s\\n' \"${UV_PROJECT-unset}\"\n"
+            "  printf 'UV_CACHE_DIR=%s\\n' \"${UV_CACHE_DIR-unset}\"\n"
+            "} >> \"$FAKE_UV_LOG\"\n"
+            "echo 'fake uv progress'\n"
+            "case \" $* \" in\n"
+            "  *' --check '*) test -f .venv/fake-synced; exit $? ;;\n"
+            "esac\n"
+            "if [ -n \"${FAKE_UV_SLEEP-}\" ]; then sleep \"$FAKE_UV_SLEEP\"; fi\n"
+            "if [ \"${FAKE_UV_EXIT:-0}\" != 0 ]; then mkdir -p .venv; exit \"$FAKE_UV_EXIT\"; fi\n"
+            "mkdir -p .venv && touch .venv/fake-synced\n",
+            encoding="utf-8",
+        )
+        uv.chmod(0o755)
+        self.uv_log = self.base / "uv.log"
+        self.user_cache = self.base / "user-cache"
+        return {
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_UV_LOG": str(self.uv_log),
+            "FAKE_UV_CACHE": str(self.user_cache),
+            "UV_CONFIG_FILE": str(self.base / "foreign-config.toml"),
+            "UV_NO_CACHE": "1",
+            "FAKE_UV_EXIT": str(exit_status),
+            "VIRTUAL_ENV": str(self.base / "foreign-venv"),
+            "UV_PROJECT_ENVIRONMENT": str(self.base / "foreign-project-env"),
+            "UV_PROJECT": str(self.base / "foreign-project"),
+            "UV_CACHE_DIR": str(self.base / "foreign-cache"),
+        }
+
+    @property
+    def sync_argv(self) -> str:
+        return f"sync --locked --no-python-downloads --cache-dir {self.user_cache}"
+
+    @property
+    def check_argv(self) -> str:
+        return f"sync --locked --check --no-python-downloads --cache-dir {self.user_cache}"
+
+    def cache_resolutions(self) -> list[str]:
+        log = Path(str(self.uv_log) + ".cache")
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def uv_calls(self) -> list[dict[str, str]]:
+        if not self.uv_log.exists():
+            return []
+        calls: list[dict[str, str]] = []
+        for line in self.uv_log.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            if key == "argv":
+                calls.append({})
+            calls[-1][key] = value
+        return calls
+
+    def prepare_with(self, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        self.track(plan_selector(self.plan))
+        return self.run_command(
+            "prepare", self.plan, "--allowed-root", str(self.allowed_root),
+            "--owner-id", "owner-a", env=env,
+        )
+
+    def test_prepare_syncs_a_new_uv_locked_worktree_in_isolation(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        result = self.prepare_with(self.fake_uv_environment())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = json.loads(result.stdout)
+        worktree = Path(created["worktree"])
+        self.assertEqual(created["environment"]["status"], "synced")
+        self.assertEqual(created["environment"]["environment"], str(worktree / ".venv"))
+        self.assertTrue((worktree / ".venv").is_dir())
+        self.assertIn("fake uv progress", result.stderr)
+        self.assertEqual(
+            self.uv_calls(),
+            [{
+                "argv": self.sync_argv,
+                "cwd": str(worktree.resolve()),
+                "VIRTUAL_ENV": "unset",
+                "UV_PROJECT_ENVIRONMENT": "unset",
+                "UV_PROJECT": "unset",
+                "UV_CACHE_DIR": "unset",
+            }],
+        )
+        self.assertFalse((self.base / "foreign-venv").exists())
+        self.assertFalse((self.base / "foreign-project-env").exists())
+        self.assertFalse((self.base / "foreign-cache").exists())
+        self.assertEqual(self.cache_resolutions(), ["unset unset"])
+        self.assertFalse((self.repository / ".venv").exists())
+        GUARD_MODULE.assert_task_worktree(worktree)
+
+    def assert_provisioning_skipped(self, reason: str) -> None:
+        result = self.prepare_with(self.fake_uv_environment())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = json.loads(result.stdout)
+        self.assertEqual(created["outcome"], "created")
+        self.assertEqual(created["environment"], {"status": "skipped", "reason": reason})
+        self.assertFalse((Path(created["worktree"]) / ".venv").exists())
+        self.assertEqual(self.uv_calls(), [])
+
+    def test_prepare_leaves_a_project_without_uv_files_unprovisioned(self) -> None:
+        self.assert_provisioning_skipped("pyproject.toml and uv.lock absent from the checkout")
+
+    def test_prepare_skips_provisioning_without_a_lock_file(self) -> None:
+        self.commit_uv_project("pyproject.toml")
+        self.assert_provisioning_skipped("uv.lock absent from the checkout")
+
+    def test_prepare_skips_provisioning_without_a_project_file(self) -> None:
+        self.commit_uv_project("uv.lock")
+        self.assert_provisioning_skipped("pyproject.toml absent from the checkout")
+
+    def test_prepare_verifies_but_does_not_resync_when_resuming(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        env = self.fake_uv_environment()
+        first = self.prepare_with(env)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.prepare_with(env)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        resumed = json.loads(second.stdout)
+        self.assertEqual(resumed["outcome"], "resumed")
+        self.assertEqual(resumed["environment"], self.CONFIRMED_RESUME)
+        self.assertEqual(
+            [call["argv"] for call in self.uv_calls()],
+            [self.sync_argv, self.check_argv],
+        )
+        self.assertEqual(self.uv_calls()[-1]["UV_CACHE_DIR"], "unset")
+
+    CONFIRMED_RESUME = {
+        "status": "skipped",
+        "reason": "resumed worktree is not re-synced; uv sync --locked --check confirmed its .venv",
+    }
+
+    def assert_failed_preparation_is_kept(
+        self, result: subprocess.CompletedProcess[str], reason: str, env: dict[str, str]
+    ) -> Path:
+        """A failed sync keeps the worktree and record but never resumes silently."""
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(reason, result.stderr)
+        report = json.loads(result.stdout)
+        worktree = Path(report["worktree"])
+        retry = report["environment"]["retry_command"]
+        self.assertEqual(report["environment"]["status"], "failed")
+        self.assertIn(reason, report["environment"]["reason"])
+        self.assertIn("retry the locked sync with: " + retry, result.stderr)
+        self.assertTrue(worktree.is_dir())
+        inspected = self.run_command("inspect", self.plan, "--allowed-root", str(self.allowed_root))
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        GUARD_MODULE.assert_task_worktree(worktree)
+        for resumed in (
+            self.prepare_with(env),
+            self.run_command(
+                "resume", self.plan, "--allowed-root", str(self.allowed_root),
+                "--owner-id", "owner-a", env=env,
+            ),
+        ):
+            self.assertNotEqual(resumed.returncode, 0)
+            self.assertIn("retry the locked sync with: " + retry, resumed.stderr)
+            self.assertEqual(json.loads(resumed.stdout)["environment"]["status"], "failed")
+        return worktree
+
+    def run_retry(self, retry: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["sh", "-c", retry],
+            env={**os.environ, **self.fake_uv_environment()},
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+
+    def retry_and_resume(self, worktree: Path, retry: str) -> None:
+        retried = self.run_retry(retry)
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertTrue((worktree / ".venv").is_dir())
+        resumed = self.prepare_with(self.fake_uv_environment())
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["environment"], self.CONFIRMED_RESUME)
+
+    def test_prepare_fails_visibly_when_uv_is_missing(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        tools = self.base / "git-only"
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        env = {"PATH": str(tools)}
+        result = self.prepare_with(env)
+        worktree = self.assert_failed_preparation_is_kept(
+            result, "uv is not installed or not on PATH", env
+        )
+        self.assertFalse((worktree / ".venv").exists())
+        self.retry_and_resume(worktree, json.loads(result.stdout)["environment"]["retry_command"])
+
+    def test_a_partial_venv_left_by_a_failed_sync_never_resumes(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        env = self.fake_uv_environment(exit_status=3)
+        result = self.prepare_with(env)
+        worktree = self.assert_failed_preparation_is_kept(
+            result, "uv sync --locked --no-python-downloads exited with status 3", env
+        )
+        # The failed sync left a .venv directory behind; only uv's check decides.
+        self.assertTrue((worktree / ".venv").is_dir())
+        self.assertEqual(
+            [call["argv"] for call in self.uv_calls()],
+            [self.sync_argv] + [self.check_argv] * 2,
+        )
+        self.retry_and_resume(worktree, json.loads(result.stdout)["environment"]["retry_command"])
+        retried = self.uv_calls()[-2]
+        self.assertEqual(
+            retried,
+            {
+                "argv": self.sync_argv,
+                "cwd": str(worktree.resolve()),
+                "VIRTUAL_ENV": "unset",
+                "UV_PROJECT_ENVIRONMENT": "unset",
+                "UV_PROJECT": "unset",
+                "UV_CACHE_DIR": "unset",
+            },
+        )
+
+    def test_a_venv_link_is_refused_and_its_retry_never_writes_through_it(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        (self.base / "elsewhere").mkdir()
+        (self.repository / ".venv").symlink_to(self.base / "elsewhere")
+        git(self.repository, "add", ".venv")
+        git(self.repository, "commit", "-qm", "tracked venv link")
+        env = self.fake_uv_environment()
+        result = self.prepare_with(env)
+        self.assert_failed_preparation_is_kept(
+            result, ".venv already exists in the new checkout", env
+        )
+        resumed = self.prepare_with(env)
+        self.assertIn(".venv is a symbolic link", resumed.stderr)
+        retried = self.run_retry(json.loads(result.stdout)["environment"]["retry_command"])
+        self.assertNotEqual(retried.returncode, 0)
+        self.assertEqual(self.uv_calls(), [])
+        self.assertEqual(list((self.base / "elsewhere").iterdir()), [])
+
+    def test_explicit_create_provisions_the_same_way(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        self.track(plan_selector(self.plan))
+        target = self.allowed_root / "explicit"
+        result = self.run_command(
+            "create", self.plan, "--allowed-root", str(self.allowed_root),
+            "--owner-id", "owner-a", "--worktree", str(target), "--branch", "plan/explicit",
+            env=self.fake_uv_environment(exit_status=4),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["environment"]["status"], "failed")
+        self.assertIn("retry the locked sync with: " + report["environment"]["retry_command"], result.stderr)
+        self.assertEqual([call["argv"] for call in self.uv_calls()], [self.sync_argv])
+        self.retry_and_resume(target, report["environment"]["retry_command"])
+
+    def test_locked_sync_is_bounded_by_its_timeout(self) -> None:
+        self.commit_uv_project("pyproject.toml", "uv.lock")
+        worktree = self.base / "checkout"
+        git(self.base, "clone", "-q", str(self.repository), str(worktree))
+        env = {**self.fake_uv_environment(), "FAKE_UV_SLEEP": "30"}
+        started = time.monotonic()
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(WORKTREE_MODULE, "UV_SYNC_TIMEOUT_SECONDS", 1),
+        ):
+            outcome = WORKTREE_MODULE.provision_environment(worktree)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(outcome["status"], "failed")
+        self.assertEqual(outcome["reason"], "uv sync --locked --no-python-downloads did not finish within 1 seconds")
+        self.assertFalse((worktree / ".venv").exists())
+
 
 class TaskPublicationTest(unittest.TestCase):
     """Disposable-repository tests for publication and exact retirement."""
@@ -1446,7 +2330,7 @@ class TaskPublicationTest(unittest.TestCase):
 
     def run_command(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *arguments],
+            [sys.executable, str(getattr(self, "manager_script", SCRIPT)), *arguments],
             cwd=self.repository,
             env={**os.environ, "HOME": str(self.home)},
             text=True,
@@ -1472,6 +2356,391 @@ class TaskPublicationTest(unittest.TestCase):
         git(worktree, "add", name)
         git(worktree, "commit", "-qm", f"add {name}")
         return git(worktree, "rev-parse", "HEAD").stdout.strip()
+
+    def _accepted_base_options(self, commit: str, ref: str = "refs/remotes/origin/dev") -> list[str]:
+        return ["--accepted-base-ref", ref, "--accepted-base-commit", commit]
+
+    def _accepted_base_command(self, command: str, *extra: str) -> subprocess.CompletedProcess[str]:
+        arguments = [command, self.plan, "--allowed-root", str(self.allowed_root)]
+        if command != "inspect":
+            arguments.extend(["--owner-id", "owner-a"])
+        return self.run_command(*arguments, *extra)
+
+    def _accepted_base_refusal(self, command: str, *extra: str) -> None:
+        before = _accepted_base_state(self.repository, self.allowed_root, self.paths)
+        result = self._accepted_base_command(command, *extra)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(
+            _accepted_base_state(self.repository, self.allowed_root, self.paths), before,
+            (command, extra, result.stderr),
+        )
+
+    def _accepted_base_side_commit(self, parent: str, name: str) -> str:
+        side = self.base / "accepted-side"
+        git(self.repository, "worktree", "add", "--detach", str(side), parent)
+        (side / name).write_text(f"{name}\n", encoding="utf-8")
+        git(side, "add", name)
+        git(side, "commit", "-qm", f"add {name}")
+        commit = git(side, "rev-parse", "HEAD").stdout.strip()
+        git(self.repository, "worktree", "remove", str(side))
+        return commit
+
+    def _accepted_base_history(self, *, merge: bool = True) -> tuple[Path, str]:
+        self.accepted_common = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        (self.repository / "start.txt").write_text("bound source\n", encoding="utf-8")
+        git(self.repository, "add", "start.txt")
+        git(self.repository, "commit", "-qm", "bound source")
+        self.accepted_start = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        base = self._accepted_base_side_commit(self.accepted_common, "public-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", base)
+        worktree = self.prepare()
+        self.commit_task_work(worktree)
+        if merge:
+            git(worktree, "merge", "--no-ff", "-qm", "accepted base", base)
+        return worktree, base
+
+    def _accepted_base_interrupted_publication(self, worktree: Path, base: str) -> Path:
+        logs = worktree / ".agent-logs"
+        logs.mkdir()
+        (logs / "run.log").write_text("current evidence\n", encoding="utf-8")
+        collision = self.repository / ".agent-logs/retired-tasks" / worktree.name
+        collision.mkdir(parents=True)
+        (collision / "prior.log").write_text("prior evidence\n", encoding="utf-8")
+        tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = self._accepted_base_command("publish", *self._accepted_base_options(base))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertTrue(self.paths["publication"].is_file())
+        self.assertTrue(worktree.exists())
+        self.assertEqual((collision / "prior.log").read_text(), "prior evidence\n")
+        return collision
+
+    def _accepted_base_write_publication(self, payload: dict) -> None:
+        unsigned = {key: value for key, value in payload.items() if key != "content_digest"}
+        raw = json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        value = {**unsigned, "content_digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        self.paths["publication"].write_text(json.dumps(value), encoding="utf-8")
+        self.paths["publication"].chmod(0o600)
+
+    def test_already_published_cleanup_needs_no_new_execution_acceptance(self) -> None:
+        policy = self.repository / "docs/agent/delegation-policy.json"
+        policy.parent.mkdir(parents=True)
+        policy.write_text(json.dumps({"controller_adoption_commit": "f" * 40}))
+        git(self.repository, "add", ".")
+        git(self.repository, "commit", "-qm", "An unrelated adoption cannot authorize cleanup")
+        worktree = self.prepare()
+        accepted = self.commit_task_work(worktree)
+        record = json.loads(self.paths["record"].read_text())
+        # The source effect has already happened; this invocation only retires
+        # its exactly owned, reachable result and grants no new acceptance.
+        git(self.repository, "merge", "--ff-only", accepted)
+        result = self.run_command("publish", self.plan, "--allowed-root",
+                                  str(self.allowed_root), "--owner-id", "owner-a",
+                                  "--accepted-commit", accepted)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), accepted)
+        self.assertEqual((self.repository / "feature.txt").read_text(), "task work\n")
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["record"].exists())
+        self.assertNotEqual(git(self.repository, "show-ref", "--verify",
+                               record["branch_ref"], check=False).returncode, 0)
+
+    def test_accepted_base_renewal_never_widens_default_history(self) -> None:
+        worktree, base = self._accepted_base_history()
+        pins = self._accepted_base_options(base)
+        record = json.loads(self.paths["record"].read_text())
+        for command in ("inspect", "resume", "prepare"):
+            self._accepted_base_refusal(command)
+            result = self._accepted_base_command(command, *pins)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads(self.paths["record"].read_text())
+            self.assertEqual(observed["accepted_tip"], self.accepted_start)
+            self.assertEqual(set(observed), set(record))
+            self._accepted_base_refusal(command)
+        self._accepted_base_refusal("publish")
+        tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = self._accepted_base_command("publish", *pins)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), tip)
+        for name, content in (("start.txt", "bound source\n"),
+                              ("public-base.txt", "public-base.txt\n"),
+                              ("feature.txt", "task work\n")):
+            self.assertEqual((self.repository / name).read_text(), content)
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["record"].exists())
+        self.assertNotEqual(git(self.repository, "show-ref", "--verify", record["branch_ref"], check=False).returncode, 0)
+
+    def test_accepted_base_supported_partial_and_unused_selectors(self) -> None:
+        worktree = self.prepare()
+        self.commit_task_work(worktree)
+        start = json.loads(self.paths["record"].read_text())["start_commit"]
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", start)
+        control = self._accepted_base_command("inspect")
+        self.assertEqual(control.returncode, 0, control.stderr)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            for options in (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                            ["--accepted-base-commit", start], self._accepted_base_options(start)):
+                with self.subTest(command=command, options=options):
+                    self._accepted_base_refusal(command, *options)
+
+    def test_accepted_base_ref_forms_and_changed_pin(self) -> None:
+
+        _, base = self._accepted_base_history()
+        git(self.repository, "update-ref", "refs/heads/local-base", base)
+        git(self.repository, "update-ref", "refs/remotes/other/dev", base)
+        git(self.repository, "symbolic-ref", "refs/remotes/origin/alias", "refs/remotes/origin/dev")
+        blob = git(self.repository, "hash-object", "-w", "file.txt").stdout.strip()
+        git(self.repository, "update-ref", "refs/remotes/origin/blob", blob)
+        git(self.repository, "-c", "tag.gpgSign=false", "tag", "-a", "selector-tag", base, "-m", "selector fixture")
+        tag = git(self.repository, "rev-parse", "refs/tags/selector-tag").stdout.strip()
+        git(self.repository, "update-ref", "refs/remotes/origin/tag", tag)
+        selectors = [
+            ("origin/dev", base), ("refs/heads/local-base", base),
+            ("refs/remotes/other/dev", base), ("refs/remotes/origin/alias", base),
+            ("refs/remotes/origin/blob", blob),
+            ("refs/remotes/origin/tag", tag),
+            ("refs/remotes/origin/dev", self.accepted_start),
+            ("refs/remotes/origin/dev", "0" * 39),
+            ("refs/remotes/origin/dev", ""),
+        ]
+        for ref, commit in selectors:
+            for command in ("inspect", "resume", "prepare", "publish"):
+                with self.subTest(command=command, ref=ref, commit=commit):
+                    self._accepted_base_refusal(command, *self._accepted_base_options(commit, ref))
+        newer = self._accepted_base_side_commit(base, "newer-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", newer)
+        for selected in (base, newer):
+            self._accepted_base_refusal("publish", *self._accepted_base_options(selected))
+    def test_accepted_base_third_and_newer_parents_are_refused(self) -> None:
+        worktree, base = self._accepted_base_history()
+        valid_tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        for parent, name in ((self.accepted_common, "third-history.txt"), (base, "newer-history.txt")):
+            extra = self._accepted_base_side_commit(parent, name)
+            git(worktree, "merge", "--no-ff", "-qm", name, extra)
+            for command in ("inspect", "resume", "prepare", "publish"):
+                self._accepted_base_refusal(command, *self._accepted_base_options(base))
+            git(worktree, "reset", "--hard", valid_tip)
+
+    def test_accepted_base_orphan_source_is_refused(self) -> None:
+        worktree, _ = self._accepted_base_history(merge=False)
+        tree_source = self._accepted_base_side_commit(self.accepted_common, "orphan.txt")
+        tree = git(self.repository, "rev-parse", f"{tree_source}^{{tree}}").stdout.strip()
+        orphan = git(self.repository, "commit-tree", tree, "-m", "unrelated accepted source").stdout.strip()
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", orphan)
+        git(worktree, "merge", "--allow-unrelated-histories", "--no-ff", "-qm", "orphan source", orphan)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(orphan))
+
+    def test_accepted_base_missing_bound_start_is_refused(self) -> None:
+        worktree, base = self._accepted_base_history(merge=False)
+        git(worktree, "reset", "--hard", base)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
+    def test_accepted_base_omitted_advanced_tip_is_refused(self) -> None:
+        worktree, base = self._accepted_base_history(merge=False)
+        advanced = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        renewed = self._accepted_base_command("resume")
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        self.assertEqual(json.loads(self.paths["record"].read_text())["accepted_tip"], advanced)
+        git(worktree, "reset", "--hard", self.accepted_start)
+        git(worktree, "merge", "--no-ff", "-qm", "base without admitted work", base)
+        for command in ("inspect", "resume", "prepare", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
+    def test_accepted_base_pending_resume_survives_refusal(self) -> None:
+        worktree, base = self._accepted_base_history()
+        self.paths["journal"].write_bytes(self.paths["record"].read_bytes())
+        self.paths["journal"].chmod(0o600)
+        newer = self._accepted_base_side_commit(base, "stale-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", newer)
+        for command in ("resume", "prepare"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", base)
+        extra = self._accepted_base_side_commit(self.accepted_common, "forbidden-history.txt")
+        git(worktree, "merge", "--no-ff", "-qm", "forbidden history", extra)
+        for command in ("resume", "prepare"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
+    def test_accepted_base_replay_requires_exact_ref_and_commit(self) -> None:
+        worktree, base = self._accepted_base_history()
+        collision = self._accepted_base_interrupted_publication(worktree, base)
+        git(self.repository, "update-ref", "refs/remotes/origin/same-base", base)
+        self._accepted_base_refusal("publish", *self._accepted_base_options(base, "refs/remotes/origin/same-base"))
+        self._accepted_base_refusal("publish")
+        collision.rename(self.base / "preserved-prior-evidence")
+        tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = self._accepted_base_command("publish", *self._accepted_base_options(base))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["publication"].exists())
+        self.assertEqual((collision / "run.log").read_text(), "current evidence\n")
+        self.assertEqual((self.base / "preserved-prior-evidence/prior.log").read_text(), "prior evidence\n")
+
+    def test_accepted_base_journal_corruption_preserves_transaction(self) -> None:
+        worktree, base = self._accepted_base_history()
+        collision = self._accepted_base_interrupted_publication(worktree, base)
+        collision.rename(self.base / "preserved-prior-evidence")
+        original = self.paths["publication"].read_bytes()
+        variants = []
+        extra_outer = json.loads(original)
+        extra_outer["unexpected"] = True
+        variants.append(extra_outer)
+        for replacement in ({"ref": "refs/remotes/origin/dev", "commit": base, "unexpected": True},
+                            {"ref": 42, "commit": base}, None):
+            changed = json.loads(original)
+            changed["accepted_base"] = replacement
+            variants.append(changed)
+        for changed in variants:
+            self._accepted_base_write_publication(changed)
+            self._accepted_base_refusal("publish", *self._accepted_base_options(base))
+        self.paths["publication"].write_bytes(original)
+        result = self._accepted_base_command("publish", *self._accepted_base_options(base))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["publication"].exists())
+
+    def test_accepted_base_historical_publication_payload_still_resumes(self) -> None:
+        worktree = self.prepare()
+        accepted = self.commit_task_work(worktree)
+        record = json.loads(self.paths["record"].read_text())
+        self._accepted_base_write_publication({
+            "operation": "publish", "repository_identity": record["repository_identity"],
+            "task": record["task"], "source_ref": record["source_ref"],
+            "branch_ref": record["branch_ref"], "worktree_path": record["worktree_path"],
+            "source_tip_before": record["start_commit"], "accepted_commit": accepted,
+        })
+        result = self._accepted_base_command("publish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.repository, "rev-parse", "HEAD").stdout.strip(), accepted)
+        self.assertEqual((self.repository / "feature.txt").read_text(), "task work\n")
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.paths["publication"].exists())
+        self.assertFalse(self.paths["record"].exists())
+        self.assertNotEqual(git(self.repository, "show-ref", "--verify", record["branch_ref"], check=False).returncode, 0)
+
+    def test_accepted_base_ref_is_rechecked_before_source_publication(self) -> None:
+
+        _, base = self._accepted_base_history()
+        newer = self._accepted_base_side_commit(base, "later-public-base.txt")
+        marker = self.base / "ref-moved"
+        runner = self.base / "ref-interleaving.py"
+        runner.write_text(
+            "import importlib.util,subprocess,sys\n"
+            "from pathlib import Path\n"
+            "script,repository,replacement,marker=sys.argv[1:5]\n"
+            "arguments=sys.argv[5:]\n"
+            "spec=importlib.util.spec_from_file_location('interleaved_manager',script)\n"
+            "module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n"
+            "original=module.validate_accepted_base\n"
+            "def interleave(*args,**kwargs):\n"
+            " value=original(*args,**kwargs)\n"
+            " if value is not None and not Path(marker).exists():\n"
+            "  subprocess.run(['git','-C',repository,'update-ref',value['ref'],replacement],check=True)\n"
+            "  Path(marker).write_text(replacement)\n"
+            " return value\n"
+            "module.validate_accepted_base=interleave\n"
+            "sys.argv=[script,*arguments]\n"
+            "raise SystemExit(module.main())\n", encoding="utf-8",
+        )
+        before = _accepted_base_state(self.repository, self.allowed_root, self.paths)
+        result = subprocess.run(
+            [sys.executable, str(runner), str(getattr(self, "manager_script", SCRIPT)),
+             str(self.repository), newer, str(marker), "publish", self.plan,
+             "--allowed-root", str(self.allowed_root), "--owner-id", "owner-a",
+             *self._accepted_base_options(base)], cwd=self.repository,
+            env={**os.environ, "HOME": str(self.home)}, text=True, capture_output=True, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(marker.read_text(), newer)
+        before["refs"] = before["refs"].replace(f"refs/remotes/origin/dev {base}", f"refs/remotes/origin/dev {newer}")
+        self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, self.paths), before)
+
+    def test_accepted_base_retained_mode_stops_before_transition_loading(self) -> None:
+
+        _, base = self._accepted_base_history()
+        marker = self.base / "transition-entered"
+        runner = self.base / "retained-interleaving.py"
+        runner.write_text(
+            "import importlib.util,sys\nfrom pathlib import Path\n"
+            "script,marker=sys.argv[1:3];arguments=sys.argv[3:]\n"
+            "spec=importlib.util.spec_from_file_location('retained_manager',script)\n"
+            "module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n"
+            "original=module.load_restructure_module\n"
+            "def observe(*args,**kwargs):\n"
+            " Path(marker).write_text('entered')\n"
+            " return original(*args,**kwargs)\n"
+            "module.load_restructure_module=observe\n"
+            "sys.argv=[script,*arguments]\nraise SystemExit(module.main())\n", encoding="utf-8",
+        )
+        transition = self.base / "transition.json"
+        transition.write_text("{}\n", encoding="utf-8")
+        for options in (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                        ["--accepted-base-commit", base], self._accepted_base_options(base)):
+            before = _accepted_base_state(self.repository, self.allowed_root, self.paths)
+            result = subprocess.run(
+                [sys.executable, str(runner), str(getattr(self, "manager_script", SCRIPT)),
+                 str(marker), "publish", self.plan, "--allowed-root", str(self.allowed_root),
+                 "--owner-id", "owner-a", "--retain-worktree", "--transition-journal", str(transition),
+                 *options], cwd=self.repository, env={**os.environ, "HOME": str(self.home)},
+                text=True, capture_output=True, timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse(marker.exists())
+            self.assertEqual(_accepted_base_state(self.repository, self.allowed_root, self.paths), before)
+
+    def test_accepted_base_fresh_create_and_retire_remain_closed(self) -> None:
+        base = self._accepted_base_side_commit(git(self.repository, "rev-parse", "HEAD").stdout.strip(), "public-base.txt")
+        git(self.repository, "update-ref", "refs/remotes/origin/dev", base)
+        variants = (["--accepted-base-ref", "refs/remotes/origin/dev"],
+                    ["--accepted-base-commit", base], self._accepted_base_options(base))
+        for options in variants:
+            self._accepted_base_refusal("prepare", *options)
+            self._accepted_base_refusal(
+                "create", "--worktree", str(self.allowed_root / "not-created"),
+                "--branch", "not-created", *options,
+            )
+        worktree = self.prepare()
+        for options in variants:
+            self._accepted_base_refusal("retire", "--stopped", *options)
+        control = self._accepted_base_command("retire", "--stopped")
+        self.assertEqual(control.returncode, 0, control.stderr)
+        self.assertFalse(worktree.exists())
+
+    def test_accepted_base_schema_one_enrolment_remains_closed(self) -> None:
+        label = "docs/plan/execution-groups/base-pair.json"
+        first = (
+            "status: in_progress\nplan_purpose: implementation\n"
+            "primary_invariant: preserve first fixture scope\n"
+            f"execution_group: {label}\nwrite_scope:\n  - feature.txt\n"
+            "context_files:\n  - AGENTS.md\n"
+        )
+        (self.repository / self.plan).write_text(first, encoding="utf-8")
+        git(self.repository, "add", self.plan)
+        git(self.repository, "commit", "-qm", "group-ready unchanged member")
+        _, base = self._accepted_base_history()
+        partner = "docs/plan/active/312-partner.md"
+        second = first.replace("first fixture", "second fixture").replace("feature.txt", "partner.txt")
+        (self.repository / partner).write_text(second, encoding="utf-8")
+        group = GUARD_MODULE.parallel_group_module()
+        members = []
+        for path, body, scope in ((self.plan, first, "feature.txt"), (partner, second, "partner.txt")):
+            members.append({"plan_id": Path(path).name[:3], "plan_path": path,
+                            "plan_digest": group.digest(body),
+                            "write_scope_digest": group.canonical_digest([scope])})
+        description = self.repository / label
+        description.parent.mkdir(parents=True)
+        description.write_text(json.dumps({
+            "schema_version": 1, "group_id": "base-pair", "target_ref": SOURCE_REF,
+            "declared_independence": "disjoint fixture product paths", "members": members,
+        }) + "\n", encoding="utf-8")
+        git(self.repository, "add", partner, label)
+        git(self.repository, "commit", "-qm", "enrol existing member")
+        self.assertIsNotNone(group.enrolled_member(self.repository, self.plan))
+        for command in ("prepare", "resume", "inspect", "publish"):
+            self._accepted_base_refusal(command, *self._accepted_base_options(base))
+
 
     def test_retained_transition_accepts_plan_only_commit_and_dirty_snapshot(
         self,
@@ -1949,6 +3218,54 @@ class TaskPublicationTest(unittest.TestCase):
         self.assertFalse(worktree.exists())
         self.assertFalse(self.paths["record"].exists())
 
+    def test_publication_releases_only_the_tasks_unused_identifiers(self) -> None:
+        worktree = self.prepare()
+        unused = [
+            GUARD_MODULE.reserve_plan_id(worktree, input_digest="sha256:" + marker * 64)
+            for marker in ("a", "b")
+        ]
+        other = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest="sha256:" + "c" * 64
+        )
+        self.commit_task_work(worktree)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "publish", self.plan, "--owner-id", "owner-a"],
+            cwd=worktree, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ledger = GUARD_MODULE.reservation_ledger_path(self.repository)
+        self.assertEqual(GUARD_MODULE.read_reservations(ledger), [other])
+        replacement = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest="sha256:" + "d" * 64
+        )
+        self.assertEqual(replacement["plan_id"], unused[0]["plan_id"])
+
+    def test_retirement_releases_unused_identifiers_including_stranded_recovery(self) -> None:
+        for stranded in (False, True):
+            with self.subTest(stranded=stranded):
+                worktree = self.prepare()
+                unused = GUARD_MODULE.reserve_plan_id(
+                    worktree, input_digest="sha256:" + "a" * 64
+                )
+                other = GUARD_MODULE.reserve_plan_id(
+                    self.repository, input_digest="sha256:" + "b" * 64
+                )
+                if stranded:
+                    git(self.repository, "worktree", "remove", str(worktree))
+                result = self.run_command(
+                    "retire", self.plan, "--owner-id", "owner-a", "--stopped"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ledger = GUARD_MODULE.reservation_ledger_path(self.repository)
+                self.assertEqual(GUARD_MODULE.read_reservations(ledger), [other])
+                replacement = GUARD_MODULE.reserve_plan_id(
+                    self.repository, input_digest="sha256:" + "c" * 64
+                )
+                self.assertEqual(replacement["plan_id"], unused["plan_id"])
+                GUARD_MODULE.release_unwritten_plan_id_reservations(
+                    self.repository, self.repository
+                )
+
 
 class PlanIdentifierReservationTest(unittest.TestCase):
     """Disposable-repository tests for cross-worktree plan-identifier allocation."""
@@ -2017,6 +3334,62 @@ class PlanIdentifierReservationTest(unittest.TestCase):
         )
         self.assertEqual(first["plan_id"], second["plan_id"])
         self.assertEqual(second["relative_path"], "docs/plan/active/007-named.md")
+
+    def test_revised_target_reuses_its_identifier_without_merging_other_targets(self) -> None:
+        first = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest=self.digest("a"), lifecycle="active", slug="draft"
+        )
+        for marker in ("b", "c"):
+            revised = GUARD_MODULE.reserve_plan_id(
+                self.repository, input_digest=self.digest(marker),
+                lifecycle="active", slug="draft",
+            )
+            self.assertEqual(revised["plan_id"], first["plan_id"])
+            self.assertEqual(revised["input_digest"], self.digest(marker))
+        ledger = GUARD_MODULE.reservation_ledger_path(self.repository)
+        self.assertEqual(GUARD_MODULE.read_reservations(ledger), [revised])
+        other_slug = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest=self.digest("c"), lifecycle="active", slug="other"
+        )
+        other_lifecycle = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest=self.digest("c"), lifecycle="backlog", slug="draft"
+        )
+        linked = self.linked_worktree("same-target")
+        other_worktree = GUARD_MODULE.reserve_plan_id(
+            linked, input_digest=self.digest("c"), lifecycle="active", slug="draft"
+        )
+        self.assertEqual(
+            [first["plan_id"], other_slug["plan_id"], other_lifecycle["plan_id"],
+             other_worktree["plan_id"]],
+            ["007", "008", "009", "010"],
+        )
+        GUARD_MODULE.mark_plan_id_written(
+            self.repository, input_digest=self.digest("c"), plan_id=first["plan_id"]
+        )
+        after_write = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest=self.digest("d"), lifecycle="active", slug="draft"
+        )
+        self.assertEqual(after_write["plan_id"], "011")
+
+    def test_cleanup_preserves_written_and_other_worktree_entries_exactly(self) -> None:
+        linked = self.linked_worktree("cleanup")
+        unused = GUARD_MODULE.reserve_plan_id(linked, input_digest=self.digest("a"))
+        written = GUARD_MODULE.reserve_plan_id(linked, input_digest=self.digest("b"))
+        GUARD_MODULE.mark_plan_id_written(
+            linked, input_digest=self.digest("b"), plan_id=written["plan_id"]
+        )
+        GUARD_MODULE.reserve_plan_id(self.repository, input_digest=self.digest("c"))
+        ledger = GUARD_MODULE.reservation_ledger_path(self.repository)
+        expected = [
+            entry for entry in GUARD_MODULE.read_reservations(ledger)
+            if entry["plan_id"] != unused["plan_id"]
+        ]
+        GUARD_MODULE.release_unwritten_plan_id_reservations(self.repository, linked)
+        self.assertEqual(GUARD_MODULE.read_reservations(ledger), expected)
+        replacement = GUARD_MODULE.reserve_plan_id(
+            self.repository, input_digest=self.digest("d")
+        )
+        self.assertEqual(replacement["plan_id"], unused["plan_id"])
 
     def test_a_second_linked_worktree_cannot_take_a_reserved_identifier(self) -> None:
         first = GUARD_MODULE.reserve_plan_id(self.repository, input_digest=self.digest("a"))
@@ -2283,3 +3656,30 @@ class PlanIdentifierReservationTest(unittest.TestCase):
             ),
             [1, 2, 3, 4, 5, 6, 7],
         )
+
+
+def _installed_accepted_base_case(project: Path) -> None:
+    script = project / ".project-agent-workflow/scripts/manage-plan-worktrees.py"
+    cases = [
+        TaskPublicationTest('test_accepted_base_renewal_never_widens_default_history'),
+        TaskPublicationTest('test_accepted_base_supported_partial_and_unused_selectors'),
+        TaskPublicationTest('test_accepted_base_ref_forms_and_changed_pin'),
+        TaskPublicationTest('test_accepted_base_third_and_newer_parents_are_refused'),
+        TaskPublicationTest('test_accepted_base_missing_bound_start_is_refused'),
+        TaskPublicationTest('test_accepted_base_omitted_advanced_tip_is_refused'),
+        TaskPublicationTest('test_accepted_base_pending_resume_survives_refusal'),
+        TaskPublicationTest('test_accepted_base_replay_requires_exact_ref_and_commit'),
+        TaskPublicationTest('test_accepted_base_journal_corruption_preserves_transaction'),
+        TaskPublicationTest('test_accepted_base_historical_publication_payload_still_resumes'),
+        TaskPublicationTest('test_accepted_base_ref_is_rechecked_before_source_publication'),
+        TaskPublicationTest('test_accepted_base_retained_mode_stops_before_transition_loading'),
+        TaskPublicationTest('test_accepted_base_fresh_create_and_retire_remain_closed'),
+        TaskPublicationTest('test_accepted_base_schema_one_enrolment_remains_closed'),
+        TaskPublicationTest("test_accepted_base_orphan_source_is_refused"),
+        ParentDirectMemberHandoffTest("test_accepted_base_session_operations_remain_closed"),
+    ]
+    for case in cases:
+        case.manager_script = script
+    result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(cases))
+    if not result.wasSuccessful():
+        raise AssertionError("installed manager accepted-base scenarios failed")

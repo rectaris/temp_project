@@ -195,6 +195,251 @@ class RecognizedInvocationCases:
             self.assertIn("task worktree", output["reason"])
 
 
+class CredentialDisplayCases:
+    """Each enumerated display form is decided before the command runs.
+
+    The incident variable is API_TOKEN: an agent meant to test for presence and
+    wrote the default operator instead, which expands the value whenever the
+    variable is set.
+    """
+
+    # Assembled at run time rather than written out, because a
+    # credential-bearing header literal is exactly the text a transcript
+    # scrubber rewrites, and a rewritten literal would silently stop
+    # testing that the expansion is allowed.
+    SCHEME = "Bea" "rer"
+    OUTBOUND_HEADER = (
+        'curl -sS -H "Authorization: ' + SCHEME + ' $API_TOKEN"'
+        ' https://api.example.invalid/v1'
+    )
+
+    REFUSED = (
+        '2> /dev/null env',
+        '<<< "$API_TOKEN" cat',
+        'DUMMY+=x env',
+        'stdbuf -o L env',
+        'exec -a fake env',
+        'env --ignore-signal printenv API_TOKEN',
+        "env -S 'printenv PATH' API_TOKEN",
+        'printenv -0',
+        'printenv --',
+        'if true; then env; fi',
+        'while read line; do echo $API_TOKEN; done',
+        'e\\\nnv',
+        'cat <<EOF\n$API_TOKEN\nEOF',
+        'echo "${OTHER:+${API_TOKEN}}" # trailing',
+        'echo "${API_TOKEN:-missing}"',
+        'echo "${API_TOKEN-missing}"',
+        'echo $API_TOKEN',
+        'printf "%s\\\\n" "${API_TOKEN}"',
+        'echo "${API_TOKEN:?required}"',
+        'printf "%s" "${API_TOKEN:0:4}"',
+        'echo "${API_TOKEN#pre}"',
+        'echo ${#API_TOKEN}',
+        'echo "${API_TOKEN:+$API_TOKEN}"',
+        'echo "${API_TOKEN:+$(printf x)}"',
+        'echo "${API_TOKEN+`printf x`}"',
+        'echo "${OTHER:-${API_TOKEN}}"',
+        'echo "${OTHER:+${API_TOKEN}}"',
+        'cat <<< "$API_TOKEN"',
+        'head -c 8 <<< "$API_TOKEN"',
+        'tail -c 8 <<< "$API_TOKEN"',
+        'less <<< "$API_TOKEN"',
+        'more <<< "$API_TOKEN"',
+        'logger "$API_TOKEN"',
+        'tee /dev/stderr <<< "$API_TOKEN"',
+        '\'echo\' "$API_TOKEN"',
+        '"echo" "$API_TOKEN"',
+        '/bin/echo $API_TOKEN',
+        'DUMMY="two words" echo "$API_TOKEN"',
+        'command -p echo "$API_TOKEN"',
+        'env -u DUMMY echo "$API_TOKEN"',
+        'env -i echo "$API_TOKEN"',
+        "env -S 'echo $API_TOKEN'",
+        "env --split-string='echo $API_TOKEN'",
+        'printenv API_TOKEN',
+        "printenv 'API_TOKEN'",
+        'env | grep API_TOKEN',
+        'env',
+        'env -i',
+        'env -u DUMMY',
+        'printenv',
+        'printenv </dev/null',
+        'set',
+        'set 2>/dev/null',
+        'export -p',
+        'declare -p API_TOKEN',
+        "declare '-p' API_TOKEN",
+        'readonly -p',
+        'typeset -p',
+        'echo $CLIENT_SECRET',
+        'echo $DATABASE_PASSWORD',
+        'echo $API_KEY',
+        'echo $AWS_SECRET_ACCESS_KEY',
+        'git status --short && echo $API_TOKEN',
+    )
+
+    ALLOWED = (
+        'declare -fp',
+        'export -p PATH',
+        'command -v env',
+        'env --help',
+        'env --version',
+        'echo "${!API_TOKEN}"',
+        'echo done # $API_TOKEN',
+        "cat <<'EOF'\n$API_TOKEN\nEOF",
+        'stdbuf -o L python3 app.py',
+        'nohup python3 app.py',
+        'time -o timing.txt python3 app.py',
+        "env --split-string='python3 app.py'",
+        '[ -n "${API_TOKEN:+set}" ] && echo present',
+        'test -n "${API_TOKEN:+1}"',
+        'if [ -z "${API_TOKEN:+set}" ]; then echo absent; fi',
+        OUTBOUND_HEADER,
+        'API_TOKEN="$API_TOKEN" python3 app.py',
+        'env API_TOKEN="$API_TOKEN" python3 app.py',
+        'env -u DUMMY python3 app.py',
+        "env --split-string='python3 app.py'",
+        'export API_TOKEN=value',
+        'set -euo pipefail',
+        'env python3 app.py',
+        'echo $SORT_KEY',
+        'echo $PRIMARY_KEY',
+        'echo ${CACHE_KEY}',
+        "echo '$API_TOKEN'",
+        'echo "${API_TOKEN:+fixed}"',
+        'echo "${API_TOKEN:+fixed\\\\literal}"',
+        'git status --short',
+        'printenv PATH',
+        'echo done 2>&1',
+        'declare -A table',
+        'export PATH=/usr/bin',
+    )
+
+    def assert_refused(self, command: str) -> None:
+        for hook in (PRE_TOOL, ROOT_PRE_TOOL):
+            output = run_hook(hook, {"cmd": command})
+            self.assertEqual(output.get("decision"), "block", (hook.name, command, output))
+
+    def assert_allowed(self, command: str) -> None:
+        for hook in (PRE_TOOL, ROOT_PRE_TOOL):
+            output = run_hook(hook, {"cmd": command})
+            self.assertEqual(output, {}, (hook.name, command))
+
+    def test_every_enumerated_disclosing_form_is_refused(self) -> None:
+        for command in self.REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command)
+
+    def test_every_enumerated_allowed_form_still_runs(self) -> None:
+        for command in self.ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    def test_a_pathological_nesting_reaches_a_decision(self) -> None:
+        """A command the scanner cannot decide is refused, never crashed on."""
+        command = 'echo "' + "${X:-" * 2000 + "$API_TOKEN" + "}" * 2000 + '"'
+        for hook in (PRE_TOOL, ROOT_PRE_TOOL):
+            output = run_hook(hook, {"cmd": command})
+            self.assertEqual(output.get("decision"), "block", hook.name)
+            self.assertIn("decide", output["reason"])
+
+    def test_the_outbound_header_case_still_carries_a_live_expansion(self) -> None:
+        """Guard the assembled header against a scrubber that would defang it."""
+        self.assertIn("$" + "API_TOKEN", self.OUTBOUND_HEADER)
+        self.assertIn("Bearer", self.OUTBOUND_HEADER)
+
+    def test_the_incident_default_operator_form_names_the_variable(self) -> None:
+        output = run_hook(PRE_TOOL, {"cmd": 'echo "${API_TOKEN:-missing}"'})
+        self.assertEqual(output["decision"], "block")
+        self.assertIn("API_TOKEN", output["reason"])
+
+    def test_a_bare_key_segment_is_not_credential_named(self) -> None:
+        """SORT_KEY stays ordinary while API_TOKEN does not, by segment."""
+        self.assert_allowed("echo $SORT_KEY")
+        self.assert_refused("echo $API_TOKEN")
+
+    def installed_project(self, tmp: str, policy: str | None) -> Path:
+        """Lay out a generated project that carries only what the gate loads."""
+        root = Path(tmp) / "project"
+        hooks = root / ".project-agent-workflow/hooks"
+        scripts = root / ".project-agent-workflow/scripts"
+        hooks.mkdir(parents=True)
+        scripts.mkdir(parents=True)
+        shutil.copy2(PRE_TOOL, hooks / PRE_TOOL.name)
+        source = ROOT / "template/.project-agent-workflow/scripts"
+        for name in (
+            "security_rules.py",
+            "tool_command_context.py",
+            "check-external-service-policy.py",
+        ):
+            shutil.copy2(source / name, scripts / name)
+        if policy is not None:
+            agent_docs = root / "docs/agent"
+            agent_docs.mkdir(parents=True)
+            (agent_docs / "external-services.yaml").write_text(policy, encoding="utf-8")
+        return root
+
+    V1_POLICY = """version: 1
+
+external_services:
+  pipeline:
+    state: configured_read_only
+    connection: https://pipeline.example.invalid
+    authentication: environment
+    credential_reference: PIPELINE_HANDLE
+    allowed_reads:
+      - read_status
+    allowed_writes: []
+    write_authorization_rule: ""
+    dry_run_or_local_validation: ""
+    unavailable_fallback: "Read the local checkout."
+"""
+
+    def test_a_policy_named_variable_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.installed_project(tmp, self.V1_POLICY)
+            gate = root / ".project-agent-workflow/hooks" / PRE_TOOL.name
+            output = run_hook(gate, {"cmd": "echo $PIPELINE_HANDLE"})
+            self.assertEqual(output.get("decision"), "block", output)
+            self.assertIn("PIPELINE_HANDLE", output["reason"])
+
+    def test_an_absent_policy_refuses_no_unrelated_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.installed_project(tmp, None)
+            gate = root / ".project-agent-workflow/hooks" / PRE_TOOL.name
+            self.assertEqual(run_hook(gate, {"cmd": "echo $PIPELINE_HANDLE"}), {})
+            self.assertEqual(run_hook(gate, {"cmd": "git status --short"}), {})
+            self.assertEqual(
+                run_hook(gate, {"cmd": "echo $API_TOKEN"}).get("decision"), "block"
+            )
+
+    def test_a_malformed_policy_refuses_no_unrelated_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.installed_project(tmp, "not: a policy\n  - broken\n")
+            gate = root / ".project-agent-workflow/hooks" / PRE_TOOL.name
+            self.assertEqual(run_hook(gate, {"cmd": "echo $PIPELINE_HANDLE"}), {})
+            self.assertEqual(run_hook(gate, {"cmd": "git status --short"}), {})
+            self.assertEqual(
+                run_hook(gate, {"cmd": "echo $API_TOKEN"}).get("decision"), "block"
+            )
+
+    def test_a_version_two_policy_declares_no_credential_variable(self) -> None:
+        """The repository's own policy is version 2, which names no variable."""
+        root_policy = (ROOT / "docs/agent/external-services.yaml").read_text(encoding="utf-8")
+        self.assertTrue(root_policy.startswith("version: 2"))
+        self.assert_allowed("echo $PIPELINE_HANDLE")
+
+    def test_the_refusal_reaches_every_payload_shape(self) -> None:
+        for payload in (
+            {"command": "echo $API_TOKEN"},
+            {"arguments": {"shell_command": "echo $API_TOKEN"}},
+            {"tool_name": "exec_command", "tool_input": {"cmd": "echo $API_TOKEN"}},
+        ):
+            with self.subTest(payload=sorted(payload)):
+                self.assertEqual(run_hook(PRE_TOOL, payload).get("decision"), "block")
+
+
 class ExecutionDirectoryCases:
     """The gate judges a write against the directory the command runs in."""
 
@@ -336,7 +581,10 @@ class ExecutionDirectoryCases:
 
 
 class PreToolHardeningGateTest(
-    RecognizedInvocationCases, ExecutionDirectoryCases, unittest.TestCase
+    RecognizedInvocationCases,
+    CredentialDisplayCases,
+    ExecutionDirectoryCases,
+    unittest.TestCase,
 ):
     def test_root_gate_blocks_nested_tool_input(self) -> None:
         output = run_hook(
@@ -385,6 +633,191 @@ class TaskWorktreeGateTest(unittest.TestCase):
         self.assertEqual(output["decision"], "block")
         self.assertIn("pre-existing checkout", output["reason"])
         self.assertIn("prepare", output["reason"])
+
+    def test_pre_tool_file_edits_require_a_bound_task_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_guarded_repository(Path(tmp))
+            for tool in ("apply_patch", "Write", "Edit", "create_file"):
+                with self.subTest(tool=tool):
+                    arguments = {"file_path": str(repo / "file.txt")}
+                    if tool == "apply_patch":
+                        arguments = {"patch": (
+                            f"*** Begin Patch\n*** Add File: {repo / 'file.txt'}\n"
+                            "+unexecuted\n*** End Patch"
+                        )}
+                    output = run_hook(
+                        ROOT_PRE_TOOL,
+                        {"tool_name": tool, "session_id": "member-session",
+                         "tool_input": arguments},
+                        cwd=repo,
+                    )
+                    self.assertEqual(output["decision"], "block")
+                    self.assertIn("pre-existing checkout", output["reason"])
+
+    def test_file_edit_targets_are_guarded_from_unrelated_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = init_guarded_repository(base / "repo")
+            other = base / "other"
+            other.mkdir()
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            target = repo / "new" / "target.txt"
+            link = base / "target-link"
+            link.symlink_to(target)
+            payloads = (
+                {"tool_name": "Write", "tool_input": {"file_path": str(target)}},
+                {"tool_name": "Edit", "arguments": {"path": str(link)}},
+                {"tool_name": "create_file", "tool_input": {"filePath": str(target)}},
+                {"tool_name": "multi_replace_string_in_file", "tool_input": {"replacements": [
+                    {"filePath": str(other / "first.txt")}, {"filePath": str(target)},
+                ]}},
+                {"tool_name": "apply_patch", "tool_input": {"patch": (
+                    f"*** Begin Patch\n*** Update File: {other / 'old.txt'}\n"
+                    f"*** Move to: {target}\n@@\n-old\n+new\n*** End Patch"
+                )}},
+                {"tool_name": "apply_patch", "input": (
+                    f"*** Begin Patch\n*** Add File: {other / 'first.txt'}\n+first\n"
+                    f"*** Delete File: {target}\n*** End Patch"
+                )},
+            )
+            for hook in (ROOT_PRE_TOOL, PRE_TOOL):
+                for cwd in (base, other):
+                    for payload in payloads:
+                        with self.subTest(hook=hook, cwd=cwd, tool=payload["tool_name"]):
+                            output = run_hook(hook, payload, cwd=cwd)
+                            self.assertEqual(output["decision"], "block")
+                            self.assertIn("pre-existing checkout", output["reason"])
+                output = run_hook(hook, {
+                    "tool_name": "Write",
+                    "tool_input": {"workdir": str(other), "file_path": "../repo/new/target.txt"},
+                }, cwd=base)
+                self.assertEqual(output["decision"], "block")
+                self.assertIn("pre-existing checkout", output["reason"])
+            self.assertFalse(target.exists())
+
+    def test_file_edits_refuse_ambiguous_targets_but_leave_ungoverned_writes_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for hook in (ROOT_PRE_TOOL, PRE_TOOL):
+                for payload in (
+                    {"tool_name": "Write", "tool_input": {}},
+                    {"tool_name": "Edit", "tool_input": {"path": "a", "file_path": "b"}},
+                    {"tool_name": "Write", "arguments": {"path": "a"},
+                     "tool_input": {"path": "b"}},
+                    {"tool_name": "apply_patch", "tool_input": {"patch": "unexecuted"}},
+                    {"tool_name": "multi_replace_string_in_file", "tool_input": {
+                        "replacements": [{"filePath": "a"}, {}],
+                    }},
+                    # An envelope may carry the edit nested and at the top
+                    # level; a second target hidden beside an innocuous one
+                    # must refuse rather than leave the hidden path unguarded.
+                    {"tool_name": "apply_patch",
+                     "arguments": {"patch": (
+                         "*** Begin Patch\n*** Add File: harmless.txt\n"
+                         "+unexecuted\n*** End Patch"
+                     )},
+                     "input": (
+                         "*** Begin Patch\n*** Add File: hidden.txt\n"
+                         "+unexecuted\n*** End Patch"
+                     )},
+                    {"tool_name": "Write", "arguments": {"file_path": "a"}, "path": "b"},
+                ):
+                    with self.subTest(hook=hook, payload=payload):
+                        self.assertEqual(run_hook(hook, payload, cwd=base)["decision"], "block")
+                self.assertEqual(run_hook(hook, {
+                    "tool_name": "Write", "tool_input": {"file_path": str(base / "new.txt")},
+                }, cwd=base), {})
+                self.assertEqual(run_hook(hook, {
+                    "tool_name": "str_replace_editor",
+                    "tool_input": {"command": "view", "path": str(base / "new.txt")},
+                }, cwd=base), {})
+                # The same target named in both sections is one edit, not a
+                # contradiction, so an ungoverned write still passes.
+                patch = (
+                    f"*** Begin Patch\n*** Add File: {base / 'new.txt'}\n"
+                    "+unexecuted\n*** End Patch"
+                )
+                self.assertEqual(run_hook(hook, {
+                    "tool_name": "apply_patch",
+                    "arguments": {"patch": patch}, "input": patch,
+                }, cwd=base), {})
+
+    def test_grouped_hooks_check_the_exact_session_and_keep_execution_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = init_guarded_repository(base / "repo")
+            shutil.copy2(ROOT / "scripts/parallel-plan-state.py", repo / "scripts/parallel-plan-state.py")
+            group = worktree_guard().parallel_group_module()
+            label = "docs/plan/execution-groups/hooks.json"
+            members = []
+            for number in ("284", "285"):
+                plan = f"docs/plan/active/{number}-hooks.md"
+                body = f"status: in_progress\nwrite_scope:\n  - product-{number}.py\n"
+                path = repo / plan
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                members.append({
+                    "plan_id": number, "plan_path": plan, "plan_digest": group.digest(body),
+                    "write_scope_digest": group.canonical_digest([f"product-{number}.py"]),
+                    "implementation_mode": "parent_direct",
+                })
+            (repo / label).parent.mkdir(parents=True)
+            (repo / label).write_text(json.dumps({
+                "schema_version": 2, "group_id": "hooks", "target_ref": "refs/heads/main",
+                "declared_independence": "independent product modules", "members": members,
+            }))
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "session fixture"], cwd=repo, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            state = group.session_state_path(repo, "hooks")
+            own_records(self, [state, state.with_name(state.name + ".lock")])
+            subprocess.run([
+                "python3", str(repo / "scripts/parallel-plan-state.py"), "group-init", str(state),
+                "--group-description", label, "--target-ref", "refs/heads/main",
+                "--start-commit", head, "--integration-session-id", "integrator",
+                "--integration-session-pid", str(os.getppid()),
+            ], cwd=repo, check=True, stdout=subprocess.PIPE)
+            plan = members[0]["plan_path"]
+            own_records(self, owned_record_paths(repo, {"kind": "plan", "identity": {"path": plan}}))
+            allowed = base / "managed"
+            allowed.mkdir(mode=0o700)
+            result = subprocess.run([
+                "python3", str(repo / "scripts/manage-plan-worktrees.py"), "prepare", plan,
+                "--allowed-root", str(allowed), "--session-id", "member-session",
+                "--session-pid", str(os.getpid()),
+            ], cwd=repo, text=True, capture_output=True, check=True)
+            checkout = Path(json.loads(result.stdout)["worktree"])
+            before = state.read_bytes()
+            for hook in (ROOT_PRE_TOOL, PRE_TOOL):
+                for session, message in (
+                    ("foreign-session", "different session"),
+                    ("member-session", "execution remains closed"),
+                ):
+                    for payload in (
+                        {"tool_name": "apply_patch", "tool_input": {"patch": (
+                            "*** Begin Patch\n*** Add File: product-284.py\n"
+                            "+unexecuted\n*** End Patch"
+                        )}},
+                        {"cmd": "git commit -m unexecuted"},
+                    ):
+                        with self.subTest(hook=hook, session=session, payload=payload):
+                            output = run_hook(hook, {**payload, "session_id": session}, cwd=checkout)
+                            self.assertEqual(output["decision"], "block")
+                            self.assertIn(message, output["reason"])
+                    output = run_hook(hook, {
+                        "tool_name": "Write", "session_id": session,
+                        "tool_input": {"file_path": str(checkout / "product-284.py")},
+                    }, cwd=base)
+                    self.assertEqual(output["decision"], "block")
+                    self.assertIn(message, output["reason"])
+            for hook in (PRE_COMMIT, TEMPLATE_PRE_COMMIT):
+                result = subprocess.run(
+                    ["sh", str(hook)], cwd=checkout, text=True, capture_output=True,
+                    env={**os.environ, "PROJECT_AGENT_WORKFLOW_SESSION_ID": "foreign-session"},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("different session", result.stderr)
+            self.assertEqual(state.read_bytes(), before)
 
     def test_pre_tool_blocks_a_lifecycle_command_outside_a_task_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+from types import ModuleType
 
 import plan_validation_commands
 
@@ -19,13 +23,50 @@ OUTPUT_LIMIT = 4000
 EXCLUDED_CHANGE_PREFIXES = (".project-agent-workflow-migration/",)
 
 
+def _run_validation_command(command: list[str], *, capture_output=False, env=None):
+    policy = ["python3", ".project-agent-workflow/scripts/check-external-service-policy.py", "check"]
+    if command != policy:
+        options = {"text": True, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture_output else {}
+        return subprocess.run(command, cwd=ROOT, env=env, check=False, **options)
+    effective = [sys.executable, "-I", "-S", "-B", *command[1:]]
+    try:
+        path = Path(__file__).resolve().with_name("process_runtime.py")
+        if path.is_symlink() or not path.is_file():
+            raise OSError("required local process support is unavailable")
+        with path.open("rb") as stream:
+            source = stream.read(2 * 1024 * 1024 + 1)
+        if len(source) > 2 * 1024 * 1024:
+            raise OSError("local process support exceeds its resource bound")
+        processes = ModuleType(__name__ + "_local_processes")
+        processes.__file__ = str(path)
+        sys.modules[processes.__name__] = processes
+        exec(compile(source, str(path), "exec"), processes.__dict__)
+        result = processes.capture(effective, cwd=ROOT, env=processes.local_environment())
+        code = result.returncode
+        stdout = result.stdout.decode("utf-8")
+        stderr = (result.stderr or b"").decode("utf-8")
+    except (OSError, RuntimeError) as error:
+        code, stdout, stderr = 1, "", f"Selected local policy check unavailable: {error}\n"
+    if not capture_output:
+        sys.stdout.write(stdout)
+        sys.stderr.write(stderr)
+        return subprocess.CompletedProcess(effective, code)
+    return subprocess.CompletedProcess(effective, code, stdout, stderr)
+
+
 class GitQueryError(RuntimeError):
     """A Git command needed to determine changed files failed."""
 
 
 def git(args: list[str]) -> list[str]:
+    # In its default line output Git C-quotes any path holding a quote, a
+    # backslash, or a non-ASCII byte, and the quoted text is not the path. Such
+    # a name would fail the suffix test and leave the selection silently, which
+    # is the same failure as emitting a check that never runs. The
+    # NUL-separated form carries the path itself, and it also keeps a name
+    # whose own characters include surrounding whitespace intact.
     result = subprocess.run(
-        ["git", *args],
+        ["git", *args, "-z"],
         cwd=ROOT,
         text=True,
         stdout=subprocess.PIPE,
@@ -34,7 +75,7 @@ def git(args: list[str]) -> list[str]:
     )
     if result.returncode != 0:
         raise GitQueryError(f"Git query failed ({result.returncode}): {shlex.join(['git', *args])}")
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return [entry for entry in result.stdout.split("\0") if entry]
 
 
 def changed_files(mode: str) -> tuple[list[str], str]:
@@ -57,8 +98,40 @@ def filter_changed_files(paths: list[str] | set[str]) -> list[str]:
     )
 
 
+def inside_repository(path: str) -> bool:
+    root = ROOT.resolve()
+    try:
+        resolved = (ROOT / path).resolve()
+    except OSError:
+        return False
+    return resolved == root or root in resolved.parents
+
+
+SKIPPED_OUTSIDE_REPOSITORY: list[str] = []
+
+
 def existing(path: str) -> bool:
-    return (ROOT / path).exists()
+    # Lexical containment cannot see a symlink, so a changed path may name a
+    # file that resolves outside this repository. A check is only meaningful on
+    # a file this repository owns, so resolution decides membership here.
+    if not (ROOT / path).exists():
+        return False
+    if inside_repository(path):
+        return True
+    # Every caller of this helper drops the check it was gating, so a silent
+    # drop would turn a check that used to run into a run that reports success.
+    # The path is reported instead, which is the only place the difference
+    # between lexical and resolved containment becomes visible to a reader.
+    if path not in SKIPPED_OUTSIDE_REPOSITORY:
+        SKIPPED_OUTSIDE_REPOSITORY.append(path)
+    return False
+
+
+def checkable_name(path: str) -> str:
+    # A repository-root name beginning with a hyphen reaches a checker's own
+    # argument parser as an option, so py_compile exits without compiling it.
+    # The ./ form names the same file and is read as a filename.
+    return f"./{path}" if path.startswith("-") else path
 
 
 # --- active plan index grammar: keep byte-identical across enforcing commands ---
@@ -216,6 +289,10 @@ def add_command(commands: list[list[str]], command: list[str]) -> None:
 
 
 def select_commands(paths: list[str], diff_mode: str) -> list[list[str]]:
+    # Normalize before selection so every emitted command names its target as a
+    # filename. Only a repository-root name beginning with a hyphen changes, and
+    # such a name matches no directory prefix this selector reads.
+    paths = [checkable_name(path) for path in paths]
     commands: list[list[str]] = []
     if diff_mode == "staged":
         add_command(commands, ["git", "diff", "--cached", "--check"])
@@ -231,6 +308,16 @@ def select_commands(paths: list[str], diff_mode: str) -> list[list[str]]:
     if py_files:
         add_command(commands, ["python3", "-m", "py_compile", *py_files])
 
+    if any(
+        (path.startswith(".project-agent-workflow/scripts/") and path.endswith(".py"))
+        or path in {
+            ".project-agent-workflow/tools/python-quality/requirements.txt",
+            ".project-agent-workflow/tools/python-quality/ruff.toml",
+        }
+        for path in paths
+    ) and existing(".project-agent-workflow/scripts/lint-python.py"):
+        add_command(commands, ["python3", "-I", ".project-agent-workflow/scripts/lint-python.py"])
+
     if any(path.endswith(".toml") or path.startswith(".codex/") for path in paths) and existing(".project-agent-workflow/scripts/check-codex-toml.py"):
         add_command(commands, ["python3", ".project-agent-workflow/scripts/check-codex-toml.py"])
 
@@ -241,7 +328,16 @@ def select_commands(paths: list[str], diff_mode: str) -> list[list[str]]:
     if managed_plan_format and any(path.startswith("docs/plan/") for path in paths) and existing(".project-agent-workflow/scripts/format-plan-docs.py"):
         add_command(commands, ["python3", ".project-agent-workflow/scripts/format-plan-docs.py", "--check"])
 
-    if any(path.startswith(".github/") or path.startswith(".project-agent-workflow/scripts/") for path in paths) and existing(".project-agent-workflow/scripts/security-static-check.py"):
+    if (
+        any(
+            path.startswith(".github/")
+            or path.startswith(".project-agent-workflow/scripts/")
+            or path.endswith(".sh")
+            or path.endswith(".bash")
+            for path in paths
+        )
+        and existing(".project-agent-workflow/scripts/security-static-check.py")
+    ):
         add_command(commands, ["python3", ".project-agent-workflow/scripts/security-static-check.py", "--changed"])
 
     external_service_paths = {
@@ -259,8 +355,18 @@ def select_commands(paths: list[str], diff_mode: str) -> list[list[str]]:
 
 
 def validate_selected_commands(commands: list[list[str]]) -> None:
-    raw_commands = [shlex.join(command) for command in commands]
-    plan_validation_commands.parse_validation_commands(raw_commands)
+    # These commands are executed without a shell. Rebuilding each one into a
+    # shell string and revalidating that string applies restrictions written for
+    # hand-authored plan commands, so a valid Git path such as "src/a b.py" or
+    # "src/a$HOME.py" aborts the run although nothing ever reaches a shell. The
+    # selection is already structured, so it is validated as structured argv and
+    # the joined text is kept for reporting only.
+    for command in commands:
+        if not command:
+            raise plan_validation_commands.ValidationCommandError(
+                "validation command must not be empty"
+            )
+        plan_validation_commands.validate_argv(tuple(command), shlex.join(command))
 
 
 def command_records(commands: list[list[str]]) -> list[dict[str, object]]:
@@ -277,12 +383,172 @@ def print_json(value: dict[str, object]) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def regular_check(path: str) -> bool:
+    """Do not introduce execution through an unavailable or symlinked check."""
+    if Path(path).is_absolute() or ".." in Path(path).parts:
+        return False
+    target = ROOT
+    for part in Path(path).parts:
+        target /= part
+        if target.is_symlink():
+            return False
+    return target.is_file()
+
+
+def regular_command_files(command: list[str]) -> bool:
+    if command[0] == "git":
+        return True
+    if command[:3] == ["python3", "-m", "py_compile"]:
+        paths = command[3:]
+    elif command[:2] in (["sh", "-n"], ["bash", "-n"]):
+        paths = command[2:]
+    elif command[:2] == ["python3", "-I"]:
+        paths = command[2:3]
+    elif command[0] == "python3":
+        paths = command[1:2]
+    elif "/" in command[0]:
+        paths = command[:1]
+    else:
+        return False
+    return bool(paths) and all(regular_check(path) for path in paths)
+
+
+def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], list[dict[str, object]], list[str]]:
+    commands: list[list[str]] = []
+    reasons: list[dict[str, object]] = []
+    # Generic projects do not ship the development repository's prose,
+    # distribution or caller test suites. Keep that substantive correspondence
+    # uncovered instead of inventing a root-only check or equating syntax with it.
+    # Development fixture-to-consumer relations are root-only for the same reason.
+    defaults = select_commands(paths, diff_mode)
+    validate_selected_commands(defaults)
+    for command in defaults:
+        if not regular_command_files(command):
+            reasons.append({
+                "argv": command, "paths": paths, "source": "select_commands", "selected": False,
+                "reason": "Not selected: unavailable or symlinked repository file operand; retain full validation.",
+            })
+            continue
+        add_command(commands, command)
+        reasons.append({
+            "argv": command, "paths": [], "source": "select_commands", "selected": True,
+            "reason": "Existing generated change checks; substantive project/caller coverage remains required.",
+        })
+    normative = [path for path in paths if path.startswith((
+        ".project-agent-workflow/docs/agent/", "docs/agent/",
+    ))]
+    command = ["python3", ".project-agent-workflow/scripts/structure-map.py", "--check"]
+    if normative and regular_check(command[1]):
+        add_command(commands, command)
+        reasons.append({
+            "argv": command, "paths": normative, "selected": True,
+            "source": ".project-agent-workflow/scripts/structure-map.py",
+            "reason": "Existing installed structure/routing check; it does not prove project runtime coverage.",
+        })
+    return commands, reasons, sorted(set(paths))
+
+
+def remaining_validation() -> dict[str, object]:
+    """Resolve declarations for reporting only; never run or waive them here."""
+    sources: list[str] = []
+    commands: list[list[str]] = []
+    unresolved: list[str] = []
+    index = managed_plan_index()
+    rows = parse_active_index(read_active_index(index)) if index is not None else []
+    for _, path, status in rows:
+        if status != "in_progress":
+            continue
+        sources.append(path)
+        try:
+            if not regular_check(path):
+                raise ValueError("unavailable validation source")
+            declared = plan_validation_commands.extract_validation_commands(ROOT / path)
+            for command in plan_validation_commands.parse_validation_commands(declared):
+                add_command(commands, list(command.argv))
+        except (OSError, UnicodeError, ValueError):
+            unresolved.append(path)
+    if not sources:
+        unresolved.append("No active plan declares this project's conservative full validation.")
+    return {
+        "sources": sources, "commands": command_records(commands),
+        "unresolved": unresolved, "status": "still_required",
+    }
+
+
+def run_early(paths: list[str], diff_mode: str, args: argparse.Namespace) -> int:
+    started = time.monotonic()
+    commands: list[list[str]] = []
+    reasons: list[dict[str, object]] = []
+    uncovered = list(paths)
+    report: dict[str, object] = {
+        "changed_files": paths, "commands": command_records(commands), "diff_mode": diff_mode,
+        "selection_reasons": reasons, "uncovered_paths": uncovered,
+        "purpose": "Early diagnosis only; not formal validation or acceptance.",
+        "skipped_outside_repository": list(SKIPPED_OUTSIDE_REPOSITORY),
+        "results": [], "status": "selected_early_diagnostics",
+    }
+    try:
+        commands, reasons, uncovered = early_commands(paths, diff_mode)
+        report.update(commands=command_records(commands), selection_reasons=reasons, uncovered_paths=uncovered)
+        report["skipped_outside_repository"] = list(SKIPPED_OUTSIDE_REPOSITORY)
+        validate_selected_commands(commands)
+        report["remaining_validation"] = remaining_validation()
+    except (OSError, UnicodeError, ValueError) as error:
+        report.update(status="refused_command", error=str(error))
+        if args.json:
+            print_json(report)
+        else:
+            print("validate-changes: refused early selection", file=sys.stderr)
+        return 1
+    if not args.json:
+        for reason in reasons:
+            print(f"{shlex.join(reason['argv'])}: {reason['reason']}")
+        print(f"uncovered paths requiring full validation: {json.dumps(uncovered)}")
+        print("Declared full validation remains required; diagnostic results grant no acceptance.")
+        print("Remaining full validation: " + json.dumps(report["remaining_validation"], sort_keys=True))
+    exit_code = 0
+    results = []
+    if not args.print_only:
+        for command in commands:
+            command_started = time.monotonic()
+            env = os.environ.copy()
+            env["PYTHONPYCACHEPREFIX"] = tempfile.gettempdir() + "/project-agent-workflow-pycache"
+            try:
+                result = _run_validation_command(command, capture_output=True, env=env)
+                result_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+                executed = result.args
+            except OSError:
+                result_code, stdout, stderr = 127, "", "Selected existing check could not start."
+                executed = command
+            results.append({
+                "argv": executed, "raw": shlex.join(executed), "returncode": result_code,
+                "stdout_tail": output_tail(stdout), "stderr_tail": output_tail(stderr),
+                "elapsed_seconds": time.monotonic() - command_started,
+            })
+            if not args.json:
+                print(stdout, end="")
+                print(stderr, end="", file=sys.stderr)
+            if result_code:
+                exit_code = result_code
+                break
+        report["results"] = results
+        report["status"] = "early_diagnostic_failed" if exit_code else "early_diagnostics_only"
+        if not exit_code and report["remaining_validation"]["unresolved"]:
+            report["status"] = "full_validation_unresolved"
+            exit_code = 2
+    report["elapsed_seconds"] = time.monotonic() - started
+    if args.json:
+        print_json(report)
+    return exit_code
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="inspect staged, unstaged, and untracked files")
     parser.add_argument("--staged", action="store_true", help="inspect staged files only")
     parser.add_argument("--print-only", action="store_true", help="print selected commands without running them")
     parser.add_argument("--json", action="store_true", help="print machine-readable validation selection and results")
+    parser.add_argument("--early", action="store_true", help="select existing early diagnostics; never replace formal validation")
     args = parser.parse_args(argv)
 
     if args.all and args.staged:
@@ -305,6 +571,8 @@ def main(argv: list[str]) -> int:
         else:
             print(f"validate-changes: {error}", file=sys.stderr)
         return 1
+    if args.early:
+        return run_early(paths, diff_mode, args)
     if not paths:
         if args.json:
             print_json({"changed_files": [], "commands": [], "diff_mode": diff_mode, "status": "no_changes"})
@@ -313,13 +581,37 @@ def main(argv: list[str]) -> int:
         return 0
 
     commands = select_commands(paths, diff_mode)
-    validate_selected_commands(commands)
+    try:
+        validate_selected_commands(commands)
+    except plan_validation_commands.ValidationCommandError as error:
+        if args.json:
+            print_json(
+                {
+                    "changed_files": paths,
+                    "commands": command_records(commands),
+                    "diff_mode": diff_mode,
+                    "error": str(error),
+                    "skipped_outside_repository": list(SKIPPED_OUTSIDE_REPOSITORY),
+                    "status": "refused_command",
+                }
+            )
+        else:
+            print(f"validate-changes: refused selected command: {error}", file=sys.stderr)
+        return 1
+    skipped = list(SKIPPED_OUTSIDE_REPOSITORY)
+    if skipped and not args.json:
+        for path in skipped:
+            print(
+                f"validate-changes: skipped {path}: resolves outside this repository",
+                file=sys.stderr,
+            )
     if args.json and args.print_only:
         print_json(
             {
                 "changed_files": paths,
                 "commands": command_records(commands),
                 "diff_mode": diff_mode,
+                "skipped_outside_repository": skipped,
                 "status": "selected",
             }
         )
@@ -329,21 +621,14 @@ def main(argv: list[str]) -> int:
         status = "passed"
         exit_code = 0
         for command in commands:
-            result = subprocess.run(
-                command,
-                cwd=ROOT,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            result = _run_validation_command(command, capture_output=True)
             if result.returncode != 0 and status == "passed":
                 status = "failed"
                 exit_code = result.returncode
             results.append(
                 {
-                    "argv": command,
-                    "raw": shlex.join(command),
+                    "argv": result.args,
+                    "raw": shlex.join(result.args),
                     "returncode": result.returncode,
                     "stdout_tail": output_tail(result.stdout),
                     "stderr_tail": output_tail(result.stderr),
@@ -357,6 +642,7 @@ def main(argv: list[str]) -> int:
                 "commands": command_records(commands),
                 "diff_mode": diff_mode,
                 "results": results,
+                "skipped_outside_repository": skipped,
                 "status": status,
             }
         )
@@ -366,7 +652,7 @@ def main(argv: list[str]) -> int:
     if args.print_only:
         return 0
     for command in commands:
-        result = subprocess.run(command, cwd=ROOT, check=False)
+        result = _run_validation_command(command)
         if result.returncode != 0:
             return result.returncode
     return 0

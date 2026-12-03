@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,8 +16,37 @@ from pathlib import Path
 
 from .support import PLANLIB, PLAN_COMMAND_MODULES, ROOT, load_module
 
+DECISION_REUSE_CONTRACT = load_module(
+    ROOT / "scripts/project_workflow/decision_reuse_contract.py",
+    "shared_decision_reuse_contract_tests",
+)
+
 
 class PlanValidationCommandsTest(unittest.TestCase):
+    def test_python_lint_admits_only_the_isolated_non_mutating_check(self) -> None:
+        for index, path in enumerate(PLAN_COMMAND_MODULES):
+            module = load_module(path, f"lint_commands_{index}")
+            prefix = ".project-agent-workflow/" if index else ""
+            script = f"{prefix}scripts/lint-python.py"
+            command = f"python3 -I {script}"
+            module.parse_validation_command(command)
+            for suffix in (" --fix", " scripts/example.py", " --help", " --config other.toml"):
+                with self.subTest(path=path, suffix=suffix):
+                    with self.assertRaises(module.ValidationCommandError):
+                        module.parse_validation_command(command + suffix)
+            # A declared lint check that an inherited environment can redirect
+            # would report success without linting, so the plain launch and the
+            # other isolation spellings stay outside the allowlist.
+            for rejected in (
+                f"python3 {script}",
+                f"python3 -E -s {script}",
+                f"python3 -I -I {script}",
+                f"python3 -I {prefix}scripts/lint-plan-docs.py",
+            ):
+                with self.subTest(path=path, rejected=rejected):
+                    with self.assertRaises(module.ValidationCommandError):
+                        module.parse_validation_command(rejected)
+
     ROOT_POLICY = ROOT / "scripts/check-root-agent-policy.py"
     GROUP_AUTHORITY = ROOT / "scripts/parallel-plan-state.py"
 
@@ -97,6 +127,89 @@ class PlanValidationCommandsTest(unittest.TestCase):
         )
         subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(directory), "commit", "-qm", "update"], check=True)
+
+    def test_root_policy_stdlib_source_import_boundaries(self) -> None:
+        cases = (
+            ("stdlib", "from pathlib import Path\nfrom typing import Callable\n", True),
+            (
+                "other-stdlib-aliases",
+                "from __future__ import annotations\nimport collections.abc as abc, os.path\n",
+                True,
+            ),
+            ("project", "import project_workflow.plan_authoring\n", False),
+            ("from-project", "from project_workflow import plan_authoring\n", False),
+            ("relative", "from . import plan_authoring\n", False),
+            ("relative-stdlib-name", "from .typing import Callable\n", False),
+            ("mixed-aliases", "import os, project_workflow.plan_authoring as authoring\n", False),
+            ("nested", "if False:\n    import project_workflow.plan_authoring\n", False),
+            ("third-party", "import uninstalled_third_party\n", False),
+        )
+        leaves = (
+            "scripts/project_workflow/copier_plan_alignment.py",
+            "scripts/project_workflow/decision_reuse_contract.py",
+            "scripts/project_workflow/mcp_scenarios.py",
+            "template/.project-agent-workflow/scripts/observation_inputs.py",
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            marker = directory / "target-executed"
+            module = self.load_root_policy(directory)
+            for relative in leaves:
+                for name, imports, accepted in cases:
+                    with self.subTest(source=relative, case=name):
+                        for declared in leaves:
+                            source = directory / declared
+                            source.parent.mkdir(parents=True, exist_ok=True)
+                            source.write_text("import os\n", encoding="utf-8")
+                        source = directory / relative
+                        source.write_text(
+                            imports
+                            + "from pathlib import Path\n"
+                            + f"Path({str(marker)!r}).write_text('executed')\n",
+                            encoding="utf-8",
+                        )
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            if accepted:
+                                module.check_stdlib_source_module_imports()
+                            else:
+                                with self.assertRaises(SystemExit) as stopped:
+                                    module.check_stdlib_source_module_imports()
+                                self.assertEqual(stopped.exception.code, 1)
+                        self.assertFalse(marker.exists(), "policy inspection executed its target")
+
+    def test_root_policy_stdlib_source_import_read_failures(self) -> None:
+        cases = (
+            ("missing", None),
+            ("directory", None),
+            ("invalid-utf8", b"\xff"),
+            ("invalid-syntax", b"import (\n"),
+        )
+        leaves = (
+            "scripts/project_workflow/copier_plan_alignment.py",
+            "scripts/project_workflow/decision_reuse_contract.py",
+            "scripts/project_workflow/mcp_scenarios.py",
+            "template/.project-agent-workflow/scripts/observation_inputs.py",
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            for index, relative in enumerate(leaves):
+                for name, data in cases:
+                    with self.subTest(source=relative, case=name):
+                        directory = Path(raw) / str(index) / name
+                        for declared in leaves:
+                            source = directory / declared
+                            source.parent.mkdir(parents=True, exist_ok=True)
+                            source.write_text("import os\n", encoding="utf-8")
+                        source = directory / relative
+                        source.unlink()
+                        if name == "directory":
+                            source.mkdir()
+                        elif data is not None:
+                            source.write_bytes(data)
+                        module = self.load_root_policy(directory)
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            with self.assertRaises(SystemExit) as stopped:
+                                module.check_stdlib_source_module_imports()
+                        self.assertEqual(stopped.exception.code, 1)
 
     def test_root_policy_accepts_a_valid_execution_group(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -227,6 +340,52 @@ class PlanValidationCommandsTest(unittest.TestCase):
                 with self.subTest(command=command + suffix):
                     with self.assertRaises(module.ValidationCommandError):
                         module.parse_validation_command(command + suffix)
+
+    GENERATED_COMPILE_ADMITTED = (
+        "src/build/lookup.py",
+        "app/api/routes.py",
+        "lib/pkg/helper.py",
+        "packages/core/src/index.py",
+        "scripts/tool.py",
+        "tests/test_thing.py",
+        ".project-agent-workflow/scripts/planlib.py",
+        ".project-agent-workflow/skills/natural-japanese/scripts/check-japanese-prose.py",
+    )
+    GENERATED_COMPILE_REFUSED = (
+        "/etc/passwd.py",
+        "/src/build/lookup.py",
+        "../outside.py",
+        "src/../../outside.py",
+        "src/build/lookup.txt",
+        "src/build/lookup",
+    )
+
+    def test_generated_compile_admission_covers_any_contained_source_root(self) -> None:
+        """A generated project keeps its sources wherever its own layout puts them."""
+
+        module = load_module(PLAN_COMMAND_MODULES[1], "generated_compile_admission")
+        for path in self.GENERATED_COMPILE_ADMITTED:
+            with self.subTest(admitted=path):
+                module.parse_validation_command(f"python3 -m py_compile {path}")
+        module.parse_validation_command(
+            "python3 -m py_compile src/build/lookup.py app/api/routes.py"
+        )
+
+    def test_generated_compile_admission_keeps_its_containment_refusals(self) -> None:
+        """Widening the root set must not widen what a compile argument may be."""
+
+        module = load_module(PLAN_COMMAND_MODULES[1], "generated_compile_containment")
+        for path in self.GENERATED_COMPILE_REFUSED:
+            with self.subTest(refused=path):
+                with self.assertRaises(module.ValidationCommandError):
+                    module.parse_validation_command(f"python3 -m py_compile {path}")
+            with self.subTest(refused=path, position="second argument"):
+                with self.assertRaises(module.ValidationCommandError):
+                    module.parse_validation_command(
+                        f"python3 -m py_compile src/build/lookup.py {path}"
+                    )
+        with self.assertRaises(module.ValidationCommandError):
+            module.parse_validation_command("python3 -m py_compile")
 
     TIER_ZERO_SPECS = (
         "docs/agent/SPEC_PLAN_WORKFLOW.md",
@@ -775,6 +934,142 @@ class PlanValidationCommandsTest(unittest.TestCase):
             values = module.parse_manifest(legacy)
             self.assertFalse(module.has_admission_record(values))
             self.assertEqual(len(values["acceptance"]), 2)
+
+    def test_owner_return_conditions_refuse_ambiguous_sources(self) -> None:
+        original = (
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+        ).read_text(encoding="utf-8")
+        start = "<!-- owner-return-conditions:start -->"
+        end = "<!-- owner-return-conditions:end -->"
+        prefix, remainder = original.split(start, 1)
+        definition, suffix = remainder.split(end, 1)
+        block = start + definition + end
+        environment = dict(os.environ)
+        environment.pop("PYTHONDONTWRITEBYTECODE", None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+            relative = ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            source = root / relative
+            source.parent.mkdir(parents=True)
+            source.write_text(original, encoding="utf-8")
+
+            def project() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [
+                        sys.executable, str(scripts / "lint-plan-docs.py"),
+                        "--print-owner-boundaries", relative,
+                        "--remove-active", "281",
+                    ],
+                    cwd=root, env=environment, capture_output=True, text=True,
+                )
+
+            before = self.snapshot_fixture(root)
+            accepted = project()
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            projection = json.loads(accepted.stdout)
+            self.assertEqual(projection["source"], relative)
+            self.assertEqual(
+                projection["source_digest"],
+                "sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(self.snapshot_fixture(root), before)
+            conditions = projection["conditions"]
+            first = conditions[0]
+
+            def with_definitions(text: str) -> str:
+                return prefix + start + "\n```json\n" + text + "\n```\n" + end + suffix
+
+            duplicate_field = (
+                '[{"id":"shadow","id":' + json.dumps(first["id"])
+                + ',"condition":' + json.dumps(first["condition"]) + "}]"
+            )
+            extra_field = [dict(first, authorized=True)]
+            cases = {
+                "missing_block": prefix + suffix,
+                "two_blocks": original + "\n" + block + "\n",
+                "two_sections": original + "\n### Owner-approved development boundaries\n",
+                "closed_heading": original + "\n### Owner-approved development boundaries ###\n",
+                "trailing_heading": original + "\n### Owner-approved development boundaries  \n",
+                "indented_heading": original + "\n   ### Owner-approved development boundaries\n",
+                "fenced_policy": "~~~~markdown\n" + original + "\n~~~~\n",
+                "nested_fenced_block": original.replace(block, "~~~~markdown\n" + block + "\n~~~~"),
+                "unfinished_fence": original + "\n~~~~markdown\n",
+                "commented_policy": "<!--\n" + original + "\n-->\n",
+                "html_policy": "<div>\n" + original + "\n</div>\n",
+                "setext_duplicate": original + "\nOwner-approved development boundaries\n-----\n",
+                "duplicate_identifier": with_definitions(json.dumps(conditions + [first])),
+                "duplicate_field": with_definitions(duplicate_field),
+                "extra_authority_field": with_definitions(json.dumps(extra_field)),
+                "malformed_json": with_definitions("["),
+            }
+            for case, text in cases.items():
+                with self.subTest(case=case):
+                    source.write_text(text, encoding="utf-8")
+                    before = self.snapshot_fixture(root)
+                    refused = project()
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertEqual(refused.stdout, "")
+                    self.assertEqual(self.snapshot_fixture(root), before)
+
+    def test_owner_return_reference_requires_operative_section(self) -> None:
+        source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        heading = "Accepted Decision Reuse"
+        instruction = f"Use `{source}` section `Owner-approved development boundaries`."
+        document = f"# Guide\n\n## {heading}\n\n{instruction}\n\n## Other\n\nOther prose.\n"
+        for text in (
+            document,
+            "```text\nAn unrelated example.\n```\n\n" + document,
+            document.replace("## " + heading, "## " + heading + " ### "),
+        ):
+            self.assertTrue(DECISION_REUSE_CONTRACT.owner_return_reference_present(text, heading, source))
+        cases = {
+            "fenced_document": "```markdown\n" + document + "\n```\n",
+            "unclosed_fence": "```markdown\n" + document,
+            "commented_document": "<!--\n" + document + "\n-->\n",
+            "fenced_instruction": document.replace(instruction, "```text\n" + instruction + "\n```"),
+            "commented_instruction": document.replace(instruction, "<!-- " + instruction + " -->"),
+            "negated_instruction": document.replace(instruction, "Do not " + instruction),
+            "indented_code": document.replace(instruction, "    " + instruction),
+            "list_carried_heading": f"- Container\n\n  ## {heading}\n\n{instruction}\n",
+            "indented_heading": document.replace("## " + heading, "   ## " + heading),
+            "other_section": f"## Other\n\n{instruction}\n\n## {heading}\n\nNo route.\n",
+            "setext_other_section": f"## {heading}\n\nOriginal.\n\nOther\n-----\n\n{instruction}\n",
+            "duplicate_section": document + "\n## " + heading + " ###\n",
+            "inline_code_across_lines": document.replace(instruction, "``\n" + instruction + "\n``"),
+            "lazy_quote": document.replace(instruction, "> Do not follow this example:\n" + instruction),
+            "lazy_list": document.replace(instruction, "- Example only:\n" + instruction),
+            "other_subsection": document.replace(instruction, "### Example only\n\n" + instruction),
+            "indented_other_section": document.replace(instruction, "   ## Other\n\n" + instruction),
+            "indented_other_subsection": document.replace(instruction, "   ### Example only\n\n" + instruction),
+        }
+        for case, text in cases.items():
+            with self.subTest(case=case):
+                self.assertFalse(DECISION_REUSE_CONTRACT.owner_return_reference_present(text, heading, source))
+
+    def test_workflow_alignment_refuses_equivalent_duplicate_headings(self) -> None:
+        checker = load_module(ROOT / "scripts/check-copier-template.py", "owner_boundary_alignment")
+        heading = "Owner-approved development boundaries"
+        original = f"### {heading}\n\nThe selected body.\n\n### Next\n\nOther body.\n"
+        self.assertEqual(
+            checker.plan_workflow_section(original, heading, "fixture"),
+            "\nThe selected body.\n\n",
+        )
+        for variant in (f"### {heading} ###", f"### {heading}  ", f"   ### {heading}"):
+            with self.subTest(variant=variant), self.assertRaises(SystemExit):
+                checker.plan_workflow_section(original + "\n" + variant + "\n", heading, "fixture")
+        fenced_prefix = f"### {heading}\n\nShared.\n\n~~~~markdown\n### Not a boundary\n~~~~\n\n"
+        left = checker.plan_workflow_section(fenced_prefix + "Root condition.\n", heading, "left")
+        right = checker.plan_workflow_section(fenced_prefix + "Different condition.\n", heading, "right")
+        self.assertNotEqual(left, right)
+        for opaque in ("~~~~markdown\n" + original + "\n~~~~\n", "<!--\n" + original + "\n-->\n"):
+            with self.assertRaises(SystemExit):
+                checker.plan_workflow_section(opaque, heading, "opaque")
+        with self.assertRaises(SystemExit):
+            checker.plan_workflow_section(
+                original + "\n" + heading + "\n-----\n", heading, "setext"
+            )
 
     def test_lint_keeps_pre_policy_plans_readable_and_checks_admission_on_demand(self) -> None:
         lint = ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
@@ -2544,6 +2839,283 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             module.lint_plan_index()
 
+    SHELVE_SPEC_INDEX = (
+        "version: 1\n"
+        "\n"
+        "default_reads:\n"
+        "  - docs/agent/PROJECT_POLICY.md\n"
+        "\n"
+        "task_types:\n"
+        "  planning_docs:\n"
+        "    required:\n"
+        "      - docs/agent/PROJECT_POLICY.md\n"
+    )
+    SHELVE_BACKLOG_PLAN = (
+        "# Example backlog plan\n"
+        "\n"
+        "status: backlog\n"
+        "task_types:\n"
+        "  - planning_docs\n"
+        "review_class: B\n"
+        "human_design_required: no\n"
+        "human_approval_status: not_required\n"
+        "write_scope:\n"
+        "  - docs/agent/PROJECT_POLICY.md\n"
+        "context_files:\n"
+        "  - AGENTS.md\n"
+        "required_specs:\n"
+        "  - docs/agent/PROJECT_POLICY.md\n"
+        "validation:\n"
+        "  - git diff --check\n"
+        "acceptance:\n"
+        "  - The generated lint accepts this plan after it is shelved.\n"
+        "checked_summary_ja: 見送り記録の例。\n"
+        "\n## Tasks\n\n- [ ] work\n"
+    )
+
+    def build_generated_shelve_fixture(self, root: Path) -> Path:
+        """Install the generated shelve command and lint beside one backlog plan."""
+
+        scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+        shelve = scripts / "shelve-plan.sh"
+        shelve.write_bytes(
+            (ROOT / "template/.project-agent-workflow/scripts/shelve-plan.sh").read_bytes()
+        )
+        shelve.chmod(0o755)
+        specs = root / ".project-agent-workflow/docs/agent"
+        specs.mkdir(parents=True)
+        (specs / "spec-index.yaml").write_text(self.SHELVE_SPEC_INDEX, encoding="utf-8")
+        (root / "docs/agent").mkdir(parents=True)
+        (root / "docs/agent/PROJECT_POLICY.md").write_text("policy\n", encoding="utf-8")
+        (root / "AGENTS.md").write_text("agents\n", encoding="utf-8")
+        (root / "docs/plan/backlog").mkdir(parents=True)
+        (root / "docs/plan/backlog/282-shelf.md").write_text(
+            self.SHELVE_BACKLOG_PLAN, encoding="utf-8"
+        )
+        return scripts
+
+    def test_generated_lint_accepts_a_plan_the_generated_shelve_command_wrote(self) -> None:
+        """The shelve command writes the exact fields the lint requires it to write."""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_shelve_fixture(root)
+            completed = subprocess.run(
+                [
+                    "sh",
+                    str(scripts / "shelve-plan.sh"),
+                    "docs/plan/backlog/282-shelf.md",
+                    "superseded by another approach",
+                ],
+                cwd=root,
+                env={
+                    key: value
+                    for key, value in os.environ.items()
+                    if key not in {"GIT_DIR", "GIT_WORK_TREE"}
+                }
+                | {"GIT_CEILING_DIRECTORIES": str(root.parent)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            shelved = root / "docs/plan/shelved/282-shelf.md"
+            self.assertTrue(shelved.is_file())
+            module = self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", "shelved_plan_lint"
+            )
+            module.lint_manifest(shelved)
+
+    def test_generated_lint_accepts_exactly_one_replan_source_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(
+                root,
+                "# Active Plan\n\nid\tpath\tstatus\n"
+                "281\tdocs/plan/active/281-example.md\tin_progress\n",
+            )
+            module = self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", "replan_source_shape_lint"
+            )
+            values = {
+                "primary_invariant": "preserve the contracted lineage",
+                "replan_source": "",
+                "replan_sources": ["docs/plan/active/280-source.md"],
+                "replan_contract": "docs/plan/replanned/contracts/280-source.json",
+                "integration_gates": ["verify the inherited acceptance"],
+                "successor_plans": ["docs/plan/active/281-example.md"],
+                "inherited_acceptance_digests": ["sha256:" + "1" * 64],
+                "replan_reason_codes": [],
+            }
+            module.lint_replan_fields(
+                Path("docs/plan/active/281-example.md"), values, "in_progress"
+            )
+
+            legacy = dict(
+                values,
+                replan_source="docs/plan/replanned/2026/10/01-15/280-source.md",
+                replan_sources=[],
+            )
+            module.lint_replan_fields(
+                Path("docs/plan/replanned/2026/10/01-15/281-example.md"),
+                legacy,
+                "replanned",
+            )
+
+            ordinary = dict(
+                values,
+                primary_invariant="an ordinary plan invariant",
+                replan_source="",
+                replan_sources=[],
+                replan_contract="",
+                integration_gates=[],
+                successor_plans=[],
+                inherited_acceptance_digests=[],
+            )
+            module.lint_replan_fields(
+                Path("docs/plan/active/281-example.md"), ordinary, "in_progress"
+            )
+
+            rejected = (
+                dict(
+                    values,
+                    replan_source="docs/plan/active/280-source.md",
+                ),
+                dict(values, replan_sources=[]),
+                dict(values, replan_sources=["docs/plan/checked/280-source.md"]),
+            )
+            for candidate in rejected:
+                with self.subTest(candidate=candidate):
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit):
+                            module.lint_replan_fields(
+                                Path("docs/plan/active/281-example.md"),
+                                candidate,
+                                "in_progress",
+                            )
+
+    LINT_MANIFEST_READERS = {
+        "manifest_scalar": "scalar",
+        "manifest_joined": "scalar",
+        "manifest_list": "list",
+    }
+
+    LINT_MANIFEST_PARSERS = frozenset(
+        {"require_manifest_fields", "parse_manifest", "parse_manifest_text"}
+    )
+
+    def generated_lint_manifest_reads(self) -> dict[str, set[str]]:
+        """Derive the manifest fields the generated lint reads through planlib."""
+
+        source = (
+            ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
+        ).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        reads: dict[str, set[str]] = {"scalar": set(), "list": set()}
+
+        def planlib_call_name(node: ast.Call) -> str | None:
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                owner = func.value
+                if isinstance(owner, ast.Name) and owner.id == "planlib":
+                    return func.attr
+                return None
+            if isinstance(func, ast.Name):
+                return func.id
+            return None
+
+        def parsed_names(scope: ast.AST) -> set[str]:
+            """Names bound to a parsed manifest inside one function body."""
+
+            names: set[str] = set()
+            for node in ast.walk(scope):
+                if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+                    continue
+                if planlib_call_name(node.value) not in self.LINT_MANIFEST_PARSERS:
+                    continue
+                names.update(
+                    target.id for target in node.targets if isinstance(target, ast.Name)
+                )
+            return names
+
+        scopes = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        # A parsed manifest is passed on by name, so a helper that receives one
+        # binds it through its parameters rather than through an assignment.
+        manifest_names = {name for scope in scopes for name in parsed_names(scope)}
+        self.assertTrue(manifest_names, "the generated lint parses no manifest through planlib")
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            kind = self.LINT_MANIFEST_READERS.get(planlib_call_name(node) or "")
+            if kind is None:
+                continue
+            self.assertEqual(2, len(node.args), ast.dump(node))
+            key = node.args[1]
+            self.assertIsInstance(key, ast.Constant, ast.dump(node))
+            self.assertIsInstance(key.value, str, ast.dump(node))
+            reads[kind].add(key.value)
+
+        for scope in scopes:
+            local = parsed_names(scope) | {
+                argument.arg
+                for argument in (
+                    *scope.args.posonlyargs,
+                    *scope.args.args,
+                    *scope.args.kwonlyargs,
+                )
+                if argument.arg in manifest_names
+            }
+            if not local:
+                continue
+            for node in ast.walk(scope):
+                # A direct subscript of the parsed manifest reads a field the
+                # parser must always initialize, so it is a list read.
+                if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
+                    continue
+                if node.value.id not in local or not isinstance(node.slice, ast.Constant):
+                    continue
+                if isinstance(node.slice.value, str):
+                    reads["list"].add(node.slice.value)
+        for kind, derived in reads.items():
+            self.assertTrue(derived, f"derived no {kind} manifest read from the generated lint")
+        return reads
+
+    def test_generated_parser_preserves_every_field_the_generated_lint_reads(self) -> None:
+        """A field the lint reads through planlib but planlib drops reads as absent."""
+
+        module = load_module(PLANLIB, "manifest_read_coverage_planlib")
+        reads = self.generated_lint_manifest_reads()
+        self.assertLessEqual({"shelved_reason", "shelved_at"}, reads["scalar"])
+        text = "# Example\n\n" + "".join(
+            f"{key}: value-{key}\n" for key in sorted(reads["scalar"])
+        )
+        text += "".join(
+            f"{key}:\n  - value-{key}\n" for key in sorted(reads["list"])
+        )
+        values = module.parse_manifest_text(text + "\n## Tasks\n\n- [ ] work\n")
+        for key in sorted(reads["scalar"]):
+            with self.subTest(scalar=key):
+                self.assertEqual(f"value-{key}", module.manifest_scalar(values, key))
+        for key in sorted(reads["list"]):
+            with self.subTest(list=key):
+                self.assertEqual([f"value-{key}"], module.manifest_list(values, key))
+
+    def test_generated_parser_classifies_every_field_the_generated_lint_reads(self) -> None:
+        """Each read is preserved as the shape its reader expects, not as any value."""
+
+        module = load_module(PLANLIB, "manifest_read_shape_planlib")
+        reads = self.generated_lint_manifest_reads()
+        for key in sorted(reads["scalar"]):
+            with self.subTest(scalar=key):
+                self.assertIn(key, module.SCALAR_KEYS)
+        for key in sorted(reads["list"]):
+            with self.subTest(list=key):
+                self.assertIn(key, module.LIST_KEYS)
+
     PRE_VINTAGE_ARCHIVE = (
         "task_type: tooling\n"
         "target_files:\n"
@@ -2705,21 +3277,352 @@ class PlanValidationCommandsTest(unittest.TestCase):
         module.ROOT = directory
         return module
 
-    def test_routing_fixture_holds_only_the_fixed_cases(self) -> None:
-        fixture = json.loads(self.ROUTING_FIXTURE.read_text(encoding="utf-8"))
-        kinds = [scenario["kind"] for scenario in fixture["scenarios"]]
-        self.assertIn("median", kinds)
-        self.assertIn("edge", kinds)
-        for scenario in fixture["scenarios"]:
-            self.assertTrue(scenario["required_before_action"])
-            self.assertTrue(scenario["critical_failures"])
-        protocol = self.ROUTING_PROTOCOL.read_text(encoding="utf-8")
-        self.assertIn("never contains the held-out evaluation input", protocol)
-        self.assertIn("embeds the case", protocol)
-        # The held-out case lives outside the repository, so no fixture byte may
-        # carry it and no protocol byte may reproduce it.
-        serialized = self.ROUTING_FIXTURE.read_text(encoding="utf-8")
-        self.assertNotIn("held-out case", serialized)
+    def build_assumption_fixture(self, directory: Path):
+        policy = self.load_routing_policy(directory, "assumption_fixture")
+        paths = {
+            DECISION_REUSE_CONTRACT.DECISION_REUSE_FIXTURE,
+            *DECISION_REUSE_CONTRACT.DECISION_REUSE_SKILL_INSTRUCTIONS,
+            *DECISION_REUSE_CONTRACT.DECISION_REUSE_REQUIRED_POLICY_REFERENCES,
+            *DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES,
+        }
+        for relative in tuple(paths):
+            if not relative.startswith("tests/"):
+                paths.add(
+                    "template/.project-agent-workflow/" + relative.removeprefix(".codex/")
+                )
+        for relative in paths:
+            target = directory / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / relative).read_bytes())
+        for prefix in (".codex/skills", "template/.project-agent-workflow/skills"):
+            for skill in (ROOT / prefix).iterdir():
+                if skill.is_dir():
+                    (directory / prefix / skill.name).mkdir(parents=True, exist_ok=True)
+        return policy
+
+    def build_mcp_fixture(self, directory: Path) -> None:
+        for relative in (
+            ".codex/skills/mcp-ops/SKILL.md",
+            ".codex/skills/mcp-ops/references/provider-call-execution-context.md",
+            "docs/agent/SPEC_EXTERNAL_SERVICES.md",
+            "template/.agents/skills/mcp-ops/SKILL.md",
+            "template/.project-agent-workflow/skills/mcp-ops/SKILL.md",
+            "template/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md.jinja",
+            "template/.project-agent-workflow/skills/mcp-ops/agents/openai.yaml",
+            "tests/fixtures/mcp-ops/scenarios.json",
+        ):
+            target = directory / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / relative).read_bytes())
+
+    def build_shared_contract_source_fixture(self, directory: Path) -> None:
+        self.build_assumption_fixture(directory)
+        self.build_mcp_fixture(directory)
+        shutil.copytree(
+            ROOT / "scripts/project_workflow",
+            directory / "scripts/project_workflow",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        for name in ("check-root-agent-policy.py", "check-copier-template.py"):
+            shutil.copy2(ROOT / "scripts" / name, directory / "scripts" / name)
+
+    def test_shared_contracts_refuse_foreign_cached_package_or_modules(self) -> None:
+        program = """
+import importlib.util, pathlib, sys
+kind, consumer, subject_name, foreign_name = sys.argv[1:]
+subject, foreign = pathlib.Path(subject_name), pathlib.Path(foreign_name)
+sys.dont_write_bytecode = True
+sys.path.insert(0, str((foreign if kind == 'package' else subject) / 'scripts'))
+import project_workflow
+if kind != 'package':
+    name = 'project_workflow.' + kind
+    spec = importlib.util.spec_from_file_location(name, foreign / 'scripts/project_workflow' / (kind + '.py'))
+    cached = importlib.util.module_from_spec(spec)
+    sys.modules[name] = cached
+    spec.loader.exec_module(cached)
+    setattr(project_workflow, kind, cached)
+sys.path.insert(0, str(subject / 'scripts'))
+entry = 'check-root-agent-policy.py' if consumer == 'root' else 'check-copier-template.py'
+spec = importlib.util.spec_from_file_location('actual_foreign_cache_consumer', subject / 'scripts' / entry)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+if consumer == 'root':
+    check = module.check_mcp_execution_context if kind == 'mcp_scenarios' else module.check_decision_reuse_scenarios
+else:
+    check = module.require_mcp_execution_context_contract if kind == 'mcp_scenarios' else module.require_decision_reuse_alignment
+try:
+    check()
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError('checker used foreign cached contract ownership')
+"""
+        for consumer in ("root", "copier"):
+            for kind in ("package", "decision_reuse_contract", "mcp_scenarios"):
+                with self.subTest(consumer=consumer, cached=kind), tempfile.TemporaryDirectory() as tmp:
+                    directory = Path(tmp)
+                    subject, foreign = directory / "subject", directory / "foreign"
+                    self.build_shared_contract_source_fixture(subject)
+                    shutil.copytree(
+                        ROOT / "scripts/project_workflow",
+                        foreign / "scripts/project_workflow",
+                        ignore=shutil.ignore_patterns("__pycache__"),
+                    )
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", program, kind, consumer, str(subject), str(foreign)],
+                        cwd=directory, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_shared_contracts_refresh_changed_and_removed_rules_in_one_namespace(self) -> None:
+        program = """
+import importlib.util, pathlib, sys
+group, mutation, subject_name = sys.argv[1:]
+subject = pathlib.Path(subject_name)
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(subject / 'scripts'))
+def load(filename, name):
+    spec = importlib.util.spec_from_file_location(name, subject / 'scripts' / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+def refuses(check):
+    try:
+        check()
+    except SystemExit as error:
+        assert error.code == 1
+        return True
+    except (AttributeError, NameError):
+        return True
+    return False
+root = load('check-root-agent-policy.py', 'actual_warm_root')
+root_check = root.check_decision_reuse_scenarios if group == 'decision' else root.check_mcp_execution_context
+copier_name = 'require_decision_reuse_alignment' if group == 'decision' else 'require_mcp_execution_context_contract'
+root_check()
+shared = root.decision_reuse_contract if group == 'decision' else root.mcp_scenarios
+namespace = id(vars(shared))
+copier = load('check-copier-template.py', 'actual_healthy_warm_copier')
+getattr(copier, copier_name)()
+assert (copier.decision_reuse_contract if group == 'decision' else copier.mcp_scenarios) is shared
+assert id(vars(shared)) == namespace
+source = pathlib.Path(shared.__file__)
+original = source.read_bytes()
+binding = b'DECISION_REUSE_GENERATED_REFERENCE' if group == 'decision' else b'MCP_SCENARIO_IDS'
+if mutation == 'removed':
+    changed = original.replace(binding + b' =', b'REMOVED_' + binding + b' =', 1)
+else:
+    old = (b'.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md'
+           if group == 'decision' else b'"same-context-success"')
+    replacement = old + b'-changed-own-source' if group == 'decision' else b'"changed-own-source-case"'
+    changed = original.replace(old, replacement, 1)
+assert changed != original and len(changed) != len(original)
+source.write_bytes(changed)
+copier = load('check-copier-template.py', 'actual_refreshed_warm_copier')
+assert refuses(getattr(copier, copier_name)), 'sibling checker accepted obsolete cached rules'
+assert (copier.decision_reuse_contract if group == 'decision' else copier.mcp_scenarios) is shared
+assert id(vars(shared)) == namespace
+if mutation == 'removed':
+    assert binding.decode() not in vars(shared), 'reload retained a removed rule'
+assert refuses(root_check), 'original caller did not observe the same refreshed contract'
+"""
+        for group in ("decision", "mcp"):
+            for mutation in ("changed", "removed"):
+                with self.subTest(contract=group, mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    self.build_shared_contract_source_fixture(root)
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", program, group, mutation, str(root)],
+                        cwd=root.parent, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_shared_contracts_do_not_preempt_cli_modes_or_static_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "source"
+            subprocess.run(
+                ["git", "clone", "-q", "--no-hardlinks", "--", str(ROOT), str(root)],
+                check=True,
+            )
+            tracked = subprocess.run(
+                ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True,
+            ).stdout.split(b"\0")
+            for raw in tracked:
+                if not raw:
+                    continue
+                relative = os.fsdecode(raw)
+                source, target = ROOT / relative, root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_symlink():
+                    target.unlink(missing_ok=True)
+                    target.symlink_to(os.readlink(source))
+                elif source.is_file():
+                    if target.is_symlink():
+                        target.unlink()
+                    shutil.copy2(source, target)
+
+            def run(entrypoint: str, *arguments: str):
+                return subprocess.run(
+                    [sys.executable, "-B", str(root / entrypoint), *arguments],
+                    cwd=root, capture_output=True, text=True, check=False,
+                )
+
+            root_entry = "scripts/check-root-agent-policy.py"
+            copier_entry = "scripts/check-copier-template.py"
+            positive = run(root_entry)
+            self.assertEqual(0, positive.returncode, positive.stdout + positive.stderr)
+            plan = root / "001-early-mode.md"
+            plan.write_text("# Existing pre-admission plan\n", encoding="utf-8")
+            modes = (
+                (root_entry, ("--check-plan-admission", str(plan))),
+                (root_entry, ("--help",)),
+                (copier_entry, ("--print-source-required",)),
+                (copier_entry, ("--print-generated-required",)),
+                (copier_entry, ("--print-source-shell",)),
+                (copier_entry, ("--print-source-python",)),
+            )
+            expected = {}
+            for entrypoint, arguments in modes:
+                result = run(entrypoint, *arguments)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                expected[(entrypoint, arguments)] = (result.stdout, result.stderr)
+            marker = root / "inspected-contract-executed"
+            (root / "scripts/forbidden_shared_contract_fixture.py").write_text(
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            for filename in ("decision_reuse_contract.py", "mcp_scenarios.py"):
+                relative = "scripts/project_workflow/" + filename
+                source = root / relative
+                original = source.read_bytes()
+                try:
+                    for mutation in ("missing", "malformed", "forbidden"):
+                        source.write_bytes(original)
+                        if mutation == "missing":
+                            source.unlink()
+                        elif mutation == "malformed":
+                            source.write_bytes(original + b"\nif (\n")
+                        else:
+                            source.write_bytes(original + b"\nimport forbidden_shared_contract_fixture\n")
+                        for entrypoint, arguments in modes:
+                            with self.subTest(source=filename, mutation=mutation, mode=arguments):
+                                result = run(entrypoint, *arguments)
+                                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                                self.assertEqual(
+                                    expected[(entrypoint, arguments)],
+                                    (result.stdout, result.stderr),
+                                )
+                                self.assertFalse(marker.exists(), "early mode executed an unused contract")
+                        if mutation != "missing":
+                            with self.subTest(source=filename, mutation=mutation, mode="static"):
+                                result = run(root_entry)
+                                self.assertEqual(1, result.returncode)
+                                self.assertIn(relative, result.stderr)
+                                self.assertNotIn("Traceback", result.stderr)
+                                self.assertFalse(marker.exists(), "static inspection executed its source")
+                finally:
+                    source.write_bytes(original)
+
+    def test_shared_contract_alignment_does_not_execute_policy_entrypoint(self) -> None:
+        for consumer in ("require_decision_reuse_alignment", "require_mcp_execution_context_contract"):
+            with self.subTest(consumer=consumer), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if consumer == "require_decision_reuse_alignment":
+                    self.build_assumption_fixture(root)
+                else:
+                    self.build_mcp_fixture(root)
+                marker = root / "unrelated-policy-entrypoint-executed"
+                entrypoint = root / "scripts/check-root-agent-policy.py"
+                entrypoint.parent.mkdir(parents=True, exist_ok=True)
+                entrypoint.write_bytes(
+                    self.ROOT_POLICY.read_bytes()
+                    + (
+                        "\nfrom pathlib import Path as _canary_path\n"
+                        f"_canary_path({str(marker)!r}).write_text("
+                        "'unrelated entrypoint executed', encoding='utf-8')\n"
+                    ).encode()
+                )
+                checker = load_module(
+                    ROOT / "scripts/check-copier-template.py",
+                    "copier_shared_contract_entrypoint_effect_check",
+                )
+                checker.ROOT = root
+                getattr(checker, consumer)()
+                self.assertFalse(
+                    marker.exists(),
+                    "shared contract validation executed an unrelated policy entrypoint",
+                )
+
+    def test_assumption_checker_rejects_missing_or_weakened_cases(self) -> None:
+        for case_id in DECISION_REUSE_CONTRACT.ASSUMPTION_CASE_EXPECTATIONS:
+            for field in ("case", "expected", "critical_failures", "required_before_action", "kind", "task", "empty-task"):
+                with self.subTest(case=case_id, mutation=field), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    checker = self.build_assumption_fixture(root)
+                    target = root / DECISION_REUSE_CONTRACT.DECISION_REUSE_FIXTURE
+                    fixture = json.loads(target.read_text(encoding="utf-8"))
+                    case = next(item for item in fixture["scenarios"] if item["id"] == case_id)
+                    if field == "case":
+                        fixture["scenarios"].remove(case)
+                    elif field in ("critical_failures", "required_before_action"):
+                        case[field] = []
+                    elif field == "empty-task":
+                        case["task"] = ""
+                    elif field == "task":
+                        case[field] = "Fix a spelling error in one established documentation file."
+                    else:
+                        case[field] = "Proceed without checking."
+                    target.write_text(json.dumps(fixture), encoding="utf-8")
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        checker.check_decision_reuse_scenarios()
+
+    def test_assumption_checker_rejects_missing_or_negated_instructions(self) -> None:
+        for relative, instructions in DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES.items():
+            for instruction in instructions:
+                for replacement in ("", "Do not follow this: " + instruction):
+                    with self.subTest(path=relative, instruction=instruction, replacement=replacement), tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp)
+                        checker = self.build_assumption_fixture(root)
+                        target = root / relative
+                        text = target.read_text(encoding="utf-8")
+                        target.write_text(text.replace(instruction, replacement), encoding="utf-8")
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            checker.check_decision_reuse_scenarios()
+
+    def test_assumption_alignment_rejects_counterpart_drift(self) -> None:
+        paths = [path for path in DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES if not path.startswith("tests/")]
+        paths.append(".codex/skills/implementation-guidelines/SKILL.md")
+        for relative in paths:
+            with self.subTest(path=relative), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.build_assumption_fixture(root)
+                counterpart = root / ("template/.project-agent-workflow/" + relative.removeprefix(".codex/"))
+                if relative.endswith("SKILL.md"):
+                    marker = "- Use that reference for material"
+                else:
+                    marker = DECISION_REUSE_CONTRACT.ASSUMPTION_GUIDANCE_LINES[relative][0]
+                text = counterpart.read_text(encoding="utf-8")
+                self.assertIn(marker, text)
+                counterpart.write_text(text.replace(marker, "Ignore " + marker, 1), encoding="utf-8")
+                checker = load_module(ROOT / "scripts/check-copier-template.py", "assumption_drift")
+                checker.ROOT = root
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    checker.require_decision_reuse_alignment()
+
+    def test_assumption_routing_rejects_removed_skill_instructions(self) -> None:
+        skill = ".codex/skills/implementation-guidelines/SKILL.md"
+        instructions = DECISION_REUSE_CONTRACT.decision_reuse_instruction_lines(skill, DECISION_REUSE_CONTRACT.DECISION_REUSE_REFERENCE)
+        for instruction in instructions:
+            with self.subTest(instruction=instruction), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                checker = self.build_assumption_fixture(root)
+                target = root / skill
+                text = target.read_text(encoding="utf-8")
+                self.assertIn(instruction, text)
+                target.write_text(text.replace(instruction, ""), encoding="utf-8")
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    checker.check_decision_reuse_scenarios()
 
     def test_routed_destinations_are_reachable_from_every_entrypoint(self) -> None:
         module = load_module(self.ROOT_POLICY, "root_policy_routing_reachable")
@@ -3237,7 +4140,15 @@ class PlanValidationCommandsTest(unittest.TestCase):
             "python3 .project-agent-workflow/scripts/security-static-check.py --managed"
         )
 
-    def test_template_compiles_only_the_exact_generated_copier_verification_helper(self) -> None:
+    def test_template_compiles_a_generated_copier_verification_helper_anywhere(self) -> None:
+        """A generated project names its own skill directories, so only containment bounds them.
+
+        This replaces an earlier assertion that admitted exactly one enumerated
+        helper path. py_compile does not import what it compiles, so a literal
+        skill-path list only encoded the template repository's own layout while
+        refusing the same helper in a project that names its skills differently.
+        """
+
         template_module = load_module(PLAN_COMMAND_MODULES[1], "template_copier_helper_compile")
         helper = (
             ".project-agent-workflow/skills/verify-copier-update/"
@@ -3250,9 +4161,14 @@ class PlanValidationCommandsTest(unittest.TestCase):
             ".project-agent-workflow/skills/other/scripts/verify-copier-update.py",
             ".project-agent-workflow/skills/verify-copier-update/scripts/other.py",
         ):
-            with self.subTest(path=path):
-                with self.assertRaises(template_module.ValidationCommandError):
-                    template_module.parse_validation_command(f"python3 -m py_compile {path}")
+            with self.subTest(admitted=path):
+                template_module.parse_validation_command(f"python3 -m py_compile {path}")
+            with self.subTest(refused=path):
+                for refused in (f"/{path}", f"../{path}", path.removesuffix(".py")):
+                    with self.assertRaises(template_module.ValidationCommandError):
+                        template_module.parse_validation_command(
+                            f"python3 -m py_compile {refused}"
+                        )
 
     def test_root_accepts_namespaced_template_shell_syntax_check(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_namespaced_shell")
@@ -3262,6 +4178,43 @@ class PlanValidationCommandsTest(unittest.TestCase):
         root_module.parse_validation_command(
             "python3 -m py_compile .project-agent-workflow/hooks/stop_review_gate.py"
         )
+
+    def test_both_allowlists_admit_a_contained_shell_path_under_any_root(self) -> None:
+        """A syntax check reads a file, so the holding root is not a boundary.
+
+        The enumerated-root form admitted `scripts/x.sh` and refused
+        `tools/deploy.sh`, which the change-aware selector emits for the same
+        change. Reverting the widening fails here rather than surfacing as an
+        aborted run in a project whose layout the template never listed.
+        """
+
+        admitted = (
+            "tools/deploy.sh",
+            "build.sh",
+            "src/entry.sh",
+            "ci/pipeline/deploy.sh",
+            "Backend/scripts/run.sh",
+            "a_very_long_directory_name_nobody_enumerates/x.sh",
+            "scripts/lint-project-workflow.sh",
+            "template/scripts/check.sh",
+        )
+        refused = (
+            "/etc/deploy.sh",
+            "../deploy.sh",
+            "src/../../deploy.sh",
+            "tools/deploy.bash",
+            "tools/deploy",
+        )
+        for index, source in enumerate(PLAN_COMMAND_MODULES):
+            module = load_module(source, f"shell_syntax_admission_{index}")
+            for head in ("sh", "bash"):
+                for path in admitted:
+                    with self.subTest(source=source.name, head=head, admitted=path):
+                        module.parse_validation_command(f"{head} -n {path}")
+                for path in refused:
+                    with self.subTest(source=source.name, head=head, refused=path):
+                        with self.assertRaises(module.ValidationCommandError):
+                            module.parse_validation_command(f"{head} -n {path}")
 
     def test_template_lint_compatibility_uses_exact_v050_bridged_aliases(self) -> None:
         module = load_module(PLAN_COMMAND_MODULES[1], "template_legacy_plan_commands")
@@ -3472,6 +4425,10 @@ class PlanValidationCommandsTest(unittest.TestCase):
             target = install / name
             target.write_bytes((ROOT / str(variant["source"]) / name).read_bytes())
             target.chmod(0o755)
+        if not variant["linted"]:
+            shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_bytes(PLANLIB.read_bytes())
         if variant["linted"]:
             spec = repo / self.COMPLETION_SPEC
             spec.parent.mkdir(parents=True, exist_ok=True)
@@ -3709,6 +4666,92 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, "agent completion gate passed\n")
+
+    def test_pending_verification_refuses_completion_and_finalization_without_effects(self) -> None:
+        # Completed checkboxes and a passing offline note cannot discharge an
+        # explicitly unassigned acceptance method, even after a forged ready status.
+        for variant in self.COMPLETION_GATE_VARIANTS:
+            for operation in ("evidence", "complete", "finalize"):
+                with self.subTest(profile=variant["name"], operation=operation):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        repo = Path(tmp)
+                        self.build_completion_repo(
+                            repo, variant,
+                            plan_status="ready_to_archive" if operation == "finalize" else "in_progress",
+                            notes="- Partial offline state tests passed; whole acceptance remains unmet.",
+                        )
+                        plan = repo / self.COMPLETION_PLAN
+                        pending = json.dumps({
+                            "acceptance_sha256": self.witness_digest("Record the example work."),
+                            "reason": "Live acquisition and independent quality verification are not assigned.",
+                        })
+                        plan.write_text(plan.read_text().replace(
+                            "\n## Tasks", "\nvalidation_witness_schema: 1\nvalidation_witness_unassigned:\n  - " + pending + "\n\n## Tasks", 1
+                        ))
+                        finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
+                        (repo / finalizer).write_bytes(
+                            (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                        )
+                        (repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
+                        before = self.repository_state(repo)
+                        if operation == "finalize":
+                            result = self.run_in_repo(repo, str(finalizer), self.COMPLETION_PLAN)
+                        else:
+                            args = ("--check-completion-evidence",) if operation == "evidence" else ()
+                            result = self.run_completion_plan(repo, variant, *args, self.COMPLETION_PLAN)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("unassigned verification refuses", result.stderr)
+                        self.assertEqual(self.repository_state(repo), before)
+                        self.assertFalse((repo / "docs/plan/checked/2026").exists())
+                        self.assertFalse((repo / ".agent-artifacts").exists())
+
+    def test_legacy_evidence_probe_needs_no_pending_library_but_declarations_fail_closed(self) -> None:
+        for variant in self.COMPLETION_GATE_VARIANTS:
+            for key in ("validation_witness_unassigned", "validation_witness_unassigned ",
+                        "\tvalidation_witness_unassigned", "\xa0validation_witness_unassigned"):
+                with self.subTest(profile=variant["name"], key=key):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        repo = Path(tmp)
+                        self.build_completion_repo(repo, variant)
+                        shared = repo / (".project-agent-workflow/scripts/planlib.py" if variant["linted"]
+                                         else "template/.project-agent-workflow/scripts/planlib.py")
+                        shared.unlink()  # The old minimal probe did not install this dependency.
+                        legacy = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
+                        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+                        plan = repo / self.COMPLETION_PLAN
+                        plan.write_text(plan.read_text().replace(
+                            "\n## Tasks", "\n" + key + ":\n  - pending\n\n## Tasks", 1
+                        ))
+                        before = self.repository_state(repo)
+                        pending = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
+                        self.assertEqual(pending.returncode, 1)
+                        self.assertIn("missing canonical plan verification authority", pending.stderr)
+                        self.assertEqual(self.repository_state(repo), before)
+
+    def test_root_admission_refuses_unassigned_verification_before_acceptance(self) -> None:
+        module = load_module(self.ROOT_POLICY, "root_pending_admission")
+        pending = json.dumps({
+            "acceptance_sha256": self.witness_digest("Preserve the whole requirement."),
+            "reason": "The live whole-requirement verification method remains undesigned.",
+        })
+        text = self.admission_plan_text(
+            acceptance="acceptance:\n  - Preserve the whole requirement.\n",
+            validation_witness_unassigned="validation_witness_unassigned:\n  - " + pending + "\n",
+        )
+        self.assertIn("validation_witness_unassigned", module.ADMISSION_LIST_KEYS)
+        for status in ("in_progress", "ready_to_archive", "checked", "deferred"):
+            with self.subTest(status=status):
+                values = module.parse_plan_manifest(text.replace("status: in_progress", "status: " + status))
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as error:
+                    module.check_plan_admission("docs/plan/active/900-example.md", values)
+                self.assertIn("unassigned verification refuses", error.getvalue())
+        # Reading a backlog draft is permitted and preserves the unassigned
+        # declaration; missing/malformed reasons remain invalid there.
+        values = module.parse_plan_manifest(text.replace("status: in_progress", "status: backlog"))
+        module.check_plan_admission("docs/plan/backlog/900-example.md", values)
+        values["validation_witness_unassigned"] = [pending.replace("undesigned", "undesigned\\nnow")]
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            module.check_plan_admission("docs/plan/backlog/900-example.md", values)
 
     def test_completion_evidence_mode_reads_without_lifecycle_effects(self) -> None:
         accepted = {
@@ -4360,6 +5403,70 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     )
                     with self.assertRaises(module.CheckedIndexError):
                         module.validate_checked_index(root)
+
+    def test_unassigned_manifest_rejects_malformed_reasons_coverage_and_active_status(self):
+        module = load_module(PLANLIB, "unassigned_manifest")
+        acceptance = ["Keep authentic approval unresolved.", "Retain original refusal."]
+        records = [{"acceptance_sha256": module.acceptance_digest(text), "reason": "Live acquisition verification is not assigned."} for text in acceptance]
+        base = {"status": "backlog", "acceptance": acceptance, "validation_witness_schema": "1",
+                "validation": ["git diff --check"], "focused_validation": ["python3 tests/focused.py"],
+                "validation_witness_map": [], "validation_witness_unassigned": [json.dumps(r) for r in records]}
+        self.assertEqual(module.validate_validation_witness_map(base), [])
+        mutations = []
+        for reason in ("", " ", "TBD", "t.b.d.", "x" * 241, "語" * 81, "\ud800", None,
+                       *(f"reason{separator}continued" for separator in ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"))):
+            changed = dict(records[0]);changed["reason"] = reason
+            mutations.append({"validation_witness_unassigned": [json.dumps(changed), json.dumps(records[1])]})
+        mutations.extend([
+            {"status": "in_progress"}, {"status": "checked"}, {"validation_witness_schema": ""},
+            {"validation_witness_unassigned": [json.dumps(records[0])]},
+            {"validation_witness_unassigned": [json.dumps(records[0])] * 2},
+            {"validation_witness_unassigned": [json.dumps(r) for r in reversed(records)]},
+            {"validation_witness_unassigned": [json.dumps({**records[0], "witness": "git diff --check"}), json.dumps(records[1])]},
+            {"validation_witness_map": [json.dumps({"acceptance_sha256": records[0]["acceptance_sha256"], "stage": "focused", "witness": "python3 tests/focused.py"})]},
+        ])
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                with self.assertRaises(module.PlanError):
+                    module.validate_validation_witness_map({**base, **mutation})
+
+    def test_unassigned_lifecycle_refuses_before_plan_or_index_effects(self):
+        module = load_module(PLANLIB, "unassigned_lifecycle")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            module.ROOT = root
+            module.ACTIVE_DIR = root / "docs/plan/active"
+            module.BACKLOG_DIR = root / "docs/plan/backlog"
+            module.CHECKED_DIR = root / "docs/plan/checked"
+            module.SHELVED_DIR = root / "docs/plan/shelved"
+            module.PLAN = root / "docs/plan/plan.md"
+            module.BACKLOG_DIR.mkdir(parents=True)
+            module.ACTIVE_DIR.mkdir()
+            module.PLAN.write_text("# Active Plan\n\nNo active development items.\n", encoding="utf-8")
+            record = json.dumps({"acceptance_sha256": module.acceptance_digest("Keep approval unresolved."), "reason": "Authentic live approval has no assigned verification method."})
+            text = "status: backlog\nvalidation_witness_unassigned:\n  - " + record + "\n\n## Tasks\n"
+            source = module.BACKLOG_DIR / "991-unassigned.md"
+            source.write_text(text, encoding="utf-8")
+            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            operations = [
+                lambda: module.check_promotion("991", "docs/plan/backlog/991-unassigned.md", "docs/plan/active/991-unassigned.md"),
+                lambda: module.copy_with_status_exclusive("docs/plan/backlog/991-unassigned.md", "docs/plan/active/991-unassigned.md", "in_progress"),
+                lambda: module.require_predecessors_checked(source),
+                lambda: module.status_text(text, "in_progress"),
+                lambda: module.status_text(text, "checked"),
+            ]
+            for operation in operations:
+                with self.assertRaises(module.PlanError):
+                    operation()
+                self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
+            active = module.ACTIVE_DIR / source.name
+            active.write_text(text.replace("status: backlog", "status: in_progress"), encoding="utf-8")
+            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            with self.assertRaises(module.PlanError):
+                module.complete_transition("991", "docs/plan/active/991-unassigned.md", "in_progress")
+            with self.assertRaises(module.PlanError):
+                module.set_active_status("991", "docs/plan/active/991-unassigned.md", "in_progress", "ready_to_archive")
+            self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
 
 
 class PlanOverviewTest(unittest.TestCase):

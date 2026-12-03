@@ -8,15 +8,18 @@ import importlib.util
 import json
 import tempfile
 import re
+import stat
 import subprocess
 import sys
 import os
+import tomllib
 import yaml
 from typing import Any
 from itertools import combinations, product
 from pathlib import Path
 
 from project_workflow import copier_fixture_validator
+from project_workflow import copier_plan_alignment
 from project_workflow.copier_inventory import (
     CONDITIONAL_GENERATED,
     EXPECTED_CHOICE_VALUES,
@@ -45,6 +48,59 @@ def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+def _require_shared_contract_origin(module: object, source: Path) -> None:
+    filename = getattr(module, "__file__", None)
+    origin = getattr(getattr(module, "__spec__", None), "origin", None)
+    if (
+        not isinstance(filename, str)
+        or not isinstance(origin, str)
+        or Path(filename).resolve() != source
+        or Path(origin).resolve() != source
+    ):
+        fail(f"shared validation contract origin differs from this checkout: {source.name}")
+
+
+def _checked_shared_contracts():
+    import project_workflow
+
+    directory = (Path(__file__).resolve().parent / "project_workflow").resolve()
+    package_source = getattr(project_workflow, "__file__", None)
+    if (
+        not isinstance(package_source, str)
+        or Path(package_source).resolve() != directory / "__init__.py"
+        or tuple(Path(path).resolve() for path in project_workflow.__path__) != (directory,)
+    ):
+        fail("shared validation package origin differs from this checkout")
+    decision_cached = "project_workflow.decision_reuse_contract" in sys.modules
+    mcp_cached = "project_workflow.mcp_scenarios" in sys.modules
+    from project_workflow import decision_reuse_contract
+    from project_workflow import mcp_scenarios
+
+    for module, filename, cached in (
+        (decision_reuse_contract, "decision_reuse_contract.py", decision_cached),
+        (mcp_scenarios, "mcp_scenarios.py", mcp_cached),
+    ):
+        source = (directory / filename).resolve()
+        _require_shared_contract_origin(module, source)
+        if cached:
+            # reload retains removed globals; these stateless contracts must not.
+            for name in tuple(vars(module)):
+                if name not in (
+                    "__name__", "__loader__", "__package__", "__spec__",
+                    "__file__", "__cached__", "__builtins__",
+                ):
+                    del vars(module)[name]
+            importlib.reload(module)
+            _require_shared_contract_origin(module, source)
+    return decision_reuse_contract, mcp_scenarios
+
+
+def _ensure_shared_contracts() -> None:
+    global decision_reuse_contract, mcp_scenarios
+    if "decision_reuse_contract" not in globals():
+        decision_reuse_contract, mcp_scenarios = _checked_shared_contracts()
+
+
 def normalized_template_core(path: str) -> str:
     return (
         read(path)
@@ -59,7 +115,7 @@ def require_sequential_worker() -> None:
     text = path.read_text(encoding="utf-8")
     required = (
         'name = "sequential_plan_worker"',
-        'model = "gpt-5.3-codex-spark"',
+        'model = "gpt-5.6-terra"',
         'model_reasoning_effort = "medium"',
         'sandbox_mode = "read-only"',
         "Do not process the next active plan",
@@ -73,15 +129,24 @@ def require_sequential_worker() -> None:
             fail(f"sequential worker missing required contract: {marker}")
 
 
+def require_spark_named_only_as_retired(relative: str, text: str) -> None:
+    lowered = text.lower()
+    if "spark medium" in lowered or "gpt-5.3-codex-spark medium" in lowered:
+        fail(f"{relative} still routes writable work to the retired gpt-5.3-codex-spark")
+    for line in lowered.splitlines():
+        if "gpt-5.3-codex-spark" in line and "retired" not in line:
+            fail(f"{relative} names gpt-5.3-codex-spark without stating that it is retired")
+
+
 def require_agent_model_profiles() -> None:
     expected = {
         "change_reviewer": ("gpt-5.6-sol", "high"),
         "docs_researcher": ("gpt-5.6-luna", "medium"),
         "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
-        "fast_scoped_worker": ("gpt-5.3-codex-spark", "medium"),
+        "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
         "repo_explorer": ("gpt-5.6-luna", "low"),
         "scoped_worker": ("gpt-5.6-terra", "medium"),
-        "sequential_plan_worker": ("gpt-5.3-codex-spark", "medium"),
+        "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
     }
     for name, (model, effort) in expected.items():
         text = read(f"template/.codex/agents/{name}.toml")
@@ -95,7 +160,7 @@ def require_fast_scoped_worker() -> None:
     text = path.read_text(encoding="utf-8")
     required = (
         'name = "fast_scoped_worker"',
-        'model = "gpt-5.3-codex-spark"',
+        'model = "gpt-5.6-terra"',
         'model_reasoning_effort = "medium"',
         'sandbox_mode = "workspace-write"',
         "Require an explicit write scope and predetermined validation",
@@ -159,7 +224,8 @@ def require_orchestration_policy_markers() -> None:
         "admissible implementation slice",
         "implementation_risk",
         "implementation_ambiguity",
-        "spark medium",
+        "including `low`/`low`",
+        "`gpt-5.3-codex-spark` is retired and is never selected",
         "terra medium",
         "state path outside the repository",
         "orchestration run identifier",
@@ -701,6 +767,159 @@ def require_referent_first_alignment() -> None:
             fail(f"referent-first root/template files differ: {root_path} != {template_path}")
 
 
+def require_parent_authority_alignment() -> None:
+    """Keep fixed-input custody identical in the root and installed layouts."""
+    for name in ("parent-authority.py", "parent_authority.py", "process_runtime.py"):
+        root_path = f"scripts/{name}" if name == "parent-authority.py" else f"scripts/project_workflow/{name}"
+        template_path = f"template/.project-agent-workflow/scripts/{name}"
+        generated_path = f".project-agent-workflow/scripts/{name}"
+        if SOURCE_REQUIRED.count(root_path) != 1 or SOURCE_REQUIRED.count(template_path) != 1:
+            fail(f"parent authority source must be inventoried exactly once: {name}")
+        if GENERATED_REQUIRED.count(generated_path) != 1:
+            fail(f"parent authority output must be inventoried exactly once: {name}")
+        root_file = ROOT / root_path
+        template_file = ROOT / template_path
+        if root_file.read_bytes() != template_file.read_bytes():
+            fail(f"root and generated parent authority bytes differ: {name}")
+        root_mode = root_file.stat().st_mode & 0o777
+        if root_mode != (template_file.stat().st_mode & 0o777):
+            fail(f"root and generated parent authority modes differ: {name}")
+        if bool(root_mode & 0o111) != (name == "parent-authority.py"):
+            fail(f"parent authority executable role differs: {name}")
+
+
+def require_worker_backend_alignment() -> None:
+    """Keep the capability boundary identical in both layouts.
+
+    The runner resolves plan_implementation through this module and registry,
+    and the read-only invocation resolves read-only capabilities through them
+    and dispatches an enabled process backend, so a generated project that
+    shipped a different copy would delegate through a different boundary than
+    the one this repository tests. Every profile the registry names must also
+    exist as a root profile and a template seed, because the registry names
+    profiles it never owns.
+
+    The root keeps the modules under scripts/project_workflow/ and the
+    invocation under scripts/, while the generated layout keeps all of them in
+    one flat scripts directory. The sibling-module import path is the only
+    layout difference, and it is rewritten at run time rather than in the
+    copies: the invocation looks for each module beside itself and then under
+    project_workflow/, and each module loads its siblings from its own
+    directory. The copies are therefore required to be byte-identical.
+    """
+
+    for root_relative, template_relative in (
+        ("scripts/project_workflow/worker_backends.py", "template/.project-agent-workflow/scripts/worker_backends.py"),
+        ("docs/agent/capability-registry.json", "template/.project-agent-workflow/docs/agent/capability-registry.json"),
+        ("scripts/project_workflow/opencode_go_backend.py", "template/.project-agent-workflow/scripts/opencode_go_backend.py"),
+        ("scripts/project_workflow/cgroup_resources.py", "template/.project-agent-workflow/scripts/cgroup_resources.py"),
+        ("scripts/run-read-only-worker.py", "template/.project-agent-workflow/scripts/run-read-only-worker.py"),
+    ):
+        root_file = ROOT / root_relative
+        template_file = ROOT / template_relative
+        if root_file.read_bytes() != template_file.read_bytes():
+            fail(f"root and generated capability boundary files differ: {root_relative}")
+        if (root_file.stat().st_mode & 0o777) != (template_file.stat().st_mode & 0o777):
+            fail(f"root and generated capability boundary file modes differ: {root_relative}")
+    spec = importlib.util.spec_from_file_location(
+        "copier_template_worker_backends", ROOT / "scripts/project_workflow/worker_backends.py"
+    )
+    if spec is None or spec.loader is None:
+        fail("could not load the worker backend module")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    try:
+        registry = module.load_registry(ROOT / "docs/agent/capability-registry.json")
+        module.resolve_plan_implementation(ROOT / "docs/agent/capability-registry.json")
+        for identifier, capability in registry.items():
+            if capability.access == module.READ_ONLY:
+                default = module.resolve_read_only(registry, identifier, {})
+                if default.kind != module.NATIVE_PROFILE:
+                    fail(f"read-only capability {identifier} must default to a native profile")
+    except module.RegistryError as exc:
+        fail(f"capability registry is invalid: {exc}")
+    for capability in registry.values():
+        for implementation in capability.implementations:
+            for profile in implementation.profiles:
+                for directory in (".codex/agents", "template/.codex/agents"):
+                    if not (ROOT / directory / f"{profile}.toml").is_file():
+                        fail(f"capability registry names a missing profile: {directory}/{profile}.toml")
+    backend_spec = importlib.util.spec_from_file_location(
+        "copier_template_opencode_go_backend", ROOT / "scripts/project_workflow/opencode_go_backend.py"
+    )
+    if backend_spec is None or backend_spec.loader is None:
+        fail("could not load the OpenCode Go backend")
+    backend_module = importlib.util.module_from_spec(backend_spec)
+    sys.modules[backend_spec.name] = backend_module
+    backend_spec.loader.exec_module(backend_module)
+    seed_path = "template/docs/agent/opencode-go.json.jinja"
+    if "docs/agent/opencode-go.json" not in GENERATED_REQUIRED or seed_path not in SOURCE_REQUIRED:
+        fail("the project-owned OpenCode Go configuration seed must be inventoried")
+    if read("docs/agent/opencode-go.json") != read(seed_path):
+        fail("root and generated OpenCode Go configuration seeds differ")
+    try:
+        configuration = backend_module.read_configuration()
+        if configuration.enabled_capabilities:
+            fail("the shipped OpenCode Go configuration must enable no capability")
+        if configuration.protocol != "chat_completions":
+            fail("the shipped OpenCode Go configuration must use chat_completions")
+    except backend_module.ConfigurationError as exc:
+        fail(f"the disabled OpenCode Go configuration seed is invalid: {exc}")
+
+
+def require_opencode_go_transport_alignment() -> None:
+    """Keep the bounded Go inference transport identical in both layouts.
+
+    The module is the credential boundary for delegated inference. A generated
+    project that ran a different copy would enforce a different boundary than
+    the one this repository tests, so the bytes and the mode must match.
+    """
+
+    root_module = ROOT / "scripts/project_workflow/opencode_go_transport.py"
+    template_module = ROOT / "template/.project-agent-workflow/scripts/opencode_go_transport.py"
+    if root_module.read_bytes() != template_module.read_bytes():
+        fail("root and generated OpenCode Go transports differ")
+    if (root_module.stat().st_mode & 0o777) != (template_module.stat().st_mode & 0o777):
+        fail("root and generated OpenCode Go transport modes differ")
+    module_text = read("scripts/project_workflow/opencode_go_transport.py")
+    for marker in (
+        'UPSTREAM_URL = f"{UPSTREAM_SCHEME}://{UPSTREAM_HOST}{UPSTREAM_PATH}"',
+        'UPSTREAM_PATH = "/inference/go/openai/v1/chat/completions"',
+        "STRIPPED_REQUEST_HEADERS",
+        "DENIED_REQUEST_BODY_KEYS",
+        "def validate_socket_path",
+        "PLACEHOLDER_API_KEY",
+        "STATUS_REDIRECT_REFUSED",
+    ):
+        if marker not in module_text:
+            fail(f"OpenCode Go transport missing boundary marker: {marker}")
+    for forbidden in ("auth.json", "OPENCODE_API_KEY"):
+        if forbidden in module_text:
+            fail(f"OpenCode Go transport must not name a credential store: {forbidden}")
+    for policy_path in (
+        "docs/agent/external-services.yaml",
+        "template/docs/agent/external-services.yaml.jinja",
+    ):
+        if "opencode_go:" not in read(policy_path):
+            fail(f"external-service policy does not register opencode_go: {policy_path}")
+
+
+def require_typesafe_root_only() -> None:
+    """Keep the root TypeSafe registration out of the generic template.
+
+    TypeSafe is this repository's provider choice. A generated project must
+    not inherit it through its external-service policy or specification.
+    """
+
+    for template_path in (
+        "template/docs/agent/external-services.yaml.jinja",
+        "template/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md.jinja",
+    ):
+        if "typesafe" in read(template_path).casefold():
+            fail(f"template external-service file names the root-only TypeSafe provider: {template_path}")
+
+
 def require_harness_evaluation_alignment() -> None:
     """Keep the harness comparison command, policy, and routing aligned."""
 
@@ -1016,16 +1235,6 @@ def require_development_direction_alignment() -> None:
     if 'REQUIRE_COPIER=1 python3 "$root/tests/test-template-feedback-pipeline.py"' not in lint:
         fail("required lint must demand a real Copier round trip")
 
-def load_root_policy_module():
-    spec = importlib.util.spec_from_file_location(
-        "decision_reuse_root_policy", ROOT / "scripts/check-root-agent-policy.py"
-    )
-    if spec is None or spec.loader is None:
-        fail("could not load the root agent policy module")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 def require_decision_reuse_alignment() -> None:
     pairs = (
@@ -1048,27 +1257,45 @@ def require_decision_reuse_alignment() -> None:
 
     # The generated skills must carry the routed instruction itself, as whole
     # lines, so a negated or reworded route cannot pass on path presence alone.
-    policy = load_root_policy_module()
-    for root_skill in sorted(policy.DECISION_REUSE_SKILL_INSTRUCTIONS):
+    _ensure_shared_contracts()
+    for root_skill in sorted(decision_reuse_contract.DECISION_REUSE_SKILL_INSTRUCTIONS):
         generated_skill = "template/" + root_skill.replace(
             ".codex/skills/", ".project-agent-workflow/skills/", 1
         )
         generated_text = read(generated_skill)
-        for defect in policy.markdown_prose_defects(generated_text):
+        for defect in decision_reuse_contract.markdown_prose_defects(generated_text):
             fail(
                 f"{generated_skill} must stay plain Markdown prose to carry a routed "
                 f"instruction: {defect}"
             )
-        lines = policy.markdown_prose_lines(generated_text)
-        for instruction in policy.DECISION_REUSE_SKILL_INSTRUCTIONS[root_skill]:
-            expected = instruction.format(
-                reference=policy.DECISION_REUSE_GENERATED_REFERENCE
-            )
+        lines = decision_reuse_contract.markdown_prose_lines(generated_text)
+        for expected in decision_reuse_contract.decision_reuse_instruction_lines(
+            root_skill, decision_reuse_contract.DECISION_REUSE_GENERATED_REFERENCE
+        ):
             if expected not in lines:
                 fail(
                     f"{generated_skill} does not carry the routed preflight instruction: "
                     f"{expected}"
                 )
+
+    for root_path, instructions in decision_reuse_contract.ASSUMPTION_GUIDANCE_LINES.items():
+        if root_path.startswith("tests/"):
+            continue
+        template_path = "template/.project-agent-workflow/" + root_path.removeprefix(".codex/")
+        normalized = normalized_template_core(template_path)
+        for instruction in instructions:
+            if instruction not in normalized.splitlines():
+                fail(f"{template_path} missing assumption-check instruction: {instruction}")
+    section = "### Evidence For Implementation Assumptions\n"
+    root_policy = read("docs/agent/SPEC_DECISION_AUDIT.md")
+    generated_policy = normalized_template_core(
+        "template/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md"
+    )
+    for text in (root_policy, generated_policy):
+        if text.count(section) != 1:
+            fail("decision-audit policy must declare one implementation-assumption section")
+    if root_policy.split(section)[1].split("\n## ", 1)[0] != generated_policy.split(section)[1].split("\n## ", 1)[0]:
+        fail("decision-audit implementation-assumption sections differ")
 
     reference = ".codex/skills/decision-audit/references/implementation-preflight.md"
     text = read(reference)
@@ -1102,6 +1329,11 @@ def require_decision_reuse_alignment() -> None:
             if forbidden in body:
                 fail(f"{relative} introduces disallowed authority: {forbidden}")
 
+    # A skill that a generated project would never run stays root-only, but it
+    # stays named here so that placement is a decision rather than an omission.
+    # Every other root skill still needs its generated counterpart, because
+    # parity is what keeps a reusable skill from quietly becoming root-only.
+    root_only_skills = {"release-project"}
     root_skills = {
         entry.name for entry in (ROOT / ".codex/skills").iterdir() if entry.is_dir()
     }
@@ -1110,10 +1342,16 @@ def require_decision_reuse_alignment() -> None:
         for entry in (ROOT / "template/.project-agent-workflow/skills").iterdir()
         if entry.is_dir()
     }
-    if root_skills != template_skills:
+    missing_root_only = sorted(root_only_skills - root_skills)
+    if missing_root_only:
+        fail(f"root-only skill inventory names a missing skill: {missing_root_only}")
+    stale_root_only = sorted(root_only_skills & template_skills)
+    if stale_root_only:
+        fail(f"root-only skill also has a generated counterpart: {stale_root_only}")
+    if root_skills - root_only_skills != template_skills:
         fail(
             "root and generated managed skill inventories differ: "
-            f"{sorted(root_skills ^ template_skills)}"
+            f"{sorted((root_skills - root_only_skills) ^ template_skills)}"
         )
 
     for relative, ceiling in (
@@ -1205,6 +1443,28 @@ def require_git_retirement_alignment() -> None:
 
 
 def require_parent_worktree_alignment() -> None:
+    # The task-worktree security boundary, including the schema-2 session
+    # binding and file-edit target rules, must read identically in both
+    # copies. Only the sections that name repository-relative commands are
+    # rewritten elsewhere in this file, so this one compares verbatim.
+    root_boundary = plan_workflow_section(
+        read("docs/agent/SPEC_SECURITY.md"),
+        "Task Worktree Boundary",
+        "root security specification",
+    )
+    template_boundary = plan_workflow_section(
+        read("template/.project-agent-workflow/docs/agent/SPEC_SECURITY.md"),
+        "Task Worktree Boundary",
+        "generated security specification",
+    )
+    if root_boundary != template_boundary:
+        fail("root and generated task-worktree security boundaries differ")
+    root_group = ROOT / "scripts/parallel-plan-state.py"
+    template_group = ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py"
+    if root_group.read_bytes() != template_group.read_bytes():
+        fail("root and generated parallel-session authority differ")
+    if (root_group.stat().st_mode & 0o777) != (template_group.stat().st_mode & 0o777):
+        fail("root and generated parallel-session authority modes differ")
     root_cli = ROOT / "scripts/manage-plan-worktrees.py"
     template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"
     if root_cli.read_bytes() != template_cli.read_bytes():
@@ -1374,6 +1634,9 @@ PLAN_WORKFLOW_ALIGNED_SECTIONS = (
     "Bounded Descope",
     "Review-Finding Budgets",
     "Successor Backlog Deferral",
+    "Owner-approved development boundaries",
+    "Maintaining pinned controls for an owner-approved caller audit",
+    "Parent-held accepted Git inputs",
 )
 
 PLAN_ADMISSION_CONSTANT_SOURCES = (
@@ -1445,14 +1708,44 @@ def require_active_index_grammar_alignment() -> None:
 
 
 def plan_workflow_section(text: str, heading: str, source: str) -> str:
-    matches = re.findall(
-        rf"^#{{2,3}} {re.escape(heading)}\n(.*?)(?=^#{{2,3}} |\Z)",
-        text,
-        re.MULTILINE | re.DOTALL,
-    )
-    if len(matches) != 1:
+    headings = []
+    fence: tuple[str, int] | None = None
+    offset = 0
+    markers = {"<!-- owner-return-conditions:start -->", "<!-- owner-return-conditions:end -->"}
+    for line in text.splitlines(keepends=True):
+        if fence is not None:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}[ \t]*\n?", line):
+                fence = None
+        else:
+            opening = re.fullmatch(r" {0,3}(`{3,}|~{3,})([^\n]*)\n?", line)
+            header = re.fullmatch(r"( {0,3})(#{1,6})(?:[ \t]+([^\n]*))?\n?", line)
+            if opening is not None:
+                marker, information = opening.groups()
+                if marker[0] == "`" and "`" in information:
+                    fail(f"{source} has ambiguous fence syntax")
+                fence = marker[0], len(marker)
+            elif ("<!--" in line or re.match(r" {0,3}<[A-Za-z/!?]", line)) and line.strip() not in markers:
+                fail(f"{source} has an opaque HTML context")
+            elif re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*\n?", line):
+                fail(f"{source} has ambiguous Setext syntax")
+            elif header is not None:
+                if header.group(1):
+                    fail(f"{source} policy headings must be top-level")
+                title = re.sub(r"[ \t]+#+$", "", (header.group(3) or "").rstrip(" \t")).strip(" \t")
+                headings.append((len(header.group(2)), title, offset, offset + len(line.rstrip("\n"))))
+        offset += len(line)
+    if fence is not None:
+        fail(f"{source} has an unfinished fence")
+    matches = [entry for entry in headings if entry[1] == heading]
+    if len(matches) != 1 or matches[0][0] not in {2, 3}:
         fail(f"{source} must contain exactly one {heading} section")
-    return matches[0]
+    level, _title, _start, body_start = matches[0]
+    body_start += text[body_start:body_start + 1] == "\n"
+    body_end = next(
+        (start for depth, _name, start, _end in headings if start >= body_start and depth <= level),
+        len(text),
+    )
+    return text[body_start:body_end]
 
 
 def require_plan_workflow_alignment() -> None:
@@ -1465,7 +1758,8 @@ def require_plan_workflow_alignment() -> None:
         )
         expected = root_section.replace(
             "`scripts/", "`.project-agent-workflow/scripts/"
-        ).replace("`docs/agent/", "`.project-agent-workflow/docs/agent/")
+        )
+        expected = re.sub(r"`docs/agent/(?!delegation-policy\.json`)", "`.project-agent-workflow/docs/agent/", expected)
         if template_section != expected:
             fail(f"root and generated {heading} policy differ beyond command paths")
 
@@ -1546,6 +1840,25 @@ def require_plan_admission_alignment() -> None:
         "scripts/run-sandboxed-plan-worker.py"
     ):
         fail("sandboxed plan worker must derive its correction budget from the review limit")
+    # These finite constants verify historical schemas, not prospective ceilings.
+    prospective = read("template/.project-agent-workflow/scripts/plan-execution-state.py")
+    if ledger != prospective:
+        fail("execution controller root/template scripts differ")
+    for marker in ("NECESSITY_SCHEMA_VERSION = 8", "def necessity_dispatch", "def necessity_read_state",
+                   "def necessity_current_work", "def necessity_require_completion"):
+        if marker not in ledger:
+            fail(f"prospective execution controller missing marker: {marker}")
+    seed_path = "template/docs/agent/delegation-policy.json.jinja"
+    if seed_path not in SOURCE_REQUIRED or "docs/agent/delegation-policy.json" not in GENERATED_REQUIRED:
+        fail("project-owned execution policy seed must be inventoried")
+    seed = json.loads(read(seed_path))
+    actual = json.loads(read("docs/agent/delegation-policy.json"))
+    for key in ("schema_version", "policy_version", "repeat_policy", "execution_mode", "safety"):
+        if seed[key] != actual[key]:
+            fail(f"root/generated execution policy semantics differ: {key}")
+    if (seed["owner_instruction"] is not None or seed["owner_source"] is not None
+            or seed["controller_adoption_commit"] is not None or seed["historical_references"] != []):
+        fail("generated execution policy must carry no foreign owner authorization or history")
     for relative in (
         ".codex/skills/sequential-plan-orchestrator/SKILL.md",
         "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
@@ -1571,61 +1884,14 @@ def require_sandboxed_plan_worker_alignment() -> None:
         fail("sandboxed plan worker root/template script modes differ")
     if root_mode & 0o111 == 0:
         fail("sandboxed plan worker scripts must be executable")
-    root_restructure = ROOT / "scripts/restructure-plan.py"
-    template_restructure = ROOT / "template/.project-agent-workflow/scripts/restructure-plan.py"
-    if root_restructure.read_bytes() != template_restructure.read_bytes():
-        fail("plan restructuring root/template scripts differ")
-    if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
-        fail("plan restructuring root/template script modes differ")
-    root_authoring = ROOT / "scripts/project_workflow/plan_authoring.py"
-    template_authoring = ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py"
-    if root_authoring.read_bytes() != template_authoring.read_bytes():
-        fail("plan authoring root/template libraries differ")
-    if (root_authoring.stat().st_mode & 0o777) != (template_authoring.stat().st_mode & 0o777):
-        fail("plan authoring root/template library modes differ")
-    authoring_text = root_authoring.read_text(encoding="utf-8")
+    copier_plan_alignment.require_plan_restructuring_alignment(ROOT, fail)
+    copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
+    copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
+    copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
+    copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
+    copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
     for marker in (
-        "def check_authoring_input", "def write_authoring_input",
-        "def legacy_input_document", '"--expect-input-sha256"',
-        '"--print-digest"', "repository-writes-performed: 0",
-        "semantic-review-required:", "LEGACY_INTERFACE = \"legacy_arguments\"",
-    ):
-        if marker not in authoring_text:
-            fail(f"plan authoring library missing marker: {marker}")
-    root_plan_entry = read("scripts/create-root-plan.py")
-    for marker in ("plan_authoring", "PROFILE_ROOT"):
-        if marker not in root_plan_entry:
-            fail(f"root plan authoring command missing marker: {marker}")
-    create_plan = read("template/.project-agent-workflow/scripts/create-plan.sh")
-    for marker in (
-        "plan_authoring.py", "--expect-input-sha256", "--print-digest",
-        "legacy-input", "--check-admission",
-    ):
-        if marker not in create_plan:
-            fail(f"generated plan creation must route through the checked input: {marker}")
-    root_execution_state = ROOT / "scripts/plan-execution-state.py"
-    template_execution_state = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py"
-    if root_execution_state.read_bytes() != template_execution_state.read_bytes():
-        fail("plan execution state root/template scripts differ")
-    if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
-        fail("plan execution state root/template script modes differ")
-    execution_state_text = root_execution_state.read_text(encoding="utf-8")
-    for marker in (
-        '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
-        '"authoritative_failure"', '"failure_diagnosis"',
-        "def load_authoritative_failure", "def load_diagnosis_evidence",
-        '"diagnosis_read"', '"repair_plan"',
-        "def initialize_reviewer_registry", "def admit_reviewer_session",
-        '"registry-init"', '"--reviewer-registry"',
-        '"reviewer_registry"', '"event_chain_digest"',
-        '"execution_genesis_digest"', '"predecessor_checkpoint_bound"',
-        '"migrate-checkpoint"', '"session_checkpoint_migrated"',
-        "MAX_MIGRATION_COMPATIBILITY_EVENTS", "reserved event capacity",
-    ):
-        if marker not in execution_state_text:
-            fail(f"plan execution state missing confirmed-diagnosis marker: {marker}")
-    for marker in (
-        'DEFAULT_CODEX_MODEL = "gpt-5.3-codex-spark"',
+        'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
         'DEFAULT_CODEX_REASONING = "medium"',
         'DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"',
         'DEFAULT_FALLBACK_CODEX_REASONING = "max"',
@@ -1703,33 +1969,15 @@ def require_sandboxed_plan_worker_alignment() -> None:
     ):
         text = read(relative).lower()
         for marker in (
-            "gpt-5.3-codex-spark", "gpt-5.6-luna", "max", "usage limit", "rate limit",
+            "gpt-5.6-terra", "gpt-5.6-luna", "max", "usage limit", "rate limit",
             "primary_invariant", "exact file", "read-only", "contract",
+            "gpt-5.3-codex-spark", "is retired and is never selected",
         ):
             if marker not in text:
                 fail(f"{relative} missing sandboxed model fallback policy marker: {marker}")
+        require_spark_named_only_as_retired(relative, text)
 
-    planlib = read("template/.project-agent-workflow/scripts/planlib.py")
-    for marker in (
-        '"validation_witness_schema"',
-        '"validation_witness_map"',
-        "def validate_validation_witness_map",
-        "def validate_legacy_witness_provenance",
-        "def validate_resolved_context_files",
-        "resolved-context-files",
-        "authoritative_only_reason",
-        "skips an available focused witness",
-    ):
-        if marker not in planlib:
-            fail(f"generated plan parser missing validation-witness marker: {marker}")
-    for relative in (
-        "scripts/plan_validation_commands.py",
-        "template/.project-agent-workflow/scripts/plan_validation_commands.py",
-    ):
-        text = read(relative)
-        for marker in ("def load_planlib", "validate_validation_witness_map"):
-            if marker not in text:
-                fail(f"{relative} missing validation-witness check marker: {marker}")
+    copier_plan_alignment.require_plan_validation_witness_alignment(read, fail)
 
 
 def require_orca_coordinator_alignment() -> None:
@@ -2683,6 +2931,46 @@ def require_context_compression_boundary() -> None:
             fail(f"generated context compression is missing normative path refusal: {marker}")
 
 
+def require_plan_standing_authorization_alignment() -> None:
+    """Keep the plan-recorded standing authorization rule and field in generated projects."""
+
+    for relative in (
+        "template/.project-agent-workflow/AGENTS.md.jinja",
+        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
+    ):
+        text = read(relative)
+        for marker in ("`standing_continuation_authorization`", "verbatim words", "infer"):
+            if marker not in text:
+                fail(f"{relative} missing plan-recorded standing authorization rule: {marker}")
+    for relative, marker in (
+        ("template/.project-agent-workflow/scripts/plan-execution-state.py",
+         'STANDING_PLAN_FIELD = "standing_continuation_authorization"'),
+        ("template/.project-agent-workflow/scripts/plan-execution-state.py",
+         "require_plan_standing_registration(state)"),
+        ("template/.project-agent-workflow/scripts/plan_authoring.py",
+         '"standing_continuation_authorization",'),
+        ("template/.project-agent-workflow/scripts/restructure-plan.py",
+         '"standing_continuation_authorization",'),
+        ("template/.project-agent-workflow/scripts/planlib.py",
+         '"standing_continuation_authorization",'),
+    ):
+        if marker not in read(relative):
+            fail(f"{relative} missing plan-recorded standing authorization support: {marker}")
+    for relative in (
+        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+    ):
+        for marker in (
+            "`adopt_stopped_standing_authorization`",
+            "`stopped_standing_authorization_adoption`",
+            "repair-deferred adoption",
+        ):
+            if marker not in read(relative):
+                fail(f"{relative} missing stopped-quotation preservation rule: {marker}")
+
+
 def require_review_turn_zero_contract() -> None:
     required = {
         "template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md": (
@@ -2809,6 +3097,46 @@ def require_documented_release_version() -> None:
         )
 
 
+def load_script_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        fail(f"could not load {path.relative_to(ROOT)}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def require_retired_model_transition_alignment(validator_path: Path, migration_path: Path) -> None:
+    validator = load_script_module("copier_template_update_validator", validator_path)
+    updater = load_script_module(
+        "copier_template_profile_updater", ROOT / "scripts/update_agent_model_profiles.py"
+    )
+    migration = load_script_module("copier_template_worker_migration", migration_path)
+    if validator.SEEDED_AGENT_PROFILES != updater.PROFILES:
+        fail("Copier update validator seeded profiles differ from the profile updater")
+    if (validator.RETIRED_AGENT_MODEL, validator.RETIRED_AGENT_MODEL_REPLACEMENT) != (
+        updater.RETIRED_MODEL,
+        updater.RETIRED_MODEL_REPLACEMENT,
+    ) or updater.RETIRED_MODEL_REPLACEMENT != ("gpt-5.6-terra", "medium"):
+        fail("retired agent model replacement differs between the updater and the validator")
+    if validator.RETIRED_AGENT_MODEL_LINE.pattern != updater.RETIRED_MODEL_LINE.pattern:
+        fail("retired model line form differs between the updater and the validator")
+    if any(model == updater.RETIRED_MODEL for model, _ in updater.PROFILES.values()):
+        fail("a seeded agent profile still selects the retired model")
+    legacy_digest = hashlib.sha256(migration.LEGACY_PROFILE.encode("utf-8")).hexdigest()
+    read_only_digest = hashlib.sha256(migration.READ_ONLY_PROFILE.encode("utf-8")).hexdigest()
+    if not (
+        validator.LEGACY_SEQUENTIAL_WORKER_SHA256
+        == updater.LEGACY_SEQUENTIAL_WORKER_SHA256
+        == legacy_digest
+    ):
+        fail("legacy sequential worker digest differs from the migration input")
+    if validator.READ_ONLY_SEQUENTIAL_WORKER_SHA256 != read_only_digest:
+        fail("read-only sequential worker digest differs from the migration output")
+    if migration.READ_ONLY_PROFILE != read("template/.codex/agents/sequential_plan_worker.toml"):
+        fail("sequential worker migration output differs from the seeded read-only profile")
+
+
 def require_copier_documentation_contract() -> None:
     command_docs = (
         "README.md",
@@ -2862,7 +3190,10 @@ def require_copier_documentation_contract() -> None:
         "references/template-development.md": (
             "Require `--trust` for every documented copy and update command",
             "the template supplies those two fields only when they are absent",
-            "preserve every declared model field, instructions, and every unrelated project-owned field",
+            "may replace only a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`",
+            "keeps a declared `model_reasoning_effort` and supplies `medium` only when the field is absent",
+            "leaves the exact v1.2.1 workspace-write `sequential_plan_worker.toml` for the v1.4.2 migration",
+            "preserve every other declared model field, instructions, and every unrelated project-owned field",
         ),
         "template/.project-agent-workflow/docs/agent/SPEC_COPIER_ADOPTION.md": (
             "## Non-Destructive Update Contract",
@@ -2870,13 +3201,19 @@ def require_copier_documentation_contract() -> None:
             ".project-agent-workflow/scripts/update-from-copier.sh",
             "The `model` and `model_reasoning_effort` fields are the only exceptions.",
             "A value the project already declares stays exactly as declared",
-            "Replacing a model field the project already declared is rejected.",
+            "The retired model `gpt-5.3-codex-spark` is the one declared value the template replaces.",
+            "keeps a declared `model_reasoning_effort`, and supplies `medium` only when that field is absent",
+            "the replacement of a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`",
+            "Replacing any other model field the project already declared is rejected.",
+            "every line the project already had must survive byte for byte and in place",
             "`--trust` authorizes the bundled task; it does not prove that the resulting diff is safe to commit.",
         ),
         "template/.project-agent-workflow/ownership.yaml": (
             "field_overrides:",
             "  - path: .codex/agents/*.toml",
             "    template_default_when_absent:\n      - model\n      - model_reasoning_effort",
+            "    retired_model_replacements:\n      - retired: gpt-5.3-codex-spark\n"
+            "        replacement: gpt-5.6-terra\n        reasoning_default_when_absent: medium",
             "    project_owned_remainder: true",
         ),
     }
@@ -2944,6 +3281,8 @@ def require_copier_documentation_contract() -> None:
     ):
         if marker not in update_helper:
             fail(f"generated Copier update helper missing marker: {marker}")
+
+    require_retired_model_transition_alignment(source_validator, source_worker_migration)
 
 
 def workflow_job(text: str, job_name: str) -> str:
@@ -3051,6 +3390,35 @@ def require_generated_whitespace_range() -> None:
     require_markers(path, "whitespace range selection", text, required)
     if "run: git diff --check" in text:
         fail(f"{path} must not check only the clean worktree")
+
+
+def require_python_lint_alignment() -> None:
+    for path in (
+        "scripts/lint-python.py",
+        "tools/python-quality/requirements.txt",
+        "tools/python-quality/ruff.toml",
+    ):
+        if read(path) != read(f"template/.project-agent-workflow/{path}"):
+            fail(f"Python lint counterpart differs: {path}")
+    if read("tools/python-quality/requirements.txt") != "ruff==0.15.7\n":
+        fail("Python lint requirements must pin Ruff 0.15.7")
+    project = tomllib.loads(read("pyproject.toml"))
+    if "ruff==0.15.7" not in project.get("dependency-groups", {}).get("dev", []):
+        fail("root development dependencies must pin Ruff 0.15.7")
+    locked = tomllib.loads(read("uv.lock"))
+    versions = [item["version"] for item in locked["package"] if item["name"] == "ruff"]
+    if versions != ["0.15.7"]:
+        fail("uv.lock must resolve exactly Ruff 0.15.7")
+    require_markers(
+        "scripts/lint-project-workflow.sh", "Python correctness lint",
+        read("scripts/lint-project-workflow.sh"),
+        ['(cd "$root" && python3 -I scripts/lint-python.py)'],
+    )
+    workflow = "template/.github/workflows/project-agent-workflow.yml"
+    require_markers(workflow, "pinned managed Python lint", read(workflow), [
+        "python3 -m pip install -r .project-agent-workflow/tools/python-quality/requirements.txt",
+        "python3 -I .project-agent-workflow/scripts/lint-python.py",
+    ])
 
 
 def require_namespaced_reference_paths() -> None:
@@ -3256,24 +3624,18 @@ Read `.project-agent-workflow/skills/mcp-ops/SKILL.md` completely and follow it.
     scenarios = fixture.get("scenarios", [])
     if not requirements or any(item.get("critical") is not True for item in requirements):
         fail("mcp-ops scenarios must keep every declared requirement critical")
-    evaluator_spec = importlib.util.spec_from_file_location(
-        "mcp_root_policy_evaluator", ROOT / "scripts/check-root-agent-policy.py"
-    )
-    if evaluator_spec is None or evaluator_spec.loader is None:
-        fail("could not load the independent mcp scenario evaluator")
-    evaluator = importlib.util.module_from_spec(evaluator_spec)
-    evaluator_spec.loader.exec_module(evaluator)
+    _ensure_shared_contracts()
     try:
         observed_ids = [item["id"] for item in scenarios]
         if (
             len(observed_ids) != len(set(observed_ids))
-            or set(observed_ids) != evaluator.MCP_SCENARIO_IDS
+            or set(observed_ids) != mcp_scenarios.MCP_SCENARIO_IDS
         ):
             raise ValueError("mcp scenario identifiers differ from the accepted set")
         for item in scenarios:
-            if evaluator.evaluate_mcp_scenario(item) != item["expected"]:
+            if mcp_scenarios.evaluate_mcp_scenario(item) != item["expected"]:
                 raise ValueError(f"incorrect condition-to-action mapping: {item['id']}")
-        evaluator.validate_mcp_blank_binding_mutations(scenarios)
+        mcp_scenarios.validate_mcp_blank_binding_mutations(scenarios)
     except (KeyError, TypeError, ValueError) as exc:
         fail(f"mcp-ops scenario evaluation failed: {exc}")
     if {item.get("class") for item in scenarios} != {"median", "edge", "negative", "holdout"}:
@@ -3668,6 +4030,186 @@ def require_completion_gate_distribution() -> None:
         fail("generated plan-workflow specification must not claim the root-only activation detector")
 
 
+def require_capability_delegate_skill() -> None:
+    """Keep the new skill, bridge and versioned update distribution complete."""
+    for relative in ("SKILL.md", "agents/openai.yaml", "references/worker-contract.md"):
+        root_skill = read(f".codex/skills/capability-delegate/{relative}")
+        managed = read(
+            f"template/.project-agent-workflow/skills/capability-delegate/{relative}"
+        ).replace(
+            ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+            "references/orchestration.md",
+        ).replace(".project-agent-workflow/", "")
+        if root_skill != managed:
+            fail(f"capability-delegate managed counterpart differs: {relative}")
+    bridge = ".agents/skills/capability-delegate/SKILL.md"
+    if f"  - {bridge}\n" not in read("template/.project-agent-workflow/ownership.yaml"):
+        fail("Copier ownership does not reserve the capability-delegate bridge")
+    if f'  - "/{bridge}"\n' not in read("copier.yml"):
+        fail("copier.yml must preserve project-owned capability-delegate bridges before update writes")
+    if read(f"template/{bridge}") != read(bridge).replace(
+        ".codex/skills/", ".project-agent-workflow/skills/"
+    ):
+        fail("generated capability-delegate bridge differs from the root bridge")
+    inventory = set(read(
+        "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+    ).splitlines())
+    for relative in (
+        f"template/{bridge}",
+        "template/.project-agent-workflow/skills/capability-delegate/SKILL.md",
+        "template/.project-agent-workflow/skills/capability-delegate/agents/openai.yaml",
+        "template/.project-agent-workflow/skills/capability-delegate/references/worker-contract.md",
+        "template/.project-agent-workflow/docs/agent/capability-registry.json",
+        "template/.project-agent-workflow/scripts/worker_backends.py",
+        "template/.project-agent-workflow/scripts/opencode_go_backend.py",
+        "template/.project-agent-workflow/scripts/cgroup_resources.py",
+        "template/.project-agent-workflow/scripts/run-read-only-worker.py",
+        "template/docs/agent/opencode-go.json.jinja",
+    ):
+        if relative not in inventory:
+            fail(f"versioned Copier update source lacks read-only delegation file: {relative}")
+
+
+def require_session_observation_distribution() -> None:
+    """Preserve project skill collisions and ship the managed summary dependency."""
+    bridge = ".agents/skills/inspect-agent-session/SKILL.md"
+    if f"  - {bridge}\n" not in read("template/.project-agent-workflow/ownership.yaml"):
+        fail("Copier ownership must reserve the inspect-agent-session bridge")
+    if f'  - "/{bridge}"\n' not in read("copier.yml"):
+        fail("Copier must preserve an existing project-owned inspect-agent-session bridge")
+    inventory = set(read(
+        "tests/fixtures/orchestration/copier-update-source-inventory.txt"
+    ).splitlines())
+    for relative in (
+        f"template/{bridge}",
+        "template/.project-agent-workflow/skills/inspect-agent-session/SKILL.md",
+        "template/.project-agent-workflow/skills/inspect-agent-session/agents/openai.yaml",
+        "template/.project-agent-workflow/scripts/observation_inputs.py",
+        "template/.project-agent-workflow/scripts/omp_session_observations.py",
+        "template/.project-agent-workflow/scripts/execution_journal_observations.py",
+        "template/.project-agent-workflow/scripts/summarize-agent-run.py",
+        "template/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md",
+    ):
+        if relative not in inventory:
+            fail(f"versioned Copier update source lacks session inspection file: {relative}")
+
+
+def require_native_request_frames() -> None:
+    """Enforce plan439 inventory, byte parity and current fixture distribution."""
+    root_path = "scripts/project_workflow/native_request_frames.py"
+    template_path = "template/.project-agent-workflow/scripts/native_request_frames.py"
+    test_path = "tests/validation_tools/native_request_frames.py"
+    generated_path = ".project-agent-workflow/scripts/native_request_frames.py"
+    for relative in (root_path, template_path, test_path):
+        if SOURCE_REQUIRED.count(relative) != 1:
+            fail(f"native request frame source inventory missing/duplicated: {relative}")
+    if GENERATED_REQUIRED.count(generated_path) != 1:
+        fail("native request frame generated inventory missing/duplicated")
+    for relative in (root_path, template_path):
+        if not (ROOT / relative).is_file():
+            fail(f"native request frame module missing: {relative}")
+    if (ROOT / root_path).read_bytes() != (ROOT / template_path).read_bytes():
+        fail("native request frame root/template bytes differ")
+    inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
+    if inventory.count(template_path) != 1:
+        fail("current Copier update fixture lacks native request frame distribution")
+    registration = "from validation_tools.native_request_frames import NativeRequestFramesTest"
+    if read("tests/test-validation-tools.py").splitlines().count(registration) != 1:
+        fail("native request frame test domain must be registered exactly once")
+
+
+def require_native_review_inputs() -> None:
+    """Keep the optional producer, consumer tests and installed updates aligned."""
+    test_path = "tests/validation_tools/native_review_inputs.py"
+    if SOURCE_REQUIRED.count(test_path) != 1:
+        fail(f"native review consumer test inventory missing/duplicated: {test_path}")
+    inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
+    for filename in ("native_review_inputs.py", "native_review_execution.py", "parent_authority.py"):
+        root_path = "scripts/project_workflow/" + filename
+        template_path = "template/.project-agent-workflow/scripts/" + filename
+        for relative in (root_path, template_path):
+            if SOURCE_REQUIRED.count(relative) != 1:
+                fail(f"native review source inventory missing/duplicated: {relative}")
+        if GENERATED_REQUIRED.count(".project-agent-workflow/scripts/" + filename) != 1:
+            fail(f"native review generated inventory missing/duplicated: {filename}")
+        root, template = ROOT / root_path, ROOT / template_path
+        if root.read_bytes() != template.read_bytes() or (root.stat().st_mode & 0o111) != (template.stat().st_mode & 0o111):
+            fail(f"native review root/template bytes or executable mode differ: {filename}")
+        for relative in (root_path, template_path):
+            if inventory.count(relative) != 1:
+                fail(f"current Copier update fixture lacks a unique native review module: {relative}")
+    for relative in (
+                     "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
+                     "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+                     "template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md"):
+        if inventory.count(relative) != 1:
+            fail(f"current Copier update fixture lacks native review input consumer: {relative}")
+    registration = "from validation_tools.native_review_inputs import NativeReviewInputsTest"
+    if read("tests/test-validation-tools.py").splitlines().count(registration) != 1:
+        fail("native review input test domain must be registered exactly once")
+
+
+def require_publication_preflight() -> None:
+    """Enforce delivered runtime bytes/modes and the paired operational rule."""
+    inventory = read("tests/fixtures/orchestration/copier-update-source-inventory.txt").splitlines()
+    pairs = (
+        ("scripts/check-publication-preflight.py",
+         "template/.project-agent-workflow/scripts/check-publication-preflight.py"),
+        ("scripts/project_workflow/publication_preflight.py",
+         "template/.project-agent-workflow/scripts/publication_preflight.py"),
+        ("scripts/project_workflow/process_runtime.py",
+         "template/.project-agent-workflow/scripts/process_runtime.py"),
+    )
+    for root_path, template_path in pairs:
+        for relative in (root_path, template_path):
+            if SOURCE_REQUIRED.count(relative) != 1:
+                fail(f"publication preflight source inventory missing/duplicated: {relative}")
+        generated = template_path.removeprefix("template/")
+        if GENERATED_REQUIRED.count(generated) != 1 or inventory.count(template_path) != 1:
+            fail(f"publication preflight installation/update inventory missing/duplicated: {generated}")
+        root, template = ROOT / root_path, ROOT / template_path
+        if root.read_bytes() != template.read_bytes() or (root.stat().st_mode & 0o111) != (template.stat().st_mode & 0o111):
+            fail(f"publication preflight root/template bytes or executable mode differ: {root_path}")
+        if root_path.endswith("check-publication-preflight.py") and not root.stat().st_mode & 0o111:
+            fail("publication preflight entrypoint must be executable")
+    if inventory.count("scripts/project_workflow/process_runtime.py") != 1:
+        fail("source-side update validator process runtime must be in the update inventory")
+    for path in ("tests/validation_tools/publication_preflight.py", "tests/validation_tools/process_runtime.py"):
+        if SOURCE_REQUIRED.count(path) != 1:
+            fail(f"local process consumer regression domain must be in the source inventory: {path}")
+    heading = "## GitHub publication prerequisites\n"
+    policies = (read("references/orchestration.md"),
+                normalized_template_core("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"))
+    sections = []
+    for text in policies:
+        if text.count(heading) != 1:
+            fail("publication prerequisite policy must have one complete root/generated section")
+        sections.append(text.split(heading, 1)[1].split("\n## ", 1)[0])
+    if sections[0] != sections[1]:
+        fail("publication prerequisite root/generated policy differs after the existing path rewrite")
+
+def require_pr_review_intake_alignment() -> None:
+    """Keep the advisory intake tool and its evidence contract in both layouts."""
+    for source, generated in (
+        ("scripts/pr-review-intake.py", ".project-agent-workflow/scripts/pr-review-intake.py"),
+        ("scripts/project_workflow/pr_review_intake.py", ".project-agent-workflow/scripts/pr_review_intake.py"),
+        ("scripts/pr-review-repair.py", ".project-agent-workflow/scripts/pr-review-repair.py"),
+        ("scripts/project_workflow/pr_review_repair.py", ".project-agent-workflow/scripts/pr_review_repair.py"),
+        ("docs/agent/SPEC_PR_REVIEW_INTAKE.md", ".project-agent-workflow/docs/agent/SPEC_PR_REVIEW_INTAKE.md"),
+    ):
+        counterpart = "template/" + generated
+        if SOURCE_REQUIRED.count(source) != 1 or SOURCE_REQUIRED.count(counterpart) != 1:
+            fail(f"PR review intake source inventory missing/duplicated: {source}")
+        if GENERATED_REQUIRED.count(generated) != 1:
+            fail(f"PR review intake generated inventory missing/duplicated: {generated}")
+        root_file, template_file = ROOT / source, ROOT / counterpart
+        if root_file.read_bytes() != template_file.read_bytes():
+            fail(f"PR review intake root/template bytes differ: {source}")
+        if stat.S_IMODE(root_file.stat().st_mode) != stat.S_IMODE(template_file.stat().st_mode):
+            fail(f"PR review intake root/template modes differ: {source}")
+
+
+
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--print-source-required":
         print("\n".join(SOURCE_REQUIRED))
@@ -3709,11 +4251,18 @@ def main() -> int:
     require_documented_release_version()
     require_ci_autofix_root_boundaries()
     require_generated_whitespace_range()
+    require_python_lint_alignment()
+    require_native_request_frames()
+    require_native_review_inputs()
+    require_publication_preflight()
+    require_pr_review_intake_alignment()
     require_namespaced_reference_paths()
     require_mcp_execution_context_contract()
     require_browser_automation_contract()
     require_verify_copier_update_skill()
     require_natural_japanese_skill()
+    require_capability_delegate_skill()
+    require_session_observation_distribution()
     for question in REMOVED_LOCAL_WORKFLOW_QUESTIONS:
         if re.search(rf"^{re.escape(question)}:", copier_yml, re.MULTILINE):
             fail(f"copier.yml still prompts for local workflow question: {question}")
@@ -3733,6 +4282,10 @@ def main() -> int:
     require_fast_scoped_worker()
     require_evidence_synthesizer()
     require_referent_first_alignment()
+    require_opencode_go_transport_alignment()
+    require_worker_backend_alignment()
+    require_parent_authority_alignment()
+    require_typesafe_root_only()
     require_harness_evaluation_alignment()
     require_harness_profile_alignment()
     require_template_feedback_alignment()
@@ -3749,6 +4302,7 @@ def main() -> int:
     require_orca_coordinator_alignment()
     require_hook_logging_parity()
     require_root_pre_tool_hardening()
+    require_plan_standing_authorization_alignment()
     require_orchestration_policy_markers()
     require_shared_human_report_boundary()
     require_completion_gate_distribution()

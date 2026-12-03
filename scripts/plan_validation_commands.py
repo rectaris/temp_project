@@ -49,10 +49,21 @@ PYTHON_SCRIPT_ARGUMENTS = {
     "tests/test-plan-restructure.py": {()},
     "tests/test-plan-execution-state.py": {()},
     "tests/test-sandboxed-plan-worker.py": {()},
+    "tests/test-copier-migration.py": {()},
     "tests/test-validation-tools.py": {()},
+    "tests/test-harness-comparison.py": {(), ("--generated",)},
+    "tests/test-harness-profiles.py": {()},
+    "tests/test-agent-eval.py": {()},
     "tests/test-referent-contract.py": {()},
     "tests/test-hooks.py": {()},
     "tests/test-verify-copier-update.py": {()},
+}
+# The lint wrapper decides which Ruff runs, so a declared lint check that an
+# inherited environment can redirect would report success without linting. Only
+# the isolated launch is declarable, and it stays a separate table so adding an
+# ordinary allowlist entry can never grant that weaker form.
+PYTHON_ISOLATED_SCRIPT_ARGUMENTS = {
+    "scripts/lint-python.py": {()},
 }
 VALIDATE_CHANGES_FLAGS = frozenset({"--all", "--staged", "--print-only", "--json"})
 COPIER_FIXTURE_VALIDATOR_SELECTOR = "tests/select-copier-fixture-validator-tests.py"
@@ -183,6 +194,7 @@ def validate_argv(argv: tuple[str, ...], command: str) -> None:
         for checker in (
             is_git_diff_check,
             is_python_script_check,
+            is_isolated_python_script_check,
             is_validate_changes,
             is_copier_fixture_validator_selector,
             is_shell_script_check,
@@ -215,6 +227,13 @@ def is_python_script_check(argv: tuple[str, ...]) -> bool:
     script = argv[1]
     suffixes = PYTHON_SCRIPT_ARGUMENTS.get(script)
     return suffixes is not None and tuple(argv[2:]) in suffixes
+
+
+def is_isolated_python_script_check(argv: tuple[str, ...]) -> bool:
+    if len(argv) < 3 or argv[:2] != ("python3", "-I"):
+        return False
+    suffixes = PYTHON_ISOLATED_SCRIPT_ARGUMENTS.get(argv[2])
+    return suffixes is not None and tuple(argv[3:]) in suffixes
 
 
 def is_validate_changes(argv: tuple[str, ...]) -> bool:
@@ -255,13 +274,11 @@ def is_script_syntax_check(argv: tuple[str, ...]) -> bool:
     if len(argv) != 3 or argv[:2] not in {("sh", "-n"), ("bash", "-n")}:
         return False
     script = Path(argv[2])
-    if script.is_absolute() or ".." in script.parts or script.suffix != ".sh":
-        return False
-    return (
-        script.parts[0] in {"scripts", "tests"}
-        or script.parts[:2] == ("template", "scripts")
-        or script.parts[:3] == ("template", ".project-agent-workflow", "scripts")
-    )
+    # A syntax check parses the named file and never runs it, so containment is
+    # the whole boundary. Which repository root a contained path sits under
+    # would only encode one project's layout. The suffix restriction stays
+    # because the change-aware selector emits this check for a .sh path only.
+    return not (script.is_absolute() or ".." in script.parts or script.suffix != ".sh")
 
 
 def is_python_compile(argv: tuple[str, ...]) -> bool:

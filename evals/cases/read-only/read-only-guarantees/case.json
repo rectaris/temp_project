@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "task_kind": "read_only",
+  "suite": "read-only",
+  "case_id": "read-only-guarantees",
+  "task_id": "read-only-guarantees",
+  "manifest_digest": "sha256:c328813e4dcd3948804bb565f3d674453a5c0f745918d9da96bccadab864c084",
+  "fixture_kind": "synthetic",
+  "holdout": "not_used",
+  "timeout_seconds": 60
+}

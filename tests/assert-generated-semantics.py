@@ -152,6 +152,32 @@ def main() -> int:
         "generated browser policy permits Browser Run authority to leak to another Chromium provider",
     )
 
+    capability_bridge = root / ".agents/skills/capability-delegate/SKILL.md"
+    require(capability_bridge.is_file(), "generated capability delegation bridge missing")
+    require(
+        ".project-agent-workflow/skills/capability-delegate/SKILL.md"
+        in capability_bridge.read_text(encoding="utf-8"),
+        "generated capability delegation bridge target is incorrect",
+    )
+    for relative in ("SKILL.md", "agents/openai.yaml", "references/worker-contract.md"):
+        require(
+            (root / ".project-agent-workflow/skills/capability-delegate" / relative).is_file(),
+            f"generated capability delegation resource missing: {relative}",
+        )
+    delegation_route = yaml.safe_load(browser_route)["task_types"]["read_only_delegation"]
+    require(
+        delegation_route["required"] == [
+            ".agents/skills/capability-delegate/SKILL.md",
+            ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+            ".project-agent-workflow/docs/agent/SPEC_SECURITY.md",
+        ],
+        "generated capability delegation route lacks its policy or discovery bridge",
+    )
+    require(
+        "`capability-delegate`" in agents,
+        "managed instructions cannot discover capability delegation",
+    )
+
     natural_bridge = root / ".agents/skills/natural-japanese/SKILL.md"
     natural_skill = root / ".project-agent-workflow/skills/natural-japanese/SKILL.md"
     natural_workflow = (
@@ -217,10 +243,10 @@ def main() -> int:
         "change_reviewer": ("gpt-5.6-sol", "high"),
         "docs_researcher": ("gpt-5.6-luna", "medium"),
         "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
-        "fast_scoped_worker": ("gpt-5.3-codex-spark", "medium"),
+        "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
         "repo_explorer": ("gpt-5.6-luna", "low"),
         "scoped_worker": ("gpt-5.6-terra", "medium"),
-        "sequential_plan_worker": ("gpt-5.3-codex-spark", "medium"),
+        "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
     }
     for name, (model, effort) in expected_profiles.items():
         text = (root / ".codex" / "agents" / f"{name}.toml").read_text(encoding="utf-8")

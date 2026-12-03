@@ -9,6 +9,26 @@ default_reads:
   - docs/agent/SPEC_USER_COMMUNICATION.md
 
 task_types:
+  current_work:
+    summary: Conversation-free startup, resume, pending work, current continuation policy and retained execution findings.
+    required:
+      - docs/agent/SPEC_PLAN_WORKFLOW.md
+      - docs/agent/SPEC_SECURITY.md
+      - docs/agent/SPEC_AGENT_LOGGING.md
+    conditional:
+      - path: docs/agent/delegation-policy.json
+        when: project-owned continuation policy exists; a generated seed grants no owner authority.
+
+  read_only_delegation:
+    summary: Bounded repository_exploration, evidence_synthesis, documentation_research or deep_review helper requests by capability name.
+    required:
+      - .agents/skills/capability-delegate/SKILL.md
+      - references/orchestration.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional:
+      - path: docs/agent/SPEC_EXTERNAL_SERVICES.md
+        when: an explicitly enabled process implementation requires an external inference call.
+
   planning_docs:
     summary: Root or template plan files, plan indexes, checked archives, or plan workflow policy.
     required:

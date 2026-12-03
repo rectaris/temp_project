@@ -1,18 +1,25 @@
 """Generated CI and security tests."""
 
+import copy
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 from .support import (
     LEGACY_MIGRATOR,
+    PLAN_COMMAND_MODULES,
     ROOT,
     SECURITY_CHECK_MODULE,
     SECURITY_RULE_MODULE,
+    VALIDATE_CHANGE_MODULES,
     load_module,
 )
 
@@ -36,6 +43,352 @@ class GeneratedCiTest(unittest.TestCase):
     GENERATED_GROUP_AUTHORITY = (
         ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py"
     )
+
+    AUTOFIX_PROCESSES = load_module(
+        ROOT / "scripts/project_workflow/process_runtime.py", "generated_ci_local_processes"
+    )
+    AUTOFIX_DRIVER = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const fixture = JSON.parse(fs.readFileSync(0, "utf8"));
+const outputs = {};
+const calls = [];
+const read = (kind, query) => {
+  calls.push(kind);
+  if (fixture.api_errors.includes(kind)) throw new Error("Synthetic metadata read unavailable");
+  if (query.owner !== fixture.repository.owner || query.repo !== fixture.repository.repo) {
+    throw new Error("Synthetic repository not found");
+  }
+  let data;
+  if (kind === "pull") data = fixture.prs[String(query.pull_number)];
+  if (kind === "run") data = fixture.runs[String(query.run_id)];
+  if (kind === "list") data = fixture.list;
+  if (data === undefined) throw new Error("Synthetic requested object not found");
+  return {data};
+};
+const github = {rest: {
+  pulls: {get: async (query) => read("pull", query)},
+  actions: {
+    getWorkflowRun: async (query) => read("run", query),
+    listWorkflowRunsForRepo: async (query) => read("list", query),
+  },
+}};
+const core = {
+  setOutput: (name, value) => {outputs[name] = value;},
+  notice: () => {},
+};
+const context = {repo: fixture.repository, eventName: fixture.event, payload: fixture.payload};
+(async () => {
+  let error = null;
+  try {
+    await vm.runInNewContext("(async () => {\n" + fixture.script + "\n})()",
+      {github, context, core}, {timeout: 1000});
+  } catch (caught) {
+    error = String(caught);
+    process.exitCode = 1;
+  }
+  console.log(JSON.stringify({outputs, calls, error, executable: process.execPath, version: process.version}));
+})().catch((error) => {console.error(String(error)); process.exitCode = 1;});
+"""
+
+    def autofix_node(self) -> str:
+        if not hasattr(self, "_autofix_node"):
+            binary = shutil.which("node")
+            if binary is None:
+                self.skipTest("Offline CI preparation consumers require an existing Node20+ runtime")
+            binary = str(Path(binary).resolve(strict=True))
+            result = self.AUTOFIX_PROCESSES.capture(
+                [binary, "--version"], cwd=ROOT,
+                env=self.AUTOFIX_PROCESSES.local_environment(), timeout=5,
+            )
+            version = re.fullmatch(rb"v([0-9]+)\.[0-9]+\.[0-9]+\s*", result.stdout)
+            if result.returncode != 0 or version is None or int(version[1]) < 20:
+                self.skipTest("Selected local Node does not support the existing node20 action contract")
+            self._autofix_node = binary
+        return self._autofix_node
+
+    def autofix_workflows(self) -> tuple[Path, Path]:
+        return (
+            ROOT / ".github/workflows/codex-ci-autofix.yml",
+            ROOT / "template/.github/workflows/codex-ci-autofix.yml.jinja",
+        )
+
+    def autofix_fixture(self) -> dict:
+        pr = {
+            "number": 22,
+            "head": {"repo": {"full_name": "fixture/project"}, "ref": "topic", "sha": "2" * 40},
+            "base": {"repo": {"full_name": "fixture/project"}, "ref": "main"},
+        }
+        run = {
+            "id": 101, "name": "CI", "event": "pull_request", "status": "completed",
+            "conclusion": "failure", "head_sha": "1" * 40,
+            "repository": {"full_name": "fixture/project"},
+            "head_repository": {"full_name": "fixture/project"},
+            "pull_requests": [{"number": 22}],
+        }
+        return {
+            "repository": {"owner": "fixture", "repo": "project"},
+            "event": "workflow_dispatch",
+            "payload": {"inputs": {"pr_number": "22", "failed_run_id": "101"}},
+            "prs": {"22": pr}, "runs": {"101": run},
+            "list": {"workflow_runs": []}, "api_errors": [],
+        }
+
+    def run_autofix(self, workflow: Path, fixture: dict):
+        workflow_data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        script = next(
+            step for step in workflow_data["jobs"]["prepare"]["steps"]
+            if step.get("id") == "context"
+        )["with"]["script"]
+        payload = {**fixture, "script": script}
+        node = self.autofix_node()
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            empty_tools = directory / "no-git-or-auth-tools"
+            empty_tools.mkdir()
+            environment = self.AUTOFIX_PROCESSES.local_environment()
+            environment["PATH"] = str(empty_tools)
+            result = self.AUTOFIX_PROCESSES.capture(
+                [node, "-e", self.AUTOFIX_DRIVER], cwd=directory, env=environment,
+                data=json.dumps(payload).encode(), timeout=10, limit=256 * 1024,
+            )
+        return result, json.loads(result.stdout)
+
+    def assert_autofix_refused(self, result, response) -> None:
+        self.assertNotEqual(response["outputs"].get("should_run"), "true", response)
+        self.assertNotIn("failed_run_id", response["outputs"], response)
+        self.assertNotIn("head_sha", response["outputs"], response)
+        self.assertIn(result.returncode, (0, 1), response)
+
+    def test_ci_autofix_accepts_real_manual_inputs_and_older_same_pr_contexts(self) -> None:
+        for workflow in self.autofix_workflows():
+            for selection in ("explicit", "automatic", "normalized-input"):
+                with self.subTest(workflow=workflow, selection=selection):
+                    fixture = self.autofix_fixture()
+                    if selection == "automatic":
+                        fixture["event"] = "workflow_run"
+                        fixture["payload"] = {"workflow_run": fixture["runs"]["101"]}
+                    if selection == "normalized-input":
+                        fixture["payload"]["inputs"] = {"pr_number": " 0022 ", "failed_run_id": " 00101 "}
+                    result, response = self.run_autofix(workflow, fixture)
+                    self.assertEqual(result.returncode, 0, response)
+                    self.assertEqual(response["outputs"]["should_run"], "true", response)
+                    self.assertEqual(response["outputs"]["pr_number"], "22")
+                    self.assertEqual(response["outputs"]["failed_run_id"], "101")
+                    self.assertEqual(response["outputs"]["head_sha"], "2" * 40)
+                    self.assertEqual(response["outputs"]["mode"], "patch-only")
+
+    def test_ci_autofix_refuses_malformed_or_changed_requested_metadata(self) -> None:
+        cases = []
+        for field in ("pr_number", "failed_run_id"):
+            for value in (True, 22, "0", "-1", "1.5", "9007199254740993", "not-an-id"):
+                fixture = self.autofix_fixture()
+                fixture["payload"]["inputs"][field] = value
+                cases.append((f"input-{field}-{value!r}", fixture))
+        for value in (True, "22", 23, 22.5):
+            fixture = self.autofix_fixture()
+            fixture["prs"]["22"]["number"] = value
+            cases.append((f"pr-id-{value!r}", fixture))
+        for value in (True, "101", 102, 101.5, 9007199254740992):
+            fixture = self.autofix_fixture()
+            fixture["runs"]["101"]["id"] = value
+            cases.append((f"run-id-{value!r}", fixture))
+        for field, value in (
+            ("name", "Other CI"), ("event", "push"), ("status", "in_progress"),
+            ("conclusion", "success"), ("repository", {"full_name": "other/project"}),
+            ("head_repository", {"full_name": "fork/project"}),
+            ("pull_requests", [{"number": 23}]), ("pull_requests", [{"number": "22"}]),
+            ("pull_requests", []), ("pull_requests", None),
+        ):
+            fixture = self.autofix_fixture()
+            fixture["runs"]["101"][field] = value
+            cases.append((f"run-{field}-{value!r}", fixture))
+        for field in ("head", "base"):
+            fixture = self.autofix_fixture()
+            fixture["prs"]["22"][field]["repo"]["full_name"] = "other/project"
+            cases.append((f"pr-{field}-repo", fixture))
+        for field, value in (("sha", "main"), ("sha", None), ("ref", "")):
+            fixture = self.autofix_fixture()
+            fixture["prs"]["22"]["head"][field] = value
+            cases.append((f"pr-head-{field}-{value!r}", fixture))
+        for endpoint in ("pull", "run"):
+            fixture = self.autofix_fixture()
+            fixture["api_errors"] = [endpoint]
+            cases.append((f"api-{endpoint}", fixture))
+        for kind in ("pr", "run"):
+            fixture = self.autofix_fixture()
+            fixture["prs" if kind == "pr" else "runs"]["22" if kind == "pr" else "101"] = None
+            cases.append((f"missing-{kind}", fixture))
+        for workflow in self.autofix_workflows():
+            for name, fixture in cases:
+                with self.subTest(workflow=workflow, case=name):
+                    self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+
+    def test_ci_autofix_fallback_preserves_pr_head_and_thirty_result_boundary(self) -> None:
+        eligible = self.autofix_fixture()["runs"]["101"]
+        eligible.update({"id": 404, "head_sha": "2" * 40})
+        other_pr = copy.deepcopy(eligible)
+        other_pr.update({"id": 303, "pull_requests": [{"number": 23}]})
+        old_head = copy.deepcopy(eligible)
+        old_head.update({"id": 202, "head_sha": "1" * 40})
+        for workflow in self.autofix_workflows():
+            for name, candidates, expected in (
+                ("same-sha-other-pr-first", [other_pr, old_head, eligible], "404"),
+                ("older-only", [old_head], None),
+                ("empty", [], None),
+                ("eligible-only-at-31", [other_pr] * 30 + [eligible], None),
+            ):
+                with self.subTest(workflow=workflow, case=name):
+                    fixture = self.autofix_fixture()
+                    fixture["payload"]["inputs"]["failed_run_id"] = ""
+                    fixture["list"]["workflow_runs"] = candidates
+                    result, response = self.run_autofix(workflow, fixture)
+                    if expected is None:
+                        self.assert_autofix_refused(result, response)
+                    else:
+                        self.assertEqual(result.returncode, 0, response)
+                        self.assertEqual(response["outputs"]["should_run"], "true", response)
+                        self.assertEqual(response["outputs"]["failed_run_id"], expected)
+                        self.assertEqual(response["outputs"]["head_sha"], "2" * 40)
+            for value in (None, {"workflow_runs": None}, {"workflow_runs": {}}):
+                fixture = self.autofix_fixture()
+                fixture["payload"]["inputs"].pop("failed_run_id")
+                fixture["list"] = value
+                with self.subTest(workflow=workflow, malformed_list=value):
+                    self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+            fixture = self.autofix_fixture()
+            fixture["payload"]["inputs"]["failed_run_id"] = ""
+            fixture["api_errors"] = ["list"]
+            with self.subTest(workflow=workflow, case="list-api-error"):
+                self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+
+    def test_ci_autofix_refuses_ineligible_automatic_metadata(self) -> None:
+        for workflow in self.autofix_workflows():
+            for field, value in (
+                ("id", True), ("name", "Other"), ("event", "push"),
+                ("status", "queued"), ("conclusion", "cancelled"),
+                ("repository", {"full_name": "other/project"}),
+                ("head_repository", None), ("pull_requests", []),
+                ("pull_requests", [{"number": True}]),
+            ):
+                fixture = self.autofix_fixture()
+                run = fixture["runs"]["101"]
+                run[field] = value
+                fixture.update({"event": "workflow_run", "payload": {"workflow_run": run}})
+                with self.subTest(workflow=workflow, field=field, value=value):
+                    self.assert_autofix_refused(*self.run_autofix(workflow, fixture))
+
+    def install_autofix_consumers(self, base: Path):
+        binary = shutil.which("git", path=os.defpath)
+        if binary is None:
+            self.skipTest("Git is required only for disposable Copier delivery")
+        source = base / "upstream"
+        home = base / "private-tool-home"
+        home.mkdir(mode=0o700)
+        environment = self.AUTOFIX_PROCESSES.local_environment()
+        environment.update({
+            "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_CACHE_HOME": str(home / "cache"), "XDG_DATA_HOME": str(home / "data"),
+            "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+        })
+
+        def command(arguments, cwd=base):
+            result = self.AUTOFIX_PROCESSES.capture(
+                [str(argument) for argument in arguments], cwd=cwd, env=environment,
+                timeout=120, limit=512 * 1024,
+            )
+            self.assertEqual(result.returncode, 0, (result.stdout + (result.stderr or b"")).decode(errors="replace"))
+            return result
+
+        def git(directory, *arguments):
+            return command([binary, "-C", directory, *arguments])
+
+        def commit(directory, message):
+            git(directory, "add", "-A")
+            git(directory, "commit", "-qm", message)
+
+        command([binary, "clone", "-q", "--no-tags", "--no-hardlinks", ROOT, source])
+        git(source, "config", "user.name", "Offline CI delivery fixture")
+        git(source, "config", "user.email", "fixture@example.invalid")
+        inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py", "autofix_delivery_inventory")
+
+        def overlay_current():
+            for relative in inventory.SOURCE_REQUIRED:
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+
+        overlay_current()
+        obsolete = source / "template/.github/workflows/codex-ci-autofix.yml.jinja"
+        text = obsolete.read_text(encoding="utf-8")
+        start = text.index("          script: |\n") + len("          script: |\n")
+        end = text.index("\n  generate-fix:", start)
+        obsolete.write_text(
+            text[:start] + '            throw new Error("Explicit obsolete CI fixture; update required");\n' + text[end:],
+            encoding="utf-8",
+        )
+        commit(source, "Explicit obsolete CI consumer predecessor")
+        git(source, "tag", "v90.470.0")
+        overlay_current()
+        commit(source, "Current CI source inventory")
+        git(source, "tag", "v90.470.1")
+        projects = []
+        for name, version, mode in (
+            ("fresh", "v90.470.1", "patch_only"),
+            ("update", "v90.470.0", "direct_push"),
+        ):
+            project = base / name
+            command([
+                sys.executable, "-I", "-m", "copier", "copy", "--quiet", "--trust", "--defaults",
+                "--vcs-ref", version, "-d", f"ci_autofix_mode={mode}", source, project,
+            ])
+            product = project / "src/product.py"
+            product.parent.mkdir(parents=True, exist_ok=True)
+            product.write_text("project_owned_product = 470\n", encoding="utf-8")
+            configuration = project / "project-settings.toml"
+            configuration.write_text("[product]\nkeep = true\n", encoding="utf-8")
+            policy = project / "docs/agent/external-services.yaml"
+            policy.write_bytes(policy.read_bytes() + b"\n# Project-owned CI delivery marker.\n")
+            history = project / "docs/plan/checked/001-project-owned-history.md"
+            history.parent.mkdir(parents=True, exist_ok=True)
+            history.write_text("# Synthetic preserved history\n\nNo operational acceptance claimed.\n", encoding="utf-8")
+            protected = {path: path.read_bytes() for path in (product, configuration, policy, history)}
+            git(project, "init", "-q", "-b", "main")
+            git(project, "config", "user.name", "Offline CI project")
+            git(project, "config", "user.email", "fixture@example.invalid")
+            commit(project, "Committed project-owned baseline")
+            if name == "update":
+                old, old_response = self.run_autofix(project / ".github/workflows/codex-ci-autofix.yml", self.autofix_fixture())
+                self.assertEqual(old.returncode, 1, old_response)
+                self.assert_autofix_refused(old, old_response)
+                command([
+                    sys.executable, "-I", "-m", "copier", "update", "--quiet", "--trust", "--defaults",
+                    "--vcs-ref", "v90.470.1", project,
+                ])
+            projects.append((project, protected))
+        return projects
+
+    def test_ci_autofix_fresh_and_updated_installed_consumers_preserve_project_bytes(self) -> None:
+        self.autofix_node()
+        with tempfile.TemporaryDirectory() as raw:
+            for project, protected in self.install_autofix_consumers(Path(raw)):
+                workflow = project / ".github/workflows/codex-ci-autofix.yml"
+                for wrong_target in (False, True):
+                    fixture = self.autofix_fixture()
+                    if wrong_target:
+                        fixture["runs"]["101"]["pull_requests"] = [{"number": 23}]
+                    with self.subTest(project=project.name, wrong_target=wrong_target):
+                        result, response = self.run_autofix(workflow, fixture)
+                        if wrong_target:
+                            self.assert_autofix_refused(result, response)
+                        else:
+                            self.assertEqual(result.returncode, 0, response)
+                            self.assertEqual(response["outputs"]["should_run"], "true", response)
+                            self.assertEqual(response["outputs"]["failed_run_id"], "101")
+                            self.assertEqual(response["outputs"]["head_sha"], "2" * 40)
+                            self.assertEqual(response["outputs"]["mode"], "patch-only")
+                        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
 
     def build_generated_group_project(self, directory: Path, *, valid: bool = True) -> None:
         """Create a generated-layout project holding one execution group description."""
@@ -189,6 +542,95 @@ class GeneratedCiTest(unittest.TestCase):
             inventory.GENERATED_REQUIRED,
         )
 
+    def test_generated_parallel_session_tools_match_the_root_tools(self) -> None:
+        for name in ("run-parallel-plans.py", "verify-parallel-plan-sessions.py"):
+            root_tool = ROOT / "scripts" / name
+            generated = ROOT / "template/.project-agent-workflow/scripts" / name
+            self.assertEqual(root_tool.read_bytes(), generated.read_bytes(), name)
+            self.assertTrue(os.access(root_tool, os.X_OK), name)
+            self.assertTrue(os.access(generated, os.X_OK), name)
+
+    def test_parallel_session_tools_are_registered_in_the_install_inventory(self) -> None:
+        inventory = load_module(
+            ROOT / "scripts/project_workflow/copier_inventory.py", "session_inventory"
+        )
+        for name in ("run-parallel-plans.py", "verify-parallel-plan-sessions.py"):
+            self.assertIn(f"scripts/{name}", inventory.SOURCE_REQUIRED)
+            self.assertIn(
+                f"template/.project-agent-workflow/scripts/{name}",
+                inventory.SOURCE_REQUIRED,
+            )
+            self.assertIn(
+                f".project-agent-workflow/scripts/{name}", inventory.GENERATED_REQUIRED
+            )
+
+    def test_generated_lifecycle_gates_consult_the_live_evidence_verifier(self) -> None:
+        for name in (
+            "complete-plan.sh",
+            "finalize-active-plan.sh",
+            "check-agent-completion.sh",
+        ):
+            text = (ROOT / "template/.project-agent-workflow/scripts" / name).read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py", text, name
+            )
+
+    def test_generated_live_evidence_records_stay_outside_the_project(self) -> None:
+        """The obligation record is evidence about a project, not project bytes.
+
+        A generated project installs the verifier, so its record identity must
+        still resolve under the account home. A repository-local location would
+        let an install, a template update or a second checkout lose or replace
+        historical evidence.
+        """
+
+        verifier = load_module(
+            ROOT / "template/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py",
+            "generated_live_verifier",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary) / "project"
+            (project / "docs/plan/active").mkdir(parents=True)
+            subprocess.run(
+                ["git", "init", "-q", "-b", "main"], cwd=project, check=True
+            )
+            subprocess.run(
+                [
+                    "git", "remote", "add", "origin",
+                    "https://example.invalid/owner/generated.git",
+                ],
+                cwd=project,
+                check=True,
+            )
+            plan = "docs/plan/active/900-generated.md"
+            (project / plan).write_text("# Generated\n", encoding="utf-8")
+            record = verifier.requirement_path(project, plan)
+            transfers = verifier.transfer_directory()
+            home = verifier.account_home()
+            self.assertFalse(record.is_relative_to(project))
+            self.assertFalse(transfers.is_relative_to(project))
+            self.assertTrue(record.is_relative_to(home))
+            self.assertTrue(transfers.is_relative_to(home))
+
+    def test_generated_policy_documents_the_obligation_transfer(self) -> None:
+        workflow = (
+            ROOT
+            / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py transfer",
+            workflow,
+        )
+        self.assertIn("records custody, never completed live acceptance", workflow)
+        orchestration = (
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "Do not delegate the live-evidence obligation transfer", orchestration
+        )
+
     def test_default_generated_lint_checks_execution_groups(self) -> None:
         text = self.GENERATED_LINT.read_text(encoding="utf-8")
         self.assertIn("--check-execution-groups", text)
@@ -205,6 +647,11 @@ class GeneratedCiTest(unittest.TestCase):
         self.assertIn('name: Project agent workflow', workflow)
         self.assertIn('      - ".project-agent-workflow/**"', workflow)
         self.assertIn('python3 .project-agent-workflow/scripts/lint-plan-docs.py', workflow)
+        self.assertIn('python3 -I .project-agent-workflow/scripts/lint-python.py', workflow)
+        self.assertIn(
+            'python3 -m pip install -r .project-agent-workflow/tools/python-quality/requirements.txt',
+            workflow,
+        )
         self.assertIn('python3 .project-agent-workflow/scripts/security-static-check.py --managed', workflow)
         self.assertNotIn('npm run test', workflow)
         self.assertIn("fetch-depth: 0", workflow)
@@ -484,7 +931,234 @@ class GeneratedCiTest(unittest.TestCase):
         )
 
 
-class SecurityStaticCheckTest(unittest.TestCase):
+UNSAFE_DISPLAY = 'echo "${API_TOKEN:-unset}"\n'
+SAFE_PRESENCE = 'if [ -n "${API_TOKEN:+set}" ]; then echo "configured"; fi\n'
+
+
+class CredentialDisplayCases:
+    """Cases for the scan that reads committed shell files.
+
+    It is defence in depth. It reads bytes that reached the repository and
+    cannot see the throwaway command that caused the incident; the pre-tool
+    gate owns that boundary.
+    """
+
+    def check_module(self):
+        rules = load_module(SECURITY_RULE_MODULE, "security_rules")
+        sys.modules["security_rules"] = rules
+        return load_module(SECURITY_CHECK_MODULE, "security_static_check")
+
+    def test_the_shared_credential_name_classifier_is_the_one_this_scan_uses(self) -> None:
+        rules = load_module(SECURITY_RULE_MODULE, "security_rules")
+        self.assertTrue(callable(getattr(rules, "is_credential_name", None)))
+        source = SECURITY_CHECK_MODULE.read_text(encoding="utf-8")
+        self.assertIn("security_rules.is_credential_name(", source)
+
+    def test_an_unsafe_display_form_is_reported_and_the_safe_presence_form_is_not(self) -> None:
+        module = self.check_module()
+        self.assertTrue(module.credential_display_findings(UNSAFE_DISPLAY))
+        self.assertEqual([], module.credential_display_findings(SAFE_PRESENCE))
+
+    def test_the_reported_forms_stay_the_enumerated_ones(self) -> None:
+        module = self.check_module()
+        reported = (
+            'echo "$API_TOKEN"',
+            'printf %s "${GITHUB_TOKEN}"',
+            'DUMMY=1 echo "$API_TOKEN"',
+            'if true; then echo "$DB_PASSWORD"; fi',
+            'cat /etc/hosts && logger "${AWS_SECRET_ACCESS_KEY}"',
+            'echo "${API_TOKEN:+$OTHER}"',
+        )
+        for line in reported:
+            with self.subTest(line=line):
+                self.assertTrue(module.credential_display_findings(line + "\n"), line)
+        allowed = (
+            'echo "the token is configured"',
+            "echo '$API_TOKEN'",
+            'echo "$SORT_KEY"',
+            'echo "${#API_TOKEN}"',
+            '# echo "$API_TOKEN"',
+            'curl -H "x-token: $API_TOKEN" https://api.example.invalid',
+            'echo "$PATH" # $API_TOKEN',
+        )
+        for line in allowed:
+            with self.subTest(line=line):
+                self.assertEqual([], module.credential_display_findings(line + "\n"), line)
+
+    def test_a_declared_exemption_clears_the_same_unsafe_line(self) -> None:
+        module = self.check_module()
+        marker = f"# {module.CREDENTIAL_DISPLAY_EXEMPTION}\n"
+        self.assertEqual([], module.credential_display_findings(marker + UNSAFE_DISPLAY))
+        self.assertTrue(module.credential_display_findings(UNSAFE_DISPLAY))
+
+    def test_an_exemption_does_not_clear_a_later_line_in_the_same_file(self) -> None:
+        module = self.check_module()
+        marker = f"# {module.CREDENTIAL_DISPLAY_EXEMPTION}\n"
+        text = marker + UNSAFE_DISPLAY + "echo ok\n" + UNSAFE_DISPLAY
+        findings = module.credential_display_findings(text)
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("line 4", findings[0])
+
+    def test_an_expanded_here_document_body_is_read_as_what_the_command_shows(self) -> None:
+        module = self.check_module()
+        expanded = "cat <<EOF\n$API_TOKEN\nEOF\n"
+        self.assertTrue(module.credential_display_findings(expanded))
+        self.assertIn("line 1", module.credential_display_findings(expanded)[0])
+        quoted = "cat <<'EOF'\n$API_TOKEN\nEOF\n"
+        self.assertEqual([], module.credential_display_findings(quoted))
+
+    def test_a_quoted_here_document_delimiter_keeps_its_literal_body_literal(self) -> None:
+        module = self.check_module()
+        # Reproduced under bash with a sentinel: each of these prints the text
+        # rather than the value, so reporting them would break real scripts.
+        for text in (
+            "cat <<'EOF'\necho \"$API_TOKEN\"\nEOF\n",
+            'cat <<"EOF"\necho "$API_TOKEN"\nEOF\n',
+            'cat <<\\EOF\necho "$API_TOKEN"\nEOF\n',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual([], module.credential_display_findings(text))
+
+    def test_an_escaped_expansion_character_prints_the_name_not_the_value(self) -> None:
+        module = self.check_module()
+        self.assertEqual(
+            [],
+            module.credential_display_findings(
+                'echo "Please export \\$API_TOKEN before running"\n'
+            ),
+        )
+        self.assertEqual(
+            [],
+            module.credential_display_findings("cat <<EOF\nexport \\$API_TOKEN\nEOF\n"),
+        )
+
+    def test_a_here_document_does_not_shift_the_lines_reported_after_it(self) -> None:
+        module = self.check_module()
+        findings = module.credential_display_findings(
+            'cat <<EOF\na\nb\nEOF\necho "$API_TOKEN"\n'
+        )
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("line 5", findings[0])
+        # An unterminated here-document must still reach the end of the file.
+        self.assertTrue(module.credential_display_findings("cat <<EOF\n$API_TOKEN\n"))
+
+    def test_quoting_state_decides_what_the_shell_will_not_expand(self) -> None:
+        module = self.check_module()
+        # An apostrophe and a `#` inside double quotes are ordinary characters,
+        # so neither hides the expansion that follows it.
+        for line in ('echo "can\'t show $API_TOKEN" \'x\'', 'echo "pre #$API_TOKEN"'):
+            with self.subTest(line=line):
+                self.assertTrue(module.credential_display_findings(line + "\n"), line)
+
+    def test_a_scanned_shell_file_fails_and_an_exempt_one_with_the_same_line_passes(self) -> None:
+        module = self.check_module()
+        for exempt in (False, True):
+            with self.subTest(exempt=exempt), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                script = repo / "tools/deploy.sh"
+                script.parent.mkdir(parents=True)
+                prefix = f"# {module.CREDENTIAL_DISPLAY_EXEMPTION}\n" if exempt else ""
+                script.write_text(f"#!/bin/sh\n{prefix}{UNSAFE_DISPLAY}", encoding="utf-8")
+                module.ROOT = repo
+                result = module.main([])
+                self.assertEqual(0 if exempt else 1, result)
+
+    def test_a_python_file_that_reads_a_credential_is_not_scanned_by_this_rule(self) -> None:
+        module = self.check_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "app/client.py"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "import os\n\n"
+                'TOKEN = os.environ["API_TOKEN"]\n'
+                'print(f"using {TOKEN}")\n',
+                encoding="utf-8",
+            )
+            module.ROOT = repo
+            self.assertEqual(0, module.main([]))
+
+    def test_a_changed_shell_file_outside_the_workflow_directories_selects_the_scan(self) -> None:
+        dependency = load_module(PLAN_COMMAND_MODULES[1], "plan_validation_commands")
+        sys.modules["plan_validation_commands"] = dependency
+        module = load_module(VALIDATE_CHANGE_MODULES[1], "template_validate_changes_security")
+        module.existing = lambda path: True
+        expected = [
+            "python3",
+            ".project-agent-workflow/scripts/security-static-check.py",
+            "--changed",
+        ]
+        for path in ("tools/deploy.sh", "scripts/release.sh", "bin/run.bash"):
+            for mode in ("staged", "all"):
+                with self.subTest(path=path, mode=mode):
+                    # The selection is asserted, not executed. The shipped
+                    # allowlist still refuses `sh -n` for a shell path outside
+                    # the roots it enumerates, which is a separate defect this
+                    # plan does not own.
+                    self.assertIn(expected, module.select_commands([path], mode))
+        self.assertNotIn(expected, module.select_commands(["README.md"], "all"))
+
+    def test_the_generated_workflow_scans_changed_files_against_the_merge_base(self) -> None:
+        workflow = (ROOT / "template/.github/workflows/project-agent-workflow.yml").read_text(
+            encoding="utf-8"
+        )
+        for marker in (
+            "BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+            'CHECK=.project-agent-workflow/scripts/security-static-check.py',
+            'python3 "$CHECK" --base "$BASE_SHA"',
+            'python3 "$CHECK" --base "$BEFORE_SHA"',
+        ):
+            self.assertIn(marker, workflow)
+
+    def test_the_base_scope_reads_the_range_rather_than_the_working_tree(self) -> None:
+        module = self.check_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+            commit = [
+                "git",
+                "-c",
+                "user.name=Validation Test",
+                "-c",
+                "user.email=validation@example.invalid",
+                "commit",
+                "-qm",
+            ]
+            (repo / "start.sh").write_text("#!/bin/sh\necho start\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run([*commit, "initial"], cwd=repo, check=True)
+            base = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                text=True,
+                stdout=subprocess.PIPE,
+            ).stdout.strip()
+            script = repo / "tools/deploy.sh"
+            script.parent.mkdir(parents=True)
+            script.write_text(f"#!/bin/sh\n{UNSAFE_DISPLAY}", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run([*commit, "add deploy"], cwd=repo, check=True)
+            module.ROOT = repo
+
+            self.assertEqual([script], module.iter_files("changed", base))
+            # Nothing is staged or unstaged, so the local scope sees nothing.
+            self.assertEqual([], module.iter_files("changed"))
+            self.assertEqual(1, module.main(["--base", base]))
+            self.assertEqual(0, module.main(["--changed"]))
+
+    def test_both_security_specifications_name_the_safe_presence_form(self) -> None:
+        for path in (
+            ROOT / "docs/agent/SPEC_SECURITY.md",
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_SECURITY.md",
+        ):
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn('${API_TOKEN:+set}', text)
+                self.assertIn("default operator", text)
+
+
+class SecurityStaticCheckTest(CredentialDisplayCases, unittest.TestCase):
     def test_changed_scope_fails_when_git_query_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

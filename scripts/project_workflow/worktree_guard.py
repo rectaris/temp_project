@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -870,6 +871,7 @@ def assert_task_worktree(
     plan: str | None = None,
     now: int | None = None,
     action: str = "this repository write",
+    session_id: str | None = None,
 ) -> TaskBinding:
     """Require that the caller runs inside its exact bound task worktree."""
 
@@ -896,7 +898,35 @@ def assert_task_worktree(
                 f"{action} is bound to {binding.label}, not {plan}. "
                 + preparation_guidance(repository, plan)
             )
+    group = parallel_group_module(repository)
+    if group is not None:
+        try:
+            group.require_session_binding(repository, binding, session_id=session_id)
+        except group.GroupError as exc:
+            raise GuardError(str(exc)) from exc
     return binding
+
+
+def parallel_group_module(repository: Path | None = None):
+    for path in (
+        Path(__file__).with_name("parallel-plan-state.py"),
+        Path(__file__).parent.parent / "parallel-plan-state.py",
+    ):
+        if not path.is_file():
+            continue
+        if path.is_symlink():
+            raise GuardError("parallel group authority must not be a symlink")
+        name = "worktree_parallel_group"
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            raise GuardError("parallel group authority could not be loaded")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    directory = (repository if repository is not None else repository_root()) / "docs/plan/execution-groups"
+    if directory.is_dir() and any(directory.glob("*.json")):
+        raise GuardError("parallel group authority is missing")
+    return None
 
 
 # --- shared plan-identifier allocation across every linked worktree ---
@@ -1191,13 +1221,11 @@ def reserve_plan_id(
     now: int | None = None,
     lease_seconds: int = RESERVATION_LEASE_SECONDS,
 ) -> dict[str, Any]:
-    """Reserve the smallest free identifier for one exact checked authoring input.
+    """Reserve one identifier per unwritten worktree/lifecycle/slug target.
 
-    The reservation is keyed by the checked input bytes, so the identifier a
-    check reports is the identifier its own write consumes. Re-reserving the same
-    input from the same worktree renews rather than advances, which keeps check
-    and write idempotent while a competing worktree still cannot take that
-    identifier.
+    Rechecking a revised input replaces its digest without advancing the target's
+    identifier. Callers without a target retain digest-based reservation reuse.
+    A write must verify the current digest rather than call this replacing path.
     """
 
     if DIGEST_RE.fullmatch(input_digest) is None:
@@ -1214,12 +1242,27 @@ def reserve_plan_id(
         mine = [
             entry
             for entry in entries
-            if entry["input_digest"] == input_digest
-            and entry["worktree_path"] == holder
+            if entry["worktree_path"] == holder
+            and (
+                (
+                    entry["relative_path"]
+                    and entry["relative_path"]
+                    == reservation_relative_path(entry["plan_id"], lifecycle, slug)
+                )
+                or (
+                    not entry["relative_path"]
+                    and entry["input_digest"] == input_digest
+                )
+                or (
+                    not lifecycle and not slug
+                    and entry["input_digest"] == input_digest
+                )
+            )
             and not entry["written"]
         ]
         if mine:
             reservation = dict(mine[0])
+            reservation["input_digest"] = input_digest
             reservation["lease_expires_at"] = moment + lease_seconds
             entries = [entry for entry in entries if entry not in mine]
         else:
@@ -1243,6 +1286,49 @@ def reserve_plan_id(
             raise WorktreeError("plan-id reservation ledger is full")
         write_reservations(ledger, sorted(entries, key=lambda entry: entry["plan_id"]))
     return reservation
+
+
+def checked_plan_id_reservation(
+    repository: Path, *, input_digest: str, lifecycle: str, slug: str
+) -> dict[str, Any]:
+    """Look up the exact checked, unwritten target without allocating or renewing."""
+
+    with plan_lifecycle_lock(repository):
+        commit = published_source_commit(repository)
+        published = plan_ids_in_commit(repository, commit) if commit is not None else set()
+        entries = live_reservations(
+            repository, read_reservations(reservation_ledger_path(repository)),
+            published, int(time.time()),
+        )
+        matches = [
+            entry for entry in entries
+            if entry["worktree_path"] == str(repository)
+            and entry["input_digest"] == input_digest
+            and not entry["written"]
+            and entry["relative_path"]
+            and entry["relative_path"]
+            == reservation_relative_path(entry["plan_id"], lifecycle, slug)
+        ]
+        if len(matches) != 1:
+            raise WorktreeError(
+                "no live plan-id reservation matches this checked input and target; "
+                "check the current draft before writing"
+            )
+        return matches[0]
+
+
+def release_unwritten_plan_id_reservations(repository: Path, worktree: Path) -> None:
+    """Release only this worktree's unused reservations under the shared lock."""
+
+    with plan_lifecycle_lock(repository):
+        ledger = reservation_ledger_path(repository)
+        entries = read_reservations(ledger)
+        retained = [
+            entry for entry in entries
+            if entry["worktree_path"] != str(worktree) or entry["written"]
+        ]
+        if len(retained) != len(entries):
+            write_reservations(ledger, retained)
 
 
 def mark_plan_id_written(
@@ -1474,6 +1560,7 @@ def require_task_worktree(
     plan: str | None = None,
     now: int | None = None,
     action: str = "this repository write",
+    session_id: str | None = None,
 ) -> TaskBinding | None:
     """Assert the task-worktree boundary wherever the repository is governed.
 
@@ -1491,7 +1578,9 @@ def require_task_worktree(
     governed, _ = enforcement_scope(repository)
     if not governed:
         return None
-    return assert_task_worktree(repository, kind=kind, plan=plan, now=now, action=action)
+    return assert_task_worktree(
+        repository, kind=kind, plan=plan, now=now, action=action, session_id=session_id,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1512,6 +1601,13 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         action = arguments[index + 1]
     plan = None
+    session_id = None
+    if "--session-id" in arguments:
+        index = arguments.index("--session-id")
+        if index + 1 >= len(arguments):
+            print("worktree guard failed: --session-id needs a value", file=sys.stderr)
+            return 2
+        session_id = arguments[index + 1]
     if "--plan" in arguments:
         index = arguments.index("--plan")
         if index + 1 >= len(arguments):
@@ -1547,7 +1643,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"bound": binding is not None} | (binding.summary() if binding else {}), sort_keys=True))
             return 0
         if command == "require":
-            binding = require_task_worktree(action=action, plan=plan)
+            binding = require_task_worktree(action=action, plan=plan, session_id=session_id)
             if binding is None:
                 try:
                     _, reason = enforcement_scope(repository_root())

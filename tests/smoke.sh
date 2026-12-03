@@ -207,6 +207,33 @@ assert_managed_orchestration_reports() {
   out=$1
   managed_agents="$out/.project-agent-workflow/AGENTS.md"
   managed_orchestration="$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+  python3 - "$out" <<'PY_CAPABILITY_SMOKE'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for capability, profile in (
+    ("repository_exploration", "repo_explorer"),
+    ("evidence_synthesis", "evidence_synthesizer"),
+    ("documentation_research", "docs_researcher"),
+    ("deep_review", "change_reviewer"),
+):
+    completed = subprocess.run(
+        [sys.executable, ".project-agent-workflow/scripts/run-read-only-worker.py",
+         capability, "--task", "Inspect the admitted policy without changing it.",
+         "--model", "glm-5.3", "--input", "docs/agent/PROJECT_POLICY.md",
+         "--backend-config", "docs/agent/opencode-go.json"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    result = json.loads(completed.stdout)
+    assert result == {
+        "schema_version": 1, "record_type": "read_only_resolution",
+        "capability": capability, "backend": "codex", "kind": "native_profile",
+        "profiles": [profile], "process_started": False,
+    }, result
+PY_CAPABILITY_SMOKE
 
   grep -Eqi 'without waiting for per-task user instruction|without requiring a per-task user instruction' "$managed_agents" "$managed_orchestration"
   grep -qi 'final ownership' "$managed_agents"
@@ -350,14 +377,45 @@ assert_generated_whitespace_range() {
   fi
 }
 
+assert_generated_task_context() {
+  task_context_dir=$1
+  task_context_plan=$2
+  task_context=$(
+    cd "$task_context_dir" &&
+      .project-agent-workflow/scripts/select-task-context.sh "$task_context_plan"
+  ) || return "$?"
+  printf '%s\n' "$task_context" | grep '^TASK_TYPES=environment_data_flow$' >/dev/null || return "$?"
+  printf '%s\n' "$task_context" | grep '^WRITE_SCOPE=src/smoke-target.ts$' >/dev/null || return "$?"
+  printf '%s\n' "$task_context" | grep '^CONTEXT_FILES=$' >/dev/null || return "$?"
+}
+
+run_context_producer_failure_smoke() {
+  context_failure_dir="$tmp/context-producer-failure"
+  mkdir -p "$context_failure_dir/.project-agent-workflow/scripts"
+  cat >"$context_failure_dir/.project-agent-workflow/scripts/select-task-context.sh" <<'EOF_CONTEXT_PRODUCER_FAILURE'
+#!/bin/sh
+printf '%s\n' 'TASK_TYPES=environment_data_flow' 'WRITE_SCOPE=src/smoke-target.ts' 'CONTEXT_FILES='
+exit 37
+EOF_CONTEXT_PRODUCER_FAILURE
+  chmod +x "$context_failure_dir/.project-agent-workflow/scripts/select-task-context.sh"
+  if assert_generated_task_context "$context_failure_dir" docs/plan/active/001-sample.md; then
+    echo "smoke context check accepted a failed producer after valid output" >&2
+    exit 1
+  else
+    context_failure_status=$?
+  fi
+  if [ "$context_failure_status" -ne 37 ]; then
+    echo "smoke context check did not preserve the producer failure status" >&2
+    exit 1
+  fi
+}
+
 run_plan_lifecycle_smoke() {
   out=$1
   (cd "$out" && create_admitted_plan active sample --summary "Sample work." --summary-ja "サンプル作業を行う。" >/dev/null)
   (cd "$out" && test -f docs/plan/active/001-sample.md)
   (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^TASK_TYPES=environment_data_flow$')
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^WRITE_SCOPE=src/smoke-target.ts$')
-  (cd "$out" && .project-agent-workflow/scripts/select-task-context.sh docs/plan/active/001-sample.md | grep -q '^CONTEXT_FILES=$')
+  assert_generated_task_context "$out" docs/plan/active/001-sample.md
   if grep -q '^expected_output:' "$out/docs/plan/active/001-sample.md"; then
     echo "create-plan emitted removed expected_output field" >&2
     exit 1
@@ -829,6 +887,35 @@ run_plan_fail_closed_smoke() {
   rm "$out/$replan_plan"
 }
 
+assert_generated_referent_diff() {
+  referent_diff_dir=$1
+  referent_diff_contract=$2
+  referent_diff=$(
+    cd "$referent_diff_dir" &&
+      python3 .project-agent-workflow/scripts/referent-contract.py semantic-diff "$referent_diff_contract"
+  ) || return "$?"
+  printf '%s\n' "$referent_diff" | grep 'Smoke term' >/dev/null || return "$?"
+}
+
+run_referent_producer_failure_smoke() {
+  referent_failure_dir="$tmp/referent-producer-failure"
+  mkdir -p "$referent_failure_dir/.project-agent-workflow/scripts"
+  cat >"$referent_failure_dir/.project-agent-workflow/scripts/referent-contract.py" <<'EOF_REFERENT_PRODUCER_FAILURE'
+print("Smoke term")
+raise SystemExit(37)
+EOF_REFERENT_PRODUCER_FAILURE
+  if assert_generated_referent_diff "$referent_failure_dir" .agent-artifacts/referent-contracts/smoke/contract.json; then
+    echo "smoke referent diff check accepted a failed producer after valid output" >&2
+    exit 1
+  else
+    referent_failure_status=$?
+  fi
+  if [ "$referent_failure_status" -ne 37 ]; then
+    echo "smoke referent diff check did not preserve the producer failure status" >&2
+    exit 1
+  fi
+}
+
 run_referent_contract_smoke() {
   out=$1
   contract=.agent-artifacts/referent-contracts/smoke/contract.json
@@ -843,7 +930,7 @@ run_referent_contract_smoke() {
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py record-draft "$contract" >/dev/null)
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py close-advisory "$contract" --reason 'generated smoke completed')
   (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py check "$contract" >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/referent-contract.py semantic-diff "$contract" | grep -q 'Smoke term')
+  assert_generated_referent_diff "$out" "$contract"
 }
 
 run_human_report_smoke() {
@@ -906,6 +993,70 @@ PY
   git -C "$out" check-ignore "$output" >/dev/null
   rm "$out/$input"
 }
+
+run_pr_review_intake_smoke() {
+  out=$1
+  python3 - "$out" "$root" <<'PY_PR_INTAKE'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+sys.path.insert(0, str(Path(sys.argv[2]) / "tests"))
+from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_restart_case
+
+root = Path(sys.argv[1])
+command = [sys.executable, str(root / ".project-agent-workflow/scripts/pr-review-intake.py")]
+with tempfile.TemporaryDirectory(prefix="pr-review-intake-") as directory:
+    private = Path(directory)
+    state, source = private / "state.json", private / "snapshot.json"
+    head = "a" * 40
+    snapshot = {
+        "repository": {"id": 13, "full_name": "example/project"},
+        "pull_request": {"id": 17, "number": 7, "state": "open", "merged": False,
+                         "head": {"sha": head, "repo": {"id": 13}},
+                         "base": {"sha": "b" * 40, "repo": {"id": 13}}},
+        "review_comments": [{"id": 7, "body": "The error path loses the result.",
+                             "user": {"login": "alice", "type": "User"},
+                             "updated_at": "2026-10-13T01:00:00Z",
+                             "html_url": "https://github.com/example/project/pull/7#discussion_r7"}],
+        "reviews": [], "conversation_comments": [], "diff": "+return changed\n",
+        "ci": {"head_sha": head, "checks": [], "statuses": []},
+        "self_login": "operator", "allowed_bots": [], "observed_at": "2026-10-13T01:01:00Z",
+    }
+    def run(operation, *arguments):
+        completed = subprocess.run([*command, operation, "--state", str(state), *arguments],
+                                   cwd=root, capture_output=True, text=True, check=True)
+        return json.loads(completed.stdout)
+    source.write_text(json.dumps(snapshot))
+    first = run("reconcile", "--snapshot", str(source))
+    item = first["items"][0]
+    classified = run("classify", "--item", item["item"], "--revision", item["revision"],
+                     "--head", head, "--target-digest", item["target_digest"], "--judgment", "valid",
+                     "--reason", "The declared error contract is violated by this exact return.",
+                     "--evidence", "src/main.py:9@" + head, "--assessor", "offline-smoke")
+    assert classified["items"][0]["decision"]["judgment"] == "valid"
+    retained = json.loads(state.read_text())["items"]
+    repeated = run("reconcile", "--snapshot", str(source))
+    assert json.loads(state.read_text())["items"] == retained
+    assert repeated["items"][0]["status"] == "classified"
+    snapshot["review_comments"][0]["body"] = "Edited finding needs fresh evidence."
+    source.write_text(json.dumps(snapshot))
+    edited = run("reconcile", "--snapshot", str(source))
+    assert edited["items"][0]["status"] == "unclassified"
+    assert edited["items"][0]["decision"] is None
+    assert edited["items"][0]["source"]["body_digest"] == "sha256:" + hashlib.sha256(
+        snapshot["review_comments"][0]["body"].encode()).hexdigest()
+    assert not edited["grants_authority"]
+    old = json.loads(state.read_text())["items"]["review_comment:7"]["versions"][0]
+    assert old["decisions"][0]["judgment"] == "valid"
+_installed_refresh_case(root, root / ".agent-artifacts/pr-refresh-smoke/state.json", "exercise")
+_installed_repair_restart_case(root)
+print("generated advisory PR intake passed")
+PY_PR_INTAKE
+}
+
 
 run_template_feedback_smoke() {
   out=$1
@@ -1340,6 +1491,8 @@ assert_generated_hook_surfaces "$default_out"
 run_root_python "$root/tests/assert-generated-semantics.py" "$default_out"
 run_root_python "$root/scripts/check-yaml.py" "$default_out" >/dev/null
 (cd "$default_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check)
+run_root_python "$root/tests/fixtures/orchestration/parent-authority-cli.py" \
+  "$default_out/.project-agent-workflow/scripts/parent-authority.py"
 run_root_python - "$default_out/.copier-answers.yml" <<'PY'
 from pathlib import Path
 import sys
@@ -1389,6 +1542,8 @@ multiline_purpose='First line
 Second line'
 assert_rejected_input multiline-purpose project_purpose "$multiline_purpose"
 
+run_context_producer_failure_smoke
+run_referent_producer_failure_smoke
 run_plan_lifecycle_smoke "$tmp/typescript"
 run_validation_witness_map_smoke "$tmp/typescript"
 run_plan_archive_compatibility_smoke "$tmp/typescript"
@@ -1401,6 +1556,7 @@ run_template_requirements_smoke "$tmp/typescript"
 run_development_direction_smoke "$tmp/typescript"
 run_shared_human_report_smoke "$tmp/typescript"
 run_external_policy_smoke "$tmp/typescript"
+run_pr_review_intake_smoke "$tmp/typescript"
 
 bad_design=$(cd "$tmp/typescript" && create_admitted_plan backlog bad-human-design --summary "Bad human design." --summary-ja "設計承認の不整合を確認する。")
 sed -i 's/^human_design_required: .*/human_design_required: yes/' "$tmp/typescript/$bad_design"
@@ -1513,11 +1669,11 @@ grep -q '^model = "gpt-5.6-luna"$' "$tmp/typescript/.codex/agents/repo_explorer.
 grep -q '^model_reasoning_effort = "low"$' "$tmp/typescript/.codex/agents/repo_explorer.toml"
 grep -q '^model = "gpt-5.6-terra"$' "$tmp/typescript/.codex/agents/scoped_worker.toml"
 grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/scoped_worker.toml"
-grep -q '^model = "gpt-5.3-codex-spark"$' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
+grep -q '^model = "gpt-5.6-terra"$' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q 'Require an explicit write scope and predetermined validation' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q 'Do not commit, tag, push, release' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
-grep -q '^model = "gpt-5.3-codex-spark"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
+grep -q '^model = "gpt-5.6-terra"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 grep -q '^sandbox_mode = "read-only"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 grep -q 'Do not process the next active plan' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
@@ -1526,8 +1682,12 @@ grep -q "Do not edit the assigned plan's status" "$tmp/typescript/.codex/agents/
 grep -q 'Do not commit changes' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 grep -q '.project-agent-workflow/scripts/run-sandboxed-plan-worker.py run <plan>' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 python3 "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py" --help >/dev/null
-grep -q 'DEFAULT_CODEX_MODEL = "gpt-5.3-codex-spark"' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'TERRA_CODEX_MODEL = "gpt-5.6-terra"' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+grep -q '^DEFAULT_CODEX_MODEL = "gpt-5.6-terra"$' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+if grep -qi 'spark' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py" \
+  "$tmp/typescript/.codex/agents/fast_scoped_worker.toml" "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"; then
+  echo "generated writable routing or helper profile still selects the retired gpt-5.3-codex-spark" >&2
+  exit 1
+fi
 grep -q 'def select_plan_writable_profile' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 grep -q 'def open_availability_state' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 grep -q -- '--availability-state' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
@@ -1658,7 +1818,8 @@ grep -q 'sequential_plan_worker.*exactly one assigned active plan' "$tmp/typescr
 grep -q '.project-agent-workflow/scripts/run-sandboxed-plan-worker.py run' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'primary_invariant' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'exact file paths' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-grep -q 'gpt-5.3-codex-spark.*medium reasoning' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+grep -q 'gpt-5.6-terra.*medium reasoning for every eligible input' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+grep -q 'gpt-5.3-codex-spark` is retired and is never selected' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'gpt-5.6-luna.*max reasoning' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'usage limit, rate limit, unavailable model, or denied model access' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'fast_scoped_worker.*predetermined validation' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
@@ -1769,7 +1930,6 @@ grep -qi 'state path outside the repository' "$tmp/typescript/.project-agent-wor
 grep -q 'run-sandboxed-plan-worker.py correct' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -q 'run-sandboxed-plan-worker.py validate' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -qi 'worker completion receipt' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md" "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'one bounded worker at a time' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml"
 grep -q 'Generic Codex skills: installed by default' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'SPEC_SKILL_AUTHORING.md' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'Union the `required` docs from every matching route' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
@@ -2065,8 +2225,62 @@ test -f "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
 test -x "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/orca-coordinator.py"
 test -x "$tmp/typescript/.project-agent-workflow/scripts/orca-coordinator.py"
+# Integration owns assembly, publication and member retirement, so the adapter
+# and the live-evidence verifier install alongside the group authority and every
+# lifecycle gate consults the verifier rather than the plan's own manifest.
+for parallel_tool in run-parallel-plans.py verify-parallel-plan-sessions.py; do
+  test -f "$tmp/typescript/.project-agent-workflow/scripts/$parallel_tool"
+  test -x "$tmp/typescript/.project-agent-workflow/scripts/$parallel_tool"
+done
+for parallel_gate in complete-plan.sh finalize-active-plan.sh check-agent-completion.sh; do
+  grep -q '\.project-agent-workflow/scripts/verify-parallel-plan-sessions\.py' \
+    "$tmp/typescript/.project-agent-workflow/scripts/$parallel_gate"
+done
+grep -q 'under an integration authorization' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+grep -q 'Parallel Session Evidence' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md"
 grep -q 'optional `.project-agent-workflow/scripts/orca-coordinator.py ensure-worker` bridge' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Parallel Execution Groups' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+# The obligation the verifier enforces is private evidence about the project,
+# so the generated project resolves it under the account home rather than
+# inside its own tree, and it installs the transfer that carries the obligation
+# across an authorized acceptance partition.
+(cd "$tmp/typescript" && python3 - <<'GENERATED_EVIDENCE_LOCATION_EOF'
+import importlib.util
+from pathlib import Path
+
+script = Path(".project-agent-workflow/scripts/verify-parallel-plan-sessions.py")
+specification = importlib.util.spec_from_file_location("generated_verifier", script)
+module = importlib.util.module_from_spec(specification)
+specification.loader.exec_module(module)
+project = Path.cwd()
+home = module.account_home()
+for path in (module.required_evidence_directory(), module.transfer_directory()):
+    if path.is_relative_to(project):
+        raise SystemExit(f"generated project holds private live evidence: {path}")
+    if not path.is_relative_to(home):
+        raise SystemExit(f"private live evidence left the account home: {path}")
+# This generated project has no canonical origin, so no record can be keyed
+# here. The gate must say so rather than invent a project-local location.
+try:
+    module.requirement_path(project, "docs/plan/active/900-generated.md")
+except module.EvidenceError as error:
+    if "remote.origin.url" not in str(error):
+        raise SystemExit(f"unexpected refusal without an origin: {error}") from error
+else:
+    raise SystemExit("an originless project keyed a live-evidence record")
+GENERATED_EVIDENCE_LOCATION_EOF
+)
+if (cd "$tmp/typescript" && python3 \
+    .project-agent-workflow/scripts/verify-parallel-plan-sessions.py transfer \
+    >/dev/null 2>"$tmp/generated-transfer.err"); then
+  echo "the generated live-evidence transfer ran without its required inputs" >&2
+  exit 1
+fi
+grep -q 'transfer requires --source-plan' "$tmp/generated-transfer.err"
+grep -q 'records custody, never completed live acceptance' \
+  "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+grep -q 'Do not delegate the live-evidence obligation transfer' \
+  "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-execution-groups >/dev/null)
 
 group_project="$tmp/typescript"

@@ -12,7 +12,8 @@ operations so no model completion callback can reach the source target:
   commit inside a disposable clone and emits a parent-owned assembly record.
 * ``publish`` performs one serialized, journalled, expected-target
   fast-forward of the reviewed commit under the publication lease.
-* ``publish-recover`` finalizes or refuses an interrupted publication.
+* ``publish-recover`` resumes or refuses an interrupted publication from the
+  phase its journal reached.
 
 Mutable group authority stays in ``parallel-plan-state.py``. This adapter only
 reads and advances that record through its published operations.
@@ -38,14 +39,14 @@ from typing import Any
 ADAPTER_VERSION = 1
 READINESS_SCHEMA_VERSION = 1
 ASSEMBLY_SCHEMA_VERSION = 1
-PUBLICATION_JOURNAL_SCHEMA_VERSION = 1
+PUBLICATION_JOURNAL_SCHEMA_VERSION = 2
 
 MAX_RECORD_BYTES = 1024 * 1024
 MAX_PATCH_BYTES = 128 * 1024 * 1024
 
 RESOLUTION_KINDS = ("unchanged_application", "parent_adjusted")
 
-JOURNAL_STATES = ("intended", "completed", "aborted")
+JOURNAL_STATES = ("intended", "published", "retired", "aborted")
 
 
 class AdapterError(RuntimeError):
@@ -182,6 +183,29 @@ def write_private_artifact(path: Path, value: dict[str, Any], *, mode: int = 0o6
     return digest_bytes(payload)
 
 
+def write_private_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> str:
+    """Write one bounded parent-owned binary artifact outside the repository."""
+
+    authority().require_outside_repository(path, "adapter artifact", repository_root())
+    authority().reject_symlink_ancestors(path, include_target=True)
+    if path.exists() or path.is_symlink():
+        raise AdapterError(f"adapter artifact already exists: {path}")
+    if len(data) > MAX_PATCH_BYTES:
+        raise AdapterError("adapter artifact exceeds its byte bound")
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".adapter-")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return digest_bytes(data)
+
+
 def read_private_artifact(path: Path, label: str) -> dict[str, Any]:
     raw = require_private_regular_file(path, label, MAX_RECORD_BYTES)
     try:
@@ -282,9 +306,43 @@ def stage_worktree(root: Path) -> None:
     git(root, "add", "--all")
 
 
+def freeze_worktree_tree(root: Path) -> str:
+    """Freeze the staged member result into one immutable Git tree object.
+
+    Both the scope check and the handoff patch must describe exactly the same
+    bytes. Reading the index twice would let a concurrent stage in the same
+    live session widen the patch after the scope check already passed.
+    """
+
+    return git_text(root, "write-tree")
+
+
 def changed_paths_in(root: Path, base: str) -> list[str]:
     output = git_text(root, "diff", "--cached", "--name-only", "-z", base)
     return sorted(entry for entry in output.split("\0") if entry)
+
+
+def changed_paths_in_tree(root: Path, base: str, tree: str) -> list[str]:
+    output = git_text(root, "diff", "--name-only", "-z", base, tree)
+    return sorted(entry for entry in output.split("\0") if entry)
+
+
+def tree_diff(root: Path, base: str, tree: str) -> bytes:
+    completed = git(
+        root,
+        "-c",
+        "core.abbrev=40",
+        "diff",
+        "--binary",
+        "--full-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        base,
+        tree,
+    )
+    return completed.stdout
 
 
 def worktree_diff(root: Path, base: str) -> bytes:
@@ -596,23 +654,78 @@ def apply_patch(clone: Path, patch: bytes, label: str) -> None:
         raise AdapterError(f"{label} failed to apply: {detail}")
 
 
-def command_assemble(args: argparse.Namespace) -> None:
-    state_path = Path(args.state)
-    permit_path = Path(args.permit)
-    context = verified_member(state_path, permit_path, args.plan, "execution")
+def load_member_handoff(path: Path, plan: str) -> dict[str, Any]:
+    """Read one immutable parent-direct member handoff record.
+
+    A member session freezes its result with ``member-ready``. The private
+    record it leaves behind is the only description integration accepts: it
+    names the exact member baseline, result tree, session identity and patch,
+    and it declares that nothing has been accepted yet.
+    """
+
+    record = read_private_artifact(path, "member handoff record")
+    if record.get("schema_version") != HANDOFF_SCHEMA_VERSION:
+        raise AdapterError("member handoff record must declare schema_version 1")
+    if record.get("handoff_mode") != HANDOFF_MODE:
+        raise AdapterError("member handoff record names another handoff mode")
+    if record.get("plan_path") != plan:
+        raise AdapterError("member handoff record names a different plan")
+    if record.get("acceptance") != "not_accepted":
+        raise AdapterError(
+            "a member handoff record never carries acceptance; members report "
+            "readiness and integration owns acceptance"
+        )
+    for field in (
+        "base_commit",
+        "member_head",
+        "result_tree",
+        "session_digest",
+        "session_generation",
+        "patch_path",
+        "patch_digest",
+        "changed_paths",
+        "changed_paths_digest",
+        "write_scope",
+        "record_digest",
+    ):
+        if field not in record:
+            raise AdapterError(f"member handoff record is missing {field}")
+    expected = canonical_digest(
+        {key: value for key, value in record.items() if key != "record_digest"}
+    )
+    if expected != record["record_digest"]:
+        raise AdapterError("member handoff record digest verification failed")
+    return record
+
+
+def handoff_patch_bytes(record_path: Path, record: dict[str, Any]) -> bytes:
+    patch_path = Path(str(record["patch_path"])).expanduser()
+    if not patch_path.is_absolute():
+        patch_path = (record_path.parent / patch_path).absolute()
+    patch = require_private_regular_file(patch_path, "member patch", MAX_PATCH_BYTES)
+    if not patch:
+        raise AdapterError("member patch is empty")
+    if digest_bytes(patch) != record["patch_digest"]:
+        raise AdapterError("member patch digest no longer matches its handoff record")
+    return patch
+
+
+def resolve_candidate_input(args: argparse.Namespace) -> dict[str, Any]:
+    """Resolve the sandboxed-worker candidate handoff mode."""
+
+    context = verified_member(
+        Path(args.state), Path(args.permit), args.plan, "execution"
+    )
     state = context["state"]
     member = context["member"]
     permit = context["permit"]
     root = context["root"]
-
-    target_ref = state["target_ref"]
-    current_target = resolve_commit(root, target_ref, "group target ref")
+    current_target = resolve_commit(root, state["target_ref"], "group target ref")
     if permit["base_commit"] != current_target:
         raise AdapterError(
             "the member permit is bound to a superseded baseline; transfer the "
             "member baseline to the current target before assembling"
         )
-
     manifest_path = Path(args.manifest)
     manifest = load_candidate_manifest(manifest_path, args.plan)
     original_head = str(manifest["source_head"])
@@ -624,7 +737,155 @@ def command_assemble(args: argparse.Namespace) -> None:
         "the candidate baseline is not an ancestor of the current target; the "
         "candidate cannot be assembled onto this target",
     )
-    patch = candidate_patch_bytes(manifest_path, manifest)
+    return {
+        "handoff_mode": "candidate",
+        "state": state,
+        "member": member,
+        "root": root,
+        "current_target": current_target,
+        "patch": candidate_patch_bytes(manifest_path, manifest),
+        "adjustment_permit_id": permit["permit_id"],
+        "incoming_digest": manifest["_manifest_digest"],
+        "provenance": {
+            "permit_id": permit["permit_id"],
+            "baseline_generation": permit["baseline_generation"],
+            "original_source_head": original_head,
+            "original_manifest_path": str(manifest_path),
+            "original_manifest_digest": manifest["_manifest_digest"],
+            "original_patch_digest": "sha256:" + str(manifest["patch_digest"]),
+            "original_worker_receipt_digest": (
+                "sha256:" + str(manifest["worker_completion_receipt_digest"])
+                if isinstance(manifest.get("worker_completion_receipt_digest"), str)
+                else ""
+            ),
+            "original_member_head": "",
+            "original_result_tree": "",
+            "original_session_digest": "",
+            "original_session_generation": -1,
+            "original_worktree_path": "",
+            "original_branch_ref": "",
+            "original_handoff_path": "",
+            "original_handoff_record_digest": "",
+            "original_changed_paths_digest": "",
+        },
+        "group_id": permit["group_id"],
+        "group_description_digest": permit["group_description_digest"],
+    }
+
+
+def resolve_handoff_input(args: argparse.Namespace) -> dict[str, Any]:
+    """Resolve the parent-direct member-session handoff mode."""
+
+    context = verified_session_member(Path(args.state), args.plan)
+    state = context["state"]
+    member = context["member"]
+    root = context["root"]
+    submitted = member["handoff"]
+    if submitted is None:
+        raise AdapterError(
+            f"member {args.plan} has submitted no handoff; run member-ready in "
+            "the member session before integration assembles its result"
+        )
+    record_path = Path(args.handoff)
+    record = load_member_handoff(record_path, args.plan)
+    # Stale evidence: the private record must still be the exact artifact the
+    # authority accepted, and the authority binding must still describe the
+    # member's current baseline and plan bytes.
+    for field, label in (
+        ("record_digest", "record digest"),
+        ("patch_digest", "patch digest"),
+        ("changed_paths_digest", "changed-path digest"),
+        ("base_commit", "baseline"),
+        ("plan_digest", "plan digest"),
+    ):
+        if submitted[field] != record[field]:
+            raise AdapterError(
+                f"the submitted member handoff names another {label}; the private "
+                "record is stale or was replaced"
+            )
+    if submitted["generation"] != record["session_generation"]:
+        raise AdapterError(
+            "the submitted member handoff names another session generation"
+        )
+    if submitted["session_digest"] != record["session_digest"]:
+        raise AdapterError("the submitted member handoff names another session")
+    if member["base_commit"] != record["base_commit"]:
+        raise AdapterError(
+            "the member baseline moved after this handoff; transfer the baseline "
+            "and take a fresh handoff before assembling"
+        )
+    if record["group_id"] != state["group_id"]:
+        raise AdapterError("the member handoff record names another group")
+    if record["group_description_digest"] != state["group_description_digest"]:
+        raise AdapterError(
+            "the member handoff record names another committed group description"
+        )
+    current_target = resolve_commit(root, state["target_ref"], "group target ref")
+    resolve_commit(root, record["base_commit"], "member handoff baseline")
+    require_ancestor(
+        root,
+        record["base_commit"],
+        current_target,
+        "the member baseline is not an ancestor of the current target; transfer "
+        "the member baseline to the current target before assembling",
+    )
+    return {
+        "handoff_mode": HANDOFF_MODE,
+        "state": state,
+        "member": member,
+        "root": root,
+        "current_target": current_target,
+        "patch": handoff_patch_bytes(record_path, record),
+        "adjustment_permit_id": record["record_digest"],
+        "incoming_digest": record["record_digest"],
+        "provenance": {
+            "permit_id": "",
+            "baseline_generation": member["baseline_generation"],
+            "original_source_head": record["base_commit"],
+            "original_manifest_path": "",
+            "original_manifest_digest": "",
+            "original_patch_digest": record["patch_digest"],
+            "original_worker_receipt_digest": "",
+            "original_member_head": record["member_head"],
+            "original_result_tree": record["result_tree"],
+            "original_session_digest": record["session_digest"],
+            "original_session_generation": record["session_generation"],
+            "original_worktree_path": str(record["worktree_path"]),
+            "original_branch_ref": str(record["branch_ref"]),
+            "original_handoff_path": str(record_path.absolute()),
+            "original_handoff_record_digest": record["record_digest"],
+            "original_changed_paths_digest": record["changed_paths_digest"],
+        },
+        "group_id": record["group_id"],
+        "group_description_digest": record["group_description_digest"],
+    }
+
+
+def command_assemble(args: argparse.Namespace) -> None:
+    if bool(args.manifest) == bool(args.handoff):
+        raise AdapterError(
+            "assemble one handoff mode: pass --manifest with --permit for a "
+            "sandboxed candidate, or --handoff for a parent-direct member result"
+        )
+    if args.manifest and not args.permit:
+        raise AdapterError("a candidate assembly requires its member permit")
+    if args.handoff and args.permit:
+        raise AdapterError(
+            "a parent-direct member handoff carries no candidate permit"
+        )
+    source = (
+        resolve_candidate_input(args)
+        if args.manifest
+        else resolve_handoff_input(args)
+    )
+    state_path = Path(args.state)
+    state = source["state"]
+    member = source["member"]
+    root = source["root"]
+
+    target_ref = state["target_ref"]
+    current_target = source["current_target"]
+    patch = source["patch"]
     scope = plan_write_scope(root, args.plan)
 
     resolution_patch: bytes | None = None
@@ -660,11 +921,11 @@ def command_assemble(args: argparse.Namespace) -> None:
                     "a substantive parent conflict edit requires the reserved "
                     "parent adjustment slot from the group authority"
                 )
-            if adjustment["permit_id"] != permit["permit_id"]:
+            if adjustment["permit_id"] != source["adjustment_permit_id"]:
                 raise AdapterError(
-                    "the reserved parent adjustment names a different member permit"
+                    "the reserved parent adjustment names a different member result"
                 )
-            if adjustment["incoming_candidate_digest"] != manifest["_manifest_digest"]:
+            if adjustment["incoming_candidate_digest"] != source["incoming_digest"]:
                 raise AdapterError(
                     "the reserved parent adjustment is bound to a different "
                     "incoming candidate"
@@ -702,23 +963,14 @@ def command_assemble(args: argparse.Namespace) -> None:
     record = {
         "schema_version": ASSEMBLY_SCHEMA_VERSION,
         "adapter_version": ADAPTER_VERSION,
-        "group_id": permit["group_id"],
-        "group_description_digest": permit["group_description_digest"],
+        "handoff_mode": source["handoff_mode"],
+        "group_id": source["group_id"],
+        "group_description_digest": source["group_description_digest"],
         "plan_path": args.plan,
         "logical_member_id": member["logical_member_id"],
-        "permit_id": permit["permit_id"],
-        "baseline_generation": permit["baseline_generation"],
         "target_ref": target_ref,
         "base_commit": current_target,
-        "original_source_head": original_head,
-        "original_manifest_path": str(manifest_path),
-        "original_manifest_digest": manifest["_manifest_digest"],
-        "original_patch_digest": "sha256:" + str(manifest["patch_digest"]),
-        "original_worker_receipt_digest": (
-            "sha256:" + str(manifest["worker_completion_receipt_digest"])
-            if isinstance(manifest.get("worker_completion_receipt_digest"), str)
-            else ""
-        ),
+        **source["provenance"],
         "resolution_kind": resolution_kind,
         # A parent-resolved result is parent-authored evidence. It never claims
         # that the worker produced or validated these revised bytes.
@@ -742,9 +994,9 @@ def command_assemble(args: argparse.Namespace) -> None:
                 "--member",
                 args.plan,
                 "--permit-id",
-                permit["permit_id"],
+                source["adjustment_permit_id"],
                 "--incoming-candidate-digest",
-                manifest["_manifest_digest"],
+                source["incoming_digest"],
                 "--patch-digest",
                 record["assembled_patch_digest"],
             ],
@@ -754,6 +1006,7 @@ def command_assemble(args: argparse.Namespace) -> None:
             {
                 "assembly_record": str(output),
                 "assembled_patch": str(patch_output),
+                "handoff_mode": source["handoff_mode"],
                 "resolution_kind": resolution_kind,
                 "base_commit": current_target,
             },
@@ -807,11 +1060,22 @@ def reviews_of_assembly(state: dict[str, Any], plan: str, record_digest: str) ->
 
 def command_publish(args: argparse.Namespace) -> None:
     state_path = Path(args.state)
-    permit_path = Path(args.permit)
-    context = verified_member(state_path, permit_path, args.plan, "apply")
+    record = load_assembly_record(Path(args.assembly), args.plan)
+    parent_direct = record.get("handoff_mode") == HANDOFF_MODE
+    if parent_direct:
+        if args.permit:
+            raise AdapterError(
+                "a parent-direct member publication carries no candidate permit"
+            )
+        context = verified_session_member(state_path, args.plan)
+        permit = None
+    else:
+        if not args.permit:
+            raise AdapterError("a candidate publication requires its member permit")
+        context = verified_member(state_path, Path(args.permit), args.plan, "apply")
+        permit = context["permit"]
     state = context["state"]
     member = context["member"]
-    permit = context["permit"]
     root = context["root"]
 
     if state["publication_lease"]["owner"] != args.owner:
@@ -823,8 +1087,26 @@ def command_publish(args: argparse.Namespace) -> None:
     if member["publication"]["published"]:
         raise AdapterError("this member already published its accepted result")
 
-    record = load_assembly_record(Path(args.assembly), args.plan)
-    if record["permit_id"] != permit["permit_id"]:
+    if parent_direct:
+        # Authenticate integration before anything moves. The lease, the review
+        # and the target update all follow from this, so checking it only when
+        # the authority records the publication would let an unauthenticated
+        # caller advance the target first and be refused afterwards.
+        try:
+            authority().require_integration_session(
+                state, args.integration_session_id, args.integration_session_pid
+            )
+        except authority().GroupError as exc:
+            raise AdapterError(str(exc)) from exc
+        submitted = member["handoff"]
+        if submitted is None:
+            raise AdapterError(
+                "the member withdrew its handoff; integration publishes only a "
+                "submitted member result"
+            )
+        if record["original_handoff_record_digest"] != submitted["record_digest"]:
+            raise AdapterError("the assembly record names another member handoff")
+    elif record["permit_id"] != permit["permit_id"]:
         raise AdapterError("the assembly record names a superseded member permit")
     if reviews_of_assembly(state, args.plan, record["record_digest"]) < 1:
         raise AdapterError(
@@ -869,7 +1151,21 @@ def command_publish(args: argparse.Namespace) -> None:
         "state": "intended",
         "group_id": state["group_id"],
         "plan_path": args.plan,
-        "permit_id": permit["permit_id"],
+        "handoff_mode": record.get("handoff_mode", "candidate"),
+        "permit_id": permit["permit_id"] if permit is not None else "",
+        "handoff_record_digest": (
+            record["original_handoff_record_digest"] if parent_direct else ""
+        ),
+        "integration_session_id": args.integration_session_id or "",
+        "integration_session_pid": (
+            args.integration_session_pid if args.integration_session_pid else 0
+        ),
+        "member_worktree_path": (
+            record["original_worktree_path"] if parent_direct else ""
+        ),
+        "member_branch_ref": record["original_branch_ref"] if parent_direct else "",
+        "member_head": record["original_member_head"] if parent_direct else "",
+        "member_result_tree": record["original_result_tree"] if parent_direct else "",
         "owner": args.owner,
         "target_ref": target_ref,
         "expected_old_commit": expected_old,
@@ -880,17 +1176,142 @@ def command_publish(args: argparse.Namespace) -> None:
         "target_checkout": str(checkout) if checkout is not None else "",
         "state_path": str(state_path.absolute()),
     }
+    # The intent is authenticated by the live integration session and recorded
+    # before the target moves, so a crash in the window the journal describes
+    # leaves one authority-side fact a later recovery can consume.
+    journal["publication_intent_digest"] = run_authority(
+        state_path,
+        [
+            "publication-intend",
+            str(state_path),
+            *intent_arguments(journal, live_session=True),
+        ],
+    )
     journal["journal_digest"] = canonical_digest(journal)
     write_private_artifact(journal_path, journal, mode=0o600)
 
     advance_target(root, journal)
     finalize_publication(state_path, journal_path, journal, root)
+    retirement = complete_retirement(root, journal_path, journal)
     print(
         json.dumps(
-            {"published_commit": new_commit, "target_ref": target_ref, "plan_path": args.plan},
+            {
+                "published_commit": new_commit,
+                "target_ref": target_ref,
+                "plan_path": args.plan,
+                "member_retirement": retirement,
+            },
             sort_keys=True,
         )
     )
+
+
+def intent_arguments(
+    journal: dict[str, Any], *, live_session: bool = False
+) -> list[str]:
+    """The exact transition facts both the intent and its recovery reconstruct.
+
+    Only recording the intent proves the live integration session. The recovery
+    deliberately omits it, because the process that recorded the intent is the
+    one the recovered crash killed.
+    """
+
+    identity = (
+        ["--handoff-digest", journal["handoff_record_digest"]]
+        if journal.get("handoff_mode") == HANDOFF_MODE
+        else ["--permit-id", journal["permit_id"]]
+    )
+    if live_session and journal.get("handoff_mode") == HANDOFF_MODE:
+        identity += [
+            "--integration-session-id",
+            journal["integration_session_id"],
+            "--integration-session-pid",
+            str(journal["integration_session_pid"]),
+        ]
+    return [
+        "--member",
+        journal["plan_path"],
+        "--owner",
+        journal["owner"],
+        *identity,
+        "--expected-old-commit",
+        journal["expected_old_commit"],
+        "--commit",
+        journal["new_commit"],
+        "--assembly-digest",
+        journal["assembly_record_digest"],
+    ]
+
+
+def complete_retirement(
+    root: Path, journal_path: Path, journal: dict[str, Any]
+) -> str:
+    """Retire the member worktree and close the journal only once it is gone."""
+
+    retirement = retire_member_worktree(root, journal_path, journal)
+    rewrite_journal(journal_path, journal, "retired")
+    return retirement
+
+
+def retire_member_worktree(
+    root: Path, journal_path: Path, journal: dict[str, Any]
+) -> str:
+    """Retire the member worktree only after its result reached the target.
+
+    The member session owns no retirement authority, so integration writes the
+    exact evidence it verified — group, plan, worktree, branch, frozen member
+    head, and the published commit — and the worktree manager rechecks every
+    one of those facts before it removes anything. A failed retirement leaves a
+    published result and a preserved worktree, which the same authorization
+    finishes on the next attempt.
+    """
+
+    if journal.get("handoff_mode") != HANDOFF_MODE:
+        return "not_applicable"
+    authorization = {
+        "schema_version": 1,
+        "adapter_version": ADAPTER_VERSION,
+        "authorization_kind": "parallel_group_member_retirement",
+        "repository_identity": authority()
+        .worktree_manager()
+        .guard.repository_identity(root),
+        "group_id": journal["group_id"],
+        "plan_path": journal["plan_path"],
+        "member_worktree_path": journal["member_worktree_path"],
+        "member_branch_ref": journal["member_branch_ref"],
+        "member_head": journal["member_head"],
+        "member_result_tree": journal["member_result_tree"],
+        "target_ref": journal["target_ref"],
+        "published_commit": journal["new_commit"],
+        "assembly_record_digest": journal["assembly_record_digest"],
+        "assembled_patch_digest": journal["assembled_patch_digest"],
+        "handoff_record_digest": journal["handoff_record_digest"],
+    }
+    authorization["authorization_digest"] = canonical_digest(authorization)
+    authorization_path = journal_path.parent / f"{journal_path.name}.retirement"
+    if authorization_path.exists() or authorization_path.is_symlink():
+        authorization_path.unlink()
+    write_private_artifact(authorization_path, authorization, mode=0o600)
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve().with_name("manage-plan-worktrees.py")),
+        "retire",
+        journal["plan_path"],
+        "--owner-id",
+        journal["owner"],
+        "--integration-authorization",
+        str(authorization_path),
+    ]
+    completed = subprocess.run(
+        command, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()
+        raise AdapterError(
+            "the member result is published, but its worktree retirement was "
+            f"refused and the worktree is preserved: {detail}"
+        )
+    return "retired"
 
 
 def advance_target(root: Path, journal: dict[str, Any]) -> None:
@@ -942,6 +1363,18 @@ def rewrite_journal(path: Path, journal: dict[str, Any], new_state: str) -> None
 def finalize_publication(
     state_path: Path, journal_path: Path, journal: dict[str, Any], root: Path
 ) -> None:
+    identity = (
+        [
+            "--handoff-digest",
+            journal["handoff_record_digest"],
+            "--integration-session-id",
+            journal["integration_session_id"],
+            "--integration-session-pid",
+            str(journal["integration_session_pid"]),
+        ]
+        if journal.get("handoff_mode") == HANDOFF_MODE
+        else ["--permit-id", journal["permit_id"]]
+    )
     run_authority(
         state_path,
         [
@@ -949,22 +1382,34 @@ def finalize_publication(
             str(state_path),
             "--member",
             journal["plan_path"],
-            "--permit-id",
-            journal["permit_id"],
+            *identity,
             "--commit",
             journal["new_commit"],
             "--assembly-digest",
             journal["assembly_record_digest"],
         ],
     )
-    rewrite_journal(journal_path, journal, "completed")
+    rewrite_journal(journal_path, journal, "published")
 
 
 def command_publish_recover(args: argparse.Namespace) -> None:
+    """Resume one interrupted publication from the phase it actually reached.
+
+    Publication crosses three durable effects: the target ref moves, the
+    authority records the publication, and the member worktree is retired. Each
+    one is a separate crash window, so the journal names the phase it reached
+    and this command resumes exactly the remainder. The authority side replays
+    through the recorded intent, which is idempotent and does not require the
+    integration process that recorded it to still be alive.
+    """
+
     journal_path = Path(args.journal)
     journal = read_private_artifact(journal_path, "publication journal")
     if journal.get("schema_version") != PUBLICATION_JOURNAL_SCHEMA_VERSION:
-        raise AdapterError("publication journal must declare schema_version 1")
+        raise AdapterError(
+            "publication journal must declare schema_version "
+            f"{PUBLICATION_JOURNAL_SCHEMA_VERSION}"
+        )
     expected = canonical_digest(
         {
             **{key: value for key, value in journal.items() if key != "journal_digest"},
@@ -973,12 +1418,25 @@ def command_publish_recover(args: argparse.Namespace) -> None:
     )
     if expected != journal.get("journal_digest"):
         raise AdapterError("publication journal identity verification failed")
-    if journal["state"] != "intended":
+    if journal["state"] in {"retired", "aborted"}:
         print(json.dumps({"recovery": "noop", "state": journal["state"]}, sort_keys=True))
         return
 
     root = repository_root()
     state_path = Path(journal["state_path"])
+    if journal["state"] == "published":
+        # The result reached the target and the authority recorded it. Only the
+        # member worktree is outstanding, and leaving it is what stranded the
+        # previous attempt.
+        retirement = complete_retirement(root, journal_path, journal)
+        print(
+            json.dumps(
+                {"recovery": "retired", "member_retirement": retirement},
+                sort_keys=True,
+            )
+        )
+        return
+
     current = resolve_commit(root, journal["target_ref"], "group target ref")
     if current == journal["new_commit"]:
         checkout = journal["target_checkout"]
@@ -990,8 +1448,18 @@ def command_publish_recover(args: argparse.Namespace) -> None:
                     "the interrupted publication left an inconsistent target "
                     "checkout; the target is preserved and completion is refused"
                 )
-        finalize_publication(state_path, journal_path, journal, root)
-        print(json.dumps({"recovery": "finalized", "commit": journal["new_commit"]}, sort_keys=True))
+        recover_publication(state_path, journal_path, journal)
+        retirement = complete_retirement(root, journal_path, journal)
+        print(
+            json.dumps(
+                {
+                    "recovery": "finalized",
+                    "commit": journal["new_commit"],
+                    "member_retirement": retirement,
+                },
+                sort_keys=True,
+            )
+        )
         return
     if current == journal["expected_old_commit"]:
         rewrite_journal(journal_path, journal, "aborted")
@@ -1001,6 +1469,278 @@ def command_publish_recover(args: argparse.Namespace) -> None:
         "the target is neither the expected old commit nor the planned new "
         "commit; the target is preserved and publication is not replayed"
     )
+
+
+def recover_publication(
+    state_path: Path, journal_path: Path, journal: dict[str, Any]
+) -> None:
+    """Record the interrupted publication, or confirm the authority has it.
+
+    The ordinary record refuses a second publication and demands the live
+    integration process, so replaying it here would strand exactly the crash it
+    exists to repair. The recovery consumes the recorded intent instead, which
+    authorizes this one transition and no other.
+    """
+
+    run_authority(
+        state_path,
+        ["publication-recover", str(state_path), *intent_arguments(journal)],
+    )
+    rewrite_journal(journal_path, journal, "published")
+
+
+HANDOFF_SCHEMA_VERSION = 1
+HANDOFF_MODE = "parent_direct"
+
+
+def verified_session_member(state_path: Path, plan: str) -> dict[str, Any]:
+    """Recheck the committed schema-2 group and resolve one parent-direct member."""
+
+    module = authority()
+    root = repository_root()
+    try:
+        enrolled = module.session_enrolment(root, plan)
+    except module.GroupError as exc:
+        raise AdapterError(str(exc)) from exc
+    if enrolled is None:
+        raise AdapterError(
+            f"{plan} is not enrolled in a committed schema-2 parent-direct group"
+        )
+    try:
+        state = module.read_state(state_path)
+        module.require_session_state(root, state_path, state)
+        member = module.require_member(state, plan)
+        module.require_active_member(member)
+    except module.GroupError as exc:
+        raise AdapterError(str(exc)) from exc
+    if state["group_id"] != enrolled["group_id"]:
+        raise AdapterError("the member session state belongs to a different group")
+    return {"state": state, "member": member, "root": root, "enrolled": enrolled}
+
+
+def require_open_member_writing(member: dict[str, Any], plan: str) -> None:
+    if member["handoff"] is not None:
+        raise AdapterError(
+            f"member {plan} closed its writing claim with a submitted handoff; "
+            "integration owns the result and members never publish"
+        )
+
+
+def require_bound_member_session(
+    member: dict[str, Any], session_id: str, session_pid: int
+) -> dict[str, Any]:
+    """Require the exact live session and process this member is bound to."""
+
+    module = authority()
+    binding = member["session_binding"]
+    if binding is None or binding["state"] != "bound":
+        raise AdapterError("member session has no completed live worktree binding")
+    try:
+        if binding["session_digest"] != module.session_identity(session_id):
+            raise AdapterError("member operation belongs to a different session")
+        observed = module.require_session_process(session_pid)
+        if observed != binding["process_identity"]:
+            raise AdapterError("member operation belongs to a stale session process")
+    except module.GroupError as exc:
+        raise AdapterError(str(exc)) from exc
+    return binding
+
+
+def run_member_preparation(args: argparse.Namespace, *, operation: str) -> None:
+    """Bind or rebind one operator-started member session to its exact checkout.
+
+    The adapter never starts an agent. It delegates to the managed worktree
+    command, rechecks the resulting binding against the group record, and
+    returns the exact checkout that operator-started session must write in.
+    """
+
+    state_path = Path(args.state)
+    context = verified_session_member(state_path, args.plan)
+    member = context["member"]
+    require_open_member_writing(member, args.plan)
+    binding = member["session_binding"]
+    if operation == "prepare" and binding is not None and binding["state"] == "bound":
+        raise AdapterError(
+            "member session already started; use member-resume after the prior "
+            "session stopped writing"
+        )
+    if operation == "resume" and binding is None:
+        raise AdapterError("member has no prior session to resume")
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve().with_name("manage-plan-worktrees.py")),
+        operation,
+        args.plan,
+        "--session-id",
+        args.session_id,
+        "--session-pid",
+        str(args.session_pid),
+    ]
+    if args.allowed_root:
+        command += ["--allowed-root", args.allowed_root]
+    if operation == "resume":
+        # The managed command requires an owner identifier, and the session
+        # path replaces it with the group-derived member owner.
+        command += ["--owner-id", "parent"]
+    completed = subprocess.run(
+        command, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()
+        raise AdapterError(detail or "member session preparation was refused")
+    try:
+        result = json.loads(completed.stdout.decode("utf-8", "replace"))
+    except json.JSONDecodeError as exc:
+        raise AdapterError("member session preparation returned no usable record") from exc
+    refreshed = verified_session_member(state_path, args.plan)
+    bound = require_bound_member_session(
+        refreshed["member"], args.session_id, args.session_pid
+    )
+    worktree = Path(bound["worktree_path"])
+    if not isinstance(result, dict) or result.get("worktree") != str(worktree):
+        raise AdapterError(
+            "the prepared worktree differs from the recorded member session binding"
+        )
+    require_member_worktree(worktree, args.plan)
+    print(json.dumps({
+        "operation": operation,
+        "adapter_version": ADAPTER_VERSION,
+        "group_id": refreshed["state"]["group_id"],
+        "plan_path": args.plan,
+        "logical_member_id": refreshed["member"]["logical_member_id"],
+        "worktree": str(worktree),
+        "branch_ref": bound["branch_ref"],
+        "base_commit": refreshed["member"]["base_commit"],
+        "session_generation": bound["generation"],
+        "member_writing_open": True,
+        "review_authority": "integration",
+        "publication_enabled": False,
+    }, sort_keys=True))
+
+
+def command_member_start(args: argparse.Namespace) -> None:
+    run_member_preparation(args, operation="prepare")
+
+
+def command_member_resume(args: argparse.Namespace) -> None:
+    run_member_preparation(args, operation="resume")
+
+
+def command_member_ready(args: argparse.Namespace) -> None:
+    """Freeze one member result into a parent-direct handoff and close writing.
+
+    The handoff carries the member's plan identity, ownership generation,
+    admitted baseline, and the full Git diff of its checkout against that
+    baseline, including staged, unstaged, added, and deleted product paths. It
+    is evidence for integration only: it is not acceptance, not review, not
+    validation, and it never authorizes member publication.
+    """
+
+    state_path = Path(args.state)
+    output = Path(args.output).resolve()
+    context = verified_session_member(state_path, args.plan)
+    state = context["state"]
+    member = context["member"]
+    root = context["root"]
+    require_open_member_writing(member, args.plan)
+    binding = require_bound_member_session(member, args.session_id, args.session_pid)
+    worktree = Path(args.worktree).resolve()
+    if binding["worktree_path"] != str(worktree):
+        raise AdapterError(
+            "member readiness names a different worktree than its session binding"
+        )
+    if not (worktree / ".git").exists():
+        raise AdapterError("member worktree is not a Git working tree")
+    require_member_worktree(worktree, args.plan)
+    base = member["base_commit"]
+    head = git_text(worktree, "rev-parse", "HEAD")
+    require_ancestor(worktree, base, head, "the member baseline")
+    # Staging is what makes new and deleted files part of one frozen
+    # description. It changes no file content in the member checkout.
+    stage_worktree(worktree)
+    tree = freeze_worktree_tree(worktree)
+    changed = changed_paths_in_tree(worktree, base, tree)
+    if not changed:
+        raise AdapterError("the member result changes nothing")
+    scope = plan_write_scope(root, args.plan)
+    require_paths_in_scope(changed, scope, "the member result")
+    patch = tree_diff(worktree, base, tree)
+    if not patch:
+        raise AdapterError("the member result produced an empty patch")
+    patch_path = output.with_name(output.name + ".patch")
+    patch_digest = write_private_bytes(patch_path, patch)
+    record = {
+        "schema_version": HANDOFF_SCHEMA_VERSION,
+        "adapter_version": ADAPTER_VERSION,
+        "handoff_mode": HANDOFF_MODE,
+        "group_id": state["group_id"],
+        "group_description_digest": state["group_description_digest"],
+        "plan_path": args.plan,
+        "plan_digest": member["plan_digest"],
+        "logical_member_id": member["logical_member_id"],
+        "base_commit": base,
+        "member_head": head,
+        "result_tree": tree,
+        "session_digest": binding["session_digest"],
+        "session_generation": binding["generation"],
+        "worktree_path": binding["worktree_path"],
+        "branch_ref": binding["branch_ref"],
+        "patch_path": str(patch_path),
+        "patch_digest": patch_digest,
+        "changed_paths": changed,
+        "changed_paths_digest": canonical_digest(changed),
+        "write_scope": scope,
+        "result_author": "member",
+        "review_required": True,
+        "validation_required": True,
+        "acceptance": "not_accepted",
+        "record_digest": "",
+    }
+    record["record_digest"] = canonical_digest(
+        {key: value for key, value in record.items() if key != "record_digest"}
+    )
+    write_private_artifact(output, record)
+    try:
+        run_authority(state_path, [
+            "session-handoff",
+            str(state_path),
+            "--member",
+            args.plan,
+            "--session-id",
+            args.session_id,
+            "--generation",
+            str(binding["generation"]),
+            "--base-commit",
+            base,
+            "--plan-digest",
+            member["plan_digest"],
+            "--patch-digest",
+            patch_digest,
+            "--changed-paths-digest",
+            record["changed_paths_digest"],
+            "--record-digest",
+            record["record_digest"],
+            "--record",
+            str(output),
+        ])
+    except BaseException:
+        # The authority refused, so no handoff exists. Remove the artifacts this
+        # call just created instead of leaving a record nothing can consume.
+        output.unlink(missing_ok=True)
+        patch_path.unlink(missing_ok=True)
+        raise
+    print(json.dumps({
+        "operation": "member-ready",
+        "adapter_version": ADAPTER_VERSION,
+        "plan_path": args.plan,
+        "handoff_record": str(output),
+        "record_digest": record["record_digest"],
+        "patch_digest": patch_digest,
+        "changed_paths": changed,
+        "member_writing_open": False,
+        "acceptance": "not_accepted",
+        "publication_enabled": False,
+    }, sort_keys=True))
 
 
 # ---------------------------------------------------------------------------
@@ -1070,9 +1810,10 @@ def build_parser() -> argparse.ArgumentParser:
         "assemble", help="assemble one admitted candidate against the current target"
     )
     assemble.add_argument("--state", required=True)
-    assemble.add_argument("--permit", required=True)
+    assemble.add_argument("--permit")
     assemble.add_argument("--plan", required=True)
-    assemble.add_argument("--manifest", required=True)
+    assemble.add_argument("--manifest")
+    assemble.add_argument("--handoff")
     assemble.add_argument("--output", required=True)
     assemble.add_argument("--resolution")
     assemble.set_defaults(handler=command_assemble)
@@ -1081,12 +1822,14 @@ def build_parser() -> argparse.ArgumentParser:
         "publish", help="publish one reviewed commit to the still-current target"
     )
     publish.add_argument("--state", required=True)
-    publish.add_argument("--permit", required=True)
+    publish.add_argument("--permit")
     publish.add_argument("--plan", required=True)
     publish.add_argument("--assembly", required=True)
     publish.add_argument("--commit", required=True)
     publish.add_argument("--owner", required=True)
     publish.add_argument("--journal", required=True)
+    publish.add_argument("--integration-session-id")
+    publish.add_argument("--integration-session-pid", type=int)
     publish.set_defaults(handler=command_publish)
 
     recover = sub.add_parser(
@@ -1098,6 +1841,29 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("group-status", help="report bounded group publication state")
     status.add_argument("--state", required=True)
     status.set_defaults(handler=command_group_status)
+
+    for name, handler, summary in (
+        ("member-start", command_member_start, "bind one operator-started member session"),
+        ("member-resume", command_member_resume, "rebind one stopped member session"),
+    ):
+        member = sub.add_parser(name, help=summary)
+        member.add_argument("--state", required=True)
+        member.add_argument("--plan", required=True)
+        member.add_argument("--session-id", required=True)
+        member.add_argument("--session-pid", type=int, required=True)
+        member.add_argument("--allowed-root")
+        member.set_defaults(handler=handler)
+
+    ready = sub.add_parser(
+        "member-ready", help="freeze one member result and close its writing claim"
+    )
+    ready.add_argument("--state", required=True)
+    ready.add_argument("--plan", required=True)
+    ready.add_argument("--session-id", required=True)
+    ready.add_argument("--session-pid", type=int, required=True)
+    ready.add_argument("--worktree", required=True)
+    ready.add_argument("--output", required=True)
+    ready.set_defaults(handler=command_member_ready)
 
     return parser
 

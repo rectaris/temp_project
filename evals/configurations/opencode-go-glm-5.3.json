@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "configuration_id": "opencode-go-glm-5.3",
+  "backend": "opencode-go",
+  "runtime": {
+    "cli_version": "2.0.0",
+    "tool_versions": {}
+  },
+  "model": "glm-5.3",
+  "reasoning": {
+    "supported": false,
+    "effort": null
+  },
+  "instruction_assets": [
+    "evals/prompts/task-frame-v1.md"
+  ],
+  "harness_profile_selection": null,
+  "context_policy": "task_frame_then_case_task",
+  "tool_policy": "opencode_read_only",
+  "subagent_topology": "single_agent",
+  "environment_id": "opencode-private-evaluation",
+  "environment": {
+    "schema_version": 1,
+    "environment_id": "opencode-private-evaluation",
+    "sandbox": "bubblewrap",
+    "network": "none",
+    "cache_policy": "cold",
+    "cpu_limit": "uncontrolled",
+    "memory_limit": "uncontrolled"
+  }
+}

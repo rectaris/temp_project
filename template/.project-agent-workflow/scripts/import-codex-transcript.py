@@ -118,11 +118,78 @@ def nested_turn_id(raw: dict[str, Any], line_number: int) -> str:
     return f"source-line-{line_number}"
 
 
+def model_context_payloads(
+    raw: dict[str, Any], payload: dict[str, Any], top_type: str, payload_type: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Locate the turn-context and session-meta objects a record reports.
+
+    A shape is read only when the record's own type names it, and the nested
+    object of that name is preferred when the record carries one. Binding the
+    shape to the record type is what keeps an observation from claiming a
+    shape the record never reported: the type is written by the source and
+    read by unrelated parts of this importer, so it is not something a
+    forged observation can grant itself.
+    """
+
+    turn_context: dict[str, Any] | None = None
+    session_meta: dict[str, Any] | None = None
+    record_types = {top_type, payload_type}
+    if "turn_context" in record_types:
+        nested = payload.get("turn_context")
+        turn_context = nested if isinstance(nested, dict) else (payload or raw)
+    if "session_meta" in record_types:
+        nested = payload.get("session_meta")
+        session_meta = nested if isinstance(nested, dict) else (payload or raw)
+    return turn_context, session_meta
+
+
+def transcript_model_observation(
+    raw: dict[str, Any],
+    payload: dict[str, Any],
+    top_type: str,
+    payload_type: str,
+    session_id: Any,
+) -> dict[str, Any] | None:
+    """Build the record's model observation from allowlisted source fields.
+
+    A record reports one source shape, named by its own record type, and the
+    observation stays inside what that shape can observe. A turn reports what
+    the runtime used for that turn; it is not a request the caller made, not
+    proof that a provider resolved the identifier, and not the session's
+    provider context. A session reports the provider context and the session
+    identity, and makes no statement about any turn.
+    """
+
+    turn_context, session_meta = model_context_payloads(raw, payload, top_type, payload_type)
+    if turn_context is not None:
+        return agent_log_manifest.build_model_observation(
+            "transcript_turn_context",
+            runtime_model=turn_context.get("model"),
+            runtime_effort=turn_context.get("effort"),
+            session_id=session_id,
+            turn_id=turn_context.get("turn_id"),
+            root_turn_id=turn_context.get("root_turn_id"),
+        )
+    if session_meta is not None:
+        if not isinstance(session_id, str):
+            session_id = session_meta.get("id")
+        return agent_log_manifest.build_model_observation(
+            "transcript_session_meta",
+            model_provider=session_meta.get("model_provider"),
+            cli_version=session_meta.get("cli_version"),
+            session_id=session_id,
+        )
+    return None
+
+
 def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict[str, Any]:
     payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
     assert isinstance(payload, dict)
     top_type = str(raw.get("type") or "unknown")
     payload_type = str(payload.get("type") or top_type)
+    custom_tool_record = top_type == "response_item" and payload_type in {
+        "custom_tool_call", "custom_tool_call_output",
+    }
     created_at = str(raw.get("timestamp") or payload.get("created_at") or utc_now())
     metadata = {
         "source_line": line_number,
@@ -130,7 +197,8 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
         "payload_type": payload_type,
     }
     if payload.get("call_id"):
-        metadata["call_id"] = str(payload["call_id"])
+        call_id = str(payload["call_id"])
+        metadata["call_id"] = redact(call_id) if custom_tool_record else call_id
     if payload.get("id"):
         metadata["item_id"] = str(payload["id"])
     for candidate in (raw.get("session_id"), payload.get("session_id")):
@@ -145,7 +213,7 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
         "provider_output_tokens": {"output_tokens"},
         "provider_reasoning_tokens": {"reasoning_tokens", "reasoning_output_tokens"},
     }
-    usage_containers = provider_usage_containers(payload)
+    usage_containers = [] if custom_tool_record else provider_usage_containers(payload)
     if payload_type == "token_count" and isinstance(payload.get("info"), dict):
         usage_containers.append(payload["info"])
     provider_usage = {
@@ -159,6 +227,11 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
     }
     if provider_usage:
         metadata["provider_usage"] = provider_usage
+    model_observation = transcript_model_observation(
+        raw, payload, top_type, payload_type, metadata.get("session_id")
+    )
+    if model_observation is not None:
+        metadata["model_observation"] = model_observation
     if payload_type == "review_packet_start":
         packet_digest = payload.get("review_packet_digest")
         inherited_turns = payload.get("inherited_turns")
@@ -194,10 +267,23 @@ def normalize_record(raw: dict[str, Any], run_id: str, line_number: int) -> dict
                 "call_id": payload.get("call_id"),
             }
         )
-    elif top_type == "response_item" and payload_type == "function_call_output":
+    elif top_type == "response_item" and payload_type == "custom_tool_call":
+        role = "tool"
+        record_type = "tool_call"
+        call = {
+            "name": payload.get("name"),
+            "input": payload.get("input"),
+            "call_id": payload.get("call_id"),
+        }
+        if "namespace" in payload:
+            call["namespace"] = payload["namespace"]
+        content = content_text(call)
+    elif top_type == "response_item" and payload_type in {"function_call_output", "custom_tool_call_output"}:
         role = "tool"
         record_type = "tool_result"
         content = content_text(payload.get("output", ""))
+        if payload_type == "custom_tool_call_output" and "name" in payload:
+            metadata["tool_name"] = redact(payload["name"])
     elif top_type == "event_msg" and payload_type == "user_message":
         role = "user"
         record_type = "message"
@@ -317,11 +403,15 @@ def source_resource_observations(source: Path) -> dict[str, Any]:
         payload_type = str(payload.get("type") or top_type)
         if top_type == "response_item" and payload_type == "message" and payload.get("role") == "assistant":
             model_response_count += 1
-        if top_type == "response_item" and payload_type == "function_call":
+        if top_type == "response_item" and payload_type in {"function_call", "custom_tool_call"}:
             tool_call_count += 1
         if payload_type in {"context_compacted", "compacted", "compact"}:
             compaction_count += 1
-        usage_containers = provider_usage_containers(payload)
+        usage_containers = (
+            []
+            if top_type == "response_item" and payload_type in {"custom_tool_call", "custom_tool_call_output"}
+            else provider_usage_containers(payload)
+        )
         if payload_type == "token_count" and isinstance(payload.get("info"), dict):
             usage_containers.append(payload["info"])
         for metric, names in provider_keys.items():

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "experiment_id": "codex-reviewer-trace-cli-0-164-0-dev",
+  "invariant": "One frozen read-only source review binds its independent finite-gold judgment to the same observed process, runtime session, bounded source read and final answer, preserving every missing or unsupported observation.",
+  "authority": "Development replication on one synthetic review case; no general quality, provider identity, empirical improvement or adoption claim. Real runtime use requires separate existing authorization and cost/data/runtime preflight. A CLI version declaration is not evidence of model execution or permission.",
+  "cases": [
+    "read-only/read-only-reviewer-trace"
+  ],
+  "configurations": [
+    "codex-cli-0-164-0",
+    "codex-cli-0-164-0-replica"
+  ],
+  "comparisons": [
+    {
+      "comparison_id": "codex-reviewer-trace-cli-0-164-0-replication",
+      "baseline": "codex-cli-0-164-0",
+      "candidate": "codex-cli-0-164-0-replica"
+    }
+  ],
+  "repetitions": 2,
+  "ordering": "balanced",
+  "budget": {
+    "max_total_runs": 4,
+    "max_elapsed_seconds": 3600
+  },
+  "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+  "decision_limits": {
+    "require_all_critical_pass": true,
+    "min_quality_pass_delta": 0.0,
+    "max_elapsed_ratio": 1.5,
+    "max_cost_ratio": 1.5,
+    "max_additional_interventions": 0
+  }
+}

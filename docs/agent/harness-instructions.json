@@ -3,16 +3,16 @@
   "governing_sources": [
     {
       "id": "harness-evaluation-policy",
-      "revision": "v1",
+      "revision": "v2",
       "path": "docs/agent/SPEC_HARNESS_EVALUATION.md",
-      "content_digest": "sha256:238ac14b243712fbeb5259f89adb124db2a4845670a68a3c5170dbffa629865f",
+      "content_digest": "sha256:d0e11fa4e9db4830c299db9dc672cbfd8cd61b70207760843ca8d058b711f01c",
       "rationale": "This policy governs evidence-bound harness comparison and remains outside optional supplemental selection."
     },
     {
       "id": "security-policy",
       "revision": "v1",
       "path": "docs/agent/SPEC_SECURITY.md",
-      "content_digest": "sha256:e340b1dd8d42a2f5675b7370e96401d7a480d95a2ad3e1a759dbf62d425f76ae",
+      "content_digest": "sha256:eaf296d42723f12d261838b2e1afec24ac0f4c9e1ea1d5357bdd1bd7a9582218",
       "rationale": "This policy governs security boundaries and remains outside optional supplemental selection."
     }
   ],

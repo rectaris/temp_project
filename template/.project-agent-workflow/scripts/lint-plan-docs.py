@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,8 +13,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-import planlib
-import plan_validation_commands
+_previous_bytecode_setting = sys.dont_write_bytecode
+try:
+    sys.dont_write_bytecode = True
+    import planlib
+    import plan_validation_commands
+finally:
+    sys.dont_write_bytecode = _previous_bytecode_setting
 
 
 ROOT = planlib.ROOT
@@ -345,17 +351,20 @@ def lint_replan_fields(
 ) -> None:
     primary_invariant = planlib.manifest_scalar(values, "primary_invariant").strip()
     replan_source = planlib.manifest_scalar(values, "replan_source").strip()
+    replan_sources = values["replan_sources"]
     replan_contract = planlib.manifest_scalar(values, "replan_contract").strip()
     integration_gates = values["integration_gates"]
     successor_plans = values["successor_plans"]
     inherited_digests = values["inherited_acceptance_digests"]
     reason_codes = values["replan_reason_codes"]
+    assert isinstance(replan_sources, list)
     assert isinstance(integration_gates, list)
     assert isinstance(successor_plans, list)
     assert isinstance(inherited_digests, list)
     assert isinstance(reason_codes, list)
 
     list_fields = {
+        "replan_sources": replan_sources,
         "integration_gates": integration_gates,
         "successor_plans": successor_plans,
         "inherited_acceptance_digests": inherited_digests,
@@ -376,8 +385,8 @@ def lint_replan_fields(
         fail(f"{path} status: replan_required requires replan_reason_codes")
 
     lineage_present = bool(
-        primary_invariant
-        or replan_source
+        replan_source
+        or replan_sources
         or replan_contract
         or integration_gates
         or successor_plans
@@ -389,8 +398,12 @@ def lint_replan_fields(
         return
     if not primary_invariant or len(primary_invariant) > 200:
         fail(f"{path} replan lineage requires primary_invariant of at most 200 characters")
-    if not REPLAN_SOURCE_RE.fullmatch(replan_source):
+    if bool(replan_source) == bool(replan_sources):
+        fail(f"{path} replan lineage requires exactly one of replan_source or replan_sources")
+    if replan_source and not REPLAN_SOURCE_RE.fullmatch(replan_source):
         fail(f"{path} replan_source must identify a normalized active or replanned plan path")
+    if any(not REPLAN_SOURCE_RE.fullmatch(item) for item in replan_sources):
+        fail(f"{path} replan_sources must contain normalized active or replanned plan paths")
     if not REPLAN_CONTRACT_RE.fullmatch(replan_contract):
         fail(f"{path} replan_contract must identify a normalized replanned contract path")
     if not integration_gates:
@@ -568,6 +581,107 @@ def render_admission_block() -> str:
     return "\n".join(lines)
 
 
+def owner_return_conditions(path: Path) -> dict[str, object]:
+    """Project one selected normative source, never an operation's authority."""
+    if path.is_absolute() or ".." in path.parts or path == Path("."):
+        raise ValueError("owner-return source must be repository-relative")
+    source = ROOT
+    for part in path.parts:
+        source /= part
+        if source.is_symlink():
+            raise ValueError("owner-return source must not use symlinks")
+    if not source.is_file():
+        raise ValueError("owner-return source must be a regular file")
+    raw = source.read_bytes()
+    text = raw.decode("utf-8")
+    headings = []
+    fence: tuple[str, int] | None = None
+    offset = 0
+    markers = {"<!-- owner-return-conditions:start -->", "<!-- owner-return-conditions:end -->"}
+    seen_markers: list[str] = []
+    for line in text.splitlines(keepends=True):
+        if fence is not None:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}[ \t]*\n?", line):
+                fence = None
+        else:
+            if line.strip() in markers:
+                seen_markers.append(line.strip())
+            opening = re.fullmatch(r" {0,3}(`{3,}|~{3,})([^\n]*)\n?", line)
+            header = re.fullmatch(r"( {0,3})(#{1,6})(?:[ \t]+([^\n]*))?\n?", line)
+            if opening is not None:
+                marker, information = opening.groups()
+                if marker[0] == "`" and "`" in information:
+                    raise ValueError("owner-return source has ambiguous fence syntax")
+                fence = marker[0], len(marker)
+            elif ("<!--" in line or re.match(r" {0,3}<[A-Za-z/!?]", line)) and line.strip() not in markers:
+                raise ValueError("owner-return source has an opaque HTML context")
+            elif re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*\n?", line):
+                raise ValueError("owner-return source has ambiguous Setext syntax")
+            elif header is not None:
+                if header.group(1):
+                    raise ValueError("owner-return policy headings must be top-level")
+                title = re.sub(r"[ \t]+#+$", "", (header.group(3) or "").rstrip(" \t")).strip(" \t")
+                headings.append((len(header.group(2)), title, offset, offset + len(line.rstrip("\n"))))
+        offset += len(line)
+    if fence is not None:
+        raise ValueError("owner-return source has an unfinished fence")
+    if seen_markers != ["<!-- owner-return-conditions:start -->", "<!-- owner-return-conditions:end -->"]:
+        raise ValueError("owner-return definition markers must be outside enclosing fences")
+    matches = [entry for entry in headings if entry[1] == "Owner-approved development boundaries"]
+    if len(matches) != 1 or matches[0][0] != 3:
+        raise ValueError("owner-return source needs exactly one boundary section")
+    level, _title, _start, body_start = matches[0]
+    body_start += text[body_start:body_start + 1] == "\n"
+    body_end = next(
+        (start for depth, _name, start, _end in headings if start >= body_start and depth <= level),
+        len(text),
+    )
+    section = text[body_start:body_end]
+    start = "<!-- owner-return-conditions:start -->"
+    end = "<!-- owner-return-conditions:end -->"
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise ValueError("owner-return source needs exactly one definition block")
+    block = re.fullmatch(
+        r"(?s).*?\n" + re.escape(start) + r"\n```json\n(.*?)\n```\n"
+        + re.escape(end) + r"(?:\n.*)?",
+        section,
+    )
+    if block is None:
+        raise ValueError("owner-return definitions must be in their boundary section")
+
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields: dict[str, object] = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError("owner-return definition repeats a field")
+            fields[key] = value
+        return fields
+
+    try:
+        conditions = json.loads(block.group(1), object_pairs_hook=unique_fields)
+    except RecursionError:
+        raise ValueError("owner-return definitions are not readable JSON") from None
+    if not isinstance(conditions, list) or not conditions:
+        raise ValueError("owner-return definitions must be a nonempty list")
+    seen: set[str] = set()
+    for condition in conditions:
+        if not isinstance(condition, dict) or set(condition) != {"id", "condition"}:
+            raise ValueError("owner-return definition needs only id and condition")
+        identifier = condition["id"]
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", identifier):
+            raise ValueError("owner-return definition has an invalid identifier")
+        if identifier in seen:
+            raise ValueError("owner-return definition repeats an identifier")
+        seen.add(identifier)
+        if not isinstance(condition["condition"], str) or not condition["condition"].strip():
+            raise ValueError("owner-return definition needs its condition")
+    return {
+        "source": path.as_posix(),
+        "source_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+        "conditions": conditions,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--next-id", action="store_true", help="print the next available plan id")
@@ -583,6 +697,11 @@ def main() -> int:
         help="require the executable admission record of one plan",
     )
     parser.add_argument("--print-context", metavar="PLAN", help="print shell context for a plan manifest")
+    parser.add_argument(
+        "--print-owner-boundaries",
+        metavar="SPEC",
+        help="print selected owner-return definitions and source digest, not approval",
+    )
     parser.add_argument("--add-active", nargs=2, metavar=("ID", "PATH"), help="add or replace an active index row")
     parser.add_argument("--remove-active", metavar="ID", help="remove an active index row")
     parser.add_argument("--append-checked", nargs=2, metavar=("ID", "PATH"), help="append a checked index row")
@@ -604,6 +723,13 @@ def main() -> int:
         help="validate committed parallel execution group descriptions",
     )
     args = parser.parse_args()
+    if args.print_owner_boundaries is not None:
+        try:
+            result = owner_return_conditions(Path(args.print_owner_boundaries))
+        except (OSError, UnicodeError, ValueError):
+            fail("invalid owner-return definition source")
+        print(json.dumps(result, sort_keys=True))
+        return 0
     if args.next_id:
         print(next_id())
         return 0

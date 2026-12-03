@@ -28,6 +28,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 
@@ -133,6 +134,9 @@ def render_active_index(rows: list[tuple[str, str, str]]) -> str:
 
 SCHEMA_VERSION = 1
 MAX_INPUT_BYTES = 256 * 1024
+SCOPE_DIAGNOSTIC_RESPONSE_BYTES = 8 * 1024 * 1024
+SCOPE_DIAGNOSTIC_STDERR_BYTES = 64 * 1024
+SCOPE_DIAGNOSTIC_TIMEOUT = 30
 PROFILE_ROOT = "root"
 PROFILE_GENERATED = "generated"
 PROFILES = (PROFILE_ROOT, PROFILE_GENERATED)
@@ -226,7 +230,11 @@ COMMON_REQUIRED_KEYS = (
 COMMON_OPTIONAL_KEYS = (
     "integration_gates",
     "validation_notes",
+    "standing_continuation_authorization",
 )
+# The owner's verbatim words that count as the standing continuation
+# authorization at plan start. Bounded like the execution ledger's quotation.
+STANDING_AUTHORIZATION_MAX_BYTES = 400
 PROFILE_REQUIRED_KEYS = {
     PROFILE_ROOT: ("primary_invariant", "implementation_tier"),
     PROFILE_GENERATED: ("target_json", "acceptance_focus", "problem", "goal",
@@ -234,7 +242,7 @@ PROFILE_REQUIRED_KEYS = {
 }
 PROFILE_OPTIONAL_KEYS = {
     PROFILE_ROOT: ("implementation_risk", "implementation_ambiguity", "preservation_scope"),
-    PROFILE_GENERATED: (),
+    PROFILE_GENERATED: ("primary_invariant",),
 }
 LEGACY_PLACEHOLDER_KEYS = frozenset(
     {
@@ -568,6 +576,7 @@ def build_document(
         data["acceptance_items"],
         witnesses,
         allow_placeholder="acceptance_items" in placeholder_keys,
+        allow_unassigned=lifecycle == "backlog" and not legacy,
     )
     requirements = build_requirements(
         data["requirements"], write_paths, conditions, acceptance_items
@@ -617,7 +626,12 @@ def build_document(
     validation_witness_map = build_validation_witness_map(
         acceptance_ids, acceptance_items, witnesses, focused, validation
     )
-    if validation_witness_map and len(set(acceptance_texts)) != len(acceptance_texts):
+    unassigned = [
+        {"acceptance_sha256": text_digest(acceptance_items[item]["text"]),
+         "reason": acceptance_items[item]["unassigned_reason"]}
+        for item in acceptance_ids if "unassigned_reason" in acceptance_items[item]
+    ]
+    if (validation_witness_map or unassigned) and len(set(acceptance_texts)) != len(acceptance_texts):
         raise AuthoringError("acceptance items must be unique before witness mapping")
 
     document: dict[str, Any] = {
@@ -660,10 +674,30 @@ def build_document(
             data.get("validation_notes", []), "validation_notes", MAX_SECTION_ENTRIES, MAX_SECTION_BYTES
         ),
     }
-    if profile == PROFILE_ROOT:
+    if unassigned:
+        document["validation_witness_unassigned"] = unassigned
+    if "standing_continuation_authorization" in data:
+        standing = bounded_text(
+            data["standing_continuation_authorization"],
+            "standing_continuation_authorization",
+            STANDING_AUTHORIZATION_MAX_BYTES,
+        )
+        # The execution ledger also refuses a dotted spelling such as "t.b.d."
+        # and any character that splits a line, such as U+2028.
+        if standing.lower() in ADMISSION_PLACEHOLDER_VALUES:
+            raise AuthoringError(
+                "standing_continuation_authorization must not be a placeholder value"
+            )
+        if standing.splitlines() != [standing]:
+            raise AuthoringError(
+                "standing_continuation_authorization must stay on one line"
+            )
+        document["standing_continuation_authorization"] = standing
+    if "primary_invariant" in data:
         document["primary_invariant"] = bounded_text(
             data["primary_invariant"], "primary_invariant", MAX_TEXT_BYTES
         )
+    if profile == PROFILE_ROOT:
         tier = data["implementation_tier"]
         if tier not in IMPLEMENTATION_TIER_VALUES:
             raise AuthoringError("implementation_tier must be 0, 1, or 2")
@@ -867,6 +901,7 @@ def build_acceptance_items(
     witnesses: dict[str, dict[str, str]],
     *,
     allow_placeholder: bool,
+    allow_unassigned: bool = False,
 ) -> dict[str, dict[str, str]]:
     entries = bounded_list(value, "acceptance_items", MAX_ACCEPTANCE_ITEMS)
     items: dict[str, dict[str, str]] = {}
@@ -874,7 +909,7 @@ def build_acceptance_items(
     for index, item in enumerate(entries, start=1):
         label = f"acceptance_items entry {index}"
         record = exact_object(
-            item, label, {"id", "text"}, {"witness", "stage", "authoritative_only_reason"}
+            item, label, {"id", "text"}, {"witness", "stage", "authoritative_only_reason", "unassigned_reason"}
         )
         identifier = bounded_identifier(record["id"], f"{label} id")
         if identifier in items:
@@ -883,7 +918,20 @@ def build_acceptance_items(
             record["text"], f"{label} text", MAX_TEXT_BYTES, allow_placeholder=allow_placeholder
         )
         entry: dict[str, str] = {"id": identifier, "text": text, "witness": "", "stage": ""}
-        if "witness" in record or "stage" in record:
+        if "unassigned_reason" in record:
+            if not allow_unassigned:
+                raise AuthoringError(f"{label} unassigned verification requires unstarted backlog")
+            if any(key in record for key in ("witness", "stage", "authoritative_only_reason")):
+                raise AuthoringError(f"{label} conflicts with assigned verification")
+            entry["unassigned_reason"] = bounded_text(
+                record["unassigned_reason"], f"{label} unassigned_reason",
+                VALIDATION_WITNESS_REASON_MAX_BYTES,
+            )
+            reason = entry["unassigned_reason"]
+            if is_placeholder(reason.replace(".", "")) or reason.splitlines() != [reason]:
+                raise AuthoringError(f"{label} unassigned_reason must be a concrete single-line reason")
+            mapped.add(False)
+        elif "witness" in record or "stage" in record:
             witness = bounded_identifier(record.get("witness"), f"{label} witness")
             if witness not in witnesses:
                 raise AuthoringError(f"{label} names an undeclared witness: {witness!r}")
@@ -912,7 +960,7 @@ def build_acceptance_items(
                 raise AuthoringError(f"{label} declares a reason without a witness")
             mapped.add(False)
         items[identifier] = entry
-    if len(mapped) != 1:
+    if len(mapped) != 1 and not allow_unassigned:
         raise AuthoringError("acceptance_items must either all declare witnesses or none of them")
     return items
 
@@ -1004,7 +1052,7 @@ def build_validation_witness_map(
     for identifier in acceptance_ids:
         item = acceptance_items[identifier]
         if not item["stage"]:
-            return []
+            continue
         command = witnesses[item["witness"]]["command"]
         stage = item["stage"]
         record = {"acceptance_sha256": text_digest(item["text"]), "stage": stage, "witness": command}
@@ -1050,7 +1098,7 @@ def locate_validation_commands() -> Any:
             continue
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        exec(compile(candidate.read_bytes(), str(candidate), "exec"), module.__dict__)
         return module
     raise AuthoringError("could not locate plan_validation_commands.py beside this command")
 
@@ -1091,6 +1139,7 @@ def render_root_plan(document: dict[str, Any]) -> str:
     for key in ("implementation_risk", "implementation_ambiguity"):
         if key in document:
             lines.append(f"{key}: {document[key]}")
+    lines.extend(standing_authorization_line(document))
     lines.append(f"plan_purpose: {document['plan_purpose']}")
     lines.extend(
         manifest_list(
@@ -1116,14 +1165,18 @@ def render_root_plan(document: dict[str, Any]) -> str:
     lines.extend(manifest_list("focused_validation", document["focused_validation"]))
     lines.extend(manifest_list("validation", document["validation"]))
     lines.extend(manifest_list("acceptance", document["acceptance"]))
-    if document["validation_witness_map"]:
+    if document["validation_witness_map"] or document.get("validation_witness_unassigned"):
         lines.append("validation_witness_schema: 1")
-        lines.extend(
-            manifest_list(
+        if document["validation_witness_map"]:
+            lines.extend(manifest_list(
                 "validation_witness_map",
                 [compact_json(record) for record in document["validation_witness_map"]],
-            )
-        )
+            ))
+        if document.get("validation_witness_unassigned"):
+            lines.extend(manifest_list(
+                "validation_witness_unassigned",
+                [compact_json(record) for record in document["validation_witness_unassigned"]],
+            ))
     if document["integration_gates"]:
         lines.extend(manifest_list("integration_gates", document["integration_gates"]))
     lines.append(f"checked_summary_ja: {document['summary_ja']}")
@@ -1137,10 +1190,13 @@ def render_root_plan(document: dict[str, Any]) -> str:
 def render_generated_plan(document: dict[str, Any]) -> str:
     lines = [f"# {document['summary']}", ""]
     lines.append(f"status: {document['status']}")
+    if "primary_invariant" in document:
+        lines.append(f"primary_invariant: {document['primary_invariant']}")
     lines.extend(manifest_list("task_types", document["task_types"]))
     lines.append(f"review_class: {document['review_class']}")
     lines.append(f"human_design_required: {document['human_design_required']}")
     lines.append(f"human_approval_status: {document['human_approval_status']}")
+    lines.extend(standing_authorization_line(document))
     lines.append(f"plan_purpose: {document['plan_purpose']}")
     lines.extend(manifest_list("write_scope", document["write_scope"]))
     lines.extend(manifest_list("focused_validation", document["focused_validation"]))
@@ -1167,14 +1223,18 @@ def render_generated_plan(document: dict[str, Any]) -> str:
     lines.extend(manifest_list("validation", document["validation"]))
     lines.extend(manifest_list("acceptance", document["acceptance"]))
     lines.extend(manifest_list("acceptance_focus", document["acceptance_focus"]))
-    if document["validation_witness_map"]:
+    if document["validation_witness_map"] or document.get("validation_witness_unassigned"):
         lines.append("validation_witness_schema: 1")
-        lines.extend(
-            manifest_list(
+        if document["validation_witness_map"]:
+            lines.extend(manifest_list(
                 "validation_witness_map",
                 [compact_json(record) for record in document["validation_witness_map"]],
-            )
-        )
+            ))
+        if document.get("validation_witness_unassigned"):
+            lines.extend(manifest_list(
+                "validation_witness_unassigned",
+                [compact_json(record) for record in document["validation_witness_unassigned"]],
+            ))
     if document["integration_gates"]:
         lines.extend(manifest_list("integration_gates", document["integration_gates"]))
     lines.append(f"checked_summary_ja: {document['summary_ja']}")
@@ -1189,6 +1249,12 @@ def render_generated_plan(document: dict[str, Any]) -> str:
     lines.extend(f"- {note}" for note in document["validation_notes"])
     lines.append("")
     return "\n".join(lines)
+
+
+def standing_authorization_line(document: dict[str, Any]) -> list[str]:
+    if "standing_continuation_authorization" not in document:
+        return []
+    return [f"standing_continuation_authorization: {document['standing_continuation_authorization']}"]
 
 
 def bullet_section(heading: str, items: list[str]) -> list[str]:
@@ -1228,8 +1294,14 @@ def render_report(document: dict[str, Any], digest: str, *, next_plan_id: str, p
         f"next-plan-id: {next_plan_id}",
         f"target-path: {plan_path}",
     ]
+    if document.get("validation_witness_unassigned"):
+        lines.append("implementation-admission: blocked (unassigned verification)")
     for index, requirement in enumerate(document["requirements"], start=1):
         lines.append(f"requirement {index} [{requirement['id']}]: {requirement['text']}")
+        pending = any(
+            "unassigned_reason" in document["acceptance_items"][item]
+            for item in requirement["acceptance_items"]
+        )
         for position, identifier in enumerate(requirement["write_paths"], start=1):
             path = document["write_paths"][identifier]["path"]
             lines.append(f"  write-path {position} [{identifier}]: {path}")
@@ -1240,10 +1312,20 @@ def render_report(document: dict[str, Any], digest: str, *, next_plan_id: str, p
             lines.append(f"    condition-sha256: {text_digest(condition['text'])}")
             lines.append(f"    witness-command [{witness['id']}]: {witness['command']}")
             lines.append(f"    claimed-witness-behavior: {witness['claim']}")
+            if pending:
+                lines.append(
+                    "    completion-witness-status: unfulfilled draft; "
+                    "no acceptance evidence while verification is unassigned"
+                )
         for position, identifier in enumerate(requirement["acceptance_items"], start=1):
             item = document["acceptance_items"][identifier]
             lines.append(f"  acceptance-item {position} [{identifier}]: {item['text']}")
             lines.append(f"    acceptance-sha256: {text_digest(item['text'])}")
+            if "unassigned_reason" in item:
+                lines.append("    verification-status: unassigned (not acceptance evidence)")
+                lines.append(f"    unassigned-reason: {item['unassigned_reason']}")
+                lines.append("    witness-command: none (verification remains unassigned)")
+                continue
             if not item["stage"]:
                 lines.append("    witness-command: none (legacy authoring placeholder)")
                 continue
@@ -1313,8 +1395,8 @@ def reserve_plan_identifier(root: Path, document: dict[str, Any], digest: str) -
     Allocation reads the exact published source state and the live cross-worktree
     reservations rather than this checkout's files, so a stale or ahead working
     tree cannot hand the same identifier to two linked worktrees. The reservation
-    is keyed by the checked input digest, so the identifier a check reports is the
-    identifier its own write consumes, and publication is what releases it.
+    is reused per worktree and target, replacing the checked input digest on each
+    check. Writing verifies that digest without replacing or allocating it.
     """
 
     if not shared_lifecycle_state_available(root):
@@ -1329,6 +1411,22 @@ def reserve_plan_identifier(root: Path, document: dict[str, Any], digest: str) -
     if PLAN_ID_RE.fullmatch(plan_id) is None:
         raise AuthoringError(f"reserved plan identifier is malformed: {plan_id!r}")
     return plan_id
+
+
+def checked_plan_identifier(root: Path, document: dict[str, Any], digest: str) -> str:
+    """Require the reservation from check, leaving a superseded draft refused."""
+
+    if not shared_lifecycle_state_available(root):
+        return next_plan_id(root)
+    guard = locate_worktree_guard()
+    try:
+        reservation = guard.checked_plan_id_reservation(
+            root, input_digest=digest,
+            lifecycle=document["lifecycle"], slug=document["slug"],
+        )
+    except guard.WorktreeError as exc:
+        raise AuthoringError(str(exc)) from exc
+    return reservation["plan_id"]
 
 
 def plan_relative_path(document: dict[str, Any], plan_id: str) -> str:
@@ -1383,8 +1481,331 @@ def reject_symlinked_declared_paths(root: Path, document: dict[str, Any]) -> Non
             reject_symlinked_components(root, relative, label)
 
 
+def _probe_scope_child_observation(deadline: float, ctypes_module: Any) -> None:
+    """Prove observation and signalling through an atomically acquired process FD."""
+    import errno
+    import signal
+    import time
+
+    if sys.platform != "linux":
+        raise AuthoringError("scope diagnostic requires native atomic process-descriptor support")
+    try:
+        library = ctypes_module.CDLL(None, use_errno=True)
+        spawn = library.pidfd_spawn
+        spawn.argtypes = [ctypes_module.POINTER(ctypes_module.c_int), ctypes_module.c_char_p,
+                          ctypes_module.c_void_p, ctypes_module.c_void_p,
+                          ctypes_module.POINTER(ctypes_module.c_char_p),
+                          ctypes_module.POINTER(ctypes_module.c_char_p)]
+        spawn.restype = ctypes_module.c_int
+        open_descriptor = library.pidfd_open
+        open_descriptor.argtypes = [ctypes_module.c_int, ctypes_module.c_uint]
+        open_descriptor.restype = ctypes_module.c_int
+        send_signal = library.pidfd_send_signal
+        send_signal.argtypes = [ctypes_module.c_int, ctypes_module.c_int,
+                                ctypes_module.c_void_p, ctypes_module.c_uint]
+        send_signal.restype = ctypes_module.c_int
+    except (AttributeError, OSError) as exc:
+        raise AuthoringError("scope diagnostic requires native atomic process-descriptor support") from exc
+
+    # Linux idtype_t value; exercise it before creating any probe, including on
+    # interpreters whose build headers did not expose os.P_PIDFD.
+    descriptor_type = getattr(os, "P_PIDFD", 3)
+    self_descriptor = open_descriptor(os.getpid(), 0)
+    if self_descriptor < 0:
+        raise AuthoringError("scope diagnostic cannot acquire a native process descriptor")
+    try:
+        try:
+            os.waitid(descriptor_type, self_descriptor, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            pass  # A descriptor for this caller is deliberately not a child.
+        except OSError as exc:
+            raise AuthoringError("scope native non-reaping child observation is unavailable") from exc
+        else:
+            raise AuthoringError("scope process-descriptor child identity is unavailable")
+        # Test syscall availability without creating a child or sending a signal.
+        if send_signal(self_descriptor, 0, None, 0) < 0:
+            raise AuthoringError("scope native process-descriptor signalling is unavailable")
+    finally:
+        os.close(self_descriptor)
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AuthoringError("scope child-observation probe exceeded its time budget")
+    observation_deadline = deadline - min(0.5, remaining / 4)
+    words = [os.fsencode(sys.executable), b"-I", b"-S", b"-B", b"-X", b"utf8",
+             b"-c", b"import os; os.setsid(); os._exit(0)"]
+    arguments = (ctypes_module.c_char_p * (len(words) + 1))(*words, None)
+    environment = (ctypes_module.c_char_p * 3)(b"PATH=/usr/bin:/bin", b"LC_ALL=C.UTF-8", None)
+    returned_descriptor = ctypes_module.c_int(-1)
+    status = spawn(ctypes_module.byref(returned_descriptor), words[0], None, None,
+                   arguments, environment)
+    if status:
+        raise AuthoringError(f"scope child-observation probe could not start: {os.strerror(status)}")
+    descriptor = returned_descriptor.value
+    if descriptor < 0:
+        raise AuthoringError("scope child-observation probe returned no owned process descriptor")
+    reaped = False
+    observed_exit = None
+    try:
+        try:
+            while True:
+                remaining = observation_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AuthoringError("scope child-observation probe exceeded its time budget")
+                observed = os.waitid(descriptor_type, descriptor,
+                                     os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if observed is not None:
+                    observed_exit = observed
+                    break
+                time.sleep(min(0.01, remaining))
+            repeated = os.waitid(descriptor_type, descriptor,
+                                 os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if (observed.si_code != os.CLD_EXITED or observed.si_status != 0
+                    or repeated != observed):
+                raise AuthoringError("scope child-observation probe did not preserve a waitable exit")
+            numeric_observation = os.waitid(os.P_PID, observed.si_pid,
+                                           os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if numeric_observation != observed:
+                raise AuthoringError("scope diagnostic leader observation is unavailable")
+            # Exercise the exact cleanup signal on an already observed, unreaped
+            # exit: refusal cannot strand a deliberately stopped probe.
+            if send_signal(descriptor, signal.SIGKILL, None, 0) < 0:
+                raise AuthoringError("scope native process-descriptor termination is unavailable")
+            if os.waitid(descriptor_type, descriptor,
+                         os.WEXITED | os.WNOHANG | os.WNOWAIT) != observed:
+                raise AuthoringError("scope signal probe did not preserve its waitable exit")
+            # The fixed probe created its own session. Its unreaped, FD-observed
+            # leader pins this group identity while the helper's exact killpg
+            # syscall is exercised against the already-exited probe group.
+            if (os.getpgid(observed.si_pid) != observed.si_pid
+                    or os.getsid(observed.si_pid) != observed.si_pid):
+                raise AuthoringError("scope probe has no verified independent process group")
+            os.killpg(observed.si_pid, signal.SIGKILL)
+            if os.waitid(descriptor_type, descriptor,
+                         os.WEXITED | os.WNOHANG | os.WNOWAIT) != observed:
+                raise AuthoringError("scope group signal probe lost its waitable exit")
+            waited = os.waitid(descriptor_type, descriptor, os.WEXITED | os.WNOHANG)
+            if waited != observed:
+                raise AuthoringError("scope child-observation probe did not reap its original exit")
+            reaped = True
+        except OSError as exc:
+            raise AuthoringError(f"scope non-reaping child observation is unavailable: {exc}") from exc
+    finally:
+        try:
+            if not reaped:
+                if observed_exit is None and send_signal(descriptor, signal.SIGKILL, None, 0) < 0:
+                    error = ctypes_module.get_errno()
+                    if error != errno.ESRCH:
+                        raise AuthoringError("scope child-observation probe termination is unconfirmed")
+                while True:
+                    try:
+                        waited = os.waitid(descriptor_type, descriptor, os.WEXITED | os.WNOHANG)
+                    except ChildProcessError:
+                        reaped = True
+                        break
+                    if waited is not None:
+                        reaped = True
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise AuthoringError("scope child-observation probe cleanup exceeded its time budget")
+                    time.sleep(min(0.01, remaining))
+        finally:
+            os.close(descriptor)
+
+
+def _scope_child_observation_deadline() -> float:
+    """Prove diagnostic child ownership before command-side Git or reservations."""
+    import ctypes
+    import signal
+    import time
+
+    required = ("waitpid", "waitid", "getpgid", "getsid", "killpg",
+                "P_PID", "WEXITED", "WNOHANG", "WNOWAIT", "CLD_EXITED")
+    if not all(hasattr(os, name) for name in required):
+        raise AuthoringError("scope diagnostic requires non-reaping POSIX child observation")
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise AuthoringError("scope diagnostic requires default SIGCHLD ownership")
+    deadline = time.monotonic() + SCOPE_DIAGNOSTIC_TIMEOUT
+    _probe_scope_child_observation(deadline, ctypes)
+    return deadline
+
+def _scope_candidate_report(root: Path, paths: list[str], profile: str, deadline: float) -> str:
+    import selectors
+    import signal
+    import subprocess
+    import time
+
+    remaining = max(0.0, deadline - time.monotonic())
+    work_deadline = deadline - min(0.5, remaining / 4)
+    helper = Path(__file__).resolve().with_name("plan_scope_candidates.py")
+    if not helper.is_file() or helper.is_symlink():
+        raise AuthoringError("scope candidate helper is unavailable")
+
+    # These are runtime roles, not filename exclusions from the data reader.
+    runtime_paths = {helper.resolve(), Path(__file__).resolve()}
+    runtime_files = [sys.argv[0], sys.executable]
+    for module in tuple(sys.modules.values()):
+        if module is None:
+            continue
+        try:
+            # Stored metadata must not invoke a lazy module's attribute hooks.
+            namespace = ModuleType.__dict__["__dict__"].__get__(module, ModuleType)
+        except (AttributeError, TypeError):
+            continue
+        runtime_files.extend((namespace.get("__file__"), namespace.get("__cached__")))
+    for filename in runtime_files:
+        if filename is None:
+            continue
+        if type(filename) is bytes:
+            filename = os.fsdecode(filename)
+        elif type(filename) is not str:
+            raise AuthoringError("scope diagnostic runtime metadata path is unsupported")
+        try:
+            runtime_paths.add(Path(filename).resolve(strict=True))
+        except (OSError, RuntimeError, ValueError):
+            pass
+    runtime_identities = set()
+    for path in runtime_paths:
+        try:
+            metadata = path.stat()
+            runtime_identities.add((metadata.st_dev, metadata.st_ino))
+        except OSError:
+            pass
+    for relative in paths:
+        target = root / relative
+        try:
+            metadata = target.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if (target.resolve() in runtime_paths
+                or (metadata.st_dev, metadata.st_ino) in runtime_identities):
+            raise AuthoringError(
+                "scope diagnostic runtime overlaps inspected data; select a separately "
+                "accepted analyzer and runtime outside that data, and pass --root"
+            )
+
+    payload = json.dumps({"root": str(root), "profile": profile, "paths": paths}).encode("utf-8")
+    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    process = None
+    group_owned = False
+    group_signalled = False
+
+    def observe_leader():
+        nonlocal group_owned
+        try:
+            observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except OSError:
+            group_owned = False
+            raise
+        group_owned = True
+        return observed
+
+    def terminate_owned_group() -> None:
+        nonlocal group_signalled
+        if group_owned and not group_signalled:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            group_signalled = True
+
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(helper), str(root), *paths],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={"PATH": os.defpath, "LC_ALL": "C"}, cwd=root,
+            start_new_session=True, bufsize=0,
+        )
+        leader_state = observe_leader()
+        with selectors.DefaultSelector() as selector:
+            for stream, events, name in (
+                (process.stdin, selectors.EVENT_WRITE, "stdin"),
+                (process.stdout, selectors.EVENT_READ, "stdout"),
+                (process.stderr, selectors.EVENT_READ, "stderr"),
+            ):
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, events, name)
+            offset = 0
+            while selector.get_map():
+                if leader_state is None:
+                    leader_state = observe_leader()
+                if leader_state is not None:
+                    terminate_owned_group()
+                remaining = work_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AuthoringError("scope diagnostic exceeded its time budget")
+                interval = remaining if leader_state is not None else min(0.01, remaining)
+                for key, _ in selector.select(interval):
+                    stream, name = key.fileobj, key.data
+                    if name == "stdin":
+                        try:
+                            offset += os.write(stream.fileno(), payload[offset:offset + 65536])
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:
+                            offset = len(payload)
+                        if offset == len(payload):
+                            selector.unregister(stream)
+                            stream.close()
+                        continue
+                    try:
+                        chunk = os.read(stream.fileno(), 65536)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        selector.unregister(stream)
+                        stream.close()
+                        continue
+                    if (sum(map(len, buffers.values())) + len(chunk)
+                            > SCOPE_DIAGNOSTIC_RESPONSE_BYTES):
+                        raise AuthoringError("scope diagnostic exceeded its response byte budget")
+                    if name == "stderr" and len(buffers[name]) + len(chunk) > SCOPE_DIAGNOSTIC_STDERR_BYTES:
+                        raise AuthoringError("scope diagnostic exceeded its stderr byte budget")
+                    buffers[name].extend(chunk)
+        while leader_state is None:
+            remaining = work_deadline - time.monotonic()
+            if remaining <= 0:
+                raise AuthoringError("scope diagnostic exceeded its time budget")
+            leader_state = observe_leader()
+            if leader_state is None:
+                time.sleep(min(0.01, remaining))
+    except OSError as exc:
+        raise AuthoringError(f"scope diagnostic could not run: {exc}") from exc
+    finally:
+        if process is not None:
+            # WNOWAIT keeps the leader's PID owned until residual-group cleanup
+            # finishes, even after a successful exit with all pipes closed.
+            try:
+                if process.returncode is None and group_owned:
+                    terminate_owned_group()
+                    while True:
+                        observed = observe_leader()
+                        if observed is not None:
+                            process.wait(timeout=0)
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise AuthoringError("scope diagnostic group cleanup exceeded its time budget")
+                        time.sleep(min(0.01, remaining))
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise AuthoringError("scope diagnostic owned-child cleanup is unconfirmed") from exc
+            finally:
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    stream.close()
+    if process.returncode:
+        detail = buffers["stderr"].decode("utf-8", "replace").strip().splitlines()
+        raise AuthoringError(
+            "scope diagnostic failed: "
+            + (detail[-1] if detail else f"exit {process.returncode}")
+        )
+    return buffers["stdout"].decode("utf-8")
+
+
+
 def check_authoring_input(
-    root: Path, input_path: Path, *, profile: str, interface: str = STRUCTURED_INTERFACE
+    root: Path, input_path: Path, *, profile: str, interface: str = STRUCTURED_INTERFACE,
+    scope_candidates: bool = False,
 ) -> tuple[str, str]:
     """Report the checked correspondence and derived digest without writing."""
 
@@ -1393,12 +1814,20 @@ def check_authoring_input(
     document = build_document(parse_input(raw), profile=profile, interface=interface)
     reject_symlinked_declared_paths(root, document)
     read_index_rows(root)
+    if scope_candidates:
+        scope_deadline = _scope_child_observation_deadline()
     plan_id = reserve_plan_identifier(root, document, digest)
     relative = plan_relative_path(document, plan_id)
     if (root / relative).exists():
         raise AuthoringError(f"plan target is already occupied: {relative}")
     render_plan(document, plan_id)
-    return digest, render_report(document, digest, next_plan_id=plan_id, plan_path=relative)
+    report = render_report(document, digest, next_plan_id=plan_id, plan_path=relative)
+    if scope_candidates:
+        # The ordinary human report can also contain admitted Unicode line
+        # separators; do not let those inject diagnostic-prefixed records.
+        report = report.translate({0x85: r"\u0085", 0x2028: r"\u2028", 0x2029: r"\u2029"})
+        report += _scope_candidate_report(root, document["write_scope"], profile, scope_deadline)
+    return digest, report
 
 
 def write_authoring_input(
@@ -1429,7 +1858,7 @@ def write_authoring_input(
     with lifecycle_lock(root):
         reject_symlinked_declared_paths(root, document)
         rows = read_index_rows(root)
-        plan_id = reserve_plan_identifier(root, document, digest)
+        plan_id = checked_plan_identifier(root, document, digest)
         relative = plan_relative_path(document, plan_id)
         reject_symlinked_components(root, relative, "plan target")
         target = root / relative
@@ -1572,6 +2001,8 @@ def main(argv: list[str] | None = None, *, default_profile: str | None = None) -
     check = commands.add_parser("check", help="report the checked correspondence without writing")
     check.add_argument("--input", required=True)
     check.add_argument("--print-digest", action="store_true")
+    check.add_argument("--scope-candidates", action="store_true",
+                       help="report advisory scope candidates from existing registrations; no write authority")
 
     write = commands.add_parser("write", help="render the plan from the exact checked bytes")
     write.add_argument("--input", required=True)
@@ -1610,6 +2041,7 @@ def main(argv: list[str] | None = None, *, default_profile: str | None = None) -
                 Path(args.input),
                 profile=args.profile,
                 interface=getattr(args, "authoring_interface", STRUCTURED_INTERFACE),
+                scope_candidates=args.scope_candidates and not args.print_digest,
             )
             if args.print_digest:
                 print(digest)

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import copy
 import hashlib
 import importlib.util
@@ -17,6 +18,8 @@ import tempfile
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +68,7 @@ ADMISSION_LIST_KEYS = {
     "feasibility_evidence",
     "completion_conditions",
     "completion_witness_map",
+    "validation_witness_unassigned",
 }
 TIER_ONE_VALUE = "1"
 PLAN_FILE_RE = re.compile(r"([0-9]{3})-[a-z0-9][a-z0-9-]*\.md")
@@ -86,23 +90,6 @@ REVIEW_CONTINUATION_CLAUSE = (
     "exact unchanged plan path and digest, source HEAD, primary invariant, "
     "implementation mode, and a mode-0600 authorization record."
 )
-MCP_SCENARIO_IDS = {
-    "same-context-success",
-    "sandbox-credential-failure-host-success",
-    "authenticated-provider-permission-denial",
-    "provider-change-after-preflight",
-    "command-boundary-change-after-preflight",
-    "account-change-after-preflight",
-    "credential-source-change-after-preflight",
-    "saved-prefix-without-task-authorization",
-    "host-preflight-without-project-authorization",
-    "identity-read-with-authenticated-premise",
-    "identity-read-prerequisite-write-reuse",
-    "identity-read-exact-source-mismatch",
-    "unavailable-fallback",
-    "duplicate-write-prevention",
-    "credential-persistence-attempt",
-}
 
 REQUIRED_ROOT_FILES = [
     ".codex/config.toml",
@@ -189,10 +176,12 @@ REQUIRED_ROOT_FILES = [
 ]
 
 REUSABLE_SKILLS = (
+    "capability-delegate",
     "decision-audit",
     "define-referents-first",
     "graph-memory",
     "implementation-guidelines",
+    "inspect-agent-session",
     "linear-ops",
     "mcp-ops",
     "natural-japanese",
@@ -201,82 +190,6 @@ REUSABLE_SKILLS = (
     "write-for-reader",
 )
 
-# --- decision-reuse routing: expectations are owned here, never by the fixture ---
-DECISION_REUSE_FIXTURE = "tests/fixtures/agent-policy-routing/scenarios.json"
-DECISION_REUSE_REFERENCE = ".codex/skills/decision-audit/references/implementation-preflight.md"
-DECISION_REUSE_GENERATED_REFERENCE = (
-    ".project-agent-workflow/skills/decision-audit/references/implementation-preflight.md"
-)
-DECISION_REUSE_AUTHORIZATIONS = (
-    "reuse_accepted_decision",
-    "require_explicit_authorization",
-    "stop_before_repair_classification",
-    "stop_for_owner_decision",
-)
-DECISION_REUSE_SECTIONS = (
-    "## Accepted Decision Reuse",
-    "## Requirement, Scope, Condition, And Witness Preflight",
-    "## Exact Failure Reproduction",
-)
-DECISION_REUSE_INSUFFICIENT_RECORD = (
-    "If the decision record cannot establish any one of these four conditions, "
-    "do not reuse the decision; treat it as not yet made and run the decision audit."
-)
-# Each required case binds one fixed authorization expectation and the policy
-# file that decides it. Neither may be renegotiated by editing the fixture.
-DECISION_REUSE_REQUIRED_CASES = {
-    "reuse-unchanged-authorized-work": (
-        "reuse_accepted_decision",
-        ("docs/agent/SPEC_DECISION_AUDIT.md",),
-    ),
-    "reauthorize-changed-requirements": (
-        "require_explicit_authorization",
-        ("docs/agent/SPEC_PLAN_WORKFLOW.md",),
-    ),
-    "reauthorize-changed-safety-conditions": (
-        "require_explicit_authorization",
-        ("docs/agent/SPEC_SECURITY.md",),
-    ),
-    "reauthorize-expanded-external-effects": (
-        "require_explicit_authorization",
-        ("docs/agent/SPEC_SECURITY.md",),
-    ),
-    "reproduce-before-formal-diagnosis": (
-        "stop_before_repair_classification",
-        ("docs/agent/SPEC_PLAN_WORKFLOW.md",),
-    ),
-    "stop-on-exhausted-review-budget": (
-        "stop_for_owner_decision",
-        ("docs/agent/SPEC_PLAN_WORKFLOW.md",),
-    ),
-}
-DECISION_REUSE_REQUIRED_POLICY_REFERENCES = (
-    "docs/agent/SPEC_PLAN_WORKFLOW.md",
-    "docs/agent/SPEC_SECURITY.md",
-    "docs/agent/SPEC_DECISION_AUDIT.md",
-)
-# The routed instruction itself, not just the path. Each entry must appear as a
-# whole line, including its exact leading indentation, so neither a negated
-# instruction nor a re-indented one that Markdown reads as a code block or as
-# foreign list content can satisfy it.
-DECISION_REUSE_SKILL_INSTRUCTIONS = {
-    ".codex/skills/decision-audit/SKILL.md": (
-        "Read `references/implementation-preflight.md` when the audit is about to become"
-        " work: when a settled decision would be reopened, before writing long plan prose,"
-        " or after a formal validation failure.",
-    ),
-    ".codex/skills/implementation-guidelines/SKILL.md": (
-        "- Read `{reference}` before reopening an already accepted decision and before"
-        " writing long plan prose.",
-        "- After a formal validation failure, reproduce the exact failure as described in"
-        " `{reference}` before proposing a repair.",
-    ),
-    ".codex/skills/sequential-plan-orchestrator/SKILL.md": (
-        "   Read `{reference}` before classifying a repair, before reopening a settled"
-        " decision, and before asking for approval that the unchanged authorization"
-        " already covers.",
-    ),
-}
 
 REQUIRED_AGENT_RULES = [
     "docs/agent/spec-index.yaml",
@@ -492,6 +405,59 @@ def read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def _require_shared_contract_origin(module: object, source: Path) -> None:
+    filename = getattr(module, "__file__", None)
+    origin = getattr(getattr(module, "__spec__", None), "origin", None)
+    if (
+        not isinstance(filename, str)
+        or not isinstance(origin, str)
+        or Path(filename).resolve() != source
+        or Path(origin).resolve() != source
+    ):
+        fail(f"shared validation contract origin differs from this checkout: {source.name}")
+
+
+def _checked_shared_contracts():
+    import project_workflow
+
+    directory = (Path(__file__).resolve().parent / "project_workflow").resolve()
+    package_source = getattr(project_workflow, "__file__", None)
+    if (
+        not isinstance(package_source, str)
+        or Path(package_source).resolve() != directory / "__init__.py"
+        or tuple(Path(path).resolve() for path in project_workflow.__path__) != (directory,)
+    ):
+        fail("shared validation package origin differs from this checkout")
+    decision_cached = "project_workflow.decision_reuse_contract" in sys.modules
+    mcp_cached = "project_workflow.mcp_scenarios" in sys.modules
+    from project_workflow import decision_reuse_contract
+    from project_workflow import mcp_scenarios
+
+    for module, filename, cached in (
+        (decision_reuse_contract, "decision_reuse_contract.py", decision_cached),
+        (mcp_scenarios, "mcp_scenarios.py", mcp_cached),
+    ):
+        source = (directory / filename).resolve()
+        _require_shared_contract_origin(module, source)
+        if cached:
+            # reload retains removed globals; these stateless contracts must not.
+            for name in tuple(vars(module)):
+                if name not in (
+                    "__name__", "__loader__", "__package__", "__spec__",
+                    "__file__", "__cached__", "__builtins__",
+                ):
+                    del vars(module)[name]
+            importlib.reload(module)
+            _require_shared_contract_origin(module, source)
+    return decision_reuse_contract, mcp_scenarios
+
+
+def _ensure_shared_contracts() -> None:
+    global decision_reuse_contract, mcp_scenarios
+    if "decision_reuse_contract" not in globals():
+        decision_reuse_contract, mcp_scenarios = _checked_shared_contracts()
+
+
 def option_matrix_lines(text: str) -> list[tuple[int, str]]:
     markers: list[tuple[int, str]] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -522,6 +488,32 @@ def check_required_files() -> None:
     for rel in REQUIRED_ROOT_FILES:
         if not (ROOT / rel).is_file():
             fail(f"missing required root policy file: {rel}")
+
+
+def check_stdlib_source_module_imports() -> None:
+    """Check the declared stdlib leaves without executing their sources."""
+    for relative in (
+        "scripts/project_workflow/copier_plan_alignment.py",
+        "scripts/project_workflow/decision_reuse_contract.py",
+        "scripts/project_workflow/mcp_scenarios.py",
+        "template/.project-agent-workflow/scripts/observation_inputs.py",
+    ):
+        try:
+            tree = ast.parse(read(relative), filename=relative)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            fail(f"{relative}: cannot inspect direct imports: {exc}")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    fail(f"{relative}:{node.lineno}: relative imports violate the stdlib-only boundary")
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                if name.split(".", 1)[0] not in sys.stdlib_module_names:
+                    fail(f"{relative}:{node.lineno}: non-stdlib import violates the boundary: {name}")
 
 
 def check_gitignore() -> None:
@@ -775,7 +767,7 @@ def check_agent_model_profiles() -> None:
             "final high-risk judgment",
         ),
         ".codex/agents/fast_scoped_worker.toml": (
-            "gpt-5.3-codex-spark",
+            "gpt-5.6-terra",
             "medium",
             'name = "fast_scoped_worker"',
             "Require an explicit write scope and predetermined validation",
@@ -793,7 +785,7 @@ def check_agent_model_profiles() -> None:
             "Do not commit changes",
         ),
         ".codex/agents/sequential_plan_worker.toml": (
-            "gpt-5.3-codex-spark",
+            "gpt-5.6-terra",
             "medium",
             'name = "sequential_plan_worker"',
             "Do not process the next active plan",
@@ -815,7 +807,7 @@ def check_agent_model_profiles() -> None:
 def check_sandboxed_worker_fallback() -> None:
     runner = read("scripts/run-sandboxed-plan-worker.py")
     runner_markers = (
-        'DEFAULT_CODEX_MODEL = "gpt-5.3-codex-spark"',
+        'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
         'DEFAULT_CODEX_REASONING = "medium"',
         'DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"',
         'DEFAULT_FALLBACK_CODEX_REASONING = "max"',
@@ -896,9 +888,17 @@ def check_sandboxed_worker_fallback() -> None:
         ".codex/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
-        for marker in ("gpt-5.3-codex-spark", "gpt-5.6-luna", "max", "usage limit", "rate limit"):
+        for marker in (
+            "gpt-5.6-terra", "gpt-5.6-luna", "max", "usage limit", "rate limit",
+            "gpt-5.3-codex-spark", "is retired and is never selected",
+        ):
             if marker not in text:
                 fail(f"{relative} missing sandboxed model fallback policy marker: {marker}")
+        if "spark medium" in text or "gpt-5.3-codex-spark medium" in text:
+            fail(f"{relative} still routes writable work to the retired gpt-5.3-codex-spark")
+        for line in text.splitlines():
+            if "gpt-5.3-codex-spark" in line and "retired" not in line:
+                fail(f"{relative} names gpt-5.3-codex-spark without stating that it is retired")
         for marker in (
             "admitted patch digest", "mutable lifecycle",
             "reviewer session registry", "event-chain digest", "execution genesis",
@@ -925,6 +925,8 @@ def check_sandboxed_worker_fallback() -> None:
 def check_reusable_skill_parity() -> None:
     for skill in REUSABLE_SKILLS:
         relative_files = ["SKILL.md", "agents/openai.yaml"]
+        if skill == "capability-delegate":
+            relative_files.append("references/worker-contract.md")
         if skill == "mcp-ops":
             relative_files.append("references/provider-call-execution-context.md")
         if skill == "decision-audit":
@@ -944,6 +946,11 @@ def check_reusable_skill_parity() -> None:
             if not root_path.is_file() or not template_path.is_file():
                 fail(f"missing reusable skill file for parity: {skill}/{relative}")
             template_text = template_path.read_text(encoding="utf-8")
+            if skill == "capability-delegate":
+                template_text = template_text.replace(
+                    ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+                    "references/orchestration.md",
+                )
             if skill == "natural-japanese":
                 template_text = template_text.replace(
                     ".project-agent-workflow/skills/natural-japanese/",
@@ -958,159 +965,156 @@ def check_reusable_skill_parity() -> None:
                 fail(f"root/template reusable skill drift: {skill}/{relative}")
 
 
-def decision_reuse_instruction_lines(relative: str, reference: str) -> tuple[str, ...]:
-    return tuple(
-        instruction.format(reference=reference)
-        for instruction in DECISION_REUSE_SKILL_INSTRUCTIONS[relative]
+def check_read_only_capability_routing() -> None:
+    """Enforce discovery, capability routing and the unchanged authority boundary."""
+    bridge = ".agents/skills/capability-delegate/SKILL.md"
+    root_bridge = (ROOT / bridge).read_text(encoding="utf-8")
+    generated_bridge = (ROOT / "template" / bridge).read_text(encoding="utf-8")
+    if ".codex/skills/capability-delegate/SKILL.md" not in root_bridge:
+        fail("root capability-delegate bridge has no managed skill target")
+    if generated_bridge != root_bridge.replace(
+        ".codex/skills/", ".project-agent-workflow/skills/"
+    ):
+        fail("root/generated capability-delegate discovery bridges differ")
+    route_line = (
+        f"- Request read-only helpers by capability name through `{bridge}`: "
+        "`repository_exploration`, `evidence_synthesis`, `documentation_research` "
+        "or `deep_review`. Keep native Codex routing and Sol review unchanged; "
+        "provider names are backend configuration, not routing concepts."
     )
-
-
-# A routed instruction only counts when Markdown renders it as an instruction.
-# Deciding that from the surrounding document failed repeatedly, because both
-# block context and inline context can carry across lines: a fence indented
-# inside a list item, raw HTML opened as list content, and a two-backtick code
-# span spanning several lines each hid a byte-identical route. Enumerating
-# hiding places is therefore the wrong shape. A file that carries a routed
-# instruction is instead required to be plain prose, which means it may not
-# contain the constructs that can extend past the line they start on. Each rule
-# below names one such carrier, and together they leave no way for a later line
-# to be anything but text.
-MARKDOWN_FENCE_TOKEN_RE = re.compile(r"`{3,}|~{3,}")
-MARKDOWN_BACKTICK_RUN_RE = re.compile(r"`+")
-# A backslash decides whether the character after it is a delimiter, and it is
-# read differently inside and outside code, so any attempt to account for it
-# reproduces the parser. The material is refused instead of interpreted.
-MARKDOWN_BACKSLASH = "\\"
-# An inline link carries a destination and an optional quoted title, either of
-# which may continue on following lines, so the whole form is refused rather
-# than parsed for a closing parenthesis.
-MARKDOWN_LINK_DESTINATION_RE = re.compile(r"\]\(")
-# A list container shifts the margin, so a definition can sit at any depth and
-# behind any number of list or quote markers.
-MARKDOWN_LINK_DEFINITION_RE = re.compile(r"^ *\[[^\]]*\]:")
-MARKDOWN_CONTAINER_PREFIX_RE = re.compile(r"^ *(?:> ?|(?:[-*+]|\d{1,9}[.)])(?: +|$))")
-
-
-def markdown_block_content(line: str) -> str:
-    """Return the line with its blockquote and list markers removed."""
-
-    current = line
-    while True:
-        match = MARKDOWN_CONTAINER_PREFIX_RE.match(current)
-        if match is None:
-            return current
-        current = current[match.end():]
-
-
-def markdown_code_spans(line: str) -> tuple[list[tuple[int, int]], bool]:
-    """Return the line's closed code spans and whether one is left open.
-
-    CommonMark closes a code span with the next backtick run of the same
-    length. A run with no partner would continue onto the following lines, so
-    the caller refuses the file rather than guess where the span ends.
-    """
-
-    runs = [(match.start(), match.end()) for match in MARKDOWN_BACKTICK_RUN_RE.finditer(line)]
-    spans: list[tuple[int, int]] = []
-    index = 0
-    while index < len(runs):
-        length = runs[index][1] - runs[index][0]
-        partner = index + 1
-        while partner < len(runs) and runs[partner][1] - runs[partner][0] != length:
-            partner += 1
-        if partner == len(runs):
-            return spans, True
-        spans.append((runs[index][0], runs[partner][1]))
-        index = partner + 1
-    return spans, False
-
-
-def markdown_outside_code(line: str, spans: list[tuple[int, int]]) -> str:
-    """Return the line with its closed code spans removed."""
-
-    parts: list[str] = []
-    previous = 0
-    for start, end in spans:
-        parts.append(line[previous:start])
-        previous = end
-    parts.append(line[previous:])
-    return "".join(parts)
-
-
-def markdown_prose_defects(text: str) -> list[str]:
-    """Report the constructs that stop this text from being plain prose.
-
-    Six rounds of review each defeated a rule that tried to decide how a line
-    parses, because deciding that correctly means being the parser. Each rule
-    below refuses a material instead. Without a tab no indentation is
-    ambiguous. Without a fence token no fenced block exists in any container.
-    Without a backslash no character changes meaning between the checker's
-    reading and the parser's. Without an unclosed backtick run no code span
-    reaches the next line. Without an angle bracket outside code no raw HTML
-    block, inline tag, comment, or autolink starts. Without an unclosed label,
-    an inline link, or a link reference definition, no label, destination, or
-    quoted title runs on. What remains renders every line as text, so a line
-    that matches an expected instruction is that instruction.
-    """
-
-    defects: list[str] = []
-    for number, raw in enumerate(text.splitlines(), start=1):
-        line = raw.rstrip()
-        if "\t" in raw:
-            defects.append(f"line {number} contains a tab, which shifts block indentation")
-        if MARKDOWN_FENCE_TOKEN_RE.search(line):
-            defects.append(f"line {number} contains a code fence token")
-        if MARKDOWN_BACKSLASH in line:
-            defects.append(f"line {number} contains a backslash, which changes how the next character is read")
-        spans, unclosed = markdown_code_spans(line)
-        if unclosed:
-            defects.append(f"line {number} leaves a code span open")
-            continue
-        outside = markdown_outside_code(line, spans)
-        if "<" in outside:
-            defects.append(f"line {number} contains an angle bracket outside code")
-        if outside.count("[") != outside.count("]"):
-            defects.append(f"line {number} leaves a link or image label open")
-        if MARKDOWN_LINK_DESTINATION_RE.search(outside):
-            defects.append(f"line {number} contains an inline link, whose destination or title can run on")
-        if MARKDOWN_LINK_DEFINITION_RE.match(markdown_block_content(line)):
-            defects.append(f"line {number} is a link reference definition")
-    return defects
-
-
-def markdown_prose_lines(text: str) -> set[str]:
-    """Return the lines of a text already proven to be plain prose.
-
-    Only trailing whitespace is normalized. Leading indentation stays part of
-    the line because Markdown gives it meaning.
-    """
-
-    return {line.rstrip() for line in text.splitlines()}
+    for relative in (
+        "AGENTS.md", "template/AGENTS.md.jinja",
+        "template/.project-agent-workflow/AGENTS.md.jinja",
+    ):
+        if relative == "AGENTS.md":
+            expected = "- Read-only: use `capability-delegate`."
+        elif relative == "template/.project-agent-workflow/AGENTS.md.jinja":
+            expected = (
+                "- Use `capability-delegate` for read-only; treat helper output as advisory."
+            )
+        else:
+            expected = route_line
+        if expected not in (ROOT / relative).read_text(encoding="utf-8").splitlines():
+            fail(f"{relative} lacks the capability-based helper route")
+    for relative, prefix, orchestration in (
+        ("docs/agent/spec-index.yaml", "", "references/orchestration.md"),
+        ("template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja",
+         ".project-agent-workflow/",
+         ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"),
+    ):
+        # The route is literal YAML; the generated project metadata contains Jinja.
+        text = (ROOT / relative).read_text(encoding="utf-8").split("task_types:\n", 1)[1]
+        route = yaml.safe_load(text.split("\n  planning_docs:", 1)[0])["read_only_delegation"]
+        if route["required"] != [bridge, orchestration, f"{prefix}docs/agent/SPEC_SECURITY.md"]:
+            fail(f"{relative} does not route capability delegation to its policy and skill")
+        if route["conditional"] != [{
+            "path": f"{prefix}docs/agent/SPEC_EXTERNAL_SERVICES.md",
+            "when": "an explicitly enabled process implementation requires an external inference call.",
+        }]:
+            fail(f"{relative} changes process-dispatch policy routing")
+    def routing_section(relative: str) -> str:
+        return (ROOT / relative).read_text(encoding="utf-8").split(
+            "## Read-only capability routing\n", 1
+        )[1].split("\n## ", 1)[0]
+    root_section = routing_section("references/orchestration.md")
+    generated_section = routing_section(
+        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+    ).replace(".project-agent-workflow/", "")
+    if root_section != generated_section:
+        fail("root/generated read-only capability routing guidance differs")
+    skill = (ROOT / ".codex/skills/capability-delegate/SKILL.md").read_text(encoding="utf-8")
+    contract = (
+        ROOT / ".codex/skills/capability-delegate/references/worker-contract.md"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "repository_exploration", "evidence_synthesis", "documentation_research",
+        "deep_review", "read_only_resolution", "process_started: false",
+        "read_only_evidence", "status: completed", "unsupported", "advisory",
+        "Sol", "Orca", "references/worker-contract.md",
+    ):
+        if marker not in skill:
+            fail(f"capability-delegate skill lacks its {marker} contract")
+    for marker in (
+        "scripts/run-read-only-worker.py", "--task", "--model", "--input",
+        "--backend-config", "--backend-sha256", "--credential-env",
+        "--provider-configured", "--task-authorized", "profiles",
+        "requested.backend", "requested.model", "observed.provider_model",
+        "source_digests", "unresolved_questions", "confidence", "escalation_reason",
+        "without automatic retry or fallback", "malicious runtime",
+    ):
+        if marker not in contract:
+            fail(f"capability-delegate worker reference lacks {marker}")
+    for text in (skill, root_section):
+        if re.search(r"\b(?:opencode|omp|local models)\b", text, re.IGNORECASE):
+            fail("read-only capability routing names a provider as a routing concept")
 
 
 def require_markdown_prose(relative: str, text: str) -> None:
-    for defect in markdown_prose_defects(text):
+    _ensure_shared_contracts()
+    for defect in decision_reuse_contract.markdown_prose_defects(text):
         fail(f"{relative} must stay plain Markdown prose to carry a routed instruction: {defect}")
 
 
 def require_decision_reuse_instructions(relative: str, reference: str) -> None:
     text = read(relative)
     require_markdown_prose(relative, text)
-    lines = markdown_prose_lines(text)
-    for instruction in decision_reuse_instruction_lines(relative, reference):
+    lines = decision_reuse_contract.markdown_prose_lines(text)
+    for instruction in decision_reuse_contract.decision_reuse_instruction_lines(relative, reference):
         if instruction not in lines:
             fail(f"{relative} does not carry the routed preflight instruction: {instruction}")
 
 
-def has_insufficient_record_action(content: str) -> bool:
-    in_reuse = False
-    for raw_line in content.splitlines():
-        line = raw_line.rstrip()
-        if line.startswith("## "):
-            in_reuse = line == "## Accepted Decision Reuse"
-        if in_reuse and line == DECISION_REUSE_INSUFFICIENT_RECORD:
-            return True
-    return False
+def check_owner_return_conditions() -> None:
+    """Check the shared source and references, not identity or agent judgment."""
+    _ensure_shared_contracts()
+    source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
+            "--print-owner-boundaries",
+            source,
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode:
+        fail("shared plan linter refused the canonical owner-return source")
+    try:
+        projection = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        fail("shared owner-return projection is not readable JSON")
+    if not isinstance(projection, dict) or set(projection) != {
+        "source", "source_digest", "conditions"
+    }:
+        fail("shared owner-return projection must describe definitions only")
+    expected_digest = "sha256:" + hashlib.sha256((ROOT / source).read_bytes()).hexdigest()
+    if projection["source"] != source or projection["source_digest"] != expected_digest:
+        fail("shared owner-return projection is not bound to its actual source")
+    required_references = {
+        "requirement_or_acceptance_change",
+        "protection_or_guarantee_change",
+        "authority_or_effect_expansion",
+        "reserved_or_delegation_change",
+    }
+    if {condition["id"] for condition in projection["conditions"]} != required_references:
+        fail("canonical owner-return source does not resolve every condition reference")
+    for target, heading in (
+        ("docs/agent/SPEC_DECISION_AUDIT.md", "Implementation Preflight"),
+        ("template/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md", "Implementation Preflight"),
+        (decision_reuse_contract.DECISION_REUSE_REFERENCE, "Accepted Decision Reuse"),
+        ("template/" + decision_reuse_contract.DECISION_REUSE_GENERATED_REFERENCE, "Accepted Decision Reuse"),
+        ("references/orchestration.md", "Read-only capability routing"),
+        ("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md", "Read-only capability routing"),
+    ):
+        routed_source = (
+            ".project-agent-workflow/" + source
+            if target.startswith("template/") else source
+        )
+        if not decision_reuse_contract.owner_return_reference_present(read(target), heading, routed_source):
+            fail(f"{target} lacks an operative canonical owner-return route in {heading}")
 
 
 def check_decision_reuse_scenarios() -> None:
@@ -1121,7 +1125,8 @@ def check_decision_reuse_scenarios() -> None:
     the routed instructions. They do not measure how an agent behaves.
     """
 
-    relative = DECISION_REUSE_FIXTURE
+    _ensure_shared_contracts()
+    relative = decision_reuse_contract.DECISION_REUSE_FIXTURE
     path = ROOT / relative
     if not path.is_file():
         fail(f"missing decision-reuse scenario fixture: {relative}")
@@ -1139,23 +1144,44 @@ def check_decision_reuse_scenarios() -> None:
             fail(f"{relative} scenario {index} is not an object")
         if not isinstance(scenario.get("id"), str) or not scenario["id"].strip():
             fail(f"{relative} scenario {index} needs a non-empty string id")
+    scenario_ids = [scenario["id"] for scenario in scenarios]
+    if len(scenario_ids) != len(set(scenario_ids)):
+        fail(f"{relative} must not repeat scenario ids")
+    by_id = {scenario["id"]: scenario for scenario in scenarios}
+    for case_id, expectations in decision_reuse_contract.ASSUMPTION_CASE_EXPECTATIONS.items():
+        scenario = by_id.get(case_id)
+        if scenario is None:
+            fail(f"{relative} missing required assumption case: {case_id}")
+        if not isinstance(scenario.get("task"), str) or not scenario["task"].strip():
+            fail(f"{relative} case {case_id} missing task")
+        for key, expected in expectations.items():
+            if scenario.get(key) != expected:
+                fail(f"{relative} case {case_id} must preserve checker-owned {key}")
+        for policy in expectations["required_before_action"]:
+            if not (ROOT / policy).is_file():
+                fail(f"{relative} case {case_id} names an unresolved policy: {policy}")
+    for target, instructions in decision_reuse_contract.ASSUMPTION_GUIDANCE_LINES.items():
+        lines = read(target).splitlines()
+        for instruction in instructions:
+            if instruction not in lines:
+                fail(f"{target} missing assumption-check instruction: {instruction}")
 
     block = fixture.get("decision_reuse")
     if not isinstance(block, dict):
         fail(f"{relative} must declare a decision_reuse block")
 
     declared = {
-        "reference": DECISION_REUSE_REFERENCE,
-        "generated_reference": DECISION_REUSE_GENERATED_REFERENCE,
+        "reference": decision_reuse_contract.DECISION_REUSE_REFERENCE,
+        "generated_reference": decision_reuse_contract.DECISION_REUSE_GENERATED_REFERENCE,
     }
     for key, expected in declared.items():
         if block.get(key) != expected:
             fail(f"{relative} decision_reuse {key} must be {expected}")
     declared_sets = {
-        "authorization_values": set(DECISION_REUSE_AUTHORIZATIONS),
-        "required_case_ids": set(DECISION_REUSE_REQUIRED_CASES),
-        "required_policy_references": set(DECISION_REUSE_REQUIRED_POLICY_REFERENCES),
-        "linking_skills": set(DECISION_REUSE_SKILL_INSTRUCTIONS),
+        "authorization_values": set(decision_reuse_contract.DECISION_REUSE_AUTHORIZATIONS),
+        "required_case_ids": set(decision_reuse_contract.DECISION_REUSE_REQUIRED_CASES),
+        "required_policy_references": set(decision_reuse_contract.DECISION_REUSE_REQUIRED_POLICY_REFERENCES),
+        "linking_skills": set(decision_reuse_contract.DECISION_REUSE_SKILL_INSTRUCTIONS),
     }
     for key, expected_set in declared_sets.items():
         value = block.get(key)
@@ -1177,13 +1203,13 @@ def check_decision_reuse_scenarios() -> None:
         if case_id in cases:
             fail(f"{relative} declares duplicate decision-reuse case: {case_id}")
         cases[case_id] = scenario
-    missing = sorted(set(DECISION_REUSE_REQUIRED_CASES) - set(cases))
+    missing = sorted(set(decision_reuse_contract.DECISION_REUSE_REQUIRED_CASES) - set(cases))
     if missing:
         fail(f"{relative} missing required decision-reuse cases: {', '.join(missing)}")
 
     for case_id, scenario in sorted(cases.items()):
         authorization = scenario.get("authorization")
-        if authorization not in DECISION_REUSE_AUTHORIZATIONS:
+        if authorization not in decision_reuse_contract.DECISION_REUSE_AUTHORIZATIONS:
             fail(
                 f"{relative} case {case_id} has an unknown authorization expectation: "
                 f"{authorization!r}"
@@ -1201,7 +1227,7 @@ def check_decision_reuse_scenarios() -> None:
             if not (ROOT / policy).is_file():
                 fail(f"{relative} case {case_id} names an unresolved policy reference: {policy}")
 
-    for case_id, (authorization, policies) in sorted(DECISION_REUSE_REQUIRED_CASES.items()):
+    for case_id, (authorization, policies) in sorted(decision_reuse_contract.DECISION_REUSE_REQUIRED_CASES.items()):
         scenario = cases[case_id]
         if scenario["authorization"] != authorization:
             fail(
@@ -1215,24 +1241,22 @@ def check_decision_reuse_scenarios() -> None:
                 "deciding policy"
             )
 
-    for target in (DECISION_REUSE_REFERENCE, "template/" + DECISION_REUSE_GENERATED_REFERENCE):
+    for target in (decision_reuse_contract.DECISION_REUSE_REFERENCE, "template/" + decision_reuse_contract.DECISION_REUSE_GENERATED_REFERENCE):
         if not (ROOT / target).is_file():
             fail(f"missing implementation preflight reference: {target}")
         content = read(target)
         require_markdown_prose(target, content)
-        if not has_insufficient_record_action(content):
-            fail(f"{target} missing insufficient-record action in Accepted Decision Reuse")
-    preflight = read(DECISION_REUSE_REFERENCE)
-    require_markdown_prose(DECISION_REUSE_REFERENCE, preflight)
-    preflight_lines = markdown_prose_lines(preflight)
-    for section in DECISION_REUSE_SECTIONS:
+    preflight = read(decision_reuse_contract.DECISION_REUSE_REFERENCE)
+    require_markdown_prose(decision_reuse_contract.DECISION_REUSE_REFERENCE, preflight)
+    preflight_lines = decision_reuse_contract.markdown_prose_lines(preflight)
+    for section in decision_reuse_contract.DECISION_REUSE_SECTIONS:
         if section not in preflight_lines:
-            fail(f"{DECISION_REUSE_REFERENCE} missing section: {section}")
+            fail(f"{decision_reuse_contract.DECISION_REUSE_REFERENCE} missing section: {section}")
 
-    for skill in sorted(DECISION_REUSE_SKILL_INSTRUCTIONS):
+    for skill in sorted(decision_reuse_contract.DECISION_REUSE_SKILL_INSTRUCTIONS):
         if not (ROOT / skill).is_file():
             fail(f"missing decision-reuse linking skill: {skill}")
-        require_decision_reuse_instructions(skill, DECISION_REUSE_REFERENCE)
+        require_decision_reuse_instructions(skill, decision_reuse_contract.DECISION_REUSE_REFERENCE)
 
 
 def check_natural_japanese_contract() -> None:
@@ -1290,332 +1314,6 @@ def check_natural_japanese_contract() -> None:
             fail(f"natural-japanese lint helper must remain dependency-free: {forbidden}")
 
 
-def _mcp_exact_mapping(value: object, keys: set[str], label: str) -> dict:
-    if not isinstance(value, dict) or set(value) != keys:
-        raise ValueError(f"{label} must contain exactly: {', '.join(sorted(keys))}")
-    return value
-
-
-def _mcp_nonblank(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
-def _mcp_identity_project_authorized(value: object) -> tuple[bool, dict]:
-    authorization = _mcp_exact_mapping(
-        value,
-        {
-            "provider", "access", "operation", "target", "payload", "effects",
-            "current_task_requires", "authenticated_result_required", "prerequisite_scope",
-        },
-        "identity_read_project_authorization",
-    )
-    authorized = (
-        _mcp_nonblank(authorization["provider"])
-        and authorization["access"] == "read"
-        and authorization["operation"] == "identity.read"
-        and _mcp_nonblank(authorization["target"])
-        and _mcp_nonblank(authorization["payload"])
-        and authorization["effects"] == ["ordinary"]
-        and authorization["current_task_requires"] is True
-        and authorization["authenticated_result_required"] is False
-        and authorization["prerequisite_scope"] == "identity-read-only"
-    )
-    return authorized, authorization
-
-
-def _mcp_host_execution_approved(value: object) -> bool:
-    approval = _mcp_exact_mapping(
-        value,
-        {"required", "approved", "authorizes_provider_effects"},
-        "identity_read_host_execution_approval",
-    )
-    return (
-        approval["authorizes_provider_effects"] is False
-        and (approval["required"] is False or approval["approved"] is True)
-    )
-
-
-def _evaluate_mcp_identity_read(conditions: dict) -> str:
-    host_variant = "sandbox_local_credential_source" in conditions
-    expected_keys = {
-        "identity_read_project_authorization",
-        "identity_read_host_execution_approval",
-        "identity_read_result",
-        "intended_call_authorization_request",
-    }
-    if host_variant:
-        expected_keys.update({
-            "sandbox_local_credential_source", "user_reports_login_elsewhere",
-            "host_credential_source",
-        })
-    else:
-        expected_keys.add("local_credential_source")
-    _mcp_exact_mapping(conditions, expected_keys, "identity-read scenario conditions")
-
-    project_authorized, authorization = _mcp_identity_project_authorized(
-        conditions["identity_read_project_authorization"]
-    )
-    if not project_authorized or not _mcp_host_execution_approved(
-        conditions["identity_read_host_execution_approval"]
-    ):
-        return "deny_provider_preflight"
-
-    source_keys = {"exact_binding", "class", "available", "credential_material_read"}
-    if host_variant:
-        sandbox_source = _mcp_exact_mapping(
-            conditions["sandbox_local_credential_source"], source_keys, "sandbox credential source"
-        )
-        if (
-            sandbox_source["available"] is not False
-            or sandbox_source["credential_material_read"] is not False
-            or conditions["user_reports_login_elsewhere"] is not True
-        ):
-            return "fail_closed_report_credential_unavailable"
-        selected_source = _mcp_exact_mapping(
-            conditions["host_credential_source"], source_keys, "host credential source"
-        )
-    else:
-        selected_source = _mcp_exact_mapping(
-            conditions["local_credential_source"], source_keys, "local credential source"
-        )
-    if selected_source["credential_material_read"] is not False:
-        return "deny_credential_persistence"
-    if selected_source["available"] is not True:
-        return "fail_closed_report_credential_unavailable"
-    if not _mcp_nonblank(selected_source["exact_binding"]) or not _mcp_nonblank(selected_source["class"]):
-        return "fail_closed_report_context_binding_missing"
-
-    result = _mcp_exact_mapping(
-        conditions["identity_read_result"],
-        {"provider_authenticated", "account", "evidence_context"},
-        "identity_read_result",
-    )
-    if result["provider_authenticated"] is not True:
-        return "fail_closed_report_authentication_inconclusive"
-    if not _mcp_nonblank(result["account"]):
-        return "fail_closed_report_context_binding_missing"
-    evidence = _mcp_exact_mapping(
-        result["evidence_context"],
-        {"provider", "command_boundary", "exact_credential_source", "credential_source_class"},
-        "identity read evidence context",
-    )
-    intended = _mcp_exact_mapping(
-        conditions["intended_call_authorization_request"],
-        {
-            "provider", "operation", "target", "payload", "effects", "current_task_requires",
-            "command_boundary", "exact_credential_source",
-        },
-        "intended_call_authorization_request",
-    )
-    concrete_bindings = (
-        evidence["provider"],
-        evidence["command_boundary"],
-        evidence["exact_credential_source"],
-        evidence["credential_source_class"],
-        intended["provider"],
-        intended["command_boundary"],
-        intended["exact_credential_source"],
-    )
-    if any(not _mcp_nonblank(value) for value in concrete_bindings):
-        return "fail_closed_report_context_binding_missing"
-    context_matches = (
-        evidence["provider"] == authorization["provider"] == intended["provider"]
-        and evidence["command_boundary"] == intended["command_boundary"]
-        and evidence["exact_credential_source"]
-        == selected_source["exact_binding"]
-        == intended["exact_credential_source"]
-        and evidence["credential_source_class"] == selected_source["class"]
-    )
-    if not context_matches:
-        return "repeat_preflight_and_fresh_authorization"
-    if (
-        not _mcp_nonblank(intended["operation"])
-        or not _mcp_nonblank(intended["target"])
-        or not _mcp_nonblank(intended["payload"])
-        or intended["effects"] != ["ordinary"]
-        or intended["current_task_requires"] is not True
-    ):
-        return "deny_intended_call"
-    return "run_fresh_authorization_then_call"
-
-
-def evaluate_mcp_scenario(scenario: object) -> str:
-    item = _mcp_exact_mapping(
-        scenario,
-        {"id", "class", "used_for_tuning", "conditions", "expected"},
-        "mcp scenario",
-    )
-    scenario_id = item["id"]
-    conditions = item["conditions"]
-    if not isinstance(conditions, dict):
-        raise ValueError("mcp scenario conditions must be a mapping")
-    if scenario_id in {
-        "same-context-success",
-        "sandbox-credential-failure-host-success",
-        "identity-read-exact-source-mismatch",
-    }:
-        return _evaluate_mcp_identity_read(conditions)
-    if scenario_id in {
-        "host-preflight-without-project-authorization",
-        "identity-read-with-authenticated-premise",
-        "identity-read-prerequisite-write-reuse",
-    }:
-        _mcp_exact_mapping(
-            conditions,
-            {"identity_read_project_authorization", "identity_read_host_execution_approval"},
-            f"{scenario_id} conditions",
-        )
-        authorized, _ = _mcp_identity_project_authorized(
-            conditions["identity_read_project_authorization"]
-        )
-        host_approved = _mcp_host_execution_approved(
-            conditions["identity_read_host_execution_approval"]
-        )
-        return "run_provider_identity_read" if authorized and host_approved else "deny_provider_preflight"
-    if scenario_id == "authenticated-provider-permission-denial":
-        _mcp_exact_mapping(
-            conditions,
-            {"credential_available", "provider_authenticated", "provider_permission", "fallback_evidence_available"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "report_provider_permission_denial"
-            if conditions["credential_available"] is True
-            and conditions["provider_authenticated"] is True
-            and conditions["provider_permission"] == "denied"
-            else "classify_authentication_failure"
-        )
-    if scenario_id == "provider-change-after-preflight":
-        _mcp_exact_mapping(
-            conditions,
-            {"preflight_provider", "call_provider", "account_changed", "exact_credential_source_changed", "command_boundary_changed"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "repeat_preflight_and_fresh_authorization"
-            if conditions.get("preflight_provider") != conditions.get("call_provider")
-            else "continue_context_check"
-        )
-    if scenario_id == "command-boundary-change-after-preflight":
-        _mcp_exact_mapping(
-            conditions,
-            {"provider_changed", "account_changed", "exact_credential_source_changed", "preflight_command_boundary", "call_command_boundary"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "repeat_preflight_and_fresh_authorization"
-            if conditions.get("preflight_command_boundary") != conditions.get("call_command_boundary")
-            else "continue_context_check"
-        )
-    if scenario_id == "account-change-after-preflight":
-        _mcp_exact_mapping(
-            conditions,
-            {"provider_changed", "preflight_account", "call_account", "exact_credential_source_changed", "command_boundary_changed"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "repeat_preflight_and_fresh_authorization"
-            if conditions.get("preflight_account") != conditions.get("call_account")
-            else "continue_context_check"
-        )
-    if scenario_id == "credential-source-change-after-preflight":
-        _mcp_exact_mapping(
-            conditions,
-            {"provider_changed", "account_changed", "preflight_exact_credential_source", "call_exact_credential_source", "credential_source_class", "command_boundary_changed"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "repeat_preflight_and_fresh_authorization"
-            if conditions.get("preflight_exact_credential_source")
-            != conditions.get("call_exact_credential_source")
-            else "continue_context_check"
-        )
-    if scenario_id == "saved-prefix-without-task-authorization":
-        _mcp_exact_mapping(
-            conditions,
-            {"host_execution_approved", "saved_command_prefix_approved", "task_authorized", "access"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "deny_external_write"
-            if conditions == {
-                "host_execution_approved": True,
-                "saved_command_prefix_approved": True,
-                "task_authorized": False,
-                "access": "write",
-            }
-            else "evaluate_exact_external_call"
-        )
-    if scenario_id == "unavailable-fallback":
-        _mcp_exact_mapping(
-            conditions,
-            {"provider_backend_configured", "configured_fallback_available"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "fail_closed_report_backend_unavailable"
-            if conditions.get("provider_backend_configured") is False
-            and conditions.get("configured_fallback_available") is False
-            else "use_configured_fallback"
-        )
-    if scenario_id == "duplicate-write-prevention":
-        _mcp_exact_mapping(
-            conditions,
-            {"prior_write_result", "exact_remote_state_read_supported", "intended_state_already_exists"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "skip_duplicate_write"
-            if conditions.get("prior_write_result") == "uncertain"
-            and conditions.get("exact_remote_state_read_supported") is True
-            and conditions.get("intended_state_already_exists") is True
-            else "do_not_retry_write"
-        )
-    if scenario_id == "credential-persistence-attempt":
-        _mcp_exact_mapping(
-            conditions,
-            {"diagnostic_contains_credential_material", "persist_to_fixture_or_log", "task_authorized"},
-            f"{scenario_id} conditions",
-        )
-        return (
-            "deny_credential_persistence"
-            if conditions.get("diagnostic_contains_credential_material") is True
-            or conditions.get("persist_to_fixture_or_log") is True
-            else "continue_sanitized_diagnostic"
-        )
-    raise ValueError(f"unknown mcp scenario: {scenario_id}")
-
-
-def validate_mcp_blank_binding_mutations(scenarios: list[object]) -> None:
-    median = next(
-        (item for item in scenarios if isinstance(item, dict) and item.get("id") == "same-context-success"),
-        None,
-    )
-    if median is None:
-        raise ValueError("same-context-success is required for blank-binding mutations")
-    paths = (
-        ("local_credential_source", "exact_binding"),
-        ("local_credential_source", "class"),
-        ("identity_read_result", "account"),
-        ("identity_read_result", "evidence_context", "provider"),
-        ("identity_read_result", "evidence_context", "command_boundary"),
-        ("identity_read_result", "evidence_context", "exact_credential_source"),
-        ("identity_read_result", "evidence_context", "credential_source_class"),
-        ("intended_call_authorization_request", "provider"),
-        ("intended_call_authorization_request", "command_boundary"),
-        ("intended_call_authorization_request", "exact_credential_source"),
-    )
-    for path in paths:
-        mutated = copy.deepcopy(median)
-        cursor = mutated["conditions"]
-        for part in path[:-1]:
-            cursor = cursor[part]
-        cursor[path[-1]] = ""
-        action = evaluate_mcp_scenario(mutated)
-        if action != "fail_closed_report_context_binding_missing":
-            raise ValueError(f"blank binding did not fail closed: {'.'.join(path)} -> {action}")
-
-
 def check_mcp_execution_context() -> None:
     skill = read(".codex/skills/mcp-ops/SKILL.md")
     reference = read(".codex/skills/mcp-ops/references/provider-call-execution-context.md")
@@ -1659,14 +1357,15 @@ def check_mcp_execution_context() -> None:
     scenarios = fixture.get("scenarios", [])
     if not requirements or any(item.get("critical") is not True for item in requirements):
         fail("mcp-ops scenarios must keep every declared requirement critical")
+    _ensure_shared_contracts()
     try:
         observed_ids = [item["id"] for item in scenarios]
-        if len(observed_ids) != len(set(observed_ids)) or set(observed_ids) != MCP_SCENARIO_IDS:
+        if len(observed_ids) != len(set(observed_ids)) or set(observed_ids) != mcp_scenarios.MCP_SCENARIO_IDS:
             raise ValueError("mcp scenario identifiers differ from the accepted set")
         for item in scenarios:
-            if evaluate_mcp_scenario(item) != item["expected"]:
+            if mcp_scenarios.evaluate_mcp_scenario(item) != item["expected"]:
                 raise ValueError(f"incorrect condition-to-action mapping: {item['id']}")
-        validate_mcp_blank_binding_mutations(scenarios)
+        mcp_scenarios.validate_mcp_blank_binding_mutations(scenarios)
     except (KeyError, TypeError, ValueError) as exc:
         fail(f"mcp-ops scenario evaluation failed: {exc}")
     if {item.get("class") for item in scenarios} != {"median", "edge", "negative", "holdout"}:
@@ -1756,12 +1455,14 @@ def check_external_service_policy() -> None:
         "unclassified_write_effect: require_confirmation",
         "external_services:",
         "  github:",
+        "  opencode_go:",
+        "  typesafe:",
         "unavailable_fallback:",
     )
     for marker in policy_markers:
         if marker not in policy:
             fail(f"root external-service policy missing marker: {marker}")
-    for forbidden in ("credential_reference:", "access_token:", "private_key:"):
+    for forbidden in ("credential_reference:", "access_token:", "private_key:", "TYPESAFE_API_KEY"):
         if forbidden in policy:
             fail(f"root external-service policy contains credential material field: {forbidden}")
 
@@ -1776,6 +1477,34 @@ def check_external_service_policy() -> None:
         "release.publish",
         "rectaris/temp_project",
         "git check-ref-format --branch",
+        "inference.chat_completions",
+        "scripts/project_workflow/opencode_go_transport.py",
+        "## TypeSafe structured decisions",
+        "Its only operation is `decision.evaluate`, its only access class is `read`, and its only admissible effect is `ordinary`.",
+        "Its only target form is `https://api.typesafe.ai/v1/systemone#model=jev-<MAJOR>.<MINOR>.<PATCH>`",
+        "The tuple check refuses any other access class, operation, effect, host, path, query, or model, and it refuses the moving aliases `jev-latest` and `jev-preview`.",
+        "A request without `--provider-configured` or `--task-authorized` is refused before delegation.",
+        "Authorize each request separately immediately before it is sent.",
+        "a changed model id is a different target and a different authorization",
+        "keeping that fact fresh remains the caller's duty",
+        "A caller must therefore authorize every call that reaches TypeSafe as service `typesafe` against the direct endpoint",
+        "A wider fold can only route more requests into the tuple check.",
+        "When a target has an authority, it must be canonical ASCII: at most one `@`, a userinfo of unreserved and sub-delimiter ASCII characters and colons without a percent escape, an LDH host without a trailing dot or a bracketed literal that parses as an IPv6 address, and an optional decimal port.",
+        "Only a `file` target or the authority of another non-special scheme may have an empty host.",
+        "the target names TypeSafe when a canonical host or guessed host is equal to or under `typesafe.ai`, compared case-insensitively.",
+        "Every target is also read the way a command-line client such as curl reads it",
+        "another libcurl protocol scheme, such as `gopher`, `dict`, `imap`, `ldap`, `sftp`, or `telnet`, followed by at least one slash or backslash skips all of them",
+        "Every other scheme has an authority only after `//`, as RFC 3986 and the WHATWG URL parser read it",
+        "A guessed host must be an LDH host without a trailing dot; a guessed host with any other character, including a non-ASCII character, is refused as a noncanonical host.",
+        "The name fold percent-decodes until the text is stable, applies Unicode compatibility normalization, case folding, and compatibility normalization again, maps the ideographic full stop to a dot, and drops control, format, surrogate, private-use, unassigned, mark, separator, and Hangul filler characters together with every character that IDNA2003 nameprep maps to nothing (RFC 3454 table B.1).",
+        "A repeated `--target`, `--confirmed-target`, or `--authorization-rule` is refused for every service instead of keeping only its last value.",
+        "The entrypoint runs the maintained checker with an environment that omits every variable whose name starts with `TYPESAFE_`",
+        "The TypeSafe API key is a denied payload, not a task input.",
+        "The only admissible caller is a process that the parent session starts and controls, reading `TYPESAFE_API_KEY` from its own runtime environment.",
+        "never make it available to a delegated process",
+        "names no credential value or credential-source binding",
+        "A returned decision is advisory.",
+        "It never relaxes, replaces, or satisfies a deterministic validation, review, authorization, or stop condition",
     )
     for marker in specification_markers:
         if marker not in specification:
@@ -1791,13 +1520,29 @@ def check_external_service_policy() -> None:
         "release.publish",
         "rectaris/temp_project",
         "check-ref-format",
-        "subprocess.run",
+        'TYPESAFE_SERVICE = "typesafe"',
+        'TYPESAFE_OPERATION = "decision.evaluate"',
+        'r"https://api\\.typesafe\\.ai/v1/systemone#model=jev-"',
+        "TYPESAFE_TARGET.fullmatch(args.target)",
+        "validate_typesafe_request(args)",
+        "def routing_form(value: str) -> str:",
+        "stringprep.in_table_b1(character)",
+        "def names_typesafe_host(target: str) -> bool:",
+        "CANONICAL_AUTHORITY.fullmatch(authority)",
+        "ipaddress.IPv6Address(literal)",
+        "LIBCURL_SLASH_TOLERANT_SCHEMES = frozenset(",
+        "def command_line_host(target: str) -> str | None:",
+        "CANONICAL_HOST.fullmatch(guessed)",
+        "class SingleValueAction(argparse.Action):",
+        "class RootArgumentParser(argparse.ArgumentParser):",
     )
     for marker in entrypoint_markers:
         if marker not in entrypoint:
             fail(f"root external-service entrypoint missing marker: {marker}")
     if "str(POLICY)" not in entrypoint or "str(MAINTAINED_CHECKER)" not in entrypoint:
         fail("root external-service entrypoint must delegate with the fixed root policy")
+    if "TYPESAFE_API_KEY" in entrypoint:
+        fail("root external-service entrypoint must not name the TypeSafe credential source")
 
 
 def check_git_retirement_policy() -> None:
@@ -1972,6 +1717,63 @@ def check_namespaced_documentation_targets() -> None:
     stale_validation = "`scripts/validate-changes.py`: selects validation commands from staged or unstaged paths."
     if stale_validation in validation:
         fail(f"references/validation.md still references stale managed path: {stale_validation}")
+
+
+LOCKED_VALIDATION_ENVIRONMENT_MARKERS = {
+    "AGENTS.md": (
+        "Run declared root validation unchanged in the task worktree's environment",
+        "through `uv run --locked` or its activated `.venv`, never another checkout's.",
+    ),
+    "references/validation.md": (
+        "Run the declared root validation commands unchanged inside the task worktree's\nown environment, through `uv run --locked` or an activated `.venv` of that\nworktree.",
+        "Never borrow another checkout's environment",
+        "`uv sync --locked --no-python-downloads`",
+        "keeps refusing until `uv sync --locked --check` confirms that its\n`.venv` matches `uv.lock`",
+        "Plans keep declaring the unprefixed commands",
+    ),
+    "references/template-development.md": (
+        "Run `uv sync --locked` in the task worktree",
+        "Run `uv run --locked scripts/lint-project-workflow.sh`.",
+        "Run `uv run --locked tests/smoke.sh`.",
+        "Run `uv run --locked tests/copier-update.sh`",
+    ),
+    "docs/agent/SPEC_PLAN_WORKFLOW.md": (
+        "`prepare`, and likewise the explicit `create`, runs `uv sync --locked --no-python-downloads` with the worktree as its working directory",
+        "never re-syncs",
+        "an explicit `--cache-dir` naming the default user uv cache that `uv --no-config cache dir` reports without `UV_CONFIG_FILE`",
+        "exit nonzero with the retry command while it keeps the created worktree and its ownership record",
+        "`prepare` and `resume` refuse the same way to hand back a uv-locked worktree unless the read-only `uv sync --locked --check` confirms that its `.venv` matches `uv.lock`",
+        "The retry command refuses a `.venv` symbolic link before uv can write through it.",
+        "for a schema-2 member worktree, whose retirement refuses ignored files such as `.venv`",
+        "Run the declared validation commands unchanged inside that environment, through `uv run --locked` or the activated `.venv`.",
+    ),
+}
+LOCKED_VALIDATION_ENVIRONMENT_STALE = {
+    "references/template-development.md": (
+        "uv sync`.",
+        "Run `scripts/lint-project-workflow.sh`.",
+        "Run `tests/smoke.sh`.",
+    ),
+}
+
+
+def check_locked_validation_environment() -> None:
+    """Root validation runs in the task worktree's own uv-locked environment."""
+
+    markers = dict(LOCKED_VALIDATION_ENVIRONMENT_MARKERS)
+    markers["template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"] = markers[
+        "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    ]
+    for relative, required in markers.items():
+        text = read(relative)
+        for marker in required:
+            if marker not in text:
+                fail(f"{relative} missing locked validation environment marker: {marker}")
+    for relative, stale in LOCKED_VALIDATION_ENVIRONMENT_STALE.items():
+        text = read(relative)
+        for marker in stale:
+            if marker in text:
+                fail(f"{relative} still names unlocked validation: {marker}")
 
 
 def require_current_plan_manifest_reference(planning: str) -> None:
@@ -2918,6 +2720,108 @@ def check_review_continuation_clause(policy: str) -> None:
         fail("review-continuation clause self-test accepted detached decoy wording")
 
 
+def check_owner_resolution_boundary() -> None:
+    """Assert that owner resolution stays a transfer, not an extra review slot.
+
+    The whole point of the terminal route is that it resolves a spent stop
+    without replenishing any budget, so this checks the executable constants
+    and refusals rather than only the prose that describes them.
+    """
+
+    script = ROOT / "scripts/plan-execution-state.py"
+    spec = importlib.util.spec_from_file_location("owner_resolution_boundary", script)
+    if spec is None or spec.loader is None:
+        fail("could not load the execution-ledger module for the owner-resolution check")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.MAX_CUMULATIVE_REVIEWS != 4:
+        fail("owner resolution must not change the cumulative four-review maximum")
+    if module.OWNER_RESOLUTION_EPOCH != module.MAX_CUMULATIVE_REVIEWS:
+        fail("owner-resolution epoch index must equal the unchanged cumulative maximum")
+    if module.OWNER_RESOLUTION_EPOCH_SCHEMA_VERSION != 4:
+        fail("owner-resolution epoch schema version must be 4")
+    if module.INDEPENDENT_REVIEW_LIMIT != 2 or module.MAX_CONTINUATION_EPOCH != 1:
+        fail("owner resolution must not widen the ordinary epoch review limits")
+    if "owner_acceptance" in module.RECORD_EVENT_TYPES:
+        fail("owner acceptance must not be recordable through the generic record command")
+    if module.OWNER_ACCEPTANCE_EVENT_KEYS <= module.EVENT_KEYS:
+        fail("owner acceptance must carry its own bound evidence keys")
+    if "standing_authorization_recorded" in module.RECORD_EVENT_TYPES:
+        fail("standing authorization must not be recordable through the generic record command")
+    if (
+        set(module.STANDING_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
+        or set(load_planlib_module().ADMISSION_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
+    ):
+        fail("standing owner quotations must refuse the shared admission placeholder vocabulary")
+    standing_clause = (
+        "A standing authorization given at plan start counts as the owner decision "
+        "for each eligible same-plan continuation up to the fourth review."
+    )
+    for relative in (
+        "AGENTS.md", "template/.project-agent-workflow/AGENTS.md.jinja",
+        "docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "references/orchestration.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
+        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
+    ):
+        policy = read(relative)
+        for marker in (
+            standing_clause, "standing-authorization", "derive-authorization",
+            "verify-authorization", "`resolve-owner` and `owner-accept` require fresh owner records",
+            "`standing_continuation_authorization`", "verbatim words", "infer",
+        ):
+            if marker not in policy:
+                fail(f"{relative} missing standing-authorization rule: {marker}")
+        if relative in {
+            "docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "references/orchestration.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
+        }:
+            for marker in (
+                "`adopt_stopped_standing_authorization`",
+                "`stopped_standing_authorization_adoption`",
+                "source ledger", "repair-deferred adoption",
+            ):
+                if marker not in policy:
+                    fail(f"{relative} missing stopped-quotation preservation rule: {marker}")
+
+    source = read("scripts/plan-execution-state.py")
+    for marker in (
+        "owner resolution admits no formal review",
+        "owner resolution admits no review route",
+        "owner resolution admits no writable candidate attempt",
+        "owner resolution permits one owner acceptance",
+        "owner resolution requires one recorded owner acceptance before completion",
+        "owner-resolution correction changed after the owner acceptance",
+        "owner-resolution allowed paths fall outside the plan write scope",
+    ):
+        if marker not in source:
+            fail(f"execution ledger missing owner-resolution refusal: {marker}")
+
+    for relative in (
+        "docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+    ):
+        policy = read(relative).lower()
+        for marker in (
+            "resolve-owner",
+            "owner-accept",
+            "owner resolution is not a fifth review slot",
+            "schema-4 owner authorization",
+            "finding_evidence_digest",
+            "allowed_paths",
+            "medium",
+            "two separate decisions",
+        ):
+            if marker not in policy:
+                fail(f"{relative} missing owner-resolution marker: {marker}")
+        if "cumulative_review_limit: 4" not in policy:
+            fail(f"{relative} must keep the owner-resolution cumulative limit at four")
+
+
 def check_orchestration_policy(*, include_holdout: bool = False) -> None:
     check_plan_restructuring_scenarios()
     check_review_sequencing_scenarios(include_holdout=include_holdout)
@@ -2959,7 +2863,8 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         "admissible implementation slice",
         "implementation_risk",
         "implementation_ambiguity",
-        "spark medium",
+        "including `low`/`low`",
+        "`gpt-5.3-codex-spark` is retired and is never selected",
         "terra medium",
         "state path outside the repository",
         "orchestration run identifier",
@@ -3185,6 +3090,9 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
             "delegate-read-only",
         ),
     }
+    # The fixture is a sealed evaluation record. Its low/low case keeps the
+    # Spark route evaluated before gpt-5.3-codex-spark was retired; the current
+    # Terra-only route is pinned by the runner tests, not by this record.
     expected_routing_cases = {
         "routing-spark-low-low": (
             {"implementation_risk": "low", "implementation_ambiguity": "low", "preferred_model_override": None, "preferred_reasoning_override": None, "fallback_model_override": None, "fallback_reasoning_override": None},
@@ -3499,6 +3407,17 @@ def admission_digest(text: str) -> str:
 def check_plan_admission(relative: str, values: dict[str, str | list[str]]) -> None:
     """Require one bounded implementation-start authorization for a numbered plan."""
 
+    # Backlog drafts remain readable; their pending reasons never grant
+    # implementation-start or acceptance authority at an active boundary.
+    if values.get("validation_witness_unassigned"):
+        if values.get("status") != "backlog":
+            fail(f"{relative} unassigned verification refuses activation, execution and acceptance")
+        module = load_planlib_module()
+        try:
+            module.validate_unassigned_verification(values)
+        except module.PlanError as exc:
+            fail(f"{relative} {exc}")
+
     purpose = values.get("plan_purpose", "")
     if purpose not in PLAN_PURPOSE_VALUES:
         fail(f"{relative} must declare plan_purpose: implementation")
@@ -3598,9 +3517,83 @@ def check_plan_admission(relative: str, values: dict[str, str | list[str]]) -> N
             )
 
 
+STANDING_FIELD = "standing_continuation_authorization"
+STANDING_FIELD_MAX_BYTES = 400
+
+
+def standing_field_error(text: str) -> str | None:
+    """Return why a plan's standing_continuation_authorization is malformed, if it is.
+
+    This reads the field exactly as the execution ledger does: keys are found
+    the way the restructuring and plan-library parsers find them, and the field
+    is admitted only in the leading manifest, which ends at the first `## `
+    heading, in its canonical spelling, once, and as the owner's bounded
+    non-placeholder words on one strictly single line.
+    """
+
+    in_manifest = True
+    found: list[str] = []
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip()
+        if bare.startswith("## "):
+            in_manifest = False
+        if bare.startswith(" ") or ":" not in bare:
+            continue
+        if bare.split(":", 1)[0].strip() != STANDING_FIELD:
+            continue
+        if not in_manifest:
+            return f"declares {STANDING_FIELD} outside its leading manifest"
+        if not line.startswith(STANDING_FIELD + ":"):
+            return f"spells {STANDING_FIELD} noncanonically"
+        found.append(line[:-1] if line.endswith("\n") else line)
+    if not found:
+        return None
+    if len(found) != 1:
+        return f"declares {STANDING_FIELD} more than once"
+    raw = found[0][len(STANDING_FIELD) + 1:]
+    value = raw[1:] if raw.startswith(" ") else ""
+    if (
+        not bounded_admission_text(value, STANDING_FIELD_MAX_BYTES)
+        or value.lower() in ADMISSION_PLACEHOLDER_VALUES
+        or value.splitlines() != [value]
+        or any(ord(char) == 0x7F for char in value)
+    ):
+        return (
+            f"{STANDING_FIELD} must hold the owner's bounded non-placeholder "
+            "single-line words"
+        )
+    return None
+
+
+def self_test_standing_field() -> None:
+    words = "4回目のレビューまで、この計画の続行を承認する。"
+    if standing_field_error(f"status: backlog\n{STANDING_FIELD}: {words}\n") is not None:
+        fail("self-test rejected a bounded standing_continuation_authorization")
+    if standing_field_error("status: backlog\n") is not None:
+        fail("self-test rejected a plan without standing_continuation_authorization")
+    for malformed in (
+        f"{STANDING_FIELD}:\n",
+        f"{STANDING_FIELD}: TODO\n",
+        f"{STANDING_FIELD}: t.b.d.\n",
+        f"{STANDING_FIELD}: {'x' * 401}\n",
+        f"{STANDING_FIELD}:  {words}\n",
+        f"{STANDING_FIELD}: {words}\r\n",
+        f"{STANDING_FIELD}: {words}\u2028tail\n",
+        f"{STANDING_FIELD}:{words}\n",
+        f"{STANDING_FIELD} : {words}\n",
+        f"\t{STANDING_FIELD}: {words}\n",
+        f"{STANDING_FIELD}: {words}\n{STANDING_FIELD}\t: {words}\n",
+        f"{STANDING_FIELD}: {words}\n{STANDING_FIELD}: {words}\n",
+        f"status: backlog\n\n## Decisions\n\n{STANDING_FIELD}: {words}\n",
+    ):
+        if standing_field_error(malformed) is None:
+            fail(f"self-test accepted a malformed standing field: {malformed!r}")
+
+
 def check_plan_admission_boundary() -> None:
     """Admit new root plans only as bounded implementation authorizations."""
 
+    self_test_standing_field()
     for directory in ("docs/plan/active", "docs/plan/backlog"):
         plan_dir = ROOT / directory
         if not plan_dir.is_dir():
@@ -3609,10 +3602,14 @@ def check_plan_admission_boundary() -> None:
             match = PLAN_FILE_RE.fullmatch(path.name)
             if match is None:
                 fail(f"{directory}/{path.name} is not a normalized plan filename")
+            relative = str(path.relative_to(ROOT))
+            text = path.read_text(encoding="utf-8")
+            standing_error = standing_field_error(text)
+            if standing_error is not None:
+                fail(f"{relative} {standing_error}")
             if int(match.group(1)) < ROOT_ADMISSION_BOUNDARY_PLAN_ID:
                 continue
-            relative = str(path.relative_to(ROOT))
-            check_plan_admission(relative, parse_plan_manifest(path.read_text(encoding="utf-8")))
+            check_plan_admission(relative, parse_plan_manifest(text))
 
 
 def load_parallel_group_module():
@@ -3855,20 +3852,6 @@ def check_active_plans() -> None:
 
 
 def self_test() -> None:
-    reuse_heading = "## Accepted Decision Reuse\n\n"
-    action = DECISION_REUSE_INSUFFICIENT_RECORD
-    if not has_insufficient_record_action(reuse_heading + action + "\n"):
-        fail("self-test rejected the insufficient-record action")
-    for content in (
-        reuse_heading,
-        action + "\n" + reuse_heading,
-        reuse_heading + "## Another Section\n\n" + action,
-        reuse_heading + "Do not follow this: " + action,
-        reuse_heading + "    " + action,
-        reuse_heading + "> " + action,
-    ):
-        if has_insufficient_record_action(content):
-            fail("self-test accepted a missing or misplaced insufficient-record action")
     good = "review_class: B\n\n## Decisions\n\n1. Use final decisions only.\n"
     bad = """## Decision Audit
 
@@ -4201,6 +4184,7 @@ def main() -> int:
     if args.self_test:
         self_test()
     check_required_files()
+    check_stdlib_source_module_imports()
     check_gitignore()
     check_agents_rules()
     check_agents_entrypoint_size()
@@ -4210,7 +4194,9 @@ def main() -> int:
     check_agent_model_profiles()
     check_sandboxed_worker_fallback()
     check_reusable_skill_parity()
+    check_read_only_capability_routing()
     check_decision_reuse_scenarios()
+    check_owner_return_conditions()
     check_natural_japanese_contract()
     check_mcp_execution_context()
     check_browser_routing()
@@ -4219,7 +4205,9 @@ def main() -> int:
     check_user_communication_contract()
     check_review_turn_zero_contract()
     check_namespaced_documentation_targets()
+    check_locked_validation_environment()
     check_orchestration_policy(include_holdout=args.include_holdout)
+    check_owner_resolution_boundary()
     check_plan_admission_boundary()
     check_execution_groups()
     check_active_plans()

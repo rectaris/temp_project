@@ -63,11 +63,13 @@ if [ -s "$python_list" ]; then
 fi
 
 python3 "$root/scripts/check-copier-template.py"
+(cd "$root" && python3 -I scripts/lint-python.py)
 (cd "$root" && python3 scripts/check-text-hygiene.py)
 python3 "$root/.codex/skills/verify-copier-update/scripts/check-triage-coverage.py"
 python3 "$root/template/.project-agent-workflow/skills/verify-copier-update/scripts/check-triage-coverage.py"
 (cd "$root" && python3 scripts/restructure-plan.py --verify)
-python3 "$root/scripts/check-external-service-policy.py" check
+policy_python=$(command -v python3)
+/usr/bin/env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C "$policy_python" -I -S -B "$root/scripts/check-external-service-policy.py" check
 python3 "$root/scripts/check-root-agent-policy.py" --self-test
 python3 "$root/scripts/import-codex-transcript.py" --self-test
 python3 "$root/scripts/check-agent-log-manifest.py" --self-test
@@ -80,6 +82,7 @@ python3 "$root/tests/test-referent-contract.py"
 python3 "$root/tests/test-harness-comparison.py"
 python3 "$root/tests/test-harness-comparison.py" --generated
 python3 "$root/tests/test-harness-profiles.py"
+python3 "$root/tests/test-agent-eval.py"
 python3 "$root/tests/test-template-feedback.py"
 python3 "$root/tests/test-template-feedback-collection.py"
 python3 "$root/tests/test-development-direction.py"

@@ -9,16 +9,18 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import stat
-from contextlib import contextmanager
+from contextlib import ExitStack, chdir, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
+from types import ModuleType
 
 sys.dont_write_bytecode = True
 
@@ -28,6 +30,7 @@ ACTIVE_INDEX = ROOT / "docs/plan/plan.md"
 REPLANNED_INDEX = ROOT / "docs/plan/replanned.md"
 LOCK = ROOT / ".agent-artifacts/plan-lifecycle.lock"
 MAX_SPEC_BYTES = 1_048_576
+MAX_REPAIR_JOURNAL_BYTES = 64 * 1024 * 1024
 MAX_PLANS = 8
 ACTIVE_PLAN_STATUSES = {"in_progress", "ready_to_archive", "deferred", "replan_required"}
 REQUIRED_PLAN_FIELDS = {
@@ -115,6 +118,10 @@ PLAN_PATH_RE = re.compile(r"docs/plan/active/([0-9]{3})-([a-z0-9][a-z0-9-]*)\.md
 ARCHIVE_PATH_RE = re.compile(
     r"docs/plan/replanned/[0-9]{4}/[0-9]{2}/(?:01-15|16-31)/([0-9]{3}-[a-z0-9][a-z0-9-]*\.md)"
 )
+REPLANNED_REFERENCE_RE = re.compile(
+    r"docs/plan/replanned/[0-9]{4}/[0-9]{2}/(?:01-15|16-31)/"
+    r"[0-9]{3}-[a-z0-9][a-z0-9-]*\.md"
+)
 CONTRACT_PATH_RE = re.compile(r"docs/plan/replanned/contracts/[0-9]{3}-[a-z0-9][a-z0-9-]*\.json")
 COMPANION_PATH = "docs/plan/replanned/baselines/live-validation-successors-v1.json"
 REBIND_BASELINE_PATH = "docs/plan/replanned/baselines/live-successor-rebinds-v1.json"
@@ -132,6 +139,9 @@ CHECKED_PATH_RE = re.compile(
 )
 SHELVED_PATH_RE = re.compile(
     r"docs/plan/shelved/([0-9]{3})-([a-z0-9][a-z0-9-]*)\.md"
+)
+LIVE_PLAN_PATH_RE = re.compile(
+    r"docs/plan/(?:active|backlog|shelved)/([0-9]{3})-([a-z0-9][a-z0-9-]*)\.md"
 )
 JOURNAL_SCHEMA_VERSION = 3
 SUPPORTED_JOURNAL_SCHEMA_VERSIONS = {2, 3}
@@ -159,7 +169,16 @@ JOURNAL_TRANSITIONS = {
     "complete": set(),
     "rolled_back": set(),
 }
-REBIND_KINDS = {"rebind", "activation", "reservation", "lineage_rebind"}
+REPAIR_OPERATIONS = {
+    "bind_independent_repair": "independent_repair_deferral",
+    "activate_checked_repair": "checked_repair_activation",
+}
+REPAIR_REBIND_KINDS = frozenset(REPAIR_OPERATIONS.values())
+REBIND_KINDS = {
+    "rebind", "activation", "reservation", "lineage_rebind",
+    "standing_authorization_adoption",
+    "stopped_standing_authorization_adoption",
+} | REPAIR_REBIND_KINDS
 RESERVATION_FIELDS = {
     "write_scope",
     "preservation_scope",
@@ -213,6 +232,7 @@ REBIND_PROTECTED_FIELDS = {
     "required_specs",
     "implementation_risk",
     "implementation_ambiguity",
+    "standing_continuation_authorization",
     "review_class",
     "human_design_required",
     "human_approval_status",
@@ -290,10 +310,47 @@ def reject_symlink_ancestors(relative: str, *, include_target: bool) -> None:
             raise RestructureError(f"symlink path component is not allowed: {current.relative_to(ROOT)}")
 
 
-def run_git(*args: str) -> bytes:
-    completed = subprocess.run(
-        ["git", *args], cwd=ROOT, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+def git_result(*args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    """Run metadata probes with explicit Git read restrictions."""
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_") or key in {"GIT_EXEC_PATH", "GIT_SSL_CAINFO"}}
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    if args and args[0] == "diff":
+        args = ("diff", "--no-ext-diff", "--no-textconv", *args[1:])
+    return subprocess.run(
+        ["git", "-c", "core.fsmonitor=false", *args], cwd=ROOT, check=False,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, input=input,
     )
+
+
+def git_filters_are_absent(paths: bytes) -> bool:
+    """Refuse effective worktree or index filters without executing their drivers."""
+    if not paths:
+        return True
+    wanted = paths.split(b"\0")
+    if wanted.pop() != b"":
+        return False
+    # Git renders absence and literal driver names identically for these values.
+    ambiguous = git_result("config", "--get-regexp", r"^filter\.(|unset|unspecified)\.(clean|process)$")
+    if ambiguous.returncode != 1:
+        return False
+    for options in ((), ("--cached",)):
+        result = git_result("check-attr", "-z", *options, "--stdin", "filter", input=paths)
+        if result.returncode != 0:
+            return False
+        fields = result.stdout.split(b"\0")
+        if len(fields) != 3 * len(wanted) + 1 or fields[-1] != b"":
+            return False
+        for index, path in enumerate(wanted):
+            if (fields[3 * index] != path or fields[3 * index + 1] != b"filter"
+                    or fields[3 * index + 2] not in {b"", b"unspecified", b"unset"}):
+                return False
+    return True
+
+
+def run_git(*args: str) -> bytes:
+    completed = git_result(*args)
     if completed.returncode != 0:
         raise RestructureError(completed.stderr.decode("utf-8", "replace").strip() or "git failed")
     return completed.stdout
@@ -350,8 +407,10 @@ def ensure_directories(path: Path) -> list[Path]:
     return missing
 
 
-def read_regular_file(path: Path, label: str, *, mode_0600: bool = False) -> bytes:
-    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+def read_regular_file(
+    path: Path, label: str, *, mode_0600: bool = False, max_bytes: int | None = None,
+) -> bytes:
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
@@ -361,11 +420,17 @@ def read_regular_file(path: Path, label: str, *, mode_0600: bool = False) -> byt
             raise RestructureError(f"{label} must have mode 0600")
         if not mode_0600 and mode & 0o002:
             raise RestructureError(f"{label} has an unsafe writable mode")
+        if max_bytes is not None and metadata.st_size > max_bytes:
+            raise RestructureError(f"{label} exceeds its {max_bytes}-byte bound")
         chunks: list[bytes] = []
+        total = 0
         while True:
-            chunk = os.read(descriptor, 65_536)
+            chunk = os.read(descriptor, 65_536 if max_bytes is None else min(65_536, max_bytes - total + 1))
             if not chunk:
                 break
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise RestructureError(f"{label} exceeds its {max_bytes}-byte bound")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -404,13 +469,7 @@ def atomic_replace_text(path: Path, text: str, mode: int) -> None:
 
 
 def committed_file_bytes(relative: str) -> bytes | None:
-    result = subprocess.run(
-        ["git", "cat-file", "-e", f"HEAD:{relative}"],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    result = git_result("cat-file", "-e", f"HEAD:{relative}")
     if result.returncode != 0:
         return None
     return run_git("show", f"HEAD:{relative}")
@@ -1116,6 +1175,11 @@ def routing_contract(spec_index: Path) -> tuple[set[str], dict[str, set[str]]]:
 
 
 def validation_command_module() -> Any:
+    execution = globals().get("_REPAIR_API")
+    if execution is not None:
+        return execution.necessity_published_module(
+            Path(execution.__file__).with_name("plan_validation_commands.py"), "restructure_plan_validation",
+        )
     command_module_path = Path(__file__).with_name("plan_validation_commands.py")
     if not command_module_path.is_file():
         raise RestructureError("missing plan validation command policy")
@@ -1398,12 +1462,19 @@ def replanned_rows(text: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def checked_rows() -> list[tuple[str, str]]:
-    index = ROOT / "docs/plan/checked.md"
-    if not index.is_file():
-        return []
+def checked_rows(*, source_head: str | None = None) -> list[tuple[str, str]]:
+    if source_head is None:
+        index = ROOT / "docs/plan/checked.md"
+        if not index.is_file():
+            return []
+        text = index.read_text(encoding="utf-8")
+    else:
+        published = repair_published_file(source_head, "docs/plan/checked.md", optional=True)
+        if published is None:
+            return []
+        text = published[1].decode("utf-8")
     rows: list[tuple[str, str]] = []
-    for line in index.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         if not re.match(r"^[0-9]{3}\t", line):
             continue
         parts = line.split("\t")
@@ -2826,6 +2897,64 @@ def validate_schema_three_successor(
     }
 
 
+def live_evidence_obligation(
+    manifest: dict[str, str | list[str]],
+    label: str,
+) -> tuple[str, str] | None:
+    """Return the declared live-evidence obligation, or None when none is declared."""
+
+    contract = scalar(manifest, "live_evidence_contract").strip()
+    acceptance = scalar(manifest, "live_evidence_acceptance_sha256").strip()
+    if not contract and not acceptance:
+        return None
+    if not contract:
+        raise RestructureError(
+            f"{label} declares live_evidence_acceptance_sha256 without live_evidence_contract"
+        )
+    if not acceptance:
+        raise RestructureError(
+            f"{label} declares live_evidence_contract without live_evidence_acceptance_sha256"
+        )
+    if not SHA_RE.fullmatch(acceptance):
+        raise RestructureError(
+            f"{label} live_evidence_acceptance_sha256 must be sha256:<64 lowercase hex>"
+        )
+    return contract, acceptance
+
+
+def validate_live_evidence_carry(
+    sources: list[tuple[str, dict[str, str | list[str]]]],
+    successors: list[tuple[str, dict[str, str | list[str]]]],
+) -> None:
+    """Refuse a restructuring that releases or invents a live-evidence obligation."""
+
+    declared: dict[tuple[str, str], str] = {}
+    for label, manifest in sources:
+        obligation = live_evidence_obligation(manifest, label)
+        if obligation is not None:
+            declared.setdefault(obligation, label)
+    carried: dict[tuple[str, str], str] = {}
+    for label, manifest in successors:
+        obligation = live_evidence_obligation(manifest, label)
+        if obligation is not None:
+            carried.setdefault(obligation, label)
+    for obligation, label in declared.items():
+        if obligation not in carried:
+            contract, acceptance = obligation
+            raise RestructureError(
+                f"{label} declares live_evidence_contract {contract} with "
+                f"live_evidence_acceptance_sha256 {acceptance}, but no successor plan "
+                "carries that obligation"
+            )
+    for obligation, label in carried.items():
+        if obligation not in declared:
+            contract, acceptance = obligation
+            raise RestructureError(
+                f"{label} declares live_evidence_contract {contract} with "
+                f"live_evidence_acceptance_sha256 {acceptance}, which no source plan holds"
+            )
+
+
 def validate_schema_three_integration_coverage(
     successors: list[dict[str, Any]],
     source_infos: list[dict[str, Any]],
@@ -2899,17 +3028,13 @@ def manifest_identity_values(
 
 
 def git_path_is_clean(product_path: str) -> bool:
+    if not git_filters_are_absent(os.fsencode(product_path) + b"\0"):
+        return False
     for args in (
         ("diff", "--quiet", "--", product_path),
         ("diff", "--cached", "--quiet", "--", product_path),
     ):
-        completed = subprocess.run(
-            ["git", *args],
-            cwd=ROOT,
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        completed = git_result(*args)
         if completed.returncode != 0:
             return False
     return True
@@ -2942,13 +3067,7 @@ def checked_commit_produced_path(checked_path: str, product_path: str) -> bool:
     parents = run_git("rev-list", "--parents", "-n", "1", commit).decode().split()
     if len(parents) > 1:
         parent = parents[1]
-        prior = subprocess.run(
-            ["git", "show", f"{parent}:{product_path}"],
-            cwd=ROOT,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        prior = git_result("show", f"{parent}:{product_path}")
         if prior.returncode == 0 and prior.stdout == produced:
             return False
     return True
@@ -3032,7 +3151,7 @@ def validate_activation_promotion(
 
 
 def read_json_object(path: Path, label: str) -> tuple[dict[str, Any], bytes]:
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):
@@ -3051,8 +3170,569 @@ def read_json_object(path: Path, label: str) -> tuple[dict[str, Any], bytes]:
     return value, data
 
 
+def repair_json_object(raw: bytes, label: str) -> dict[str, Any]:
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def constant(_value):
+        raise ValueError("non-finite JSON value")
+
+    try:
+        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=constant)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise RestructureError(f"invalid {label}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise RestructureError(f"{label} must be a JSON object")
+    return value
+
+
+def repair_input_snapshot(
+    path: Path, label: str, *, max_bytes: int = MAX_SPEC_BYTES, private: bool = False,
+) -> dict[str, Any]:
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes
+                or private and (before.st_uid != os.getuid() or before.st_nlink != 1
+                                or stat.S_IMODE(before.st_mode) != 0o600)):
+            raise RestructureError(f"{label} is not a bounded regular input with its required ownership")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(descriptor, min(65_536, max_bytes - total + 1))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise RestructureError(f"{label} exceeds its {max_bytes}-byte bound")
+        after = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    current = path.stat(follow_symlinks=False)
+    fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_uid", "st_size", "st_mtime_ns", "st_ctime_ns")
+    stamp = tuple(getattr(before, field) for field in fields)
+    if (stamp != tuple(getattr(after, field) for field in fields)
+            or stamp != tuple(getattr(current, field) for field in fields) or total != before.st_size):
+        raise RestructureError(f"{label} changed while being read")
+    raw = b"".join(chunks)
+    return {"value": repair_json_object(raw, label), "raw": raw, "stamp": stamp,
+            "identity": {"device": before.st_dev, "inode": before.st_ino,
+                         "mode": stat.S_IMODE(before.st_mode), "link_count": before.st_nlink,
+                         "digest": sha256(raw)}}
+
+
+def require_repair_input_snapshot(
+    path: Path, expected: dict[str, Any], label: str, *,
+    max_bytes: int = MAX_SPEC_BYTES, private: bool = False,
+) -> None:
+    observed = repair_input_snapshot(path, label, max_bytes=max_bytes, private=private)
+    if any(observed[key] != expected[key] for key in ("raw", "identity", "stamp")):
+        raise RestructureError(f"{label} changed after startup selection")
+
+
+def repair_actor_record() -> tuple[Path, dict[str, Any]]:
+    """Select published code from outside-checkout custody, not candidate methods."""
+    root = ROOT.resolve()
+    common = Path(run_git("rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()).resolve()
+    directory = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/project-agent-workflow/parent-worktrees"
+    reject_filesystem_symlinks(directory, include_target=True)
+    if not directory.is_dir():
+        raise RestructureError("repair metadata issuance requires existing outside-checkout actor custody")
+    metadata = directory.stat()
+    if metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+        raise RestructureError("repair actor custody directory is not private and owned")
+    entries = sorted(path for path in directory.iterdir()
+                     if path.name.endswith(".json") and not path.name.endswith(".journal.json"))
+    if len(entries) > 512:
+        raise RestructureError("repair actor custody live-record bound exceeded")
+    found = []
+    for path in entries:
+        try:
+            record = repair_input_snapshot(path, "repair actor custody", max_bytes=65_536, private=True)["value"]
+        except (OSError, RestructureError):
+            continue
+        if record.get("worktree_path") != str(root):
+            continue
+        identity = record.get("repository_identity")
+        task = record.get("task")
+        source_ref = record.get("source_ref")
+        unsigned = {key: value for key, value in record.items() if key != "content_digest"}
+        encoded = json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        if (record.get("schema_version") != 2 or record.get("content_digest") != sha256(encoded)
+                or not isinstance(identity, dict) or identity.get("common_git_dir") != str(common)
+                or identity.get("common_git_dir_device") != common.stat().st_dev
+                or identity.get("common_git_dir_inode") != common.stat().st_ino
+                or not isinstance(task, dict) or task.get("kind") not in {"plan", "direct"}
+                or not isinstance(source_ref, str) or not source_ref.startswith("refs/heads/")
+                or git_result("check-ref-format", source_ref).returncode):
+            raise RestructureError("repair actor custody is malformed or belongs to another source")
+        found.append((path, record))
+    if len(found) != 1:
+        raise RestructureError("repair actor custody is absent or ambiguous")
+    return found[0]
+
+
+def repair_published_file(commit: str, relative: str, *, optional: bool = False) -> tuple[bytes, bytes] | None:
+    rows = [row for row in run_git("ls-tree", "-z", commit, "--", relative).split(b"\0") if row]
+    if not rows and optional:
+        return None
+    if (len(rows) != 1 or rows[0].split(b" ", 1)[0] not in {b"100644", b"100755"}
+            or rows[0].split(b"\t", 1)[-1] != relative.encode()):
+        raise RestructureError("repair executable dependency is not an exact published regular file")
+    return rows[0].split(b" ", 1)[0], run_git("show", f"{commit}:{relative}")
+
+
+@contextmanager
+def repair_controller(control_worktree: Any = None):
+    """Authenticate executable custody separately from the repository data it reads."""
+    global _REPAIR_API
+    previous_api = globals().get("_REPAIR_API")
+    with chdir(ROOT):
+        record_path, record = repair_actor_record()
+        published = run_git("rev-parse", "--verify", record["source_ref"] + "^{commit}").decode().strip()
+        _mode, policy_raw = repair_published_file(published, "docs/agent/delegation-policy.json")
+        policy = repair_json_object(policy_raw, "published repair policy")
+        pin = policy.get("controller_adoption_commit")
+        if (policy.get("policy_version") != "necessity-1" or not isinstance(pin, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", pin)):
+            raise RestructureError("repair metadata needs an actually published adopted prospective controller")
+        actor = ROOT.resolve()
+        if control_worktree is None:
+            control_root = actor
+        elif (isinstance(control_worktree, str) and Path(control_worktree).is_absolute()
+              and str(Path(control_worktree)) == os.path.normpath(control_worktree)):
+            control_root = Path(control_worktree)
+        else:
+            raise RestructureError("retained repair control selection must be explicit and canonical")
+        reject_filesystem_symlinks(control_root, include_target=True)
+        common = run_git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        selected_common = run_git("-C", str(control_root), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        registered = run_git("worktree", "list", "--porcelain", "-z").split(b"\0")
+        if common != selected_common or b"worktree " + os.fsencode(control_root) not in registered:
+            raise RestructureError("repair executable control is not the registered same-repository checkout")
+        relative = next((candidate for candidate in (
+            ".project-agent-workflow/scripts/plan-execution-state.py", "scripts/plan-execution-state.py",
+        ) if repair_published_file(pin, candidate, optional=True) is not None), None)
+        if relative is None:
+            raise RestructureError("published repair controller is unavailable")
+        mode, code = repair_published_file(pin, relative)
+        script = control_root / relative
+        reject_filesystem_symlinks(script, include_target=True)
+        if (read_regular_file(script, "physical repair controller", max_bytes=MAX_REPAIR_JOURNAL_BYTES) != code
+                or bool(script.stat().st_mode & 0o111) != (mode == b"100755")):
+            raise RestructureError("physical repair controller differs from its published adoption")
+        name = "restructure_repair_controller_" + sha256(os.fsencode(script))[7:23]
+        api = ModuleType(name)
+        api.__file__ = str(script)
+        sys.modules[name] = api
+        exec(compile(code, str(script), "exec"), api.__dict__)
+        previous_guard = sys.modules.get("worktree_guard")
+        try:
+            with chdir(control_root):
+                selected = api.necessity_policy("docs/agent/delegation-policy.json", api.current_head(control_root), adopted=True)
+                if selected["digest"] != sha256(policy_raw):
+                    raise RestructureError("retained control policy differs from the actor's published source")
+                api.necessity_verify_control(selected)
+            current = api.necessity_policy("docs/agent/delegation-policy.json", api.current_head(actor), adopted=True)
+            if current["digest"] != sha256(policy_raw):
+                raise RestructureError("actor policy differs from its outside-custody published source")
+            if control_root != actor:
+                # The entrypoint is already trusted by its caller. The candidate repair helper
+                # is not executed: C loads its adopted Git bytes. Freeze every other reachable
+                # local dependency before the published guard can call an adjacent loader.
+                entrypoint = Path(__file__).absolute()
+                try:
+                    entrypoint.relative_to(actor)
+                except ValueError as exc:
+                    raise RestructureError("retained control needs this actor's trusted entrypoint") from exc
+                dependencies = api.necessity_control_paths(actor)
+                unevaluated_helper = next(actor / relative for relative, physical in dependencies
+                                          if physical.name == "repair_validation.py")
+                for dependency_relative, _physical in dependencies:
+                    dependency = actor / dependency_relative
+                    if dependency in {entrypoint, unevaluated_helper}:
+                        continue
+                    expected_mode, expected_code = repair_published_file(pin, dependency_relative)
+                    reject_filesystem_symlinks(dependency, include_target=True)
+                    if (read_regular_file(dependency, "actor repair dependency", max_bytes=MAX_REPAIR_JOURNAL_BYTES) != expected_code
+                            or bool(dependency.stat().st_mode & 0o111) != (expected_mode == b"100755")):
+                        raise RestructureError("actor dependency differs from its adopted executable closure")
+            _REPAIR_API = api
+            guard_path = next(path for _relative, path in api.necessity_control_paths(actor)
+                              if path.name == "worktree_guard.py")
+            guard = api.necessity_published_module(guard_path, "worktree_guard")
+            try:
+                binding = guard.find_binding(actor)
+                if binding is None or binding.record_path != record_path or binding.record != record:
+                    raise RestructureError("published repair guard does not reproduce exact actor custody")
+                guard.require_task_worktree(actor, action="recording this repair prerequisite metadata")
+            except guard.WorktreeError as exc:
+                raise RestructureError(str(exc)) from exc
+            with ExitStack() as locks:
+                yield {"api": api, "guard": guard, "locks": locks,
+                       "actor_record_digest": api.canonical_digest(record),
+                       "policy": current, "control_root": control_root,
+                       "published_source": published, "record_path": record_path, "record": record}
+        except api.StateError as exc:
+            raise RestructureError("canonical repair evidence: " + str(exc)) from exc
+        finally:
+            _REPAIR_API = previous_api
+            if previous_guard is None:
+                sys.modules.pop("worktree_guard", None)
+            else:
+                sys.modules["worktree_guard"] = previous_guard
+
+
 def read_spec(path: Path) -> dict[str, Any]:
     return read_json_object(path, "restructure specification")[0]
+
+
+def repair_metadata_content(original: str, predecessor: str, *, checked: bool, reason: str = "") -> str:
+    filtered = project_lifecycle_fields(original, {"status", "completion_deferred_reason", "predecessor_plans"})
+    offset = manifest_body_offset(filtered)
+    block = ["status: " + ("in_progress" if checked else "deferred")]
+    if not checked:
+        if (not isinstance(reason, str) or not reason.strip() or len(reason.encode()) > 400
+                or len(reason.splitlines()) != 1 or any(ord(char) < 32 for char in reason)):
+            raise RestructureError("repair deferral needs one bounded truthful reason")
+        block.append("completion_deferred_reason: " + reason)
+    predecessors = items(parse_manifest(original), "predecessor_plans")
+    if checked:
+        if not predecessors:
+            raise RestructureError("checked repair projection has no classified prerequisite to replace")
+        predecessors = predecessors[:-1]
+    block += ["predecessor_plans:", *("  - " + path for path in [*predecessors, predecessor])]
+    return insert_manifest_block(filtered[:offset], "primary_invariant", block) + filtered[offset:]
+
+
+def repair_source_evidence(api: ModuleType, source: dict[str, Any], source_path: Path,
+                           source_digest: str, snapshot: dict[str, Any], repair_path: str) -> dict[str, Any]:
+    helper = api.necessity_repair_validation()
+    classification = helper.classification(api, source)
+    commands, focused, correction = helper.effective(api, source)
+    helper.check_authoritative(api, commands)
+    work = source["current_work"]
+    return {
+        "schema_version": 8, "state": "repair_required", "source_head": source["source_head"],
+        "source_plan_digest": source["plan_digest"], "source_genesis_digest": source["genesis_digest"],
+        "source_event_chain_digest": source["event_chain_digest"],
+        "source_state_file_digest": helper.hash_file(api, source_path),
+        "source_canonical_evidence_digest": source_digest,
+        "source_primary_invariant_digest": source["primary_invariant_digest"],
+        "source_policy_digest": source["execution_policy"]["digest"],
+        "failure_digest": work["failure"]["event_digest"],
+        "failure_target_digest": work["failure"]["target_digest"],
+        "diagnosis_digest": work["diagnosis"]["event_digest"],
+        "review_receipt_digest": work["diagnosis"]["evidence"]["review_receipt_digest"],
+        "classification_digest": classification["event_digest"],
+        "source_candidate_digest": snapshot["candidate_digest"],
+        "source_index_digest": snapshot["index_digest"],
+        "source_custody_digest": snapshot["custody_digest"],
+        "source_snapshot_digest": api.canonical_digest(snapshot),
+        "repair_plan_path": repair_path,
+        "repair_write_scope": classification["evidence"]["repair_write_scope"],
+        "declared_validation": classification["evidence"]["repair_validation"],
+        "effective_validation": commands, "effective_focused_validation": focused,
+        "correction_digest": None if correction is None else correction["digest"],
+        "observation_counts": {key: work[key] for key in sorted(api.NECESSITY_COUNTERS)},
+        "prior_cumulative_known": None if source["prior_execution"] is None else source["prior_execution"]["cumulative_known"],
+        "unknown_historical_consumption": source["execution_policy"]["value"]["unknown_historical_consumption"],
+    }
+
+
+def validate_repair_evidence(value: Any, label: str) -> dict[str, Any]:
+    fields = {
+        "schema_version", "state", "source_head", "source_plan_digest", "source_genesis_digest",
+        "source_event_chain_digest", "source_state_file_digest", "source_canonical_evidence_digest",
+        "source_primary_invariant_digest", "source_policy_digest", "failure_digest", "failure_target_digest",
+        "diagnosis_digest", "review_receipt_digest", "classification_digest", "source_candidate_digest",
+        "source_index_digest", "source_custody_digest", "source_snapshot_digest", "repair_plan_path",
+        "repair_write_scope", "declared_validation", "effective_validation", "effective_focused_validation",
+        "correction_digest", "observation_counts", "prior_cumulative_known", "unknown_historical_consumption",
+    }
+    evidence = exact_object(value, fields, label)
+    if (type(evidence["schema_version"]) is not int or evidence["schema_version"] != 8
+            or evidence["state"] != "repair_required"
+            or not isinstance(evidence["source_head"], str) or not re.fullmatch(r"[0-9a-f]{40}", evidence["source_head"])
+            or type(evidence["unknown_historical_consumption"]) is not bool):
+        raise RestructureError(f"{label} has an invalid canonical-source identity")
+    for key, item in evidence.items():
+        if key.endswith("_digest") and not (item is None and key in {"correction_digest", "source_custody_digest"}):
+            if not isinstance(item, str) or not SHA_RE.fullmatch(item):
+                raise RestructureError(f"{label} has an invalid {key}")
+    normalized_path(evidence["repair_plan_path"], PLAN_PATH_RE, label)
+    scope = evidence["repair_write_scope"]
+    if (not isinstance(scope, list) or not 1 <= len(scope) <= 64 or len(set(scope)) != len(scope)
+            or any(not isinstance(path, str) or not path or Path(path).is_absolute()
+                   or str(Path(path)) != path or ".." in Path(path).parts for path in scope)):
+        raise RestructureError(f"{label} has an invalid exact repair scope")
+    for key in ("declared_validation", "effective_validation", "effective_focused_validation"):
+        commands = evidence[key]
+        if key == "effective_focused_validation" and commands is None:
+            continue
+        if (not isinstance(commands, list) or not 1 <= len(commands) <= 32
+                or any(not isinstance(command, str) or not command or len(command.encode()) > 400 for command in commands)
+                or len(set(commands)) != len(commands)):
+            raise RestructureError(f"{label} has an invalid {key}")
+    if evidence["correction_digest"] is None and (
+        evidence["declared_validation"] != evidence["effective_validation"]
+        or evidence["effective_focused_validation"] is not None
+    ):
+        raise RestructureError(f"{label} changes validation roles without genuine correction provenance")
+    counters = {"review_requests", "formal_reviews", "corrections_started", "corrections_completed",
+                "diagnosis_attempts", "reconstructions"}
+    for key in ("observation_counts", "prior_cumulative_known"):
+        counts = evidence[key]
+        if key == "prior_cumulative_known" and counts is None:
+            continue
+        if (not isinstance(counts, dict) or set(counts) != counters
+                or any(type(count) is not int or count < 0 for count in counts.values())):
+            raise RestructureError(f"{label} changes retained observation shape")
+    return evidence
+
+
+def pending_repair_record(records: list[dict[str, Any]], plan_path: str) -> dict[str, Any] | None:
+    pending = None
+    for record in records:
+        if record["plan_path"] != plan_path:
+            continue
+        if record["kind"] == "independent_repair_deferral":
+            if pending is not None:
+                raise RestructureError("repair deferral duplicates an unresolved documentary prerequisite")
+            pending = record
+        elif record["kind"] == "checked_repair_activation":
+            if pending is None or record["deferral_record_digest"] != pending["record_digest"]:
+                raise RestructureError("checked repair activation has no exact deferral leaf")
+            pending = None
+    return pending
+
+
+def validate_repair_metadata_record(record: dict[str, Any], prior_records: list[dict[str, Any]], label: str) -> None:
+    """Check durable document provenance, never live source permission."""
+    evidence = validate_repair_evidence(record["repair_evidence"], label)
+    if (record["replacements"] != [] or record["promoted_preservation_path"] is not None
+            or not isinstance(record["metadata_head"], str)
+            or not re.fullmatch(r"[0-9a-f]{40}", record["metadata_head"])
+            or not isinstance(record["repair_plan_digest"], str) or not SHA_RE.fullmatch(record["repair_plan_digest"])
+            or git_result("merge-base", "--is-ancestor", evidence["source_head"], record["metadata_head"]).returncode
+            or git_result("merge-base", "--is-ancestor", record["metadata_head"], current_head()).returncode):
+        raise RestructureError(f"{label} changes documentary source/projection identity")
+    original_source = committed_plan_bytes(evidence["source_head"], record["plan_path"], label)
+    if sha256(original_source.encode()) != evidence["source_plan_digest"]:
+        raise RestructureError(f"{label} canonical source plan digest mismatch")
+    before, after = parse_manifest(record["original_content"]), parse_manifest(record["updated_content"])
+    checked = record["kind"] == "checked_repair_activation"
+    pending = pending_repair_record(prior_records, record["plan_path"])
+    if not checked:
+        if pending is not None or record["deferral_record_digest"] is not None or record["accepted_repair"] is not None:
+            raise RestructureError(f"{label} duplicates or fabricates checked repair")
+        validate_lifecycle_evolution(original_source, record["original_content"], label)
+        if scalar(before, "status") != "in_progress":
+            raise RestructureError(f"{label} deferral requires the started source")
+        predecessor = evidence["repair_plan_path"]
+    else:
+        if (pending is None or record["deferral_record_digest"] != pending["record_digest"]
+                or evidence != pending["repair_evidence"] or scalar(before, "status") != "deferred"
+                or record["original_content"] != pending["updated_content"]):
+            raise RestructureError(f"{label} checked activation changes its frozen deferral")
+        accepted = exact_object(record["accepted_repair"], {
+            "genesis_digest", "event_chain_digest", "canonical_evidence_digest", "state_file_digest",
+            "source_head", "plan_digest", "accepted_commit", "candidate_digest", "review_receipt_digest",
+            "focused_event_digest", "authoritative_event_digest", "checked_path", "checked_digest",
+            "checked_index_digest", "correction_digest",
+        }, label + " accepted repair")
+        for key, item in accepted.items():
+            if key.endswith("_digest") and not (key == "correction_digest" and item is None):
+                if not isinstance(item, str) or not SHA_RE.fullmatch(item):
+                    raise RestructureError(f"{label} invalid accepted {key}")
+        for key in ("source_head", "accepted_commit"):
+            if not isinstance(accepted[key], str) or not re.fullmatch(r"[0-9a-f]{40}", accepted[key]):
+                raise RestructureError(f"{label} invalid accepted {key}")
+        predecessor = normalized_path(accepted["checked_path"], CHECKED_PATH_RE, label)
+        if (PurePosixPath(predecessor).name != PurePosixPath(evidence["repair_plan_path"]).name
+                or accepted["correction_digest"] != evidence["correction_digest"]
+                or git_result("merge-base", "--is-ancestor", accepted["accepted_commit"], record["metadata_head"]).returncode):
+            raise RestructureError(f"{label} accepted repair identity mismatch")
+        archive = committed_plan_bytes(record["metadata_head"], predecessor, label)
+        index = run_git("show", f"{record['metadata_head']}:docs/plan/checked.md")
+        if sha256(archive.encode()) != accepted["checked_digest"] or sha256(index) != accepted["checked_index_digest"]:
+            raise RestructureError(f"{label} checked repair publication mismatch")
+        admitted = committed_plan_bytes(accepted["source_head"], evidence["repair_plan_path"], label)
+        admitted_manifest = parse_manifest(admitted)
+        if (sha256(admitted.encode()) != accepted["plan_digest"]
+                or record["repair_plan_digest"] != accepted["plan_digest"]
+                or items(admitted_manifest, "write_scope") != evidence["repair_write_scope"]
+                or items(admitted_manifest, "validation") != evidence["effective_validation"]
+                or evidence["effective_focused_validation"] is not None
+                and items(admitted_manifest, "focused_validation") != evidence["effective_focused_validation"]):
+            raise RestructureError(f"{label} admitted repair declaration mismatch")
+        validate_lifecycle_evolution(admitted, archive, label + " checked repair")
+    expected_predecessors = items(parse_manifest(original_source), "predecessor_plans") + [predecessor]
+    if (items(after, "predecessor_plans") != expected_predecessors
+            or record["updated_content"] != repair_metadata_content(
+                record["original_content"], predecessor, checked=checked,
+                reason="" if checked else scalar(after, "completion_deferred_reason"))):
+        raise RestructureError(f"{label} repair metadata reproduction mismatch")
+    validate_current_plan_rules(after, label)
+
+
+def repair_operation_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    exact_object(spec, {"schema_version", "operation", "source_head", "repair"}, "repair metadata specification")
+    if spec["operation"] not in REPAIR_OPERATIONS or spec["schema_version"] != 3 or type(spec["schema_version"]) is not int:
+        raise RestructureError("repair metadata requires its schema-3 operation")
+    fields = {"plan_path", "source_execution_state", "source_worktree", "repair_plan_path", "control_worktree"}
+    fields.add("completion_deferred_reason" if spec["operation"] == "bind_independent_repair" else "repair_execution_state")
+    return exact_object(spec["repair"], fields, "repair metadata input")
+
+
+def validate_repair_metadata_spec(spec: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw = repair_operation_spec(spec)
+    if context is None:
+        with repair_controller(raw["control_worktree"]) as selected:
+            return validate_repair_metadata_spec(spec, selected)
+    if spec["source_head"] != current_head():
+        raise RestructureError("repair metadata source HEAD mismatch")
+    api, guard, locks = context["api"], context["guard"], context["locks"]
+    plan_path = normalized_path(raw["plan_path"], PLAN_PATH_RE, "repair source")
+    repair_path = normalized_path(raw["repair_plan_path"], PLAN_PATH_RE, "repair prerequisite")
+    if plan_path == repair_path:
+        raise RestructureError("independent repair must have its own plan")
+    source_path = api.necessity_private_destination(raw["source_execution_state"], "repair source state")
+    index_path = api.necessity_index(ROOT)
+    for path in (index_path, source_path):
+        lock = locks.enter_context(api.necessity_read_lock(path))
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+    source, source_digest = api.read_state_with_digest(source_path, require_canonical=True)
+    helper = api.necessity_repair_validation()
+    helper.classification(api, source)
+    current_policy = context["policy"]
+    helper.historical_policy(api, source, current_policy)
+    if source["plan_path"] != plan_path:
+        raise RestructureError("repair source ledger selects another plan")
+    if context["control_root"] != ROOT.resolve() and context["control_root"] != Path(raw["source_worktree"]):
+        raise RestructureError("retained installation control is not the original source checkout")
+    snapshot = api.necessity_independent_snapshot(source, raw["source_worktree"])
+    scoped = api.git_output(Path(raw["source_worktree"]), "diff", "--binary", "--full-index",
+                            source["source_head"], "--", *api.plan_write_scope(source))
+    if api.digest(scoped) != source["current_work"]["failure"]["target_digest"]:
+        raise RestructureError("repair source candidate no longer contains its classified failed target")
+    evidence = repair_source_evidence(api, source, source_path, source_digest, snapshot, repair_path)
+    repository = verify_repository_contracts()
+    live = repository["live_successors"].get(plan_path)
+    if live is None or live["role"] != "successor" or live["lifecycle"] != "active":
+        raise RestructureError("repair metadata requires its live versioned successor")
+    original = read_regular_file(ROOT / plan_path, "repair source plan", max_bytes=MAX_SPEC_BYTES).decode()
+    pointer = api.necessity_pointer(ROOT)
+    checked = spec["operation"] == "activate_checked_repair"
+    accepted = None
+    deferral = pending_repair_record(repository["rebind_records"], plan_path)
+    if not checked:
+        if pointer["state_path"] != str(source_path) or pointer["genesis_digest"] != source["genesis_digest"]:
+            raise RestructureError("repair source is not the current classified execution")
+        repair_text = read_regular_file(ROOT / repair_path, "independent repair plan", max_bytes=MAX_SPEC_BYTES).decode()
+        repair_manifest = parse_manifest(repair_text)
+        if (scalar(repair_manifest, "status") != "deferred"
+                or items(repair_manifest, "write_scope") != evidence["repair_write_scope"]
+                or items(repair_manifest, "validation") != evidence["effective_validation"]
+                or evidence["effective_focused_validation"] is not None
+                and items(repair_manifest, "focused_validation") != evidence["effective_focused_validation"]):
+            raise RestructureError("repair proposal changes its classified scope, validation or non-runnable status")
+        predecessor = repair_path
+    else:
+        if deferral is None or evidence != deferral["repair_evidence"]:
+            raise RestructureError("checked activation lacks the unchanged classified deferral")
+        repair_state_path = api.necessity_private_destination(raw["repair_execution_state"], "accepted repair state")
+        if repair_state_path == source_path:
+            raise RestructureError("accepted repair cannot replace its source state")
+        lock = locks.enter_context(api.necessity_read_lock(repair_state_path))
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+        repair, repair_digest = api.read_state_with_digest(repair_state_path, require_canonical=True)
+        if (pointer["state_path"] != str(repair_state_path) or pointer["genesis_digest"] != repair["genesis_digest"]
+                or repair["state"] != "accepted" or repair["plan_path"] != repair_path):
+            raise RestructureError("checked activation needs the exact actually accepted independent repair")
+        try:
+            ancestors = [repair, *api.necessity_prior_states(repair)]
+            transition, archive, checked_index = api.necessity_checked_repair(source, ancestors, repair=repair)
+        except api.StateError as exc:
+            raise RestructureError(str(exc)) from exc
+        predecessor = transition["checked_repair"]
+        correction = transition.get("repair_validation_correction")
+        accepted = {
+            "genesis_digest": repair["genesis_digest"], "event_chain_digest": repair["event_chain_digest"],
+            "canonical_evidence_digest": repair_digest, "state_file_digest": helper.hash_file(api, repair_state_path),
+            "source_head": repair["source_head"], "plan_digest": repair["plan_digest"],
+            "accepted_commit": repair["accepted_source_head"], "candidate_digest": repair["accepted_candidate_digest"],
+            "review_receipt_digest": repair["current_work"]["review"]["evidence"]["receipt_digest"],
+            "focused_event_digest": repair["current_work"]["focused"]["event_digest"],
+            "authoritative_event_digest": repair["current_work"]["authoritative"]["event_digest"],
+            "checked_path": predecessor, "checked_digest": api.digest(archive),
+            "checked_index_digest": api.digest(checked_index),
+            "correction_digest": None if correction is None else correction["digest"],
+        }
+        repair_text = api.git_output(ROOT, "show", f"{repair['source_head']}:{repair_path}").decode()
+    updated = repair_metadata_content(original, predecessor, checked=checked,
+                                      reason="" if checked else raw["completion_deferred_reason"])
+    contract_path = live["contract_path"]
+    projection = repository["effective_projections"][plan_path]
+    transaction = canonical_digest({"source_head": spec["source_head"], "specification": spec})
+    record = {
+        "kind": REPAIR_OPERATIONS[spec["operation"]], "transaction_id": transaction,
+        "owning_contract_path": contract_path, "owning_contract_digest": repository["contract_digests"][contract_path],
+        "plan_path": plan_path, "original_content_digest": sha256(original.encode()), "original_content": original,
+        "prior_effective_projection_digest": projection_digest(projection),
+        "updated_content_digest": sha256(updated.encode()), "updated_content": updated,
+        "replacements": [], "promoted_preservation_path": None, "resulting_validation_projection": projection,
+        "metadata_head": spec["source_head"], "repair_evidence": evidence,
+        "repair_plan_digest": sha256(repair_text.encode()),
+        "deferral_record_digest": None if not checked else deferral["record_digest"], "accepted_repair": accepted,
+    }
+    record["record_digest"] = canonical_digest(record)
+    validate_repair_metadata_record(record, repository["rebind_records"], "new repair metadata")
+    active_text, rows, records_by_path = current_active_records()
+    records_by_path[plan_path] = ("in_progress" if checked else "deferred", parse_manifest(updated))
+    validate_active_predecessors(records_by_path)
+    rows = [(plan_id, path, ("in_progress" if checked else "deferred") if path == plan_path else status)
+            for plan_id, path, status in rows]
+    expected_dirty = dirty_product_paths()
+    replanned = REPLANNED_INDEX.read_text(encoding="utf-8") if REPLANNED_INDEX.exists() else "# Replanned Plan Index\n\nid\tpath\tcontract\n"
+
+    def recheck():
+        current_source, digest_now = api.read_state_with_digest(source_path, require_canonical=True)
+        if (digest_now != source_digest or api.necessity_independent_snapshot(current_source, raw["source_worktree"]) != snapshot
+                or repair_source_evidence(api, current_source, source_path, digest_now, snapshot, repair_path) != evidence
+                or api.necessity_pointer(ROOT) != pointer):
+            raise RestructureError("canonical repair source changed before metadata effects")
+        binding = guard.find_binding(ROOT)
+        if binding is None or binding.record != context["record"] or binding.record_path != context["record_path"]:
+            raise RestructureError("repair actor custody changed before metadata effects")
+        published_now = run_git("rev-parse", "--verify", context["record"]["source_ref"] + "^{commit}").decode().strip()
+        if sha256(repair_published_file(published_now, "docs/agent/delegation-policy.json")[1]) != context["policy"]["digest"]:
+            raise RestructureError("published repair policy changed before metadata effects")
+        with chdir(context["control_root"]):
+            selected = api.necessity_policy("docs/agent/delegation-policy.json", api.current_head(context["control_root"]), adopted=True)
+            api.necessity_verify_control(selected)
+        if checked:
+            current_repair, digest_now = api.read_state_with_digest(repair_state_path, require_canonical=True)
+            if digest_now != repair_digest or helper.hash_file(api, repair_state_path) != accepted["state_file_digest"]:
+                raise RestructureError("accepted repair evidence changed before metadata effects")
+
+    return {
+        "operation": "rebind", "transaction_id": transaction, "source_head": spec["source_head"],
+        "active_text": active_text, "active_new": render_active(rows),
+        "replanned_text": replanned, "replanned_new": replanned, "replanned_existed": REPLANNED_INDEX.exists(),
+        "source_files": [], "destinations": [], "updated_files": [(plan_path, original, updated)],
+        "baseline_new": json.dumps({"schema_version": 1, "records": [*repository["rebind_records"], record]},
+                                   ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        "baseline_original": repository["rebind_baseline_content"],
+        "expected_dirty_product_paths": expected_dirty, "expected_dirty_product_snapshot": dirty_product_snapshot(expected_dirty),
+        "result_path": REBIND_BASELINE_PATH, "rebind_record_digests": [record["record_digest"]],
+        "_repair_recheck": recheck,
+    }
 
 
 def validate_single_source_spec(spec: dict[str, Any]) -> dict[str, Any]:
@@ -3162,6 +3842,10 @@ def validate_single_source_spec(spec: dict[str, Any]) -> dict[str, Any]:
     mapped = {digest for entry in entries for digest in entry["acceptance_digests"]}
     if mapped != source_digests:
         raise RestructureError("every source acceptance digest must be mapped")
+    validate_live_evidence_carry(
+        [(source_path, manifest)],
+        [(entry["path"], entry["manifest"]) for entry in entries],
+    )
     actual_dirty = dirty_product_paths()
     declared_dirty = spec["dirty_product_paths"]
     if not isinstance(declared_dirty, list) or declared_dirty != actual_dirty:
@@ -3508,9 +4192,20 @@ def validate_rebind_reference_transition(
             )
 
 
-def activation_checked_pairs() -> dict[str, str]:
+def activation_checked_pairs(*, strict: bool = True, source_head: str | None = None) -> dict[str, str]:
+    """Map each activated plan's former active path to its checked archive.
+
+    The strict form is the activation rule: every indexed archive must exist and
+    be closed. Lineage resolution asks a weaker question, whether one particular
+    reference resolves, and a repository finalizing some unrelated plan is
+    legitimately holding that plan's archive open. Reading the index leniently
+    there drops the open row instead of failing, so an unrelated finalization
+    cannot freeze verification, and a reference whose own archive is still open
+    simply does not resolve.
+    """
+
     pairs: dict[str, str] = {}
-    for plan_id, checked_path in checked_rows():
+    for plan_id, checked_path in checked_rows(source_head=source_head):
         match = CHECKED_PATH_RE.fullmatch(checked_path)
         if match is None or match.group(1) != plan_id:
             continue
@@ -3519,10 +4214,15 @@ def activation_checked_pairs() -> dict[str, str]:
             raise RestructureError(
                 f"activation reference has multiple checked archives: {active_path}"
             )
-        target = ROOT / checked_path
-        if not target.is_file() or not archive_is_closed(
-            target.read_text(encoding="utf-8"), checked_path
-        ):
+        if source_head is None:
+            target = ROOT / checked_path
+            text = target.read_text(encoding="utf-8") if target.is_file() else None
+        else:
+            published = repair_published_file(source_head, checked_path, optional=True)
+            text = None if published is None else published[1].decode("utf-8")
+        if text is None or not archive_is_closed(text, checked_path):
+            if not strict:
+                continue
             raise RestructureError(
                 f"activation checked archive is missing or stale: {checked_path}"
             )
@@ -3559,23 +4259,75 @@ def shelved_reference_pairs() -> dict[str, str]:
     return pairs
 
 
-def replan_lineage_pairs() -> dict[str, set[str]]:
-    """Map each replanned source's former active path to its checked successors.
+def contract_integration_successor(
+    contract: dict[str, Any], source_id: str, ordered: list[str]
+) -> list[str]:
+    """Name the one successor that carries a source's whole acceptance list.
+
+    A reconstruction splits one source across several successors, so the set of
+    successors alone cannot say which plan carries that source's work forward.
+    Exactly one successor inherits every acceptance item of a source, and only
+    that plan can stand for the source in a later reference. Schema 3 and later
+    mark it with integration_source_ids. Earlier contracts place it last, which
+    is the same entry validate_plan_entry required to inherit the whole ordered
+    acceptance list, so reading position there reads a recorded fact rather than
+    guessing one.
+    """
+
+    successors = contract["successors"]
+    marked = [
+        successor["path"]
+        for successor in successors
+        if isinstance(successor, dict)
+        and isinstance(successor.get("path"), str)
+        and isinstance(successor.get("integration_source_ids"), list)
+        and source_id in successor["integration_source_ids"]
+    ]
+    if marked:
+        return marked
+    if any(
+        isinstance(successor, dict)
+        and isinstance(successor.get("integration_source_ids"), list)
+        for successor in successors
+    ):
+        return []
+    return ordered[-1:]
+
+
+def replan_lineage_resolution() -> tuple[dict[str, set[str]], dict[str, str]]:
+    """Resolve each replanned source's former active path to checked successors.
 
     A plan that names a predecessor which was later replanned can never be
     activated, because activation resolves an active path only to the checked
     archive carrying the same plan id and a replanned source has no checked
-    archive. The replan contract already records which successors replaced that
-    source, so a reference may move to one of those successors once it is checked.
+    archive. The replan contract records which successors replaced that source,
+    so a reference may move to one of those successors once it is checked.
+
+    A successor may itself be replanned, which leaves the source's work in a plan
+    no single contract names. Following each generation's integration successor
+    walks that chain to the one checked plan that still carries the source's whole
+    acceptance list, so a multi-generation reconstruction strands nothing. The walk
+    reports why it stopped instead of resolving, because a chain that is ambiguous,
+    unfinished or cyclic must refuse for a reason the reader can act on rather than
+    look like a source that was never replanned at all.
+
+    Each resolution is keyed by the source's former active path and by its archive
+    path, because a plan may name either one and both point at the generation whose
+    work moved on.
     """
-    checked = activation_checked_pairs()
+
+    checked = activation_checked_pairs(strict=False)
     pairs: dict[str, set[str]] = {}
+    integration: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    archive_for_source: dict[str, str] = {}
     if not REPLANNED_INDEX.is_file():
-        return pairs
-    for _, archive_path, contract_path in replanned_rows(
+        return pairs, {}
+    for source_id, archive_path, contract_path in replanned_rows(
         REPLANNED_INDEX.read_text(encoding="utf-8")
     ):
         source_active = f"docs/plan/active/{Path(archive_path).name}"
+        archive_for_source[source_active] = archive_path
         try:
             contract = json.loads(
                 read_regular_file(ROOT / contract_path, contract_path)
@@ -3589,16 +4341,68 @@ def replan_lineage_pairs() -> dict[str, set[str]]:
             raise RestructureError(
                 f"contract has no successor list: {contract_path}"
             )
+        ordered: list[str] = []
         for successor in successors:
             if not isinstance(successor, dict):
                 continue
             successor_path = successor.get("path")
             if not isinstance(successor_path, str):
                 continue
+            ordered.append(successor_path)
             checked_path = checked.get(successor_path)
             if checked_path is not None:
                 pairs.setdefault(source_active, set()).add(checked_path)
-    return pairs
+        marked = contract_integration_successor(contract, source_id, ordered)
+        if len(marked) == 1:
+            integration[source_active] = marked[0]
+        else:
+            ambiguous.add(source_active)
+
+    def walk(source: str) -> tuple[str | None, str]:
+        seen: set[str] = set()
+        node = source
+        while True:
+            if node in seen:
+                return None, "cyclic"
+            seen.add(node)
+            if node in ambiguous:
+                return None, "ambiguous"
+            successor = integration.get(node)
+            if successor is None:
+                return None, "unfinished"
+            archive = checked.get(successor)
+            if archive is not None:
+                return archive, "resolved"
+            node = successor
+
+    blocked: dict[str, str] = {}
+    for source_active in sorted(set(integration) | ambiguous):
+        leaf, reason = walk(source_active)
+        if leaf is not None:
+            pairs.setdefault(source_active, set()).add(leaf)
+        elif source_active not in pairs:
+            blocked[source_active] = reason
+    for source_active, archive_path in archive_for_source.items():
+        if source_active in pairs:
+            pairs[archive_path] = set(pairs[source_active])
+        elif source_active in blocked:
+            blocked[archive_path] = blocked[source_active]
+    return pairs, blocked
+
+
+def replan_lineage_pairs() -> dict[str, set[str]]:
+    """Map each replanned source's former active path to its checked successors.
+
+    Archive keys stay out of this view, because it answers the narrower question
+    of where a former active path went, which is the contract its callers rely on.
+    """
+
+    pairs, _ = replan_lineage_resolution()
+    return {
+        source: targets
+        for source, targets in pairs.items()
+        if source.startswith("docs/plan/active/")
+    }
 
 
 def restate_checked_reference(
@@ -3644,19 +4448,23 @@ def validate_lineage_reference_transition(
 ) -> None:
     """Admit only a reference this repository can still resolve, restated exactly.
 
-    Three replacement classes are admitted. A reference naming a replanned source
+    Four replacement classes are admitted. A reference naming a replanned source
     moves to one checked successor the consuming contract records, because the
-    source itself has no checked archive. A reference naming a plan that was
-    archived as checked moves to that archive, which is the same resolution the
-    activation route performs and which a backlog successor cannot reach through
-    an activation record, because backlog deferral removes the stopped reason
-    that record requires. A reference naming a shelved plan moves to where that
-    plan now lives, because a shelved plan has no checked archive and stranding
-    every referring plan would turn shelving into a way to stop unrelated work.
-    Everything else rejects, and no class may change plan identity or status.
+    source itself has no checked archive. A reference naming the archive of a
+    replanned plan moves to the same successor, because that archive is a stopped
+    plan whose accepted decisions and validation record were carried forward, so a
+    later implementer reading it as context would read the abandoned generation.
+    A reference naming a plan that was archived as checked moves to that archive,
+    which is the same resolution the activation route performs and which a backlog
+    successor cannot reach through an activation record, because backlog deferral
+    removes the stopped reason that record requires. A reference naming a shelved
+    plan moves to where that plan now lives, because a shelved plan has no checked
+    archive and stranding every referring plan would turn shelving into a way to
+    stop unrelated work. Everything else rejects, and no class may change plan
+    identity or status.
     """
 
-    pairs = replan_lineage_pairs()
+    pairs, blocked = replan_lineage_resolution()
     checked_pairs = activation_checked_pairs()
     shelved_pairs = shelved_reference_pairs()
     id_pairs = {
@@ -3668,6 +4476,8 @@ def validate_lineage_reference_transition(
         old = replacement["old"]
         new = replacement["new"]
         references = list(dict.fromkeys(ACTIVE_REFERENCE_RE.findall(old)))
+        if not references:
+            references = list(dict.fromkeys(REPLANNED_REFERENCE_RE.findall(old)))
         if references:
             if len(references) != 1:
                 raise RestructureError(
@@ -3714,6 +4524,12 @@ def validate_lineage_reference_transition(
                     )
                 continue
             if not candidates:
+                reason = blocked.get(reference)
+                if reason is not None:
+                    raise RestructureError(
+                        f"{label} replacement {index} names a replanned source whose"
+                        f" reconstruction chain is {reason}"
+                    )
                 raise RestructureError(
                     f"{label} replacement {index} names no checked archive, no shelved plan, and no replanned source with a checked successor"
                 )
@@ -3849,7 +4665,7 @@ def validate_rebinding_specs(
             )
         plan_path = normalized_path(
             spec["plan_path"],
-            PLAN_PATH_RE,
+            LIVE_PLAN_PATH_RE if kind == "lineage_rebind" else PLAN_PATH_RE,
             f"rebindings[{index}].plan_path",
         )
         if plan_path in seen_paths:
@@ -4287,14 +5103,212 @@ def validate_reservation_specs(
     return records
 
 
+STOPPED_EXECUTION_COUNTERS = (
+    "candidate_generations", "correction_rounds", "focused_validation_events",
+    "authoritative_validation_events", "parent_direct_remediation_rounds",
+    "writable_attempt_starts", "writable_attempt_closures",
+)
+
+
+def stopped_source_execution_evidence(
+    raw_path: Any, plan_path: str, promotion: str, promoted: str, label: str,
+) -> dict[str, Any]:
+    """Read an untouched canonical source ledger; never grant execution authority."""
+    if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+        raise RestructureError(f"{label} requires an absolute source execution state path")
+    path = Path(raw_path)
+    script = Path(__file__).with_name("plan-execution-state.py")
+    module_spec = importlib.util.spec_from_file_location(
+        "restructure_source_execution_state", script,
+    )
+    if module_spec is None or module_spec.loader is None:
+        raise RestructureError(f"{label} cannot load the source execution state reader")
+    execution = importlib.util.module_from_spec(module_spec)
+    sys.modules[module_spec.name] = execution
+    module_spec.loader.exec_module(execution)
+    try:
+        execution.require_outside_repository(path, "source execution state")
+        lock_path = path.with_name(path.name + ".lock")
+        execution.reject_symlink_ancestors(lock_path, include_target=True)
+        with os.fdopen(os.open(
+            lock_path,
+            os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+        ), "rb") as lock:
+            metadata = os.fstat(lock.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_nlink != 1
+                or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600
+            ):
+                raise execution.StateError("source execution lock must be an existing private regular file")
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+            state, state_digest = execution.read_state_with_digest(
+                path, require_canonical=True,
+            )
+        epoch = execution.execution_epoch(state)
+    except (OSError, execution.StateError) as exc:
+        raise RestructureError(f"{label} source execution evidence: {exc}") from exc
+    if (
+        state["schema_version"] != 6
+        or state["plan_path"] != plan_path
+        or state["source_head"] != promotion
+        or state["plan_digest"] != sha256(promoted.encode("utf-8"))
+        or state["state"] != "replan_required"
+        or state["replan_reason_codes"] != ["scope_drift"]
+        or state["open_attempt_id"]
+        or not epoch
+        or epoch["epoch"] != 0
+        or state["events"][-1]["event_type"] != "scope_drift"
+        or any(state[field] != 0 for field in STOPPED_EXECUTION_COUNTERS)
+        or any(event["event_type"] == "parent_review" for event in state["events"])
+    ):
+        raise RestructureError(
+            f"{label} requires the exact pre-review scope-drift source ledger with no spent budget"
+        )
+    return {
+        "state_digest": state_digest,
+        "genesis_digest": state["genesis_digest"],
+        "event_chain_digest": state["event_chain_digest"],
+        "source_head": state["source_head"],
+        "plan_digest": state["plan_digest"],
+        "primary_invariant_digest": state["primary_invariant_digest"],
+        "state": state["state"],
+        "replan_reason_codes": state["replan_reason_codes"],
+        "epoch": 0,
+        "review_rounds": 0,
+        "counters": {field: state[field] for field in STOPPED_EXECUTION_COUNTERS},
+    }
+
+
+def build_standing_authorization_adoption(
+    raw: Any, transaction_id: str, *, stopped: bool = False,
+) -> dict[str, Any]:
+    """Materialize committed evidence, never a replacement plan or quotation."""
+    label = "stopped standing authorization adoption" if stopped else "standing authorization adoption"
+    cutoff_field = "stopped_commit" if stopped else "deferred_commit"
+    fields = {
+        "plan_path", "owning_contract_path", "prior_record_digest",
+        "promotion_commit", cutoff_field,
+    }
+    if stopped:
+        fields.add("source_execution_state")
+    spec = exact_object(raw, fields, label)
+    plan_path = normalized_path(spec["plan_path"], PLAN_PATH_RE, label)
+    contract_path = normalized_path(
+        spec["owning_contract_path"], CONTRACT_PATH_RE, label,
+    )
+    for field in ("promotion_commit", cutoff_field):
+        if not isinstance(spec[field], str) or not re.fullmatch(
+            r"[0-9a-f]{40}", spec[field],
+        ):
+            raise RestructureError(f"{label} has an invalid {field}")
+    if spec[cutoff_field] != run_git("rev-parse", "HEAD").decode("ascii").strip():
+        raise RestructureError(f"{label} cutoff commit must equal the transaction source HEAD")
+    chained = [
+        record for record in load_rebind_baseline()
+        if record["plan_path"] == plan_path
+    ]
+    if not chained or chained[-1]["record_digest"] != spec["prior_record_digest"]:
+        raise RestructureError(f"{label} requires the exact prior chain leaf")
+    prior = chained[-1]
+    if contract_path != prior["owning_contract_path"]:
+        raise RestructureError(f"{label} owning contract mismatch")
+    backlog_path = f"docs/plan/backlog/{PurePosixPath(plan_path).name}"
+    original = prior["updated_content"]
+    updated = committed_plan_bytes(spec[cutoff_field], plan_path, label)
+    parent = committed_plan_bytes(
+        f"{spec['promotion_commit']}^", backlog_path, label,
+    )
+    promoted = committed_plan_bytes(spec["promotion_commit"], plan_path, label)
+    record = {
+        "kind": "stopped_standing_authorization_adoption" if stopped else "standing_authorization_adoption",
+        "transaction_id": transaction_id,
+        "owning_contract_path": contract_path,
+        "owning_contract_digest": prior["owning_contract_digest"],
+        "plan_path": plan_path,
+        "original_content": original,
+        "original_content_digest": sha256(original.encode("utf-8")),
+        "updated_content": updated,
+        "updated_content_digest": sha256(updated.encode("utf-8")),
+        "prior_effective_projection_digest": projection_digest(
+            prior["resulting_validation_projection"],
+        ),
+        "resulting_validation_projection": prior["resulting_validation_projection"],
+        "replacements": [],
+        "promoted_preservation_path": None,
+        "prior_record_digest": prior["record_digest"],
+        "promotion_commit": spec["promotion_commit"],
+        cutoff_field: spec[cutoff_field],
+        "backlog_plan_path": backlog_path,
+        "promotion_parent_content": parent,
+        "promotion_parent_content_digest": sha256(parent.encode("utf-8")),
+        "promotion_content": promoted,
+        "promotion_content_digest": sha256(promoted.encode("utf-8")),
+    }
+    if stopped:
+        record["execution_evidence"] = stopped_source_execution_evidence(
+            spec["source_execution_state"], plan_path,
+            spec["promotion_commit"], promoted, label,
+        )
+    record["record_digest"] = canonical_digest(record)
+    return record
+
+
 def validate_schema_three_spec(
-    spec: dict[str, Any], *, schema_version: int = 3
+    spec: dict[str, Any], *, schema_version: int = 3, repair_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     operation = spec.get("operation")
     if schema_version in OWNER_CONTINUATION_SCHEMA_VERSIONS and operation != "reconstruct":
         raise RestructureError(
             "schema-4 specifications support only the reconstruct operation"
         )
+    if operation in REPAIR_OPERATIONS:
+        return validate_repair_metadata_spec(spec, repair_context)
+    if operation in {"adopt_standing_authorization", "adopt_stopped_standing_authorization"}:
+        exact_object(
+            spec,
+            {"schema_version", "operation", "source_head", "adoption"},
+            "schema-3 standing authorization adoption specification",
+        )
+        if spec["source_head"] != current_head():
+            raise RestructureError("source HEAD mismatch")
+        transaction_id = canonical_digest(
+            {"source_head": spec["source_head"], "specification": spec},
+        )
+        adoption = build_standing_authorization_adoption(
+            spec["adoption"], transaction_id,
+            stopped=operation == "adopt_stopped_standing_authorization",
+        )
+        repository_state = verify_repository_contracts(
+            pending_standing_adoption=adoption,
+        )
+        expected_dirty = dirty_product_paths()
+        active_text, rows, _ = current_active_records()
+        replanned_text = REPLANNED_INDEX.read_text(encoding="utf-8")
+        return {
+            "operation": "rebind",
+            "pending_standing_adoption": adoption,
+            "transaction_id": transaction_id,
+            "source_head": spec["source_head"],
+            "active_text": active_text,
+            "active_new": render_active(rows),
+            "replanned_text": replanned_text,
+            "replanned_new": replanned_text,
+            "replanned_existed": True,
+            "source_files": [],
+            "destinations": [],
+            "updated_files": [],
+            "baseline_new": json.dumps(
+                {"schema_version": 1, "records": repository_state["rebind_records"]},
+                ensure_ascii=False, sort_keys=True, indent=2,
+            ) + "\n",
+            "baseline_original": repository_state["rebind_baseline_content"],
+            "expected_dirty_product_paths": expected_dirty,
+            "expected_dirty_product_snapshot": dirty_product_snapshot(expected_dirty),
+            "result_path": REBIND_BASELINE_PATH,
+            "rebind_record_digests": [adoption["record_digest"]],
+        }
     if operation == "reserve":
         exact_object(
             spec,
@@ -4762,6 +5776,13 @@ def validate_schema_three_spec(
         for index, entry in enumerate(raw_successors)
     ]
     validate_schema_three_integration_coverage(successors, source_infos)
+    validate_live_evidence_carry(
+        [
+            (source["path"], parse_manifest(source["original_content"]))
+            for source in source_infos
+        ],
+        [(successor["path"], successor["manifest"]) for successor in successors],
+    )
     raw_prerequisites = spec["prerequisite_plans"]
     if not isinstance(raw_prerequisites, list):
         raise RestructureError("prerequisite_plans must be a list")
@@ -5101,7 +6122,7 @@ def validate_schema_three_spec(
     }
 
 
-def validate_spec(spec: dict[str, Any]) -> dict[str, Any]:
+def validate_spec(spec: dict[str, Any], *, repair_context: dict[str, Any] | None = None) -> dict[str, Any]:
     schema_version = spec.get("schema_version")
     if schema_version == 1 and not isinstance(schema_version, bool):
         state = validate_single_source_spec(spec)
@@ -5128,7 +6149,7 @@ def validate_spec(spec: dict[str, Any]) -> dict[str, Any]:
             }
         )
     elif schema_version in {3, 4} and not isinstance(schema_version, bool):
-        state = validate_schema_three_spec(spec, schema_version=schema_version)
+        state = validate_schema_three_spec(spec, schema_version=schema_version, repair_context=repair_context)
     else:
         raise RestructureError("schema_version must be 1, 3, or 4")
     rows = (
@@ -5275,6 +6296,8 @@ def require_transaction_repository_state(
 ) -> None:
     if current_head() != state["source_head"]:
         raise RestructureError("transaction source HEAD changed during execution")
+    if not targets_written and state.get("_repair_recheck") is not None:
+        state["_repair_recheck"]()
     dirty_paths = dirty_product_paths()
     if dirty_paths != state["expected_dirty_product_paths"]:
         raise RestructureError("dirty product paths changed during execution")
@@ -5329,13 +6352,8 @@ def overlay_current_worktree(snapshot: Path) -> None:
 def verify_prospective_repository(operations: list[dict[str, Any]]) -> None:
     with tempfile.TemporaryDirectory(prefix="plan-restructure-prospective-") as raw:
         snapshot = Path(raw) / "repository"
-        completed = subprocess.run(
-            ["git", "clone", "-q", "--shared", str(ROOT.resolve()), str(snapshot)],
-            cwd=ROOT,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        completed = git_result("-c", "core.hooksPath=" + os.devnull,
+                               "clone", "-q", "--shared", str(ROOT.resolve()), str(snapshot))
         if completed.returncode != 0:
             raise RestructureError(
                 completed.stderr.decode("utf-8", "replace").strip()
@@ -5368,16 +6386,9 @@ def verify_prospective_repository(operations: list[dict[str, Any]]) -> None:
 
 def git_mutation_lock_paths() -> list[Path]:
     index = git_local_path("index")
-    symbolic = subprocess.run(
-        ["git", "symbolic-ref", "-q", "HEAD"],
-        cwd=ROOT,
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    symbolic = git_result("symbolic-ref", "-q", "HEAD")
     head_target = (
-        git_local_path(symbolic.stdout.strip())
+        git_local_path(symbolic.stdout.decode().strip())
         if symbolic.returncode == 0 and symbolic.stdout.strip()
         else git_local_path("HEAD")
     )
@@ -5469,7 +6480,27 @@ def canonical_journal_identity(payload: dict[str, Any]) -> str:
     return canonical_digest(identity)
 
 
+def require_recoverable_journal(payload: dict[str, Any], *, reserve_replacements: bool = False) -> None:
+    bounded = payload
+    if reserve_replacements:
+        # Native stat device/inode identifiers fit unsigned 64 bits on supported runtimes.
+        # Reserve both identities before any product write, not only the initial nulls.
+        maximum_identity = {"device": (1 << 64) - 1, "inode": (1 << 64) - 1,
+                            "mode": 0o777, "link_count": 1, "digest": "sha256:" + "f" * 64}
+        bounded = dict(payload, phase=max(JOURNAL_PHASES, key=len),
+                       next_operation=len(payload["operations"]),
+                       replacement_identities=[dict.fromkeys(REPLACEMENT_IDENTITY_KEYS, maximum_identity)
+                                               for _operation in payload["operations"]])
+    size = 1  # Final newline is part of every emitted journal.
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, indent=2)
+    for part in encoder.iterencode(bounded):
+        size += len(part.encode("utf-8"))
+        if size > MAX_REPAIR_JOURNAL_BYTES:
+            raise RestructureError("transaction journal cannot remain within its recovery bound")
+
+
 def write_new_journal(path: Path, payload: dict[str, Any]) -> None:
+    require_recoverable_journal(payload, reserve_replacements=True)
     ensure_directories(path.parent)
     reject_filesystem_symlinks(path, include_target=False)
     descriptor = os.open(
@@ -5506,6 +6537,7 @@ def update_journal(path: Path, payload: dict[str, Any], phase: str, next_operati
     payload["phase"] = phase
     payload["next_operation"] = next_operation
     validate_journal_phase_state(payload)
+    require_recoverable_journal(payload)
     atomic_replace_text(
         path,
         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
@@ -5525,7 +6557,7 @@ def load_journal(
     reject_filesystem_symlinks(path, include_target=True)
     try:
         payload = json.loads(
-            read_regular_file(path, "transaction journal", mode_0600=True)
+            read_regular_file(path, "transaction journal", mode_0600=True, max_bytes=MAX_REPAIR_JOURNAL_BYTES)
         )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RestructureError("transaction journal is invalid JSON") from exc
@@ -5743,7 +6775,7 @@ def operation_current_digest(operation: dict[str, Any]) -> str | None:
 
 
 def file_identity(path: Path, label: str, *, expected_mode: int | None = None) -> dict[str, Any]:
-    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
@@ -5770,7 +6802,7 @@ def file_identity(path: Path, label: str, *, expected_mode: int | None = None) -
 
 def optional_file_identity(path: Path, label: str) -> dict[str, Any] | None:
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         if path.is_symlink():
             raise RestructureError(f"symlink target is not allowed: {label}") from None
@@ -6201,9 +7233,139 @@ def maybe_crash(crash_phase: str | None, phase: str) -> None:
         raise SimulatedCrash(f"injected crash at {phase}")
 
 
-def execute(
+
+
+def repair_journal_record(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Recognize a newly appended typed tail, not a generic rebind or old prefix."""
+    operations = payload.get("operations")
+    if not isinstance(operations, list):
+        raise RestructureError("recovery operations are not a list")
+    found = []
+    for operation in operations:
+        if not isinstance(operation, dict):
+            raise RestructureError("recovery operation is not an object")
+        target = operation.get("target_content")
+        if not isinstance(target, str):
+            continue
+        try:
+            baseline = repair_json_object(target.encode(), "recovery baseline candidate")
+        except RestructureError:
+            if operation.get("role") == "rebind_baseline" or operation.get("path") == REBIND_BASELINE_PATH:
+                raise
+            continue
+        records = baseline.get("records")
+        if (not isinstance(records, list) or not records or not isinstance(records[-1], dict)
+                or records[-1].get("kind") not in REPAIR_REBIND_KINDS):
+            continue
+        original = operation.get("original_content")
+        before = {"schema_version": 1, "records": []} if original is None else repair_json_object(
+            original.encode() if isinstance(original, str) else b"", "recovery baseline original")
+        old = before.get("records")
+        if isinstance(old, list) and records == old:
+            continue
+        if (operation.get("role") != "rebind_baseline" or operation.get("path") != REBIND_BASELINE_PATH
+                or set(baseline) != {"schema_version", "records"} or baseline["schema_version"] != 1
+                or set(before) != {"schema_version", "records"} or before["schema_version"] != 1
+                or not isinstance(old, list) or len(records) != len(old) + 1 or records[:-1] != old):
+            raise RestructureError("typed repair recovery has no unique append-only canonical baseline operation")
+        record = records[-1]
+        if (record.get("transaction_id") != payload.get("transaction_id")
+                or record.get("record_digest") != canonical_digest({key: value for key, value in record.items()
+                                                                        if key != "record_digest"})):
+            raise RestructureError("typed repair recovery tail identity mismatch")
+        validate_repair_evidence(record.get("repair_evidence"), "recovery source facts")
+        found.append(record)
+    if len(found) > 1:
+        raise RestructureError("typed repair recovery has duplicate baseline operations")
+    return found[0] if found else None
+
+
+def repair_recovery_control(record: dict[str, Any]) -> str | None:
+    """Select code before verification; never fall back after a controller refusal."""
+    _actor_path, actor_record = repair_actor_record()
+    published = run_git("rev-parse", "--verify", actor_record["source_ref"] + "^{commit}").decode().strip()
+    _mode, raw_policy = repair_published_file(published, "docs/agent/delegation-policy.json")
+    policy = repair_json_object(raw_policy, "published recovery policy")
+    pin = policy.get("controller_adoption_commit")
+    if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{40}", pin):
+        raise RestructureError("typed repair recovery has no published adopted control")
+    entrypoint = Path(__file__).absolute()
+    try:
+        relative = entrypoint.relative_to(ROOT.resolve()).as_posix()
+    except ValueError as exc:
+        raise RestructureError("typed repair recovery needs the actor's trusted entrypoint") from exc
+    mode, adopted_entrypoint = repair_published_file(pin, relative)
+    if (read_regular_file(entrypoint, "recovery entrypoint", max_bytes=MAX_REPAIR_JOURNAL_BYTES) == adopted_entrypoint
+            and bool(entrypoint.stat().st_mode & 0o111) == (mode == b"100755")):
+        return None
+    evidence = record["repair_evidence"]
+    if sha256(raw_policy) != evidence["source_policy_digest"] or evidence["source_custody_digest"] is None:
+        raise RestructureError("unadopted repair recovery has no exact retained installation control")
+    directory = _actor_path.parent
+    selected = []
+    entries = list(directory.glob("*.json"))
+    if len(entries) > 512:
+        raise RestructureError("retained recovery custody exceeds its bounded directory")
+    for path in entries:
+        if path.name.endswith(".journal.json"):
+            continue
+        try:
+            candidate = repair_input_snapshot(path, "retained recovery custody", max_bytes=65536, private=True)["value"]
+        except (OSError, UnicodeError, RestructureError):
+            # Account-wide unrelated tasks can retire between enumeration and read.
+            # Losing the matching source still fails the exact unique-digest gate below.
+            continue
+        # The stored custody fact uses C's existing default-ASCII canonical encoding.
+        custody_digest = sha256(json.dumps(candidate, sort_keys=True, separators=(",", ":")).encode())
+        if custody_digest != evidence["source_custody_digest"]:
+            continue
+        worktree = candidate.get("worktree_path")
+        task = candidate.get("task")
+        if (not isinstance(worktree, str) or not isinstance(task, dict) or task.get("kind") != "plan"
+                or not Path(worktree).is_absolute() or str(Path(worktree)) != os.path.normpath(worktree)
+                or run_git("-C", worktree, "rev-parse", "HEAD").decode().strip() != evidence["source_head"]):
+            raise RestructureError("retained recovery custody no longer names the frozen source")
+        selected.append(worktree)
+    if len(selected) != 1:
+        raise RestructureError("retained recovery control is missing or ambiguous")
+    return selected[0]
+
+
+def execute(spec_path: Path, *, fail_after_writes: int = 0, crash_phase: str | None = None) -> str:
+    expected = repair_input_snapshot(spec_path, "restructure specification")
+    specification = expected["value"]
+    with ExitStack() as stack:
+        context = None
+        if specification.get("operation") in REPAIR_OPERATIONS:
+            raw = repair_operation_spec(specification)
+            context = stack.enter_context(repair_controller(raw["control_worktree"]))
+        else:
+            require_task_worktree("restructuring this plan")
+        return _execute(spec_path, expected, repair_context=context,
+                        fail_after_writes=fail_after_writes, crash_phase=crash_phase)
+
+
+def recover_transaction(path: Path, journal_identity: str, *, crash_phase: str | None = None) -> str:
+    if not isinstance(journal_identity, str) or not SHA_RE.fullmatch(journal_identity):
+        raise RestructureError("recovery requires one exact journal identity")
+    if path.absolute() != journal_file(journal_identity).absolute():
+        raise RestructureError("recovery journal identity does not match its Git-local path")
+    reject_filesystem_symlinks(path, include_target=True)
+    expected = repair_input_snapshot(path, "transaction journal", max_bytes=MAX_REPAIR_JOURNAL_BYTES, private=True)
+    payload = load_journal(path, journal_identity)
+    require_repair_input_snapshot(path, expected, "transaction journal", max_bytes=MAX_REPAIR_JOURNAL_BYTES, private=True)
+    record = repair_journal_record(payload)
+    with ExitStack() as stack:
+        if record is not None:
+            stack.enter_context(repair_controller(repair_recovery_control(record)))
+        else:
+            require_task_worktree("recovering this restructuring")
+        return _recover_transaction(path, journal_identity, expected, crash_phase=crash_phase)
+def _execute(
     spec_path: Path,
+    expected_input: dict[str, Any],
     *,
+    repair_context: dict[str, Any] | None = None,
     fail_after_writes: int = 0,
     crash_phase: str | None = None,
 ) -> str:
@@ -6212,8 +7374,9 @@ def execute(
     lock_descriptor = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock_descriptor, "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        specification = read_spec(spec_path)
-        state = validate_spec(specification)
+        require_repair_input_snapshot(spec_path, expected_input, "restructure specification")
+        specification = expected_input["value"]
+        state = validate_spec(specification, repair_context=repair_context)
         legacy_stopped_sources = {
             relative
             for relative, content in state["source_files"]
@@ -6225,6 +7388,7 @@ def execute(
         repository_state = verify_repository_contracts(
             legacy_stopped_sources=legacy_stopped_sources,
             pending_reservations=state.get("pending_reservations"),
+            pending_standing_adoption=state.get("pending_standing_adoption"),
         )
         apply_referrer_context_rebinds(state)
         project_companion_baseline(state, repository_state)
@@ -6340,9 +7504,10 @@ def execute(
     return state["result_path"]
 
 
-def recover_transaction(
+def _recover_transaction(
     path: Path,
     journal_identity: str,
+    expected_input: dict[str, Any],
     *,
     crash_phase: str | None = None,
 ) -> str:
@@ -6359,6 +7524,8 @@ def recover_transaction(
             journal_identity,
             allow_existing_owned=True,
         ):
+            require_repair_input_snapshot(path, expected_input, "transaction journal",
+                                          max_bytes=MAX_REPAIR_JOURNAL_BYTES, private=True)
             payload = load_journal(path, journal_identity)
             if dirty_product_snapshot(
                 [entry["path"] for entry in payload["dirty_product_snapshot"]]
@@ -6627,6 +7794,40 @@ def validate_live_plan_archived_context_references() -> None:
                 raise RestructureError(
                     f"live plan {path} context file names the archived former active "
                     f"path: {entry}"
+                )
+
+
+LIVE_PLAN_REFERENCE_FIELDS = ("context_files", "integration_gates")
+
+
+def validate_live_plan_reference_targets() -> None:
+    """Refuse a plan still to be executed when it names a plan path with no file behind it.
+
+    Only `context_files` and `integration_gates` are scanned. A path a plan
+    declares it will write, and a path quoted inside evidence prose, name work
+    that does not exist yet by design. `predecessor_plans` is left to the active
+    predecessor rules, which already resolve an active predecessor against
+    `docs/plan/plan.md` and the checked index and would contradict a plain
+    file-existence test.
+
+    An archive under checked, replanned or shelved records the paths that were
+    true when it was written, so it is excluded. A plan in active or backlog is
+    still going to be executed, and a reference it carries has to resolve before
+    that execution can start.
+    """
+
+    for _plan_id, path, manifest in live_plan_records():
+        if path.startswith("docs/plan/shelved/"):
+            continue
+        for field in LIVE_PLAN_REFERENCE_FIELDS:
+            for entry in items(manifest, field):
+                if not entry.startswith("docs/plan/") or not entry.endswith(".md"):
+                    continue
+                if (ROOT / entry).is_file():
+                    continue
+                raise RestructureError(
+                    f"live plan {path} {field} names a plan path that does not "
+                    f"exist: {entry}"
                 )
 
 
@@ -6933,6 +8134,22 @@ def load_rebind_baseline() -> list[dict[str, Any]]:
         }
         if isinstance(raw, dict) and raw.get("kind") == "reservation":
             base_fields = base_fields | {"authorizing_commit"}
+        if isinstance(raw, dict) and raw.get("kind") in {
+            "standing_authorization_adoption", "stopped_standing_authorization_adoption",
+        }:
+            base_fields |= {
+                "prior_record_digest", "promotion_commit",
+                "backlog_plan_path", "promotion_parent_content",
+                "promotion_parent_content_digest", "promotion_content",
+                "promotion_content_digest",
+            }
+            if raw["kind"] == "stopped_standing_authorization_adoption":
+                base_fields |= {"stopped_commit", "execution_evidence"}
+            else:
+                base_fields.add("deferred_commit")
+        if isinstance(raw, dict) and raw.get("kind") in REPAIR_REBIND_KINDS:
+            base_fields |= {"metadata_head", "repair_evidence", "repair_plan_digest",
+                            "deferral_record_digest", "accepted_repair"}
         record = exact_object(
             raw,
             base_fields,
@@ -6947,7 +8164,9 @@ def load_rebind_baseline() -> list[dict[str, Any]]:
             raise RestructureError("rebind baseline authorizing commit is invalid")
         normalized_path(
             record["plan_path"],
-            PLAN_PATH_RE,
+            LIVE_PLAN_PATH_RE
+            if record["kind"] == "lineage_rebind"
+            else PLAN_PATH_RE,
             f"rebind baseline record {index} plan path",
         )
         normalized_path(
@@ -6993,13 +8212,7 @@ def rebind_baseline_content() -> str | None:
 
 
 def blob_bytes_at_commit(commit: str, relative: str) -> bytes | None:
-    result = subprocess.run(
-        ["git", "cat-file", "-e", f"{commit}:{relative}"],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    result = git_result("cat-file", "-e", f"{commit}:{relative}")
     if result.returncode != 0:
         return None
     return run_git("show", f"{commit}:{relative}")
@@ -7463,15 +8676,22 @@ def validate_lifecycle_evolution(
     )
 
 
+def validate_rebind_leaf_lifecycle(
+    record: dict[str, Any], baseline: str, live: str, label: str,
+) -> None:
+    """A stopped quotation adoption freezes the source; other leaves keep their gates."""
+    if record["kind"] == "stopped_standing_authorization_adoption":
+        if baseline != live:
+            raise RestructureError(f"{label} stopped adoption projection changed")
+        validate_canonical_stopped_manifest(
+            parse_manifest(live), label, expected_reason_codes=["scope_drift"],
+        )
+    else:
+        validate_lifecycle_evolution(baseline, live, label)
+
+
 def commit_is_ancestor_of_head(commit: str) -> bool:
-    completed = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", commit, "HEAD"],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return completed.returncode == 0
+    return git_result("merge-base", "--is-ancestor", commit, "HEAD").returncode == 0
 
 
 def committed_plan_bytes(commit: str, plan_path: str, label: str) -> str:
@@ -7529,6 +8749,521 @@ def validate_reservation_authorization(
             f"{label} authorizing commit does not carry the reservation change"
         )
     return field
+
+
+def validate_standing_quotation(content: str, label: str) -> str:
+    quotation = scalar(parse_manifest(content), "standing_continuation_authorization")
+    canonical_line = f"standing_continuation_authorization: {quotation}"
+    header = content[:manifest_body_offset(content)]
+    field_lines = [
+        line[:-1] if line.endswith("\n") else line
+        for line in content.splitlines(keepends=True)
+        if re.match(r"^\s*standing_continuation_authorization\s*:", line)
+    ]
+    if (
+        not quotation or admission_placeholder(quotation)
+        or len(quotation.encode("utf-8")) > 400
+        or quotation.splitlines() != [quotation]
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in quotation)
+        or field_lines != [canonical_line]
+        or header.splitlines().count(canonical_line) != 1
+    ):
+        raise RestructureError(f"{label} requires one canonical bounded owner quotation")
+    return quotation
+
+
+def validate_standing_snapshot(
+    original: str, updated: str, ignored_fields: set[str], label: str,
+) -> None:
+    """Permit only the named manifest fields and append-only notes, not tasks."""
+    before = parse_manifest(original)
+    after = parse_manifest(updated)
+    if any(
+        before.get(field) != after.get(field)
+        for field in (set(before) | set(after)) - ignored_fields
+    ):
+        raise RestructureError(f"{label} changes the protected plan projection")
+    original_parts = split_validation_notes(
+        project_lifecycle_fields(original, ignored_fields),
+    )
+    updated_parts = split_validation_notes(
+        project_lifecycle_fields(updated, ignored_fields),
+    )
+    if original_parts[0] != updated_parts[0] or original_parts[2] != updated_parts[2]:
+        raise RestructureError(f"{label} changes bytes outside append-only notes")
+    before_notes, after_notes = original_parts[1], updated_parts[1]
+    if before_notes is None or after_notes is None or not after_notes.startswith(before_notes):
+        raise RestructureError(f"{label} rewrites Validation Notes")
+    if len(after_notes[len(before_notes):].encode("utf-8")) > 65_536:
+        raise RestructureError(f"{label} Validation Notes append is too large")
+
+
+def committed_plan_locations(commit: str, name: str) -> list[str]:
+    """Find every lifecycle location of this exact identity in one Git tree."""
+    paths = run_git(
+        "ls-tree", "-r", "--name-only", commit, "--", "docs/plan",
+    ).decode().splitlines()
+    return [
+        path for path in paths
+        if PurePosixPath(path).name == name
+        and PurePosixPath(path).parts[2] in {"active", "backlog", "shelved", "checked", "replanned"}
+    ]
+
+
+def committed_plan_index_identity(commit: str, name: str) -> list[tuple[str, str, str]]:
+    rows = active_rows(run_git("show", f"{commit}:docs/plan/plan.md").decode("utf-8"))
+    return [row for row in rows if row[0] == name[:3]]
+
+
+def validate_standing_publication_cutoff(record: dict[str, Any], label: str) -> None:
+    """An uncommitted record binds HEAD; its first publication retains that parent."""
+    head = run_git("rev-parse", "HEAD").decode("ascii").strip()
+    committed = json.loads(run_git("show", f"{head}:{REBIND_BASELINE_PATH}"))["records"]
+    cutoff = record[
+        "stopped_commit" if record["kind"] == "stopped_standing_authorization_adoption"
+        else "deferred_commit"
+    ]
+    if record not in committed:
+        if cutoff != head:
+            raise RestructureError(f"{label} cutoff is not the transaction source HEAD")
+        return
+    pattern = f'^[[:space:]]*"record_digest"[[:space:]]*:[[:space:]]*"{record["record_digest"]}"'
+    publications = run_git(
+        "log", "--full-history", "--ancestry-path", "--format=%H", "--max-count=2",
+        "-G", pattern, f"{cutoff}..{head}", "--", REBIND_BASELINE_PATH,
+    ).decode("ascii").splitlines()
+    if len(publications) != 1:
+        raise RestructureError(f"{label} requires one immutable publication after its source cutoff")
+    publication = publications[0]
+    parents = run_git("rev-list", "--parents", "-n", "1", publication).decode("ascii").split()
+    published = json.loads(run_git("show", f"{publication}:{REBIND_BASELINE_PATH}"))["records"]
+    if parents != [publication, cutoff] or record not in published:
+        raise RestructureError(f"{label} first publication does not bind its source cutoff")
+
+
+def validate_stopped_execution_evidence(
+    value: Any, promotion: str, promoted: str, label: str,
+) -> None:
+    """Check the bounded parent-verified source facts frozen at record creation."""
+    evidence = exact_object(
+        value,
+        {
+            "state_digest", "genesis_digest", "event_chain_digest", "source_head",
+            "plan_digest", "primary_invariant_digest", "state", "replan_reason_codes",
+            "epoch", "review_rounds", "counters",
+        },
+        f"{label} execution evidence",
+    )
+    for field in (
+        "state_digest", "genesis_digest", "event_chain_digest", "plan_digest",
+        "primary_invariant_digest",
+    ):
+        if not isinstance(evidence[field], str) or not SHA_RE.fullmatch(evidence[field]):
+            raise RestructureError(f"{label} has an invalid execution {field}")
+    counters = exact_object(
+        evidence["counters"], set(STOPPED_EXECUTION_COUNTERS), f"{label} execution counters",
+    )
+    if (
+        evidence["source_head"] != promotion
+        or evidence["plan_digest"] != sha256(promoted.encode("utf-8"))
+        or evidence["primary_invariant_digest"] != sha256(
+            scalar(parse_manifest(promoted), "primary_invariant").encode("utf-8")
+        )
+        or evidence["state"] != "replan_required"
+        or evidence["replan_reason_codes"] != ["scope_drift"]
+        or type(evidence["epoch"]) is not int
+        or evidence["epoch"] != 0
+        or type(evidence["review_rounds"]) is not int
+        or evidence["review_rounds"] != 0
+        or any(type(count) is not int or count != 0 for count in counters.values())
+    ):
+        raise RestructureError(f"{label} execution evidence is not an unspent scope-drift stop")
+
+
+def validate_stopped_standing_manifest(
+    manifest: dict[str, str | list[str]], label: str, *, current: bool = False,
+) -> None:
+    """Admit only pre-review scope-stop metadata, never a resumed source."""
+    status = scalar(manifest, "status")
+    annotation = scalar(manifest, "replan_required_reason")
+    reasons = items(manifest, "replan_reason_codes")
+    if (
+        status not in {"in_progress", "replan_required"}
+        or scalar(manifest, "completion_deferred_reason")
+        or (status == "in_progress" and (annotation or reasons))
+        or (status == "replan_required" and reasons != ["scope_drift"]
+            and not (not current and not reasons and bounded_admission_text(annotation, 400)))
+        or (annotation and not bounded_admission_text(annotation, 400))
+        or (current and (status != "replan_required" or annotation))
+    ):
+        raise RestructureError(f"{label} has invalid pre-review scope-stop metadata")
+
+
+def validate_standing_authorization_adoption(
+    record: dict[str, Any], prior: dict[str, Any] | None, label: str,
+) -> None:
+    """Prove the first promotion and an admitted immutable committed cutoff."""
+    stopped = record["kind"] == "stopped_standing_authorization_adoption"
+    stopped_fields = {"status", "replan_reason_codes", "replan_required_reason"}
+    if (
+        prior is None or record["prior_record_digest"] != prior["record_digest"]
+        or record["replacements"] or record["promoted_preservation_path"] is not None
+    ):
+        raise RestructureError(f"{label} requires the exact prior chain leaf")
+    plan_path = record["plan_path"]
+    backlog_path = f"docs/plan/backlog/{PurePosixPath(plan_path).name}"
+    if record["backlog_plan_path"] != backlog_path:
+        raise RestructureError(f"{label} has a different backlog identity")
+    promotion = record["promotion_commit"]
+    cutoff = record["stopped_commit" if stopped else "deferred_commit"]
+    for commit in (promotion, cutoff):
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise RestructureError(f"{label} has an invalid commit")
+        if not commit_is_ancestor_of_head(commit):
+            raise RestructureError(f"{label} commit is not an ancestor of HEAD")
+    if len(run_git("rev-list", "--parents", "-n", "1", promotion).split()) != 2:
+        raise RestructureError(f"{label} promotion requires one exact parent")
+    if git_result("merge-base", "--is-ancestor", promotion, cutoff).returncode != 0:
+        raise RestructureError(f"{label} source cutoff precedes the promotion")
+    parent = committed_plan_bytes(f"{promotion}^", backlog_path, label)
+    promoted = committed_plan_bytes(promotion, plan_path, label)
+    snapshot = committed_plan_bytes(cutoff, plan_path, label)
+    for field, actual in (
+        ("promotion_parent_content", parent), ("promotion_content", promoted),
+        ("updated_content", snapshot),
+    ):
+        if record[field] != actual or record[f"{field}_digest"] != sha256(actual.encode("utf-8")):
+            raise RestructureError(f"{label} committed plan blob mismatch")
+    try:
+        committed_records = json.loads(
+            run_git("show", f"{promotion}:{REBIND_BASELINE_PATH}"),
+        )["records"]
+        committed_chain = [
+            item for item in committed_records if item.get("plan_path") == plan_path
+        ]
+        if run_git("ls-tree", "--name-only", f"{promotion}^", "--", REBIND_BASELINE_PATH).strip():
+            parent_records = json.loads(
+                run_git("show", f"{promotion}^:{REBIND_BASELINE_PATH}"),
+            )["records"]
+        else:
+            parent_records = []
+        parent_chain = [item for item in parent_records if item.get("plan_path") == plan_path]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RestructureError(f"{label} promotion has an invalid committed baseline") from exc
+    if not committed_chain or committed_chain[-1] != prior:
+        raise RestructureError(f"{label} prior chain leaf was not committed at promotion")
+    original = record["original_content"]
+    if parent_chain != committed_chain[:len(parent_chain)]:
+        raise RestructureError(f"{label} promotion changes its committed chain prefix")
+    unpublished = committed_chain[len(parent_chain):]
+    if unpublished:
+        if any(item["kind"] != "lineage_rebind" for item in unpublished):
+            raise RestructureError(f"{label} unpublished promotion tail is not canonical lineage")
+        parent_baseline = unpublished[0]["original_content"]
+    else:
+        parent_baseline = original
+    validate_lifecycle_evolution(
+        parent_baseline, parent, f"{label} committed pre-promotion lifecycle",
+    )
+    before, first, paused = (parse_manifest(text) for text in (original, promoted, snapshot))
+    parent_manifest = parse_manifest(parent)
+    if (
+        scalar(before, "status") not in {"backlog", "deferred"}
+        or scalar(parent_manifest, "status") != "backlog"
+        or scalar(parent_manifest, "completion_deferred_reason")
+        or "standing_continuation_authorization" in before
+        or "standing_continuation_authorization" in parent_manifest
+        or scalar(first, "status") != "in_progress"
+        or scalar(first, "completion_deferred_reason")
+        or (not stopped and (
+            scalar(paused, "status") != "deferred"
+            or not scalar(paused, "completion_deferred_reason").strip()
+        ))
+    ):
+        raise RestructureError(f"{label} requires first backlog promotion and a concrete deferred snapshot")
+    if stopped:
+        validate_stopped_standing_manifest(paused, label, current=True)
+        validate_stopped_execution_evidence(
+            record["execution_evidence"], promotion, promoted, label,
+        )
+    quotation = validate_standing_quotation(promoted, label)
+    if quotation != validate_standing_quotation(snapshot, label):
+        raise RestructureError(f"{label} changes the owner quotation")
+    validate_standing_snapshot(
+        original, promoted,
+        {"status", "completion_deferred_reason", "standing_continuation_authorization"},
+        label,
+    )
+    validate_standing_snapshot(
+        promoted, snapshot,
+        stopped_fields if stopped else {"status", "completion_deferred_reason"}, label,
+    )
+    name = PurePosixPath(plan_path).name
+    paths = [
+        plan_path, backlog_path, f"docs/plan/shelved/{name}",
+        f":(glob)docs/plan/checked/**/{name}", f":(glob)docs/plan/replanned/**/{name}",
+    ]
+    validate_standing_publication_cutoff(record, label)
+    for commit, expected in (
+        (f"{promotion}^", backlog_path), (promotion, plan_path), (cutoff, plan_path),
+    ):
+        present = committed_plan_locations(commit, name)
+        if present != [expected]:
+            raise RestructureError(f"{label} has an alternate lifecycle path")
+        content = committed_plan_bytes(commit, expected, label)
+        expected_rows = (
+            [(name[:3], expected, scalar(parse_manifest(content), "status"))]
+            if expected == plan_path else []
+        )
+        if committed_plan_index_identity(commit, name) != expected_rows:
+            raise RestructureError(f"{label} historical active index does not match its lifecycle")
+    history = run_git(
+        "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
+        "--max-count=257", f"{promotion}^", "--", *paths,
+    ).decode("ascii").splitlines()
+    if len(history) > 256:
+        raise RestructureError(f"{label} promotion history exceeds its bounded proof")
+    if not history:
+        raise RestructureError(f"{label} has no pre-promotion plan history")
+    history = [history[0]] + run_git(
+        "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
+        "--max-count=257", f"{history[0]}..{promotion}^",
+        "--", *paths, "docs/plan/plan.md",
+    ).decode("ascii").splitlines()
+    if len(history) > 256:
+        raise RestructureError(f"{label} promotion index history exceeds its bounded proof")
+    for commit in history:
+        present = committed_plan_locations(commit, name)
+        index_rows = committed_plan_index_identity(commit, name)
+        if not present and not index_rows:
+            continue
+        if len(present) != 1:
+            raise RestructureError(f"{label} has an alternate or missing prior lifecycle path")
+        path = present[0]
+        manifest = parse_manifest(committed_plan_bytes(commit, path, label))
+        expected_rows = (
+            [(name[:3], path, scalar(manifest, "status"))]
+            if PurePosixPath(path).parts[2] == "active" else []
+        )
+        if index_rows != expected_rows:
+            raise RestructureError(f"{label} has an inconsistent prior active index")
+        if (
+            scalar(manifest, "status") not in {"backlog", "deferred", "shelved"}
+            or PurePosixPath(path).parts[2] in {"checked", "replanned"}
+            or "standing_continuation_authorization" in manifest
+        ):
+            raise RestructureError(f"{label} is not the first implementation-start quotation")
+    file_history = set(run_git(
+        "log", "--full-history", "--format=%H", "--max-count=257",
+        f"{promotion}..{cutoff}", "--", *paths,
+    ).decode("ascii").splitlines())
+    later = run_git(
+        "log", "--full-history", "--reverse", "--topo-order", "--format=%H",
+        "--max-count=257", f"{promotion}..{cutoff}", "--", *paths, "docs/plan/plan.md",
+    ).decode("ascii").splitlines()
+    if len(later) > 256:
+        raise RestructureError(f"{label} source history exceeds its bounded proof")
+    previous_commit, previous_content, previous_status = promotion, promoted, "in_progress"
+    for commit in later:
+        index_rows = committed_plan_index_identity(commit, name)
+        if commit not in file_history:
+            parents = run_git("rev-list", "--parents", "-n", "1", commit).decode("ascii").split()[1:]
+            if all(index_rows == committed_plan_index_identity(parent_commit, name) for parent_commit in parents):
+                continue
+        if git_result("merge-base", "--is-ancestor", previous_commit, commit).returncode != 0:
+            raise RestructureError(f"{label} has divergent plan-changing history")
+        present = committed_plan_locations(commit, name)
+        if present != [plan_path]:
+            raise RestructureError(f"{label} has an alternate lifecycle path")
+        content = committed_plan_bytes(commit, plan_path, label)
+        manifest = parse_manifest(content)
+        status = scalar(manifest, "status")
+        if index_rows != [(name[:3], plan_path, status)]:
+            raise RestructureError(f"{label} has an inconsistent intermediate active index")
+        if stopped:
+            validate_stopped_standing_manifest(manifest, label)
+            if previous_status == "replan_required" and status != "replan_required":
+                raise RestructureError(f"{label} resumes a stopped source")
+        elif (
+            status not in {"in_progress", "deferred"}
+            or bool(scalar(manifest, "completion_deferred_reason").strip()) != (status == "deferred")
+            or (previous_status == "deferred" and status != "deferred")
+        ):
+            raise RestructureError(f"{label} has an invalid intermediate lifecycle")
+        if validate_standing_quotation(content, label) != quotation:
+            raise RestructureError(f"{label} has an invalid intermediate quotation")
+        validate_standing_snapshot(
+            previous_content, content,
+            stopped_fields if stopped else (
+                {"status", "completion_deferred_reason"} if previous_status == "in_progress" else set()
+            ),
+            label,
+        )
+        previous_commit, previous_content, previous_status = commit, content, status
+
+
+def stranded_plan_lifecycle(path: str) -> str:
+    return PurePosixPath(path).parts[2]
+
+
+def locate_stranded_plan(
+    recorded_path: str,
+    replanned_sources: dict[str, dict[str, str]] | None = None,
+) -> str | None:
+    """Find where a plan named by an existing rebind record lives today.
+
+    A record is keyed by the path the plan held when it was rebound, and the
+    records are append-only, so the key can never be rewritten. An ordinary
+    promotion, shelving or completion moves the plan, and a lookup by path alone
+    would then lose it and strand its own record. Resolving the plan by identity
+    keeps the record verifiable across those moves.
+
+    Identity must be single-valued to mean anything. A plan that appears in more
+    than one lifecycle location gives the record no one set of bytes to bind, so
+    that is refused with the locations named rather than resolved by whichever
+    copy is found first.
+    """
+
+    name = PurePosixPath(recorded_path).name
+    found = {
+        path
+        for _plan_id, path, _manifest in live_plan_records()
+        if PurePosixPath(path).name == name
+    }
+    if (ROOT / recorded_path).is_file():
+        found.add(recorded_path)
+    found.update(checked_paths_for_successor(name[:3], recorded_path))
+    source = (replanned_sources or {}).get(f"docs/plan/active/{name}")
+    if source is not None:
+        found.add(source["archive_path"])
+    if len(found) > 1:
+        raise RestructureError(
+            "rebind record names a plan in more than one location: "
+            f"{recorded_path} -> " + ", ".join(sorted(found))
+        )
+    return found.pop() if found else None
+
+
+def register_stranded_reference_plans(
+    records: list[dict[str, Any]],
+    live_successors: dict[str, dict[str, Any]],
+    contract_digests: dict[str, str],
+    replanned_sources: dict[str, dict[str, str]] | None = None,
+) -> None:
+    """Reach an unstarted plan that a reconstruction stranded but no contract owns.
+
+    A plan authored straight into the backlog is named by no reconstruction
+    contract, so the successor map cannot address it. When the plan it depends on
+    is replanned, that dependency stops resolving and the plan can never start,
+    yet the one operation allowed to restate such a reference could reach only
+    plans a contract already owned. Registering the plan against the contract
+    whose chain made its reference unresolvable keeps the resulting record bound
+    to that immutable chain instead of floating free of it.
+
+    Membership cannot depend on the reference still being unresolved, because a
+    successful rebinding resolves it. An already recorded rebinding therefore
+    registers its own target from the record, and resolves that plan by identity
+    wherever it has since moved, so promotion, shelving, or completion never
+    strands a record the repository still has to verify. A plan already
+    registered under its historical key owns its live file, so its current path
+    is never registered a second time: two chains over one file would each
+    reject the other's bytes.
+    """
+
+    contract_for_source: dict[str, str] = {}
+    if REPLANNED_INDEX.is_file():
+        for _, archive_path, contract_path in replanned_rows(
+            REPLANNED_INDEX.read_text(encoding="utf-8")
+        ):
+            contract_for_source[
+                f"docs/plan/active/{Path(archive_path).name}"
+            ] = contract_path
+            contract_for_source[archive_path] = contract_path
+    recorded = {
+        record["plan_path"]: record["owning_contract_path"]
+        for record in records
+        if record["kind"] == "lineage_rebind"
+    }
+    resolvable: dict[str, set[str]] | None = None
+
+    def is_resolvable(reference: str) -> bool:
+        """Ask whether a reference still resolves, without forcing the map early.
+
+        Building the resolution map reads the whole activation archive, which a
+        repository mid-finalization has every right to be holding open. Only a
+        plan that actually names a replanned source needs the answer, so the map
+        is built on first demand and verification of an unrelated repository
+        never depends on it.
+        """
+
+        nonlocal resolvable
+        if resolvable is None:
+            resolvable, _ = replan_lineage_resolution()
+        return reference in resolvable
+
+    def register(key: str, live_path: str, owner: str) -> None:
+        if owner not in contract_digests:
+            raise RestructureError(
+                f"stranded reference plan names an unknown contract: {key}"
+            )
+        source = (replanned_sources or {}).get(
+            f"docs/plan/active/{PurePosixPath(key).name}"
+        )
+        if source is not None and live_path == source["archive_path"]:
+            content = source["stopped_content"]
+            replan_original_content = source["original_content"]
+        else:
+            content = read_regular_file(ROOT / live_path, live_path).decode("utf-8")
+            replan_original_content = None
+        manifest = parse_manifest(content)
+        live_successors[key] = {
+            "contract_path": owner,
+            "contract_digest": contract_digests[owner],
+            "base_manifest": manifest,
+            "base_content": content,
+            "base_projection": validation_projection(
+                manifest,
+                f"stranded reference plan {key}",
+                require_witness=scalar(manifest, "validation_witness_schema") == "1",
+                enforce_witness_semantics=False,
+            ),
+            "expected_preservation": None,
+            "live_manifest": manifest,
+            "live_content": content,
+            "live_path": live_path,
+            "lifecycle": stranded_plan_lifecycle(live_path),
+            "replan_original_content": replan_original_content,
+            "enforce_projection_semantics": False,
+            "role": "stranded_reference",
+        }
+
+    for key, owner in recorded.items():
+        if key in live_successors:
+            continue
+        located = locate_stranded_plan(key, replanned_sources)
+        if located is None:
+            continue
+        register(key, located, owner)
+    for _plan_id, path, _manifest in live_plan_records():
+        if path in live_successors or not contract_for_source:
+            continue
+        if any(
+            (state.get("live_path") or key) == path
+            for key, state in live_successors.items()
+        ):
+            continue
+        content = read_regular_file(ROOT / path, path).decode("utf-8")
+        references = ACTIVE_REFERENCE_RE.findall(content) + REPLANNED_REFERENCE_RE.findall(
+            content
+        )
+        implicated = {
+            contract_for_source[reference]
+            for reference in references
+            if reference in contract_for_source and is_resolvable(reference)
+        }
+        if len(implicated) != 1:
+            continue
+        register(path, path, implicated.pop())
 
 
 def verify_rebind_records(
@@ -7635,7 +9370,9 @@ def verify_rebind_records(
                 and project_context_archive_relocation(record["original_content"])
                 != project_context_archive_relocation(previous_content)
             ):
-                raise RestructureError(f"{label} contains a chain gap or fork")
+                if record["kind"] != "independent_repair_deferral":
+                    raise RestructureError(f"{label} contains a chain gap or fork")
+                validate_lifecycle_evolution(previous_content, record["original_content"], label)
             before = parse_manifest(record["original_content"])
             after = parse_manifest(record["updated_content"])
             if index == 0 and not (
@@ -7663,13 +9400,18 @@ def verify_rebind_records(
                 projection
             ):
                 raise RestructureError(f"{label} prior projection digest mismatch")
-            reproduced = apply_exact_replacements(
-                record["original_content"],
-                record["replacements"],
-                kind=record["kind"],
-                label=label,
-            )
-            if reproduced != record["updated_content"]:
+            if record["kind"] in {
+                "standing_authorization_adoption", "stopped_standing_authorization_adoption",
+            }:
+                validate_standing_authorization_adoption(
+                    record, chain[index - 1] if index else None, label,
+                )
+            elif record["kind"] in REPAIR_REBIND_KINDS:
+                validate_repair_metadata_record(record, chain[:index], label)
+            elif apply_exact_replacements(
+                record["original_content"], record["replacements"],
+                kind=record["kind"], label=label,
+            ) != record["updated_content"]:
                 raise RestructureError(f"{label} replacement reproduction mismatch")
             if record["kind"] == "rebind":
                 if manifest_identity_values(before) != manifest_identity_values(after):
@@ -7702,7 +9444,9 @@ def verify_rebind_records(
                     record["replacements"],
                     label,
                 )
-            else:
+            elif record["kind"] == "activation":
+                if pending_repair_record(chain[:index], path) is not None:
+                    raise RestructureError(f"{label} generic activation cannot replace checked repair proof")
                 protected = REBIND_PROTECTED_FIELDS - {"status", "preservation_scope"}
                 if any(before.get(field) != after.get(field) for field in protected):
                     raise RestructureError(
@@ -7752,7 +9496,8 @@ def verify_rebind_records(
             and isinstance(replan_original, str)
             and replan_original != state["live_content"]
         ):
-            validate_lifecycle_evolution(
+            validate_rebind_leaf_lifecycle(
+                chain[-1],
                 previous_content,
                 replan_original,
                 f"rebind baseline final projection: {path}",
@@ -7775,7 +9520,8 @@ def verify_rebind_records(
                 previous_content,
                 state,
             ):
-                validate_lifecycle_evolution(
+                validate_rebind_leaf_lifecycle(
+                    chain[-1],
                     previous_content,
                     state["live_content"],
                     f"rebind baseline final projection: {path}",
@@ -8415,6 +10161,7 @@ def verify_repository_contracts(
     *,
     legacy_stopped_sources: set[str] | None = None,
     pending_reservations: dict[str, str] | None = None,
+    pending_standing_adoption: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     allowed_legacy_stopped_sources = legacy_stopped_sources or set()
     registered_sources = load_pre_boundary_contract_sources()
@@ -8423,12 +10170,15 @@ def verify_repository_contracts(
     validate_repository_shelved_plans()
     validate_active_plan_context_files()
     validate_live_plan_archived_context_references()
+    validate_live_plan_reference_targets()
     if not REPLANNED_INDEX.is_file():
         raise RestructureError("missing docs/plan/replanned.md")
     rows = replanned_rows(REPLANNED_INDEX.read_text(encoding="utf-8"))
     immutable_history = historical_contract_snapshot(rows)
     baseline_content = rebind_baseline_content()
     rebind_records = load_rebind_baseline()
+    if pending_standing_adoption is not None:
+        rebind_records = [*rebind_records, pending_standing_adoption]
     rebind_record_digests = {
         record["record_digest"] for record in rebind_records
     }
@@ -8439,6 +10189,21 @@ def verify_repository_contracts(
     companion_records: list[dict[str, Any]] = []
     live_successors: dict[str, dict[str, Any]] = {}
     contract_digests: dict[str, str] = {}
+    replanned_sources: dict[str, dict[str, str]] = {}
+
+    def register_verified_source(
+        path: str, archive: str, original: str, stopped: str
+    ) -> None:
+        if path in replanned_sources:
+            raise RestructureError(
+                f"replanned source is owned by multiple contracts: {path}"
+            )
+        replanned_sources[path] = {
+            "archive_path": archive,
+            "original_content": original,
+            "stopped_content": stopped,
+        }
+
     rows_by_contract: dict[str, list[tuple[str, str, str]]] = {}
     for row in rows:
         rows_by_contract.setdefault(row[2], []).append(row)
@@ -8474,6 +10239,11 @@ def verify_repository_contracts(
                 schema_version=schema_version,
                 registered_sources=registered_sources,
             )
+            for source in contract["sources"]:
+                register_verified_source(
+                    source["path"], source["archive_path"],
+                    source["original_content"], source["stopped_content"],
+                )
             verified_schema_three.add(contract_path)
             continue
         if schema_version not in {1, 2}:
@@ -8812,6 +10582,9 @@ def verify_repository_contracts(
             raise RestructureError(f"archive acceptance lineage mismatch for {plan_id}")
         if items(archive_manifest, "acceptance") != [record["text"] for record in source_records]:
             raise RestructureError(f"archive acceptance text mismatch for {plan_id}")
+        register_verified_source(
+            source_path, archive_path, source["content"], source["content"]
+        )
         if schema_version == 1 and live_companion_successors:
             companion_records.append(
                 {
@@ -8829,6 +10602,12 @@ def verify_repository_contracts(
             "direct active source is also a contract successor: "
             f"{claimed_direct_sources[0]}"
         )
+    register_stranded_reference_plans(
+        rebind_records,
+        live_successors,
+        contract_digests,
+        replanned_sources,
+    )
     effective_projections = verify_rebind_records(
         rebind_records,
         live_successors,
@@ -9030,7 +10809,6 @@ def main() -> int:
         elif args.recover is not None:
             if not args.journal_id or not SHA_RE.fullmatch(args.journal_id):
                 raise RestructureError("--recover requires one exact --journal-id")
-            require_task_worktree("recovering this restructuring")
             print(recover_transaction(args.recover, args.journal_id))
         elif args.verify:
             if args.specification is not None:
@@ -9044,7 +10822,6 @@ def main() -> int:
                 raise RestructureError("missing restructure specification")
             if args.journal_id:
                 raise RestructureError("a specification does not accept --journal-id")
-            require_task_worktree("restructuring this plan")
             print(execute(args.specification))
     except (OSError, UnicodeError, RestructureError) as exc:
         print(f"plan restructuring failed: {exc}", file=sys.stderr)

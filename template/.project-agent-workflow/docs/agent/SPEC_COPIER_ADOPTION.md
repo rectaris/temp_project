@@ -22,11 +22,15 @@ The `model` and `model_reasoning_effort` fields are the only exceptions.
 
 The template supplies those two fields as defaults only when they are absent. A value the project already declares stays exactly as declared, even when it equals an older seed, and instructions and every unrelated field are preserved.
 
+The retired model `gpt-5.3-codex-spark` is the one declared value the template replaces. Codex no longer serves it, so it is not a project choice. An update replaces a declared `gpt-5.3-codex-spark` model with `gpt-5.6-terra` in place, keeps a declared `model_reasoning_effort`, and supplies `medium` only when that field is absent. Every other declared model value stays unchanged.
+
 The v1.4.2 migration is one additional bounded exception for `sequential_plan_worker.toml`.
 
-It replaces only the byte-identical v1.2.1 generated workspace-write profile with the current read-only profile.
+It replaces only the byte-identical v1.2.1 generated workspace-write profile with the current read-only profile, which uses `gpt-5.6-terra`. The retired-model replacement leaves those exact bytes for this migration.
 
-A customized workspace-write profile is left unchanged and stops the update for manual review.
+The migration leaves a customized workspace-write profile unchanged, apart from any retired-model replacement, and stops the update for manual review.
+
+Adopting a pre-namespace project uses `copier recopy`, which runs no migration. An adopted project that still holds that exact v1.2.1 profile keeps it, including its retired model, until `python3 .project-agent-workflow/scripts/migrate-sequential-plan-worker.py --destination .` replaces it.
 
 `.project-agent-workflow/ownership.yaml` is the machine-readable ownership inventory generated into every project.
 
@@ -40,13 +44,23 @@ An update is not acceptable merely because Copier exits successfully.
 
 Supported update fixtures must finish without unresolved Git conflicts, `*.rej` files, inline conflict markers, or unclassified tracked-file deletion, and repository-specific validation must remain runnable.
 
-Copier-managed files may change as part of the intended update, and the two agent model fields may appear where the project had not declared them.
+Copier-managed files may change as part of the intended update, the two agent model fields may appear where the project had not declared them, and a declared retired model may change to its successor.
 
 Run copy and update operations from a clean repository or a disposable clone so that every resulting change can be attributed and reviewed.
 
 The generated recurring update wrapper enforces that clean starting state and uses committed `HEAD` as the before-update content baseline.
 
-The final validator rejects changes to existing project-owned or unclassified paths except the insertion of an absent `model` or `model_reasoning_effort` default and the exact recognized sequential-worker transition. Replacing a model field the project already declared is rejected.
+The default `python3 .project-agent-workflow/scripts/validate-copier-update.py --destination .` command and `validate(path)` library call require the exact-root Git worktree and committed ownership baseline. Git absence is no longer an implicit copy exemption. `--before-update` continues to require an exact-root, clean worktree.
+
+Only a deliberate fresh copy before Git initialization uses `--initial-copy` or `validate(path, initial_copy=True)`. The CLI flag is mutually exclusive with `--before-update`; never use it for an update. Copy mode refuses existing or enclosing Git repositories.
+
+Copy mode accepts only exit128, empty stdout and a complete known C-locale absence diagnostic, including the filesystem-boundary form with a canonical ancestor path. Before invoking Git it checks the canonical destination and every canonical ancestor for any reserved `.git` entry without following that entry. Markers and uncertain inspection refuse. Arbitrary `HEAD`, `objects` or `refs` product names are not banned.
+
+The flag declares copy intent; it does not prove erased history, every bare layout outside ambient Git discovery, or an atomic filesystem snapshot. Once Git is established, later query failure cannot skip committed ownership checks. It grants no additional external effect or controller-adoption authority.
+
+The final validator rejects changes to existing project-owned or unclassified paths except the insertion of an absent `model` or `model_reasoning_effort` default, the replacement of a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`, and the exact recognized sequential-worker transition. Replacing any other model field the project already declared is rejected.
+
+In a changed agent profile, every line the project already had must survive byte for byte and in place. The only permitted rewrite substitutes `gpt-5.6-terra` for the retired value on its own `model` line, keeping that line's key, quoting and comment. An inserted default must take the form `field = "value"` with optional leading indentation, and a final line without a newline may gain only the newline that precedes an inserted default.
 
 ## Bridge Files
 
@@ -77,21 +91,22 @@ When a project needs a new reusable adapter, keep the project adapter outside `.
 ## Initial Copy
 
 1. Run `copier copy --trust` with the intended answers.
-2. Commit the generated baseline before adding product-specific policy.
-3. Add project policy only through the extension points above.
-4. Run the generated workflow validation and repository-specific validation.
+2. Before Git initialization, validate a deliberate Git-less copy with `python3 .project-agent-workflow/scripts/validate-copier-update.py --initial-copy --destination .`.
+3. Initialize Git and commit the generated baseline before adding product-specific policy.
+4. Add project policy only through the extension points above.
+5. Run the generated workflow validation and repository-specific validation.
 
 ## Updating an Adopted Project
 
 1. Commit or otherwise preserve the current project changes.
 2. Run `.project-agent-workflow/scripts/update-from-copier.sh` without force-overwriting local conflicts.
-3. Confirm that project-owned files are unchanged except for a newly inserted `model` or `model_reasoning_effort` default in seeded `.codex/agents/*.toml` files.
+3. Confirm that project-owned files are unchanged except for a newly inserted `model` or `model_reasoning_effort` default, or a retired `gpt-5.3-codex-spark` model replaced with `gpt-5.6-terra`, in seeded `.codex/agents/*.toml` files.
 4. Search for `*.rej` files and inline conflict markers.
 5. Run `.project-agent-workflow/scripts/migrate-legacy-template-files.py` only when migrating a project generated by the pre-namespace layout.
 6. Run `.project-agent-workflow/scripts/validate-changes.py --all` and the repository-specific validation suite.
 7. Review and commit the update as one scoped change.
 
-This template always runs a post-render task that fills the two agent model fields when they are absent, so every copy and update command requires `--trust`.
+This template always runs a post-render task that fills the two agent model fields when they are absent and replaces a declared retired model, so every copy and update command requires `--trust`.
 
 `--trust` authorizes the bundled task; it does not prove that the resulting diff is safe to commit.
 

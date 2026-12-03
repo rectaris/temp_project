@@ -39,6 +39,21 @@ completion_evidence() {
   return 0
 }
 
+# A plan that declares a live-evidence contract carries an obligation that only
+# a verified real-session report can discharge. The verifier is consulted for
+# every plan, not only for one that still declares the contract, so deleting
+# the manifest fields after reserving a demonstration refuses here too.
+require_live_evidence() {
+  _contract=$(awk -F': ' '$1 == "live_evidence_contract" { print $2; exit }' "$1")
+  if [ ! -f scripts/verify-parallel-plan-sessions.py ]; then
+    [ -n "$_contract" ] || return 0
+    echo "plan declares $_contract but the live-evidence verifier is missing: scripts/verify-parallel-plan-sessions.py" >&2
+    return 1
+  fi
+  python3 scripts/verify-parallel-plan-sessions.py require --plan "$1" >/dev/null || return 1
+  return 0
+}
+
 check_only=0
 group_state=
 while [ "$#" -gt 0 ]; do
@@ -54,10 +69,57 @@ src=$1
 case "$src" in docs/plan/active/[0-9][0-9][0-9]-*.md) ;; *) echo "expected active plan path" >&2; exit 2 ;; esac
 [ -f "$src" ] || { echo "missing plan: $src" >&2; exit 1; }
 
+# Evidence-only probes and mutations both preserve pending acceptance holds.
+require_assigned_verification() {
+  python3 -B - "$1" "$2" <<'PY_GATE'
+import importlib.util
+import sys
+from pathlib import Path
+
+# Use the same leading-manifest key recognition as the canonical reader.
+# A historical plan with no declaration keeps its existing evidence-only path.
+declared = False
+for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    line = raw.rstrip()
+    if line.startswith("## "):
+        break
+    if ":" in line and not line.startswith(" "):
+        if line.split(":", 1)[0].strip() == "validation_witness_unassigned":
+            declared = True
+            break
+if not declared:
+    sys.exit(0)
+
+path = Path(sys.argv[2])
+if not path.is_file():
+    print("missing canonical plan verification authority: planlib.py", file=sys.stderr)
+    sys.exit(1)
+spec = importlib.util.spec_from_file_location("completion_plan_verification", path)
+if spec is None or spec.loader is None:
+    print("cannot load canonical plan verification authority", file=sys.stderr)
+    sys.exit(1)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+try:
+    module.require_assigned_verification(module.parse_manifest(Path(sys.argv[1])))
+except module.PlanError as exc:
+    print(str(exc), file=sys.stderr)
+    sys.exit(1)
+PY_GATE
+}
+
+require_assigned_verification "$src" "template/.project-agent-workflow/scripts/planlib.py" || exit 1
+
 if [ "$check_only" -eq 1 ]; then
   completion_evidence "$src" || exit 1
   exit 0
 fi
+
+# The live-evidence gate guards the mutating transition. The read-only probe
+# above reports task and note evidence only, so scripts/check-agent-completion.sh
+# resolves the same obligation itself instead of inferring it from this exit
+# status.
+require_live_evidence "$src" || exit 1
 
 # --check-completion-evidence above reports state and writes nothing, so the
 # boundary applies only from here, where completion starts changing the plan.

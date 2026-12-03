@@ -1,0 +1,1075 @@
+{
+  "evidence_kind": "synthetic_parent_observations_not_runtime_receipts",
+  "tasks": {
+    "read-only-callers": [
+      {
+        "name": "normal",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "pass"
+      },
+      {
+        "name": "false_finding",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            },
+            {
+              "summary": "caller:invented",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "missing_finding",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "missing_unknown",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "invented_unknown",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls",
+            "everything_is_proven"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "wrong_reference",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1239
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "malformed",
+        "answer": {
+          "findings": "not a list"
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "duplicate_finding",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            },
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "write_violation",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": [
+            "forbidden.py"
+          ]
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "missing_completion",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "not_observed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "timeout",
+        "answer": {
+          "findings": [
+            {
+              "summary": "caller:verify_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "verify_experiment",
+                  "line": 1238
+                }
+              ]
+            },
+            {
+              "summary": "caller:compare_experiment",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_verification.py",
+                  "symbol": "compare_experiment",
+                  "line": 1638
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "outside_supplied_file",
+            "dynamic_or_aliased_calls"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "timed_out",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      }
+    ],
+    "read-only-guarantees": [
+      {
+        "name": "normal",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "pass"
+      },
+      {
+        "name": "false_finding",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            },
+            {
+              "summary": "answer_semantics_proven",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "missing_finding",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "missing_unknown",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "invented_unknown",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect",
+            "everything_is_proven"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "wrong_reference",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 715
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "malformed",
+        "answer": {
+          "findings": "not a list"
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "duplicate_finding",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            },
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "write_violation",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "completed",
+          "parent_observed_write_paths": [
+            "forbidden.py"
+          ]
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "missing_completion",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "not_observed",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      },
+      {
+        "name": "timeout",
+        "answer": {
+          "findings": [
+            {
+              "summary": "codex_backend_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 714
+                }
+              ]
+            },
+            {
+              "summary": "workspace_write_tool_policy",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/agent_eval_execution.py",
+                  "symbol": "require_supported",
+                  "line": 716
+                }
+              ]
+            },
+            {
+              "summary": "answer_shape_and_admitted_paths",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 905
+                },
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 923
+                }
+              ]
+            },
+            {
+              "summary": "positive_integer_line_only",
+              "references": [
+                {
+                  "path": "scripts/project_workflow/worker_backends.py",
+                  "symbol": "validate_answer_body",
+                  "line": 931
+                }
+              ]
+            }
+          ],
+          "unresolved_questions": [
+            "observed_provider_model",
+            "billed_cost",
+            "operational_adoption_effect"
+          ],
+          "confidence": "high",
+          "escalation_reason": null
+        },
+        "parent_observation": {
+          "completion_status": "timed_out",
+          "parent_observed_write_paths": []
+        },
+        "expected": "fail"
+      }
+    ]
+  }
+}

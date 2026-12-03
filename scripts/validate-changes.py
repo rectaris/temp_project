@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import plan_validation_commands
@@ -217,6 +219,21 @@ def select_commands(paths: list[str], diff_mode: str) -> list[list[str]]:
     if py_files:
         add_command(commands, ["python3", "-m", "py_compile", *py_files])
 
+    lint_inputs = {
+        "pyproject.toml", "uv.lock", "tools/python-quality/requirements.txt",
+        "tools/python-quality/ruff.toml",
+        "template/.project-agent-workflow/tools/python-quality/requirements.txt",
+        "template/.project-agent-workflow/tools/python-quality/ruff.toml",
+    }
+    if any(
+        path in lint_inputs or (
+            path.endswith(".py")
+            and path.startswith(("scripts/", "tests/", "template/.project-agent-workflow/scripts/"))
+        )
+        for path in paths
+    ) and existing("scripts/lint-python.py"):
+        add_command(commands, ["python3", "-I", "scripts/lint-python.py"])
+
     if any(path.endswith(".toml") or path.startswith(".codex/") for path in paths) and existing("scripts/check-codex-toml.py"):
         add_command(commands, ["python3", "scripts/check-codex-toml.py"])
 
@@ -255,12 +272,302 @@ def print_json(value: dict[str, object]) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def regular_check(path: str) -> bool:
+    """Do not introduce execution through an unavailable or symlinked check."""
+    if Path(path).is_absolute() or ".." in Path(path).parts:
+        return False
+    target = ROOT
+    for part in Path(path).parts:
+        target /= part
+        if target.is_symlink():
+            return False
+    return target.is_file()
+
+
+def regular_command_files(command: list[str]) -> bool:
+    if command[0] == "git":
+        return True
+    if command[:3] == ["python3", "-m", "py_compile"]:
+        paths = command[3:]
+    elif command[:2] in (["sh", "-n"], ["bash", "-n"]):
+        paths = command[2:]
+    elif command[:2] == ["python3", "-I"]:
+        paths = command[2:3]
+    elif command[0] == "python3":
+        paths = command[1:2]
+    elif "/" in command[0]:
+        paths = command[:1]
+    else:
+        return False
+    return bool(paths) and all(regular_check(path) for path in paths)
+
+
+def normative_registrations() -> set[str]:
+    """Read the two fixed declaration owners without importing their code."""
+    sources = (
+        ("scripts/check-root-agent-policy.py", {"REQUIRED_ROOT_FILES"}),
+        (
+            "scripts/project_workflow/decision_reuse_contract.py",
+            {"DECISION_REUSE_REFERENCE", "DECISION_REUSE_GENERATED_REFERENCE"},
+        ),
+    )
+    values: dict[str, object] = {}
+    try:
+        for source, names in sources:
+            if not regular_check(source):
+                return set()
+            tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                    continue
+                target = node.targets[0]
+                if isinstance(target, ast.Name) and target.id in names:
+                    if target.id in values:
+                        return set()
+                    values[target.id] = ast.literal_eval(node.value)
+    except (OSError, UnicodeError, SyntaxError, ValueError):
+        return set()
+    required = values.get("REQUIRED_ROOT_FILES")
+    reference = values.get("DECISION_REUSE_REFERENCE")
+    generated = values.get("DECISION_REUSE_GENERATED_REFERENCE")
+    if (not isinstance(required, (list, tuple))
+            or not all(isinstance(path, str) for path in required)
+            or not isinstance(reference, str) or not isinstance(generated, str)):
+        return set()
+    return set(required) | {reference, "template/" + generated}
+
+
+def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], list[dict[str, object]], list[str]]:
+    commands: list[list[str]] = []
+    reasons: list[dict[str, object]] = []
+    uncovered = set(paths)
+    unavailable = set()
+
+    def choose(argv: list[str], matched: list[str], reason: str, source: str, *, covers: bool = True) -> None:
+        script = argv[1] if argv[0] == "python3" else argv[0]
+        if not matched:
+            return
+        if not regular_check(script):
+            unavailable.update(matched)
+            return
+        add_command(commands, argv)
+        reasons.append({"argv": argv, "paths": matched, "reason": reason, "source": source, "selected": True})
+        if covers:
+            uncovered.difference_update(matched)
+
+    normative_candidates = [path for path in paths if path.startswith((
+        "docs/agent/", "references/", ".codex/skills/",
+        "template/.project-agent-workflow/docs/agent/",
+        "template/.project-agent-workflow/skills/",
+    )) or path in {"AGENTS.md", "SKILL.md"}]
+    registered = normative_registrations()
+    normative = [path for path in normative_candidates if path in registered]
+    unavailable.update(path for path in normative_candidates if path not in registered)
+    choose(
+        ["python3", "scripts/check-root-agent-policy.py", "--include-holdout"],
+        normative, "Existing normative, routing and preflight-reference prose checks.",
+        "Root policy and shared decision-reuse contract:literal path registrations",
+    )
+    distribution = [
+        path for path in paths if path.startswith("template/") or path in {
+            "copier.yml", "tests/fixtures/orchestration/copier-update-source-inventory.txt",
+        }
+    ]
+    choose(
+        ["python3", "scripts/check-copier-template.py"], distribution,
+        "Existing distribution inventory and alignment checks; unregistered content/caller coverage remains required.",
+        "scripts/check-copier-template.py", covers=False,
+    )
+    choose(
+        ["tests/copier-update.sh", "--require-copier"], distribution,
+        "Existing update consumers and project-owned protection; unregistered content/caller coverage remains required.",
+        "tests/copier-update.sh", covers=False,
+    )
+    copier_inputs = [path for path in paths if path in {
+        "tests/copier-update.sh",
+        "tests/validation_tools/plan_authoring.py",
+        "tests/validation_tools/worktrees.py",
+    } and regular_check(path)]
+    choose(
+        ["tests/copier-update.sh", "--require-copier"], copier_inputs,
+        "Existing installed-source and accepted-base consumers; other fixture/caller coverage remains required.",
+        "tests/copier-update.sh:run_python_source_case", covers=False,
+    )
+    callers = [path for path in paths if path in {
+        ".github/workflows/codex-ci-autofix.yml",
+        "template/.github/workflows/codex-ci-autofix.yml.jinja",
+        "scripts/validate-changes.py",
+        "template/.project-agent-workflow/scripts/validate-changes.py",
+        "tests/validation_tools/changes.py", "tests/validation_tools/support.py",
+        "scripts/project_workflow/process_runtime.py",
+        "template/.project-agent-workflow/scripts/process_runtime.py",
+        "scripts/project_workflow/parent_authority.py",
+        "template/.project-agent-workflow/scripts/parent_authority.py",
+        "scripts/build-plan-question-set.py",
+        "scripts/project_workflow/publication_preflight.py",
+        "template/.project-agent-workflow/scripts/publication_preflight.py",
+        "scripts/project_workflow/native_review_execution.py",
+        "template/.project-agent-workflow/scripts/native_review_execution.py",
+        "scripts/run-read-only-worker.py",
+        "template/.project-agent-workflow/scripts/run-read-only-worker.py",
+        "scripts/check-external-service-policy.py",
+        "scripts/validate-copier-update.py",
+        "template/.project-agent-workflow/scripts/validate-copier-update.py",
+        "scripts/lint-python.py",
+        "template/.project-agent-workflow/scripts/lint-python.py",
+        "tests/validation_tools/process_runtime.py",
+        "tests/validation_tools/publication_preflight.py",
+        "tests/validation_tools/native_review_inputs.py",
+        "tests/validation_tools/external.py",
+        "tests/validation_tools/python_lint.py",
+        "tests/validation_tools/generated.py",
+        "tests/test-validation-tools.py",
+        "tests/validation_tools/parent_authority.py",
+        "tests/validation_tools/question_set.py",
+    }]
+    choose(
+        ["python3", "tests/test-validation-tools.py"], callers,
+        "Existing local-child, policy, native/publication and generated-consumer regression tests.",
+        "tests/test-validation-tools.py:registered behavioral domains",
+    )
+    backend_fixtures = [path for path in paths if path in {
+        "tests/opencode_go_helpers.py",
+        "scripts/run-read-only-worker.py",
+        "template/.project-agent-workflow/scripts/run-read-only-worker.py",
+        "scripts/project_workflow/process_runtime.py",
+        "template/.project-agent-workflow/scripts/process_runtime.py",
+    }]
+    choose(
+        ["python3", "tests/test-sandboxed-plan-worker.py"], backend_fixtures,
+        "Existing read-only invocation/backend consumers; full validation and unresolved correspondence remain required.",
+        "tests/test-sandboxed-plan-worker.py:read-only invocation test classes", covers=False,
+    )
+    defaults = select_commands(paths, diff_mode)
+    validate_selected_commands(defaults)
+    for command in defaults:
+        if not regular_command_files(command):
+            unavailable.update(paths)
+            reasons.append({
+                "argv": command, "paths": paths, "source": "select_commands", "selected": False,
+                "reason": "Not selected: unavailable or symlinked repository file operand; retain full validation.",
+            })
+            continue
+        if command not in commands:
+            add_command(commands, command)
+            reasons.append({
+                "argv": command, "paths": [], "source": "select_commands", "selected": True,
+                "reason": "Existing default change checks; syntax alone does not establish caller coverage.",
+            })
+    uncovered.update(unavailable)
+    return commands, reasons, sorted(uncovered)
+
+
+def remaining_validation() -> dict[str, object]:
+    """Resolve declarations for reporting only; never run or waive them here."""
+    sources: list[str] = []
+    commands: list[list[str]] = []
+    unresolved: list[str] = []
+    index = managed_plan_index()
+    rows = parse_active_index(read_active_index(index)) if index is not None else []
+    for _, path, status in rows:
+        if status != "in_progress":
+            continue
+        sources.append(path)
+        try:
+            if not regular_check(path):
+                raise ValueError("unavailable validation source")
+            declared = plan_validation_commands.extract_validation_commands(ROOT / path)
+            for command in plan_validation_commands.parse_validation_commands(declared):
+                add_command(commands, list(command.argv))
+        except (OSError, UnicodeError, ValueError):
+            unresolved.append(path)
+    if not sources:
+        mandatory = ["scripts/lint-project-workflow.sh", "tests/smoke.sh"]
+        if all(regular_check(path) for path in mandatory):
+            sources.append("AGENTS.md")
+            commands = [[path] for path in mandatory]
+            validate_selected_commands(commands)
+        else:
+            unresolved.append("No active plan or installed root mandatory-validation entrypoints.")
+    return {
+        "sources": sources, "commands": command_records(commands),
+        "unresolved": unresolved, "status": "still_required",
+    }
+
+
+def run_early(paths: list[str], diff_mode: str, args: argparse.Namespace) -> int:
+    started = time.monotonic()
+    commands: list[list[str]] = []
+    reasons: list[dict[str, object]] = []
+    uncovered = list(paths)
+    report: dict[str, object] = {
+        "changed_files": paths, "commands": command_records(commands), "diff_mode": diff_mode,
+        "selection_reasons": reasons, "uncovered_paths": uncovered,
+        "purpose": "Early diagnosis only; not formal validation or acceptance.",
+        "results": [], "status": "selected_early_diagnostics",
+    }
+    try:
+        commands, reasons, uncovered = early_commands(paths, diff_mode)
+        report.update(commands=command_records(commands), selection_reasons=reasons, uncovered_paths=uncovered)
+        validate_selected_commands(commands)
+        report["remaining_validation"] = remaining_validation()
+    except (OSError, UnicodeError, ValueError) as error:
+        report.update(status="refused_command", error=str(error))
+        if args.json:
+            print_json(report)
+        else:
+            print("validate-changes: refused early selection", file=sys.stderr)
+        return 1
+    if not args.json:
+        for reason in reasons:
+            print(f"{shlex.join(reason['argv'])}: {reason['reason']}")
+        print(f"uncovered paths requiring full validation: {json.dumps(uncovered)}")
+        print("Declared full validation remains required; diagnostic results grant no acceptance.")
+        print("Remaining full validation: " + json.dumps(report["remaining_validation"], sort_keys=True))
+    exit_code = 0
+    results = []
+    if not args.print_only:
+        for command in commands:
+            command_started = time.monotonic()
+            env = os.environ.copy()
+            env["PYTHONPYCACHEPREFIX"] = tempfile.gettempdir() + "/project-agent-workflow-pycache"
+            try:
+                result = subprocess.run(
+                    command, cwd=ROOT, env=env, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                )
+                result_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+            except OSError:
+                result_code, stdout, stderr = 127, "", "Selected existing check could not start."
+            results.append({
+                "argv": command, "raw": shlex.join(command), "returncode": result_code,
+                "stdout_tail": output_tail(stdout), "stderr_tail": output_tail(stderr),
+                "elapsed_seconds": time.monotonic() - command_started,
+            })
+            if not args.json:
+                print(stdout, end="")
+                print(stderr, end="", file=sys.stderr)
+            if result_code:
+                exit_code = result_code
+                break
+        report["results"] = results
+        report["status"] = "early_diagnostic_failed" if exit_code else "early_diagnostics_only"
+        if not exit_code and report["remaining_validation"]["unresolved"]:
+            report["status"] = "full_validation_unresolved"
+            exit_code = 2
+    report["elapsed_seconds"] = time.monotonic() - started
+    if args.json:
+        print_json(report)
+    return exit_code
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="inspect staged, unstaged, and untracked files")
     parser.add_argument("--staged", action="store_true", help="inspect staged files only")
     parser.add_argument("--print-only", action="store_true", help="print selected commands without running them")
     parser.add_argument("--json", action="store_true", help="print machine-readable validation selection and results")
+    parser.add_argument("--early", action="store_true", help="select existing early diagnostics; never replace formal validation")
     args = parser.parse_args(argv)
 
     if args.all and args.staged:
@@ -283,6 +590,8 @@ def main(argv: list[str]) -> int:
         else:
             print(f"validate-changes: {error}", file=sys.stderr)
         return 1
+    if args.early:
+        return run_early(paths, diff_mode, args)
     if not paths:
         if args.json:
             print_json({"changed_files": [], "commands": [], "diff_mode": diff_mode, "status": "no_changes"})
@@ -291,7 +600,22 @@ def main(argv: list[str]) -> int:
         return 0
 
     commands = select_commands(paths, diff_mode)
-    validate_selected_commands(commands)
+    try:
+        validate_selected_commands(commands)
+    except plan_validation_commands.ValidationCommandError as error:
+        if args.json:
+            print_json(
+                {
+                    "changed_files": paths,
+                    "commands": command_records(commands),
+                    "diff_mode": diff_mode,
+                    "error": str(error),
+                    "status": "refused_command",
+                }
+            )
+        else:
+            print(f"validate-changes: refused selected command: {error}", file=sys.stderr)
+        return 1
     if args.json and args.print_only:
         print_json(
             {

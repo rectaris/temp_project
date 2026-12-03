@@ -14,6 +14,8 @@ copier_managed:
   - .agents/skills/browser-ops/SKILL.md
   - .agents/skills/verify-copier-update/SKILL.md
   - .agents/skills/natural-japanese/SKILL.md
+  - .agents/skills/capability-delegate/SKILL.md
+  - .agents/skills/inspect-agent-session/SKILL.md
   - .codex/hooks/agent_log_event.py
   - .codex/hooks/pre_tool_hardening_gate.py
   - .codex/hooks/semantic_guard_advisory.py
@@ -39,6 +41,10 @@ field_overrides:
     template_default_when_absent:
       - model
       - model_reasoning_effort
+    retired_model_replacements:
+      - retired: gpt-5.3-codex-spark
+        replacement: gpt-5.6-terra
+        reasoning_default_when_absent: medium
     project_owned_remainder: true
 
 metadata:

@@ -620,6 +620,25 @@ def load_runner_module():
 
 
 RUNNER = load_runner_module()
+WORKER_BACKENDS_SCRIPT = ROOT / "scripts/project_workflow/worker_backends.py"
+TEMPLATE_WORKER_BACKENDS_SCRIPT = ROOT / "template/.project-agent-workflow/scripts/worker_backends.py"
+CAPABILITY_REGISTRY = ROOT / "docs/agent/capability-registry.json"
+TEMPLATE_CAPABILITY_REGISTRY = (
+    ROOT / "template/.project-agent-workflow/docs/agent/capability-registry.json"
+)
+
+
+def load_worker_backends_module():
+    spec = importlib.util.spec_from_file_location("worker_backends_under_test", WORKER_BACKENDS_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not import worker backends from {WORKER_BACKENDS_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+WORKER_BACKENDS = load_worker_backends_module()
 
 
 def run_cli(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -782,6 +801,46 @@ def execution_state_path(manifest: dict[str, object]) -> Path:
     return lifecycle.with_name(lifecycle.name + f".{run_id}.plan-execution.json")
 
 
+def make_fake_python_runtime(prefix: Path, version: tuple[int, int] | None = None) -> Path:
+    """Create an installation prefix holding bin/pythonX.Y and its standard-library landmark."""
+    major, minor = version or (sys.version_info[0], sys.version_info[1])
+    interpreter = prefix / "bin" / f"python{major}.{minor}"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
+    interpreter.chmod(0o755)
+    landmark = prefix / "lib" / f"python{major}.{minor}" / "os.py"
+    landmark.parent.mkdir(parents=True)
+    landmark.write_text("", encoding="utf-8")
+    return interpreter
+
+
+def make_fake_venv(root: Path, interpreter: Path, *, home: Path | None = None) -> Path:
+    """Create a venv whose bin/python3 links to the interpreter and whose pyvenv.cfg names a base."""
+    link = root / "bin" / "python3"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(interpreter)
+    (root / "pyvenv.cfg").write_text(
+        f"home = {home or interpreter.parent}\n"
+        f"version_info = {sys.version_info[0]}.{sys.version_info[1]}.0\n",
+        encoding="utf-8",
+    )
+    return link
+
+
+def bwrap_mounts(argv: list[str]) -> list[tuple[str, str, str]]:
+    """Return the bind mounts of a Bubblewrap argument vector, before its command."""
+    end = argv.index("--")
+    mounts: list[tuple[str, str, str]] = []
+    index = 0
+    while index < end:
+        if argv[index] in {"--ro-bind", "--bind"}:
+            mounts.append((argv[index], argv[index + 1], argv[index + 2]))
+            index += 3
+        else:
+            index += 1
+    return mounts
+
+
 def write_worker(path: Path, body: str) -> None:
     header = textwrap.dedent(
         f"""\
@@ -849,7 +908,7 @@ def write_fake_codex(path: Path) -> None:
             config = args[args.index("--config") + 1]
             reasoning = config.split('=', 1)[1].strip('"')
             scenario = os.environ["FAKE_CODEX_SCENARIO"]
-            primary_model = os.environ.get("FAKE_PRIMARY_MODEL", "gpt-5.3-codex-spark")
+            primary_model = os.environ.get("FAKE_PRIMARY_MODEL", "gpt-5.6-terra")
             fallback_model = os.environ.get("FAKE_FALLBACK_MODEL", "gpt-5.6-luna")
             primary_reasoning = os.environ.get("FAKE_PRIMARY_REASONING", "medium")
             fallback_reasoning = os.environ.get("FAKE_FALLBACK_REASONING", "max")
@@ -1207,18 +1266,25 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         }
         path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
 
-    def test_default_worker_command_uses_supported_external_sandbox_flags(self) -> None:
-        command = RUNNER.default_worker_command(
-            codex_bin="/usr/bin/codex",
+    def test_codex_backend_builds_the_unchanged_external_sandbox_command(self) -> None:
+        command = WORKER_BACKENDS.CodexBackend().command(
+            executable="/usr/bin/codex",
             clone_dir=Path("/tmp/clone"),
-            scratch_dir=Path("/tmp/scratch"),
             last_message_path=Path("/tmp/last-message.txt"),
             model="model",
             reasoning="medium",
         )
-        self.assertIn("--dangerously-bypass-approvals-and-sandbox", command)
-        self.assertIn("--ignore-user-config", command)
-        self.assertIn("--ephemeral", command)
+        # The exact argv the runner built before the WorkerBackend boundary existed.
+        self.assertEqual(
+            command,
+            [
+                "/usr/bin/codex", "exec", "--dangerously-bypass-approvals-and-sandbox",
+                "--ignore-user-config", "--ephemeral", "--model", "model",
+                "--skip-git-repo-check", "--color", "never", "--cd", "/tmp/clone",
+                "--config", 'model_reasoning_effort="medium"',
+                "--output-last-message", "/tmp/last-message.txt", "-",
+            ],
+        )
         self.assertNotIn("--sandbox", command)
         self.assertNotIn("--ask-for-approval", command)
         self.assertNotIn("--dangerously-bypass-hook-trust", command)
@@ -1752,8 +1818,8 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         )
     def test_codex_unavailability_classifier_is_bounded_to_cli_error_lines(self) -> None:
         cases = (
-            (b"", b"ERROR: You've hit your usage limit for GPT-5.3-Codex-Spark.", "usage_limit"),
-            (b"", b"ERROR: Usage limit exceeded for model GPT-5.3-Codex-Spark.", "usage_limit"),
+            (b"", b"ERROR: You've hit your usage limit for GPT-5.6-Terra.", "usage_limit"),
+            (b"", b"ERROR: Usage limit exceeded for model GPT-5.6-Terra.", "usage_limit"),
             (b"", b"FATAL: rate limit exceeded", "rate_limit"),
             (b"", b"ERROR: model preferred is unavailable", "model_unavailable"),
             (b"", b"ERROR: The model gpt-x does not exist or you do not have access to it.", "model_unavailable"),
@@ -1776,7 +1842,13 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
             RUNNER.select_plan_writable_profile(
                 {"implementation_risk": "low", "implementation_ambiguity": "low"}
             ),
-            ("gpt-5.3-codex-spark", "medium"),
+            ("gpt-5.6-terra", "medium"),
+        )
+        self.assertEqual(
+            RUNNER.select_plan_writable_profile(
+                {"implementation_risk": "low", "implementation_ambiguity": "ordinary"}
+            ),
+            ("gpt-5.6-terra", "medium"),
         )
         self.assertEqual(
             RUNNER.select_plan_writable_profile(
@@ -1797,6 +1869,20 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
             with self.subTest(values=values):
                 with self.assertRaisesRegex(RUNNER.RunnerError, "implementation"):
                     RUNNER.select_plan_writable_profile(values)
+
+    def test_no_runner_constant_selects_the_retired_spark_model(self) -> None:
+        constants = {
+            name: value
+            for name, value in vars(RUNNER).items()
+            if name.isupper() and isinstance(value, str)
+        }
+        self.assertEqual(constants["DEFAULT_CODEX_MODEL"], "gpt-5.6-terra")
+        self.assertEqual(constants["DEFAULT_CODEX_REASONING"], "medium")
+        self.assertEqual(constants["DEFAULT_FALLBACK_CODEX_MODEL"], "gpt-5.6-luna")
+        self.assertEqual(constants["DEFAULT_FALLBACK_CODEX_REASONING"], "max")
+        self.assertEqual(
+            [name for name, value in constants.items() if "spark" in value.casefold()], []
+        )
 
     def test_writable_model_and_reasoning_overrides_are_strict(self) -> None:
         self.assertEqual(RUNNER.require_writable_model("custom-writable", "preferred"), "custom-writable")
@@ -2595,10 +2681,14 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         manifest = json.loads(Path(result.stdout.strip()).read_text(encoding="utf-8"))
         worker_result = manifest["worker_result"]
         self.assertEqual(worker_result["selected_attempt"], "primary")
+        self.assertEqual(len(manifest["worker_dispatch_records"]), 1)
+        dispatch = json.loads(Path(manifest["worker_dispatch_records"][0]["path"]).read_text())
+        self.assertEqual(dispatch["requested_model"], "gpt-5.6-terra")
+        self.assertEqual(dispatch["attempt_id"], manifest["worker_attempt_id"])
         self.assertNotIn("fallback_reason", worker_result)
         self.assertEqual(
             [(attempt["model"], attempt["reasoning_effort"], attempt["selected"]) for attempt in worker_result["attempts"]],
-            [("gpt-5.3-codex-spark", "medium", True)],
+            [("gpt-5.6-terra", "medium", True)],
         )
         self.assertFalse((output_dir / "worker-fallback.stdout").exists())
 
@@ -2702,6 +2792,10 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         worker_result = manifest["worker_result"]
         self.assertEqual(worker_result["selected_attempt"], "fallback")
+        self.assertEqual(len(manifest["worker_dispatch_records"]), 2)
+        dispatches = [json.loads(Path(item["path"]).read_text()) for item in manifest["worker_dispatch_records"]]
+        self.assertEqual([item["attempt_label"] for item in dispatches], ["primary", "fallback"])
+        self.assertEqual([item["requested_model"] for item in dispatches], ["gpt-5.6-terra", "gpt-5.6-luna"])
         self.assertEqual(worker_result["fallback_reason"], "usage_limit")
         self.assertEqual(
             [
@@ -2709,7 +2803,7 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
                 for attempt in worker_result["attempts"]
             ],
             [
-                ("primary", "gpt-5.3-codex-spark", "medium", 1, False),
+                ("primary", "gpt-5.6-terra", "medium", 1, False),
                 ("fallback", "gpt-5.6-luna", "max", 0, True),
             ],
         )
@@ -2749,7 +2843,7 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
                 "schema_version": 1,
                 "orchestration_run_id": "run-routing-001",
                 "unavailable_models": [
-                    {"model": "gpt-5.3-codex-spark", "reason": "usage_limit"}
+                    {"model": "gpt-5.6-terra", "reason": "usage_limit"}
                 ],
             },
         )
@@ -2815,8 +2909,8 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         self.assertEqual(
             state["unavailable_models"],
             [
-                {"model": "gpt-5.3-codex-spark", "reason": "usage_limit"},
                 {"model": "gpt-5.6-luna", "reason": "rate_limit"},
+                {"model": "gpt-5.6-terra", "reason": "usage_limit"},
             ],
         )
         second_output = Path(temporary.name) / "both-second"
@@ -2859,7 +2953,7 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         self.assertTrue((output_dir / "worker-primary.stdout").is_file())
         self.assertFalse((output_dir / "worker-fallback.stdout").exists())
         entries = json.loads(state_path.read_text(encoding="utf-8"))["unavailable_models"]
-        self.assertEqual({entry["model"] for entry in entries}, {"gpt-5.3-codex-spark", "gpt-5.6-luna"})
+        self.assertEqual({entry["model"] for entry in entries}, {"gpt-5.6-terra", "gpt-5.6-luna"})
 
     def test_availability_state_schema_identity_and_size_bounds_fail_closed(self) -> None:
         temporary, repo, _plan_path = self.make_repo(["allowed.txt"])
@@ -3261,7 +3355,7 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         self.assertEqual(initial_manifest["telemetry"]["availability_failures"], 1)
         self.assertEqual(
             json.loads(state.read_text(encoding="utf-8"))["unavailable_models"],
-            [{"model": "gpt-5.3-codex-spark", "reason": "usage_limit"}],
+            [{"model": "gpt-5.6-terra", "reason": "usage_limit"}],
         )
         brief = root / "availability-correction-brief.txt"
         brief.write_text("Correct the candidate.\n", encoding="utf-8")
@@ -3390,7 +3484,7 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
             {
                 "schema_version": 1,
                 "orchestration_run_id": "classification-correction-run",
-                "unavailable_models": [{"model": "gpt-5.3-codex-spark", "reason": "usage_limit"}],
+                "unavailable_models": [{"model": "gpt-5.6-terra", "reason": "usage_limit"}],
             },
         )
         self.assertTrue((output_dir / "worker-primary.stdout").is_file())
@@ -4505,6 +4599,310 @@ fs.linkSync(source, target);
         manifest = json.loads(Path(result.stdout.strip()).read_text(encoding="utf-8"))
         self.assertEqual(manifest["changed_paths"], ["allowed.txt"])
 
+    def interpreter_attempt_dirs(self, root: Path) -> tuple[Path, Path, Path]:
+        repo, clone, scratch = root / "repo", root / "clone", root / "scratch"
+        for directory in (repo, clone, scratch):
+            directory.mkdir()
+        return repo, clone, scratch
+
+    def collect_with_fake_sandbox(
+        self, repo: Path, clone: Path, scratch: Path
+    ) -> tuple[list[list[str]], BaseException | None]:
+        captured: list[list[str]] = []
+
+        def fake_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            captured.append(list(argv))
+            (scratch / "candidate.patch").write_bytes(b"")
+            (scratch / "candidate-head.txt").write_text("head\n", encoding="utf-8")
+            (scratch / "candidate-refs.txt").write_bytes(b"")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        error: BaseException | None = None
+        with mock.patch.object(RUNNER, "run_subprocess", side_effect=fake_run):
+            try:
+                RUNNER.collect_candidate_patch_in_sandbox(
+                    bwrap_bin="/usr/bin/bwrap",
+                    repo_root=repo,
+                    git_bin="/usr/bin/git",
+                    clone_dir=clone,
+                    scratch_dir=scratch,
+                    env_vars={},
+                )
+            except RUNNER.RunnerError as raised:
+                error = raised
+        return captured, error
+
+    def test_patch_collection_launches_the_canonical_runner_interpreter_with_only_its_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prefix = root / "managed-python"
+            interpreter = make_fake_python_runtime(prefix)
+            link = make_fake_venv(root / "runner-venv", interpreter)
+            repo, clone, scratch = self.interpreter_attempt_dirs(root)
+            with mock.patch.object(RUNNER.sys, "executable", str(link)):
+                captured, error = self.collect_with_fake_sandbox(repo, clone, scratch)
+            self.assertIsNone(error)
+            argv = captured[0]
+            self.assertEqual(argv[argv.index("--") + 1 : argv.index("--") + 4], [str(interpreter), "-I", "-c"])
+            reference = RUNNER.build_bwrap_command(
+                bwrap_bin="/usr/bin/bwrap",
+                clone_dir=clone,
+                scratch_dir=scratch,
+                command=["/usr/bin/true"],
+                env_vars={},
+                writable_clone=True,
+            )
+            added = [mount for mount in bwrap_mounts(argv) if mount not in bwrap_mounts(reference)]
+            self.assertEqual(added, [("--ro-bind", str(prefix), str(prefix))])
+
+    def test_patch_collection_runs_a_linked_runner_interpreter_inside_bubblewrap(self) -> None:
+        temporary, repo, plan_path = self.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        git_bin = shutil.which("git")
+        bwrap_bin = shutil.which("bwrap")
+        assert git_bin is not None and bwrap_bin is not None
+        head = git(repo, "rev-parse", "HEAD").stdout.strip()
+        clone = root / "clone"
+        scratch = root / "scratch"
+        scratch.mkdir()
+        RUNNER.clone_at_head(repo, git_bin, head, clone)
+        (clone / "allowed.txt").write_text("changed through linked interpreter\n", encoding="utf-8")
+        link = root / "runner-link" / "python3"
+        link.parent.mkdir()
+        link.symlink_to(os.path.realpath(sys.executable))
+        env_vars = RUNNER.prepare_worker_environment(
+            source_repo=repo,
+            clone_dir=clone,
+            scratch_dir=scratch,
+            plan_rel=plan_path,
+            extra_env=(),
+            include_codex_home=False,
+        )
+        with mock.patch.object(RUNNER.sys, "executable", str(link)):
+            patch, collected_head, _refs = RUNNER.collect_candidate_patch_in_sandbox(
+                bwrap_bin=bwrap_bin,
+                repo_root=repo,
+                git_bin=git_bin,
+                clone_dir=clone,
+                scratch_dir=scratch,
+                env_vars=env_vars,
+            )
+        self.assertIn(b"+changed through linked interpreter", patch)
+        self.assertEqual(collected_head, head)
+
+    def test_custom_worker_venv_interpreter_loads_its_standard_library_and_packages(self) -> None:
+        temporary, repo, plan_path = self.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        venv = root / "worker-venv"
+        subprocess.run(
+            [os.path.realpath(sys.executable), "-I", "-m", "venv", "--without-pip", str(venv)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        site_packages = venv / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+        (site_packages / "venv_marker_package.py").write_text('MARKER = "venv package loaded"\n', encoding="utf-8")
+        worker = root / "worker.py"
+        write_worker(
+            worker,
+            textwrap.dedent(
+                """\
+                import sys
+
+                import venv_marker_package
+
+                (worker_repo / "allowed.txt").write_text(
+                    venv_marker_package.MARKER + " prefix=" + sys.prefix + "\\n", encoding="utf-8"
+                )
+                """
+            ),
+        )
+        output = root / "output"
+        result = run_cli(
+            repo,
+            "run",
+            plan_path,
+            "--output-dir",
+            str(output),
+            "--worker-binary",
+            str(venv / "bin" / "python3"),
+            "--worker-arg",
+            str(worker),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads(Path(result.stdout.strip()).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["changed_paths"], ["allowed.txt"])
+        patch = Path(manifest["patch_path"]).read_text(encoding="utf-8")
+        self.assertIn(f"+venv package loaded prefix={venv}", patch)
+
+    def test_custom_worker_venv_link_mounts_only_the_venv_and_base_prefix_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prefix = root / "managed-python"
+            interpreter = make_fake_python_runtime(prefix)
+            venv = root / "worker-venv"
+            link = make_fake_venv(venv, interpreter)
+            repo, clone, scratch = self.interpreter_attempt_dirs(root)
+            self.assertEqual(RUNNER.require_worker_executable(str(link)), str(link))
+            roots = RUNNER.venv_interpreter_runtime_roots(
+                link, repo_root=repo, clone_dir=clone, scratch_dir=scratch
+            )
+            self.assertEqual(roots, (venv, prefix))
+            common = {
+                "bwrap_bin": "/usr/bin/bwrap",
+                "clone_dir": clone,
+                "scratch_dir": scratch,
+                "command": [str(link), "worker.py"],
+                "env_vars": {},
+            }
+            argv = RUNNER.build_bwrap_command(**common, runtime_roots=roots)
+            reference = RUNNER.build_bwrap_command(**common, runtime_roots=())
+            added = [mount for mount in bwrap_mounts(argv) if mount not in bwrap_mounts(reference)]
+            self.assertEqual(
+                added,
+                [("--ro-bind", str(venv), str(venv)), ("--ro-bind", str(prefix), str(prefix))],
+            )
+            self.assertEqual(argv[argv.index("--") + 1 :], [str(link), "worker.py"])
+
+    @unittest.skipUnless(
+        Path("/usr/bin/python3").is_file()
+        and Path(os.path.realpath("/usr/bin/python3")).parts[:2] == ("/", "usr"),
+        "system Python is unavailable",
+    )
+    def test_system_interpreter_keeps_mounts_unchanged(self) -> None:
+        system_python = os.path.realpath("/usr/bin/python3")
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, clone, scratch = self.interpreter_attempt_dirs(Path(temporary))
+            with mock.patch.object(RUNNER.sys, "executable", "/usr/bin/python3"):
+                interpreter, roots = RUNNER.runner_helper_interpreter(
+                    repo_root=repo, clone_dir=clone, scratch_dir=scratch
+                )
+                captured, error = self.collect_with_fake_sandbox(repo, clone, scratch)
+            self.assertEqual((interpreter, roots), (system_python, ()))
+            self.assertIsNone(error)
+            common = {
+                "bwrap_bin": "/usr/bin/bwrap",
+                "clone_dir": clone,
+                "scratch_dir": scratch,
+                "command": [system_python, "-c", "pass"],
+                "env_vars": {},
+                "writable_clone": True,
+            }
+            self.assertEqual(bwrap_mounts(captured[0]), bwrap_mounts(RUNNER.build_bwrap_command(**common)))
+            self.assertEqual(
+                RUNNER.require_worker_executable("/usr/bin/python3"),
+                RUNNER.require_executable("worker", "/usr/bin/python3"),
+            )
+            self.assertIsNone(
+                RUNNER.venv_interpreter_runtime_roots(
+                    Path(system_python), repo_root=repo, clone_dir=clone, scratch_dir=scratch
+                )
+            )
+
+    def test_interpreter_runtime_roots_are_refused_before_bubblewrap(self) -> None:
+        def helper_case(root: Path, interpreter_of: Any, **environment: str) -> tuple[str, Any]:
+            repo, clone, scratch = self.interpreter_attempt_dirs(root)
+            interpreter = interpreter_of(root, repo, clone, scratch)
+            with (
+                mock.patch.dict(os.environ, environment),
+                mock.patch.object(RUNNER.sys, "executable", str(interpreter)),
+            ):
+                captured, error = self.collect_with_fake_sandbox(repo, clone, scratch)
+            self.assertEqual(captured, [], "Bubblewrap started despite a refused runtime root")
+            return "helper", error
+
+        def venv_case(root: Path, venv_of: Any) -> tuple[str, Any]:
+            repo, clone, scratch = self.interpreter_attempt_dirs(root)
+            link = venv_of(root, repo, clone, scratch)
+            try:
+                RUNNER.venv_interpreter_runtime_roots(
+                    link, repo_root=repo, clone_dir=clone, scratch_dir=scratch
+                )
+            except RUNNER.RunnerError as error:
+                return "venv", error
+            return "venv", None
+
+        def flat_interpreter(root: Path) -> Path:
+            interpreter = root / "flat-runtime" / "python3"
+            interpreter.parent.mkdir()
+            interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
+            interpreter.chmod(0o755)
+            return interpreter
+
+        cases = {
+            "helper inside the clone": (
+                lambda root: helper_case(
+                    root, lambda _r, _repo, clone, _s: make_fake_python_runtime(clone / "python")
+                ),
+                "lies inside the clone",
+            ),
+            "helper inside the scratch": (
+                lambda root: helper_case(
+                    root, lambda _r, _repo, _c, scratch: make_fake_python_runtime(scratch / "python")
+                ),
+                "lies inside the scratch",
+            ),
+            "helper runtime without bin and lib": (
+                lambda root: helper_case(root, lambda r, *_: flat_interpreter(r)),
+                "no standard-library prefix",
+            ),
+            "helper prefix containing HOME": (
+                lambda root: helper_case(
+                    root,
+                    lambda r, *_: make_fake_python_runtime(r / "python"),
+                    HOME=str(root / "python" / "home"),
+                ),
+                "contains the HOME path",
+            ),
+            "helper prefix containing CODEX_HOME": (
+                lambda root: helper_case(
+                    root,
+                    lambda r, *_: make_fake_python_runtime(r / "python"),
+                    CODEX_HOME=str(root / "python" / "codex"),
+                ),
+                "contains the CODEX_HOME path",
+            ),
+            "helper prefix containing the repository": (
+                lambda root: helper_case(root, lambda r, *_: make_fake_python_runtime(r)),
+                "contains the repository path",
+            ),
+            "venv inside the clone": (
+                lambda root: venv_case(
+                    root,
+                    lambda r, _repo, clone, _s: make_fake_venv(
+                        clone / "venv", make_fake_python_runtime(r / "python")
+                    ),
+                ),
+                "lies inside the clone",
+            ),
+            "venv equal to the repository": (
+                lambda root: venv_case(
+                    root,
+                    lambda r, repo, _c, _s: make_fake_venv(repo, make_fake_python_runtime(r / "python")),
+                ),
+                "contains the repository path",
+            ),
+            "venv base without bin and lib": (
+                lambda root: venv_case(root, lambda r, *_: make_fake_venv(r / "venv", flat_interpreter(r))),
+                "no standard-library prefix",
+            ),
+            "venv configuration naming another base": (
+                lambda root: venv_case(
+                    root,
+                    lambda r, *_: make_fake_venv(
+                        r / "venv", make_fake_python_runtime(r / "python"), home=r / "other" / "bin"
+                    ),
+                ),
+                "does not link to the base interpreter",
+            ),
+        }
+        for label, (run_case, pattern) in cases.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                _kind, error = run_case(Path(temporary))
+                self.assertIsInstance(error, RUNNER.RunnerError)
+                self.assertRegex(str(error), pattern)
+
     def test_exact_scope_denies_all_unscoped_mutations_during_worker_execution(self) -> None:
         temporary, repo, plan_path = self.make_repo(
             ["allowed.txt"], {"allowed.txt": "original\n", "outside.txt": "outside\n"}
@@ -5162,7 +5560,7 @@ def evaluate_selected_worker_contract_fixture(
     """Run one explicitly selected sealed fixture through the production runner behavior."""
     SandboxedPlanWorkerTests.setUpClass()
     evaluator = SandboxedPlanWorkerTests(
-        methodName="test_default_worker_command_uses_supported_external_sandbox_flags"
+        methodName="test_codex_backend_builds_the_unchanged_external_sandbox_command"
     )
     return evaluate_worker_contract_fixture(
         path,
@@ -5174,6 +5572,8 @@ def evaluate_selected_worker_contract_fixture(
 
 ADAPTER_SCRIPT = ROOT / "scripts/run-parallel-plans.py"
 GROUP_AUTHORITY_SCRIPT = ROOT / "scripts/parallel-plan-state.py"
+WORKTREE_SCRIPT = ROOT / "scripts/manage-plan-worktrees.py"
+VERIFIER_SCRIPT = ROOT / "scripts/verify-parallel-plan-sessions.py"
 TEMPLATE_ADAPTER_SCRIPT = (
     ROOT / "template/.project-agent-workflow/scripts/run-parallel-plans.py"
 )
@@ -6013,6 +6413,75 @@ class GroupedExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(replayed.returncode, 0, replayed.stderr)
         self.assertEqual(json.loads(replayed.stdout)["recovery"], "noop")
 
+    def test_a_published_journal_retries_only_the_outstanding_retirement(
+        self,
+    ) -> None:
+        """A publication that reached the target but not the end must resume.
+
+        Retirement is the last of three durable effects. When it fails, the
+        journal already records the published target, and treating any state
+        but `intended` as nothing to do left that member permanently stranded.
+        """
+
+        permit = self.issue_permit(self.ALPHA, "permit-a1")
+        manifest = self.candidate(
+            self.ALPHA,
+            self.start_commit,
+            {"src/alpha.py": "def alpha(value):\n    return value + 1\n"},
+            "alpha",
+        )
+        self.assertEqual(
+            self.assemble(self.ALPHA, permit, manifest, "alpha").returncode, 0
+        )
+        record = self.assembly_record("alpha")
+        commit = self.reviewed_commit(record, "review-alpha")
+        self.record_review(self.ALPHA, record)
+        self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "parent-alpha",
+        )
+        self.addCleanup(
+            self.run_group, "lease-release", str(self.state), "--owner", "parent-alpha"
+        )
+        journal = self.base / "journal-published.json"
+        self.write_journal(journal, self.ALPHA, "permit-a1", commit, record)
+        self.git("merge", "--ff-only", commit)
+        finalized = self.run_adapter("publish-recover", "--journal", str(journal))
+        self.assertEqual(finalized.returncode, 0, finalized.stderr)
+        self.assertEqual(
+            json.loads(journal.read_text(encoding="utf-8"))["state"], "retired"
+        )
+
+        # A journal stopped at `published` resumes the retirement it owes.
+        stranded = json.loads(journal.read_text(encoding="utf-8"))
+        stranded["state"] = "published"
+        journal.write_text(json.dumps(stranded, indent=2) + "\n", encoding="utf-8")
+        journal.chmod(0o600)
+        resumed = self.run_adapter("publish-recover", "--journal", str(journal))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["recovery"], "retired")
+        self.assertEqual(
+            json.loads(journal.read_text(encoding="utf-8"))["state"], "retired"
+        )
+
+        # A crash between the recorded publication and the journal rewrite
+        # leaves `intended` behind. Replaying the ordinary record would be
+        # refused as a duplicate, so the recovery must confirm it instead.
+        unwritten = json.loads(journal.read_text(encoding="utf-8"))
+        unwritten["state"] = "intended"
+        journal.write_text(json.dumps(unwritten, indent=2) + "\n", encoding="utf-8")
+        journal.chmod(0o600)
+        replayed = self.run_adapter("publish-recover", "--journal", str(journal))
+        self.assertEqual(replayed.returncode, 0, replayed.stderr)
+        self.assertEqual(json.loads(replayed.stdout)["recovery"], "finalized")
+
+        published = [
+            event
+            for event in json.loads(self.state.read_text(encoding="utf-8"))["events"]
+            if event["event_type"] == "member_published"
+        ]
+        self.assertEqual(len(published), 1)
+
     def test_ambiguous_crash_evidence_preserves_the_target(self) -> None:
         permit = self.issue_permit(self.ALPHA, "permit-a1")
         manifest = self.candidate(
@@ -6027,6 +6496,17 @@ class GroupedExecutionAdapterTests(unittest.TestCase):
         record = self.assembly_record("alpha")
         commit = self.reviewed_commit(record, "review-alpha")
         journal = self.base / "journal-ambiguous.json"
+        self.run_group(
+            "lease-acquire",
+            str(self.state),
+            "--member",
+            self.ALPHA,
+            "--owner",
+            "parent-alpha",
+        )
+        self.addCleanup(
+            self.run_group, "lease-release", str(self.state), "--owner", "parent-alpha"
+        )
         self.write_journal(journal, self.ALPHA, "permit-a1", commit, record)
         moved = self.commit("unrelated target movement")
         recovered = self.run_adapter("publish-recover", "--journal", str(journal))
@@ -6037,8 +6517,15 @@ class GroupedExecutionAdapterTests(unittest.TestCase):
     def write_journal(
         self, path: Path, member: str, permit_id: str, commit: str, record: dict
     ) -> None:
+        """Reproduce one interrupted publication, intent included.
+
+        Recovery consumes the intent the authority records before the target
+        moves, so a journal written without one describes a crash that could
+        not have happened.
+        """
+
         journal = {
-            "schema_version": 1,
+            "schema_version": 2,
             "adapter_version": 1,
             "state": "intended",
             "group_id": "alpha-beta",
@@ -6054,6 +6541,24 @@ class GroupedExecutionAdapterTests(unittest.TestCase):
             "target_checkout": str(self.repo),
             "state_path": str(self.state),
         }
+        intended = self.run_group(
+            "publication-intend",
+            str(self.state),
+            "--member",
+            member,
+            "--owner",
+            "parent-alpha",
+            "--permit-id",
+            permit_id,
+            "--expected-old-commit",
+            record["base_commit"],
+            "--commit",
+            commit,
+            "--assembly-digest",
+            record["record_digest"],
+        )
+        self.assertEqual(intended.returncode, 0, intended.stderr)
+        journal["publication_intent_digest"] = intended.stdout.strip()
         journal["journal_digest"] = adapter_digest(
             json.dumps(journal, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         )
@@ -6140,7 +6645,6 @@ class GroupedExecutionAdapterTests(unittest.TestCase):
 
 ROOT_GUARD = ROOT / "scripts/project_workflow/worktree_guard.py"
 ROOT_WORKTREE_MANAGER = ROOT / "scripts/manage-plan-worktrees.py"
-
 PENDING_RECORDS: set[Path] = set()
 
 
@@ -6153,6 +6657,2178 @@ def remove_pending_records() -> None:
 
 
 atexit.register(remove_pending_records)
+
+
+class ParentDirectMemberSessionTests(unittest.TestCase):
+    """Member start, resume and ready inside operator-started sessions.
+
+    Every scenario uses isolated local Git repositories and locally started
+    Python processes that stand in for operator-started agent sessions. No live
+    external agent, network, model or credential is used.
+    """
+
+    ALPHA = "docs/plan/active/284-alpha.md"
+    BETA = "docs/plan/active/285-beta.md"
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.base = Path(self.temporary.name)
+        self.repo = self.base / "repo"
+        (self.repo / "docs/plan/active").mkdir(parents=True)
+        (self.repo / "docs/plan/execution-groups").mkdir(parents=True)
+        (self.repo / "src").mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("remote", "add", "origin", "https://example.invalid/owner/repo.git")
+        (self.repo / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
+        (self.repo / "src/alpha.py").write_text("def alpha():\n    return 0\n", encoding="utf-8")
+        (self.repo / "src/beta.py").write_text("def beta():\n    return 0\n", encoding="utf-8")
+        self.write_plan("284", "alpha", ["src/alpha.py", "src/alpha_extra.py"])
+        self.write_plan("285", "beta", ["src/beta.py"])
+        self.write_description()
+        self.start_commit = self.commit("baseline")
+        self.managed = self.base / "managed"
+        self.managed.mkdir(mode=0o700)
+        spec = importlib.util.spec_from_file_location(
+            "member_session_group", GROUP_AUTHORITY_SCRIPT
+        )
+        self.group = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.group)
+        self.state = self.group.session_state_path(self.repo, "alpha-beta")
+        for path in (self.state, self.state.with_name(self.state.name + ".lock")):
+            PENDING_RECORDS.add(path)
+            self.addCleanup(PENDING_RECORDS.discard, path)
+            self.addCleanup(path.unlink, missing_ok=True)
+        manager = self.group.worktree_manager()
+        identity = manager.repository_identity(self.repo)
+        for plan in (self.ALPHA, self.BETA):
+            paths = manager.metadata_paths(
+                identity, {"kind": "plan", "identity": {"path": plan}}
+            )
+            for key in ("record", "journal", "lock", "publication"):
+                PENDING_RECORDS.add(paths[key])
+                self.addCleanup(PENDING_RECORDS.discard, paths[key])
+                self.addCleanup(paths[key].unlink, missing_ok=True)
+        completed = self.run_group(
+            "group-init", str(self.state), "--group-description",
+            "docs/plan/execution-groups/alpha-beta.json", "--target-ref",
+            "refs/heads/main", "--start-commit", self.start_commit,
+            "--integration-session-id", "integration-session",
+            "--integration-session-pid", str(os.getpid()),
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    # -- fixture helpers ------------------------------------------------
+
+    def git(self, *arguments: str, cwd: Path | None = None) -> str:
+        completed = subprocess.run(
+            ["git", "-C", str(cwd or self.repo), *arguments],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return completed.stdout.strip()
+
+    def write_plan(self, plan_id: str, slug: str, write_scope: list[str]) -> None:
+        body = (
+            f"# Plan {plan_id}\n\n"
+            "status: in_progress\n"
+            "plan_purpose: implementation\n"
+            f"primary_invariant: invariant {plan_id}\n"
+            "write_scope:\n"
+            + "".join(f"  - {entry}\n" for entry in write_scope)
+            + "context_files:\n  - AGENTS.md\n"
+            "\n## Tasks\n\n- [ ] implement\n"
+        )
+        (self.repo / f"docs/plan/active/{plan_id}-{slug}.md").write_text(
+            body, encoding="utf-8"
+        )
+
+    def write_description(self) -> None:
+        document = {
+            "schema_version": 2,
+            "group_id": "alpha-beta",
+            "target_ref": "refs/heads/main",
+            "declared_independence": "disjoint product modules with no shared interface",
+            "members": [
+                {
+                    "plan_id": "284", "plan_path": self.ALPHA,
+                    "plan_digest": adapter_digest((self.repo / self.ALPHA).read_bytes()),
+                    "write_scope_digest": adapter_digest(json.dumps(
+                        ["src/alpha.py", "src/alpha_extra.py"],
+                        sort_keys=True, separators=(",", ":"),
+                    )),
+                    "implementation_mode": "parent_direct",
+                },
+                {
+                    "plan_id": "285", "plan_path": self.BETA,
+                    "plan_digest": adapter_digest((self.repo / self.BETA).read_bytes()),
+                    "write_scope_digest": adapter_digest(json.dumps(
+                        ["src/beta.py"], sort_keys=True, separators=(",", ":"),
+                    )),
+                    "implementation_mode": "parent_direct",
+                },
+            ],
+        }
+        (self.repo / "docs/plan/execution-groups/alpha-beta.json").write_text(
+            json.dumps(document, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def commit(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def run_group(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(GROUP_AUTHORITY_SCRIPT), *arguments],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def payload(self) -> dict:
+        return json.loads(self.state.read_text(encoding="utf-8"))
+
+    def session(self, identity: str) -> subprocess.Popen:
+        """Start one local process that stands in for an operator-started session."""
+
+        process = subprocess.Popen(
+            [
+                sys.executable, "-u", "-c",
+                "import json,os,subprocess,sys\n"
+                "for line in sys.stdin:\n"
+                " request=json.loads(line)\n"
+                " command=[sys.executable,request['script'],*request['arguments'],\n"
+                "  '--session-id',sys.argv[1],'--session-pid',str(os.getpid())]\n"
+                " result=subprocess.run(command,cwd=request['cwd'],text=True,"
+                "stdout=subprocess.PIPE,stderr=subprocess.PIPE)\n"
+                " print(json.dumps({'returncode':result.returncode,"
+                "'stdout':result.stdout,'stderr':result.stderr}),flush=True)\n",
+                identity,
+            ],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(self.end_session, process)
+        return process
+
+    def end_session(self, process: subprocess.Popen) -> None:
+        """Let one member session exit, the way retirement now requires."""
+
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+        process.wait(timeout=30)
+
+    def member_command(self, process: subprocess.Popen, *arguments: str) -> dict:
+        process.stdin.write(json.dumps({
+            "script": str(ADAPTER_SCRIPT), "cwd": str(self.repo),
+            "arguments": list(arguments),
+        }) + "\n")
+        process.stdin.flush()
+        return json.loads(process.stdout.readline())
+
+    def start_member(
+        self, process: subprocess.Popen, plan: str, operation: str = "member-start",
+    ) -> dict:
+        return self.member_command(
+            process, operation, "--state", str(self.state), "--plan", plan,
+            "--allowed-root", str(self.managed),
+        )
+
+    def ready_member(
+        self, process: subprocess.Popen, plan: str, worktree: Path, output: Path,
+    ) -> dict:
+        return self.member_command(
+            process, "member-ready", "--state", str(self.state), "--plan", plan,
+            "--worktree", str(worktree), "--output", str(output),
+        )
+
+    # -- cases ----------------------------------------------------------
+
+    def test_member_start_binds_its_exact_worktree_and_resume_returns_the_same_one(self) -> None:
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        report = json.loads(started["stdout"])
+        self.assertTrue(report["member_writing_open"])
+        self.assertFalse(report["publication_enabled"])
+        self.assertEqual(report["review_authority"], "integration")
+        self.assertEqual(report["base_commit"], self.start_commit)
+        self.assertEqual(report["session_generation"], 0)
+        worktree = Path(report["worktree"])
+        self.assertTrue((worktree / ".git").exists())
+        duplicate = self.start_member(alpha, self.ALPHA)
+        self.assertNotEqual(duplicate["returncode"], 0, duplicate)
+        self.assertIn("already started", duplicate["stderr"])
+        foreign = self.start_member(alpha, self.BETA)
+        self.assertNotEqual(foreign["returncode"], 0, foreign)
+        alpha.stdin.close()
+        alpha.stdin = None
+        alpha.wait(timeout=30)
+        successor = self.session("session-alpha")
+        resumed = self.start_member(successor, self.ALPHA, "member-resume")
+        self.assertEqual(resumed["returncode"], 0, resumed)
+        again = json.loads(resumed["stdout"])
+        self.assertEqual(again["worktree"], str(worktree))
+        self.assertEqual(again["session_generation"], 1)
+        self.assertEqual(again["base_commit"], self.start_commit)
+
+    def test_member_ready_freezes_the_full_git_diff_and_closes_member_writing(self) -> None:
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        # One committed change, one staged change and one untracked addition
+        # must all reach the frozen result.
+        (worktree / "src/alpha.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+        self.git("add", "src/alpha.py", cwd=worktree)
+        self.git("-c", "user.name=Member", "-c", "user.email=member@example.invalid",
+                 "commit", "-q", "-m", "member commit", cwd=worktree)
+        (worktree / "src/alpha_extra.py").write_text("EXTRA = 1\n", encoding="utf-8")
+        output = self.base / "handoff.json"
+        result = self.ready_member(alpha, self.ALPHA, worktree, output)
+        self.assertEqual(result["returncode"], 0, result)
+        report = json.loads(result["stdout"])
+        self.assertFalse(report["member_writing_open"])
+        self.assertFalse(report["publication_enabled"])
+        self.assertEqual(report["acceptance"], "not_accepted")
+        self.assertEqual(report["changed_paths"], ["src/alpha.py", "src/alpha_extra.py"])
+        record = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+        self.assertEqual(record["handoff_mode"], "parent_direct")
+        self.assertEqual(record["base_commit"], self.start_commit)
+        self.assertEqual(record["result_author"], "member")
+        self.assertTrue(record["review_required"])
+        self.assertTrue(record["validation_required"])
+        self.assertEqual(record["acceptance"], "not_accepted")
+        patch = Path(record["patch_path"]).read_bytes()
+        self.assertIn(b"src/alpha_extra.py", patch)
+        self.assertIn(b"return 1", patch)
+        member = self.payload()["members"][self.ALPHA]
+        self.assertEqual(member["handoff"]["record_digest"], record["record_digest"])
+        self.assertEqual(member["handoff"]["patch_digest"], record["patch_digest"])
+        self.assertEqual(member["session_binding"]["state"], "stopped")
+        # Writing is closed: no second submission and no resumed session.
+        repeated = self.ready_member(alpha, self.ALPHA, worktree, self.base / "second.json")
+        self.assertNotEqual(repeated["returncode"], 0, repeated)
+        self.assertIn("closed its writing claim", repeated["stderr"])
+        self.assertFalse((self.base / "second.json").exists())
+        resumed = self.start_member(alpha, self.ALPHA, "member-resume")
+        self.assertNotEqual(resumed["returncode"], 0, resumed)
+        self.assertIn("closed its writing claim", resumed["stderr"])
+
+    def test_member_ready_refuses_empty_out_of_scope_and_foreign_submissions(self) -> None:
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        before = self.state.read_bytes()
+        empty = self.ready_member(alpha, self.ALPHA, worktree, self.base / "empty.json")
+        self.assertNotEqual(empty["returncode"], 0, empty)
+        self.assertIn("changes nothing", empty["stderr"])
+        (worktree / "src/beta.py").write_text("def beta():\n    return 2\n", encoding="utf-8")
+        outside = self.ready_member(alpha, self.ALPHA, worktree, self.base / "outside.json")
+        self.assertNotEqual(outside["returncode"], 0, outside)
+        self.assertIn("outside the member write scope", outside["stderr"])
+        self.git("checkout", "HEAD", "--", "src/beta.py", cwd=worktree)
+        (worktree / "src/alpha_extra.py").write_text("EXTRA = 1\n", encoding="utf-8")
+        stranger = self.session("session-stranger")
+        foreign = self.ready_member(stranger, self.ALPHA, worktree, self.base / "foreign.json")
+        self.assertNotEqual(foreign["returncode"], 0, foreign)
+        self.assertIn("different session", foreign["stderr"])
+        mismatched = self.ready_member(
+            alpha, self.ALPHA, self.repo, self.base / "mismatched.json"
+        )
+        self.assertNotEqual(mismatched["returncode"], 0, mismatched)
+        self.assertIn("different worktree", mismatched["stderr"])
+        self.assertEqual(before, self.state.read_bytes())
+        for name in ("empty.json", "outside.json", "foreign.json", "mismatched.json"):
+            self.assertFalse((self.base / name).exists())
+
+    def test_integration_assembles_publishes_and_retires_one_member_result(self) -> None:
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        member_head = self.git("rev-parse", "HEAD", cwd=worktree)
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+
+        assembly_path = self.base / "assembly.json"
+        assembled = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--output", str(assembly_path),
+        )
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        self.assertEqual(json.loads(assembled.stdout)["handoff_mode"], "parent_direct")
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["handoff_mode"], "parent_direct")
+        self.assertEqual(record["permit_id"], "")
+        self.assertEqual(record["original_handoff_record_digest"], handoff["record_digest"])
+        self.assertEqual(record["original_member_head"], member_head)
+        self.assertEqual(record["original_worktree_path"], str(worktree))
+        self.assertEqual(record["changed_paths"], ["src/alpha.py"])
+        self.assertTrue(record["review_required"])
+        self.assertTrue(record["validation_required"])
+
+        # Retirement destroys whatever the member session still holds, so the
+        # session must be gone before its worktree can be removed.
+        self.end_session(alpha)
+
+        # Publication requires the integration review of this exact assembly.
+        lease = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration", *self.integration_identity(),
+        )
+        self.assertEqual(lease.returncode, 0, lease.stderr)
+        commit = self.apply_assembled_commit(record)
+        unreviewed = self.publish_member(record, commit, self.base / "journal-1.json")
+        self.assertNotEqual(unreviewed.returncode, 0, unreviewed.stderr)
+        self.assertIn("one qualifying independent review", unreviewed.stderr)
+        review = self.run_group(
+            "record-review", str(self.state), "--member", self.ALPHA,
+            "--registry-path-digest", adapter_digest("registry"),
+            "--registry-event-count", "1",
+            "--registry-event-chain-digest", adapter_digest("chain"),
+            "--assembly-record-digest", record["record_digest"],
+            *self.integration_identity(),
+        )
+        self.assertEqual(review.returncode, 0, review.stderr)
+
+        published = self.publish_member(record, commit, self.base / "journal.json")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        report = json.loads(published.stdout)
+        self.assertEqual(report["published_commit"], commit)
+        self.assertEqual(report["member_retirement"], "retired")
+        self.assertEqual(self.git("rev-parse", "refs/heads/main"), commit)
+        member = self.payload()["members"][self.ALPHA]
+        self.assertTrue(member["publication"]["published"])
+        self.assertEqual(member["publication"]["commit"], commit)
+        # The member worktree, its temporary branch and its bound record are gone.
+        self.assertFalse(worktree.exists())
+        self.assertNotIn(
+            "plan/284-alpha", self.git("branch", "--format=%(refname:short)")
+        )
+
+    def test_recovery_consumes_the_intent_without_the_dead_integration_process(
+        self,
+    ) -> None:
+        """The crash a recovery repairs is the loss of that exact process.
+
+        Publication demands the live integration incarnation, so replaying it
+        after a crash can never succeed. The intent recorded before the target
+        moved carries that authority forward, once, for this one transition.
+        """
+
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        self.assertEqual(
+            self.ready_member(alpha, self.ALPHA, worktree, handoff_path)["returncode"],
+            0,
+        )
+        assembly_path = self.base / "assembly.json"
+        self.assertEqual(
+            self.run_adapter(
+                "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+                "--handoff", str(handoff_path), "--output", str(assembly_path),
+            ).returncode,
+            0,
+        )
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            self.run_group(
+                "lease-acquire", str(self.state), "--member", self.ALPHA,
+                "--owner", "integration", *self.integration_identity(),
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_group(
+                "record-review", str(self.state), "--member", self.ALPHA,
+                "--registry-path-digest", adapter_digest("registry"),
+                "--registry-event-count", "1",
+                "--registry-event-chain-digest", adapter_digest("chain"),
+                "--assembly-record-digest", record["record_digest"],
+                *self.integration_identity(),
+            ).returncode,
+            0,
+        )
+        expected_old = self.git("rev-parse", "refs/heads/main")
+        commit = self.apply_assembled_commit(record)
+        transition = [
+            "--member", self.ALPHA, "--owner", "integration",
+            "--handoff-digest", record["original_handoff_record_digest"],
+            "--expected-old-commit", expected_old, "--commit", commit,
+            "--assembly-digest", record["record_digest"],
+        ]
+        intended = self.run_group(
+            "publication-intend", str(self.state), *transition,
+            *self.integration_identity(),
+        )
+        self.assertEqual(intended.returncode, 0, intended.stderr)
+        intent = self.payload()["members"][self.ALPHA]["publication_intent"]
+        self.assertEqual(intent["state"], "open")
+        self.assertEqual(intent["intent_digest"], intended.stdout.strip())
+
+        # The target moves, then the integration session is gone.
+        self.git("merge", "--ff-only", commit)
+        replayed = self.run_group(
+            "publication-record", str(self.state), "--member", self.ALPHA,
+            "--handoff-digest", record["original_handoff_record_digest"],
+            "--commit", commit, "--assembly-digest", record["record_digest"],
+        )
+        self.assertEqual(replayed.returncode, 1)
+        self.assertIn("live process", replayed.stderr)
+
+        recovered = self.run_group(
+            "publication-recover", str(self.state), *transition
+        )
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertEqual(json.loads(recovered.stdout)["publication"], "recorded")
+        member = self.payload()["members"][self.ALPHA]
+        self.assertTrue(member["publication"]["published"])
+        self.assertEqual(member["publication"]["commit"], commit)
+        self.assertEqual(member["publication_intent"]["state"], "published")
+        self.assertEqual(self.payload()["publication_lease"]["owner"], "")
+
+        # Replaying the same recovery confirms the record instead of repeating it.
+        again = self.run_group("publication-recover", str(self.state), *transition)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(json.loads(again.stdout)["publication"], "already_recorded")
+        published = [
+            event for event in self.payload()["events"]
+            if event["event_type"] == "member_published"
+        ]
+        self.assertEqual(len(published), 1)
+
+        # A recovery may perform only the transition its intent names.
+        forged = list(transition)
+        forged[forged.index("--commit") + 1] = expected_old
+        refused = self.run_group("publication-recover", str(self.state), *forged)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("does not reconstruct the recorded intent", refused.stderr)
+
+    def test_retirement_preserves_ignored_member_work_and_restores_the_worktree(
+        self,
+    ) -> None:
+        """Forced removal destroys ignored files, so they must be visible.
+
+        Excluding ignored paths hid exactly the bytes a forced removal cannot
+        give back: a local environment, credentials, an editor's state. The
+        check also has to survive its own refusal, so the quarantine it moves
+        the worktree into is returned intact.
+        """
+
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        self.assertEqual(
+            self.ready_member(alpha, self.ALPHA, worktree, handoff_path)["returncode"],
+            0,
+        )
+        assembly_path = self.base / "assembly.json"
+        self.assertEqual(
+            self.run_adapter(
+                "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+                "--handoff", str(handoff_path), "--output", str(assembly_path),
+            ).returncode,
+            0,
+        )
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            self.run_group(
+                "lease-acquire", str(self.state), "--member", self.ALPHA,
+                "--owner", "integration", *self.integration_identity(),
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_group(
+                "record-review", str(self.state), "--member", self.ALPHA,
+                "--registry-path-digest", adapter_digest("registry"),
+                "--registry-event-count", "1",
+                "--registry-event-chain-digest", adapter_digest("chain"),
+                "--assembly-record-digest", record["record_digest"],
+                *self.integration_identity(),
+            ).returncode,
+            0,
+        )
+        commit = self.apply_assembled_commit(record)
+        self.end_session(alpha)
+
+        common = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info/exclude").write_text(".env\n", encoding="utf-8")
+        secret = worktree / ".env"
+        secret.write_text("TOKEN=unrecoverable\n", encoding="utf-8")
+        self.assertNotIn(
+            ".env", self.git("status", "--porcelain", cwd=worktree),
+            "the fixture must make this file genuinely ignored",
+        )
+
+        journal = self.base / "journal.json"
+        refused = self.publish_member(record, commit, journal)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("untracked or ignored work", refused.stderr)
+        self.assertTrue(worktree.exists())
+        self.assertEqual(secret.read_text(encoding="utf-8"), "TOKEN=unrecoverable\n")
+        # The refusal leaves no quarantine behind and the worktree still works.
+        self.assertEqual(
+            sorted(entry.name for entry in worktree.parent.iterdir() if entry.name.startswith(".")),
+            [],
+        )
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree), record["original_member_head"])
+
+        # Removing it lets the same authorization finish.
+        secret.unlink()
+        resumed = self.run_adapter("publish-recover", "--journal", str(journal))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["recovery"], "retired")
+        self.assertFalse(worktree.exists())
+
+    def test_member_cannot_take_the_publication_lease_without_integration(self) -> None:
+        """A member knows the owner string; it does not know integration.
+
+        The lease is what opens the schema-2 publication path, so naming
+        oneself `integration` must not be enough to hold it.
+        """
+
+        unnamed = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration",
+        )
+        self.assertNotEqual(unnamed.returncode, 0, unnamed.stdout)
+        self.assertIn("integration session identity", unnamed.stderr)
+        impostor = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration",
+            "--integration-session-id", "session-alpha",
+            "--integration-session-pid", str(os.getpid()),
+        )
+        self.assertNotEqual(impostor.returncode, 0, impostor.stdout)
+        self.assertIn("admitted the group", impostor.stderr)
+        self.assertEqual(self.payload()["publication_lease"]["owner"], "")
+
+    def test_publication_frees_the_lease_for_the_partner_member(self) -> None:
+        """One member's publication must not lock the other one out.
+
+        The lease is exclusive for the whole group, so publication has to
+        return it; otherwise the second member can never be integrated.
+        """
+
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        assembly_path = self.base / "assembly.json"
+        assembled = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--output", str(assembly_path),
+        )
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        lease = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration", *self.integration_identity(),
+        )
+        self.assertEqual(lease.returncode, 0, lease.stderr)
+        review = self.run_group(
+            "record-review", str(self.state), "--member", self.ALPHA,
+            "--registry-path-digest", adapter_digest("registry"),
+            "--registry-event-count", "1",
+            "--registry-event-chain-digest", adapter_digest("chain"),
+            "--assembly-record-digest", record["record_digest"],
+            *self.integration_identity(),
+        )
+        self.assertEqual(review.returncode, 0, review.stderr)
+        commit = self.apply_assembled_commit(record)
+
+        # Retirement is the last effect of publication, and it refuses a live
+        # member session. The result still reaches the target, so what is
+        # outstanding is the retirement, which the journal resumes once the
+        # session is gone.
+        journal = self.base / "journal.json"
+        live = self.publish_member(record, commit, journal)
+        self.assertNotEqual(live.returncode, 0, live.stdout)
+        self.assertIn("still running", live.stderr)
+        self.assertTrue(worktree.exists())
+        self.assertEqual(self.git("rev-parse", "refs/heads/main"), commit)
+        self.assertEqual(
+            json.loads(journal.read_text(encoding="utf-8"))["state"], "published"
+        )
+        self.assertEqual(self.payload()["publication_lease"]["owner"], "")
+
+        self.end_session(alpha)
+        resumed = self.run_adapter("publish-recover", "--journal", str(journal))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["recovery"], "retired")
+        self.assertFalse(worktree.exists())
+        partner = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.BETA,
+            "--owner", "integration", *self.integration_identity(),
+        )
+        self.assertEqual(partner.returncode, 0, partner.stderr)
+        released = self.run_group(
+            "lease-release", str(self.state), "--owner", "integration",
+            *self.integration_identity(),
+        )
+        self.assertEqual(released.returncode, 0, released.stderr)
+        self.assertEqual(self.payload()["publication_lease"]["owner"], "")
+
+    def test_a_member_owned_process_cannot_impersonate_integration(self) -> None:
+        """Naming the integration session is not enough; the process must match.
+
+        The ancestry walk alone accepts any ancestor of the caller, so a member
+        that learns the integration session identifier could otherwise pass its
+        own process. The group recorded one exact incarnation, so only that one
+        is admitted.
+        """
+
+        state = self.payload()
+        recorded = state["integration_process_identity"]
+        self.assertEqual(recorded["pid"], os.getpid())
+        impostor = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration",
+            "--integration-session-id", "integration-session",
+            "--integration-session-pid", str(os.getppid()),
+        )
+        self.assertNotEqual(impostor.returncode, 0, impostor.stdout)
+        self.assertIn("exact integration process", impostor.stderr)
+        self.assertEqual(self.payload()["publication_lease"]["owner"], "")
+
+    def test_a_member_cannot_record_the_reserved_integration_review(self) -> None:
+        """The review publication consumes belongs to integration alone.
+
+        Before the handoff a member spends its own review; afterwards the
+        remaining slot is the integration review of the assembled result, so
+        recording it must require the authenticated integration session.
+        """
+
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        assembly_path = self.base / "assembly.json"
+        assembled = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--output", str(assembly_path),
+        )
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        refused = self.run_group(
+            "record-review", str(self.state), "--member", self.ALPHA,
+            "--registry-path-digest", adapter_digest("registry"),
+            "--registry-event-count", "1",
+            "--registry-event-chain-digest", adapter_digest("chain"),
+            "--assembly-record-digest", record["record_digest"],
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("integration session identity", refused.stderr)
+        self.assertEqual(
+            self.payload()["members"][self.ALPHA]["counters"]["reviews"], 0
+        )
+
+    def test_publication_authenticates_integration_before_the_target_moves(self) -> None:
+        """An unauthenticated publication must not advance the target first.
+
+        Authenticating only when the authority records the publication would
+        leave the group target already moved by a caller the authority then
+        refuses, which is exactly the effect the lease exists to prevent.
+        """
+
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        assembly_path = self.base / "assembly.json"
+        assembled = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--output", str(assembly_path),
+        )
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        lease = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration", *self.integration_identity(),
+        )
+        self.assertEqual(lease.returncode, 0, lease.stderr)
+        review = self.run_group(
+            "record-review", str(self.state), "--member", self.ALPHA,
+            "--registry-path-digest", adapter_digest("registry"),
+            "--registry-event-count", "1",
+            "--registry-event-chain-digest", adapter_digest("chain"),
+            "--assembly-record-digest", record["record_digest"],
+            *self.integration_identity(),
+        )
+        self.assertEqual(review.returncode, 0, review.stderr)
+        commit = self.apply_assembled_commit(record)
+        refused = self.run_adapter(
+            "publish", "--state", str(self.state), "--plan", self.ALPHA,
+            "--assembly", str(assembly_path), "--commit", commit,
+            "--owner", "integration", "--journal", str(self.base / "journal.json"),
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("integration session identity", refused.stderr)
+        self.assertEqual(self.git("rev-parse", "refs/heads/main"), self.start_commit)
+        self.assertFalse(self.payload()["members"][self.ALPHA]["publication"]["published"])
+
+    def test_member_retirement_requires_verified_integration_authority(self) -> None:
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        # A member session never retires its own worktree.
+        refused = subprocess.run(
+            [
+                sys.executable, str(WORKTREE_SCRIPT), "retire", self.ALPHA,
+                "--owner-id", "parent",
+            ],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("schema-2 member retirement is closed", refused.stderr)
+        self.assertTrue(worktree.exists())
+
+        handoff_path = self.base / "handoff.json"
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        assembly_path = self.base / "assembly.json"
+        assembled = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--output", str(assembly_path),
+        )
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        forged = self.base / "forged.json"
+        authorization = {
+            "schema_version": 1,
+            "adapter_version": record["adapter_version"],
+            "authorization_kind": "parallel_group_member_retirement",
+            "repository_identity": self.group.repository_identity(self.repo),
+            "group_id": "alpha-beta",
+            "plan_path": self.ALPHA,
+            "member_worktree_path": str(worktree),
+            "member_branch_ref": "refs/heads/plan/284-alpha",
+            "member_head": record["original_member_head"],
+            "member_result_tree": record["original_result_tree"],
+            "target_ref": "refs/heads/main",
+            # Nothing was published, so this names the unchanged target.
+            "published_commit": self.start_commit,
+            "assembly_record_digest": record["record_digest"],
+            "assembled_patch_digest": record["assembled_patch_digest"],
+            "handoff_record_digest": handoff["record_digest"],
+        }
+        authorization["authorization_digest"] = "sha256:" + "0" * 64
+        forged.write_text(json.dumps(authorization), encoding="utf-8")
+        forged.chmod(0o600)
+        tampered = subprocess.run(
+            [
+                sys.executable, str(WORKTREE_SCRIPT), "retire", self.ALPHA,
+                "--owner-id", "parent", "--integration-authorization", str(forged),
+            ],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.assertNotEqual(tampered.returncode, 0, tampered.stdout)
+        self.assertIn("digest verification failed", tampered.stderr)
+        self.assertTrue(worktree.exists())
+
+        # The digest is a self-hash, so a member can compute a well-formed one.
+        # Only the parent-owned group state decides that a publication happened.
+        manager = self.group.worktree_manager()
+        authorization["repository_identity"] = manager.repository_identity(self.repo)
+        authorization["member_result_tree"] = record["original_result_tree"]
+        authorization["authorization_digest"] = manager.canonical_digest(
+            {
+                key: value
+                for key, value in authorization.items()
+                if key != "authorization_digest"
+            }
+        )
+        forged.write_text(json.dumps(authorization), encoding="utf-8")
+        forged.chmod(0o600)
+        unpublished = subprocess.run(
+            [
+                sys.executable, str(WORKTREE_SCRIPT), "retire", self.ALPHA,
+                "--owner-id", "parent", "--integration-authorization", str(forged),
+            ],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.assertNotEqual(unpublished.returncode, 0, unpublished.stdout)
+        self.assertIn("records no publication", unpublished.stderr)
+        self.assertTrue(worktree.exists())
+
+    def test_retirement_refuses_a_result_tree_the_authority_never_published(self) -> None:
+        """Retirement approves removal of exactly the published bytes.
+
+        The authorization names the tree that `require_frozen_result` will
+        accept, so a member that freezes extra work after publication could
+        otherwise have those unpublished bytes deleted.
+        """
+
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        assembly_path = self.base / "assembly.json"
+        assembled = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--output", str(assembly_path),
+        )
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        record = json.loads(assembly_path.read_text(encoding="utf-8"))
+        lease = self.run_group(
+            "lease-acquire", str(self.state), "--member", self.ALPHA,
+            "--owner", "integration", *self.integration_identity(),
+        )
+        self.assertEqual(lease.returncode, 0, lease.stderr)
+        review = self.run_group(
+            "record-review", str(self.state), "--member", self.ALPHA,
+            "--registry-path-digest", adapter_digest("registry"),
+            "--registry-event-count", "1",
+            "--registry-event-chain-digest", adapter_digest("chain"),
+            "--assembly-record-digest", record["record_digest"],
+            *self.integration_identity(),
+        )
+        self.assertEqual(review.returncode, 0, review.stderr)
+        commit = self.apply_assembled_commit(record)
+        self.git("update-ref", "refs/heads/main", commit)
+        # Publish without letting the adapter retire the worktree, so the
+        # member survives to stage work the publication never described.
+        recorded = self.run_group(
+            "publication-record", str(self.state), "--member", self.ALPHA,
+            "--commit", commit, "--assembly-digest", record["record_digest"],
+            "--handoff-digest", handoff["record_digest"],
+            *self.integration_identity(),
+        )
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        (worktree / "src/secret.py").write_text("SECRET = 1\n", encoding="utf-8")
+        self.git("add", "-A", cwd=worktree)
+        widened = self.git("write-tree", cwd=worktree)
+        manager = self.group.worktree_manager()
+        authorization = {
+            "schema_version": 1,
+            "adapter_version": record["adapter_version"],
+            "authorization_kind": "parallel_group_member_retirement",
+            "repository_identity": manager.repository_identity(self.repo),
+            "group_id": "alpha-beta",
+            "plan_path": self.ALPHA,
+            "member_worktree_path": str(worktree),
+            "member_branch_ref": "refs/heads/plan/284-alpha",
+            "member_head": record["original_member_head"],
+            "member_result_tree": widened,
+            "target_ref": "refs/heads/main",
+            "published_commit": commit,
+            "assembly_record_digest": record["record_digest"],
+            "assembled_patch_digest": record["assembled_patch_digest"],
+            "handoff_record_digest": handoff["record_digest"],
+        }
+        authorization["authorization_digest"] = manager.canonical_digest(
+            {
+                key: value
+                for key, value in authorization.items()
+                if key != "authorization_digest"
+            }
+        )
+        forged = self.base / "widened.json"
+        forged.write_text(json.dumps(authorization), encoding="utf-8")
+        forged.chmod(0o600)
+        refused = subprocess.run(
+            [
+                sys.executable, str(WORKTREE_SCRIPT), "retire", self.ALPHA,
+                "--owner-id", "parent", "--integration-authorization", str(forged),
+            ],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("another member result", refused.stderr)
+        self.assertTrue((worktree / "src/secret.py").exists())
+
+    def test_assembly_refuses_stale_mixed_and_unsubmitted_member_evidence(self) -> None:
+        alpha = self.session("session-alpha")
+        started = self.start_member(alpha, self.ALPHA)
+        self.assertEqual(started["returncode"], 0, started)
+        worktree = Path(json.loads(started["stdout"])["worktree"])
+        assembly_path = self.base / "assembly.json"
+        missing = self.base / "missing.json"
+        (worktree / "src/alpha.py").write_text(
+            "def alpha():\n    return 1\n", encoding="utf-8"
+        )
+        handoff_path = self.base / "handoff.json"
+        # Before a submitted handoff there is nothing integration may assemble.
+        premature = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(missing), "--output", str(assembly_path),
+        )
+        self.assertNotEqual(premature.returncode, 0, premature.stdout)
+        self.assertIn("submitted no handoff", premature.stderr)
+        ready = self.ready_member(alpha, self.ALPHA, worktree, handoff_path)
+        self.assertEqual(ready["returncode"], 0, ready)
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+
+        both = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(handoff_path), "--manifest", str(handoff_path),
+            "--output", str(assembly_path),
+        )
+        self.assertNotEqual(both.returncode, 0, both.stdout)
+        self.assertIn("assemble one handoff mode", both.stderr)
+
+        stale_path = self.base / "stale.json"
+        stale = dict(handoff)
+        stale["changed_paths"] = ["src/alpha.py", "src/alpha_extra.py"]
+        stale["record_digest"] = adapter_digest(json.dumps(
+            {key: value for key, value in stale.items() if key != "record_digest"},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ))
+        stale_path.write_text(json.dumps(stale), encoding="utf-8")
+        stale_path.chmod(0o600)
+        replaced = self.run_adapter(
+            "assemble", "--state", str(self.state), "--plan", self.ALPHA,
+            "--handoff", str(stale_path), "--output", str(assembly_path),
+        )
+        self.assertNotEqual(replaced.returncode, 0, replaced.stdout)
+        self.assertIn("stale or was replaced", replaced.stderr)
+        self.assertFalse(assembly_path.exists())
+
+    # -- integration helpers --------------------------------------------
+
+    def integration_identity(self) -> list[str]:
+        """Name the integration session that admitted this group.
+
+        Publication and lease operations authenticate this identity, so a
+        member session cannot take either by naming itself the owner.
+        """
+
+        return [
+            "--integration-session-id", "integration-session",
+            "--integration-session-pid", str(os.getpid()),
+        ]
+
+    def run_adapter(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(ADAPTER_SCRIPT), *arguments],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def apply_assembled_commit(self, record: dict) -> str:
+        """Commit the assembled patch beside the target, as integration does.
+
+        The target itself must not move before publication, so the reviewed
+        commit is built on its own branch and publication is the only step that
+        advances the target.
+        """
+
+        patch = Path(record["assembled_patch_path"]).read_bytes()
+        self.git("checkout", "-q", "-b", "integration", record["base_commit"])
+        subprocess.run(
+            ["git", "-C", str(self.repo), "apply", "--whitespace=nowarn", "-"],
+            input=patch, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "integration: assembled member result")
+        commit = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        return commit
+
+    def publish_member(
+        self, record: dict, commit: str, journal: Path
+    ) -> subprocess.CompletedProcess[str]:
+        return self.run_adapter(
+            "publish", "--state", str(self.state), "--plan", self.ALPHA,
+            "--assembly", str(self.base / "assembly.json"), "--commit", commit,
+            "--owner", "integration", "--journal", str(journal),
+            *self.integration_identity(),
+        )
+
+    def test_root_and_generated_member_adapter_stay_identical(self) -> None:
+        generated = ROOT / "template/.project-agent-workflow/scripts/run-parallel-plans.py"
+        self.assertTrue(generated.exists())
+        self.assertEqual(ADAPTER_SCRIPT.read_bytes(), generated.read_bytes())
+
+
+class LiveEvidenceGateTests(unittest.TestCase):
+    """The live-evidence gate refuses until a real demonstration is bound.
+
+    Every scenario uses an isolated local Git repository. The required-evidence
+    record is keyed by repository identity, so these cases never reach the
+    record of any real plan, and each case removes the record it created.
+    """
+
+    PLAN = "docs/plan/active/374-live.md"
+    UNGATED = "docs/plan/active/375-plain.md"
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.repo = Path(self.temporary.name) / "repo"
+        (self.repo / "docs/plan/active").mkdir(parents=True)
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.name", "Test")
+        git(self.repo, "config", "user.email", "test@example.invalid")
+        git(self.repo, "remote", "add", "origin", "https://example.invalid/owner/repo.git")
+        self.write_plan(self.PLAN, gated=True)
+        self.write_plan(self.UNGATED, gated=False)
+        (self.repo / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "baseline")
+        module = importlib.util.spec_from_file_location(
+            "live_evidence_verifier", VERIFIER_SCRIPT
+        )
+        self.verifier = importlib.util.module_from_spec(module)
+        module.loader.exec_module(self.verifier)
+        for plan in (self.PLAN, self.UNGATED):
+            path = self.verifier.requirement_path(self.repo, plan)
+            PENDING_RECORDS.add(path)
+            self.addCleanup(PENDING_RECORDS.discard, path)
+            self.addCleanup(path.unlink, missing_ok=True)
+
+    def write_plan(self, selector: str, *, gated: bool) -> None:
+        item = "two operator-started sessions publish and retire their results"
+        digest = "sha256:" + hashlib.sha256(item.encode("utf-8")).hexdigest()
+        contract = (
+            "live_evidence_contract: parallel_sessions_v1\n"
+            f"live_evidence_acceptance_sha256: {digest}\n"
+            if gated
+            else ""
+        )
+        (self.repo / selector).write_text(
+            "# Plan\n\nstatus: in_progress\n"
+            "plan_purpose: implementation\n"
+            f"{contract}"
+            "acceptance:\n"
+            f"  - {item}\n"
+            "  - the assembled result stays inside its declared write scope\n"
+            "write_scope:\n  - AGENTS.md\n"
+            "\n## Tasks\n\n- [ ] implement\n",
+            encoding="utf-8",
+        )
+
+    def run_verifier(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(VERIFIER_SCRIPT), *arguments],
+            cwd=self.repo, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def test_require_refuses_a_gated_plan_with_no_reserved_demonstration(self) -> None:
+        refused = self.run_verifier("require", "--plan", self.PLAN)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("required-evidence record", refused.stderr)
+
+    def test_require_passes_a_plan_that_declares_no_live_evidence_contract(self) -> None:
+        allowed = self.run_verifier("require", "--plan", self.UNGATED)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout)["obligation"], "none")
+
+    def test_an_originless_repository_stays_outside_enforcement(self) -> None:
+        """A required-evidence record is keyed by the repository identity.
+
+        A repository with no canonical origin can hold no such record, so an
+        ungated plan reserves nothing and must pass. Generated projects commonly
+        have no origin, and turning that into a lifecycle failure for every plan
+        would break them. A plan that still declares a contract must refuse,
+        because the gate cannot verify what it cannot key.
+        """
+
+        git(self.repo, "remote", "remove", "origin")
+        allowed = self.run_verifier("require", "--plan", self.UNGATED)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout)["obligation"], "none")
+        refused = self.run_verifier("require", "--plan", self.PLAN)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("remote.origin.url", refused.stderr)
+
+    def test_lifecycle_paths_refuse_a_gated_plan(self) -> None:
+        for script in ("complete-plan.sh", "finalize-active-plan.sh"):
+            with self.subTest(script=script):
+                refused = subprocess.run(
+                    ["bash", str(ROOT / "scripts" / script), self.PLAN],
+                    cwd=self.repo, check=False, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                self.assertNotEqual(refused.returncode, 0, refused.stdout)
+
+    def test_removing_the_contract_does_not_revoke_a_reserved_obligation(self) -> None:
+        """Editing the plan must not be a way out of the demonstration.
+
+        The obligation lives in a fixed private record, so a plan that drops
+        its contract fields after reserving one is refused, not released.
+        """
+
+        contract = self.verifier.plan_contract(self.repo, self.PLAN)
+        record = {
+            "schema_version": self.verifier.REQUIREMENT_SCHEMA_VERSION,
+            "record_type": self.verifier.REQUIREMENT_RECORD_TYPE,
+            "repository_identity": self.verifier.repository_identity(self.repo),
+            "plan_path": self.PLAN,
+            "plan_digest": contract["plan_digest"],
+            "execution_plan_digest": contract["plan_digest"],
+            "live_evidence_contract": contract["contract"],
+            "live_acceptance_digest": contract["live_acceptance_digest"],
+            "execution_genesis_digest": "sha256:" + "1" * 64,
+            "run_id": "live-demo-run",
+            "reserved_group_id": "live-demo",
+            "state": "reserved",
+            "group_description_digest": "",
+            "report_path": "",
+            "report_digest": "",
+            "record_digest": "",
+        }
+        record["record_digest"] = self.verifier.self_digest(record)
+        self.verifier.write_private_json(
+            self.verifier.requirement_path(self.repo, self.PLAN), record
+        )
+        self.write_plan(self.PLAN, gated=False)
+        refused = self.run_verifier("require", "--plan", self.PLAN)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("no longer declares", refused.stderr)
+        # The lifecycle entrypoints must reach the same conclusion, so removing
+        # the manifest fields cannot skip the gate by skipping the verifier.
+        for script in ("complete-plan.sh", "finalize-active-plan.sh"):
+            with self.subTest(script=script):
+                blocked = subprocess.run(
+                    ["bash", str(ROOT / "scripts" / script), self.PLAN],
+                    cwd=self.repo, check=False, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
+
+    def test_root_and_generated_verifier_stay_identical(self) -> None:
+        generated = (
+            ROOT / "template/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py"
+        )
+        self.assertTrue(generated.exists())
+        self.assertEqual(VERIFIER_SCRIPT.read_bytes(), generated.read_bytes())
+
+
+def load_module(name: str, path: Path):
+    """Import one repository script as a module for direct unit checks."""
+
+    specification = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+class LiveMemberEvidenceTests(unittest.TestCase):
+    """A live report must be re-derivable from the repository it claims to describe.
+
+    The earlier verifier rewrite left these member fields self-consistent but
+    bound to no Git history, so a report could assert retention, serialized
+    publication and retirement that never happened. Each case below is a fact
+    the report cannot fabricate: the repository is asked directly.
+    """
+
+    def setUp(self) -> None:
+        self.verifier = load_module("live_member_evidence_verifier", VERIFIER_SCRIPT)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name) / "project"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "test@example.invalid")
+        git(self.repo, "config", "user.name", "Test")
+        (self.repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "seed")
+        self.base = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.first = self.publish("alpha.txt", "alpha\n", "member alpha")
+        self.second = self.publish("beta.txt", "beta\n", "member beta")
+        self.final_tip = self.second["commit"]
+
+    def publish(self, path: str, content: str, message: str) -> dict[str, str]:
+        (self.repo / path).write_text(content, encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", message)
+        return {
+            "commit": git(self.repo, "rev-parse", "HEAD").stdout.strip(),
+            "tree": git(self.repo, "rev-parse", "HEAD^{tree}").stdout.strip(),
+            "path": path,
+        }
+
+    def patch_digest(self, base: str, tree: str) -> str:
+        patch = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.abbrev=40",
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base,
+                tree,
+            ],
+            cwd=self.repo,
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+        return "sha256:" + hashlib.sha256(patch).hexdigest()
+
+    def report(self) -> dict[str, object]:
+        return {
+            "final_tip": self.final_tip,
+            "publication_order": [
+                "docs/plan/active/900-alpha.md",
+                "docs/plan/active/901-beta.md",
+            ],
+            "members": [
+                {
+                    "plan_path": "docs/plan/active/900-alpha.md",
+                    "worktree_path": str(self.repo.parent / "retired-alpha"),
+                    "branch_ref": "refs/heads/task/alpha",
+                    "base_commit": self.base,
+                    "task_tip": self.first["commit"],
+                    "published_commit": self.first["commit"],
+                    "result_tree": self.first["tree"],
+                    "changed_paths": [self.first["path"]],
+                    "patch_digest": self.patch_digest(self.base, self.first["tree"]),
+                },
+                {
+                    "plan_path": "docs/plan/active/901-beta.md",
+                    "worktree_path": str(self.repo.parent / "retired-beta"),
+                    "branch_ref": "refs/heads/task/beta",
+                    "base_commit": self.first["commit"],
+                    "task_tip": self.second["commit"],
+                    "published_commit": self.second["commit"],
+                    "result_tree": self.second["tree"],
+                    "changed_paths": [self.second["path"]],
+                    "patch_digest": self.patch_digest(
+                        self.first["commit"], self.second["tree"]
+                    ),
+                },
+            ],
+        }
+
+    def refusal(self, report: dict[str, object]) -> str:
+        with self.assertRaises(self.verifier.EvidenceError) as caught:
+            self.verifier.verify_member_evidence(report, self.repo)
+        return str(caught.exception)
+
+    def test_a_faithful_report_is_accepted(self) -> None:
+        self.verifier.verify_member_evidence(self.report(), self.repo)
+
+    def test_omitting_members_does_not_skip_the_obligation(self) -> None:
+        report = self.report()
+        del report["members"]
+        self.assertIn("exactly both member sessions", self.refusal(report))
+
+    def test_overwritten_member_work_is_refused(self) -> None:
+        report = self.report()
+        (self.repo / self.first["path"]).write_text("overwritten\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "overwrite alpha")
+        self.final_tip = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        report["final_tip"] = self.final_tip
+        self.assertIn("overwritten", self.refusal(report))
+
+    def test_unserialized_publication_is_refused(self) -> None:
+        report = self.report()
+        report["publication_order"] = list(reversed(report["publication_order"]))
+        self.assertIn("publication was not serialized", self.refusal(report))
+
+    def test_a_surviving_member_branch_is_refused(self) -> None:
+        git(self.repo, "branch", "task/alpha", self.first["commit"])
+        self.assertIn("was not retired", self.refusal(self.report()))
+
+    def test_a_surviving_member_worktree_is_refused(self) -> None:
+        report = self.report()
+        path = Path(str(report["members"][0]["worktree_path"]))
+        path.mkdir()
+        self.assertIn("still exists on disk", self.refusal(report))
+
+    def test_discarded_member_work_is_refused(self) -> None:
+        report = self.report()
+        report["members"][0]["task_tip"] = git(
+            self.repo, "commit-tree", self.base + "^{tree}", "-m", "orphan"
+        ).stdout.strip()
+        self.assertIn("unaccounted member work", self.refusal(report))
+
+    def test_an_unpublished_final_tip_is_refused(self) -> None:
+        report = self.report()
+        report["final_tip"] = git(
+            self.repo,
+            "commit-tree",
+            self.second["tree"],
+            "-p",
+            self.second["commit"],
+            "-m",
+            "dangling",
+        ).stdout.strip()
+        self.assertIn("never published", self.refusal(report))
+
+
+class LiveEvidenceObligationTransferTests(unittest.TestCase):
+    """An authorized acceptance partition moves the obligation, never drops it.
+
+    Every scenario uses an isolated local Git repository and its own parent-direct
+    execution ledger under a temporary directory. Private records are keyed by
+    repository identity, so no case can reach the evidence of a real plan, and
+    each case removes the records it created.
+    """
+
+    LIVE_ITEM = "two operator-started sessions publish and retire their results"
+    SOURCE = "docs/plan/active/380-source.md"
+    DESTINATION = "docs/plan/backlog/381-destination.md"
+    PROMOTED = "docs/plan/active/381-destination.md"
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.state = Path(self.temporary.name) / "state"
+        self.state.mkdir()
+        self.repo = Path(self.temporary.name) / "repo"
+        (self.repo / "docs/plan/active").mkdir(parents=True)
+        (self.repo / "docs/plan/backlog").mkdir(parents=True)
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.name", "Test")
+        git(self.repo, "config", "user.email", "test@example.invalid")
+        git(
+            self.repo,
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/owner/transfer.git",
+        )
+        self.live_digest = "sha256:" + hashlib.sha256(
+            self.LIVE_ITEM.encode("utf-8")
+        ).hexdigest()
+        self.write_source()
+        self.write_destination(self.DESTINATION, carries=True)
+        (self.repo / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "baseline")
+        self.verifier = load_module("live_evidence_transfer_verifier", VERIFIER_SCRIPT)
+        self.execution = load_module(
+            "live_evidence_transfer_state", ROOT / "scripts/plan-execution-state.py"
+        )
+        for plan in (self.SOURCE, self.DESTINATION, self.PROMOTED):
+            self.track(self.verifier.requirement_path(self.repo, plan))
+
+    def track(self, path: Path) -> None:
+        PENDING_RECORDS.add(path)
+        self.addCleanup(PENDING_RECORDS.discard, path)
+        self.addCleanup(path.unlink, missing_ok=True)
+
+    def write_source(self) -> None:
+        (self.repo / self.SOURCE).write_text(
+            "# Source plan\n\nstatus: in_progress\n"
+            "plan_purpose: implementation\n"
+            "primary_invariant: the source invariant\n"
+            "live_evidence_contract: parallel_sessions_v1\n"
+            f"live_evidence_acceptance_sha256: {self.live_digest}\n"
+            "acceptance:\n"
+            "  - the retained first acceptance item\n"
+            "  - the retained second acceptance item\n"
+            f"  - {self.LIVE_ITEM}\n"
+            "  - the retained fourth acceptance item\n"
+            "write_scope:\n  - AGENTS.md\n"
+            "\n## Tasks\n\n- [ ] implement\n",
+            encoding="utf-8",
+        )
+
+    def write_destination(self, selector: str, *, carries: bool) -> None:
+        item = self.LIVE_ITEM if carries else "an unrelated acceptance item"
+        (self.repo / selector).write_text(
+            "# Destination plan\n\nstatus: backlog\n"
+            "plan_purpose: implementation\n"
+            "primary_invariant: the destination invariant\n"
+            "acceptance:\n"
+            f"  - {item}\n"
+            "write_scope:\n  - AGENTS.md\n"
+            "\n## Tasks\n\n- [ ] implement\n",
+            encoding="utf-8",
+        )
+
+    def run_verifier(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(VERIFIER_SCRIPT), *arguments],
+            cwd=self.repo,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    def run_state(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/plan-execution-state.py"),
+                *arguments,
+            ],
+            cwd=self.repo,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    @staticmethod
+    def text_digest(value: str) -> str:
+        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    def review_identity(self, ledger: Path) -> str:
+        """Ask the ledger module for the current write-scope review identity.
+
+        The identity is derived from the repository the command runs in, so it
+        is computed inside the fixture repository rather than this test process.
+        """
+
+        program = (
+            "import importlib.util, json, sys\n"
+            "specification = importlib.util.spec_from_file_location('state', sys.argv[1])\n"
+            "module = importlib.util.module_from_spec(specification)\n"
+            "specification.loader.exec_module(module)\n"
+            "state = json.load(open(sys.argv[2], encoding='utf-8'))\n"
+            "print(module.parent_direct_review_identity(state)[1])\n"
+        )
+        derived = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                program,
+                str(ROOT / "scripts/plan-execution-state.py"),
+                str(ledger),
+            ],
+            cwd=self.repo,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertEqual(derived.returncode, 0, derived.stderr)
+        return derived.stdout.strip()
+
+    def ledger_path(self) -> Path:
+        return self.state / "execution.json"
+
+    def descope_ledger(self) -> Path:
+        """Drive one real parent-direct ledger to a checked descope.
+
+        The transfer is only ever reachable from a stopped, owner-classified
+        acceptance partition, so the fixture reproduces that whole route through
+        the authoritative ledger command instead of writing ledger bytes.
+        """
+
+        ledger = self.ledger_path()
+        lifecycle = self.state / "lifecycle.json"
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        prepared = self.run_state(
+            "prepare-parent-direct",
+            str(ledger),
+            "--run-id",
+            "transfer-run-001",
+            "--plan",
+            self.SOURCE,
+            "--source-head",
+            head,
+            "--lifecycle-state",
+            str(lifecycle),
+            "--reviewer-registry",
+            str(self.state / "reviewers.json"),
+            "--continuation-registry",
+            str(self.state / "continuation.json"),
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        (self.repo / "AGENTS.md").write_text("fixture\nreviewed\n", encoding="utf-8")
+        state = json.loads(ledger.read_text(encoding="utf-8"))
+        identity = self.review_identity(ledger)
+        invariant = self.text_digest("the source invariant")
+        reviewed = self.run_state(
+            "record",
+            str(ledger),
+            "--run-id",
+            "transfer-run-001",
+            "--event-id",
+            "transfer-review-001",
+            "--event-type",
+            "parent_review",
+            "--implementation-mode",
+            "parent_direct",
+            "--invariant-digest",
+            invariant,
+            "--finding-severity",
+            "High",
+            "--independent-review-receipt-digest",
+            self.text_digest("transfer review receipt"),
+            "--lifecycle-state",
+            str(lifecycle),
+            "--candidate-lifecycle-digest",
+            identity,
+        )
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        state = json.loads(ledger.read_text(encoding="utf-8"))
+        self.assertEqual(state["state"], "descope_pending")
+        evidence = self.state / "descope-evidence.json"
+        evidence.write_text(
+            json.dumps(self.descope_evidence(state, identity), sort_keys=True, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+        classified = self.run_state(
+            "record",
+            str(ledger),
+            "--run-id",
+            "transfer-run-001",
+            "--event-id",
+            "transfer-descope-001",
+            "--event-type",
+            "descope_classification",
+            "--implementation-mode",
+            "parent_direct",
+            "--invariant-digest",
+            invariant,
+            "--independent-review-receipt-digest",
+            self.text_digest("transfer descope receipt"),
+            "--descope-evidence-file",
+            str(evidence),
+            "--lifecycle-state",
+            str(lifecycle),
+            "--candidate-lifecycle-digest",
+            identity,
+        )
+        self.assertEqual(classified.returncode, 0, classified.stderr)
+        state = json.loads(ledger.read_text(encoding="utf-8"))
+        self.assertEqual(state["state"], "descope_required")
+        return ledger
+
+    def descope_evidence(self, state: dict, identity: str) -> dict:
+        head = state["source_head"]
+        committed = subprocess.run(
+            ["git", "show", f"{head}:{self.SOURCE}"],
+            cwd=self.repo,
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+        manifest = self.verifier.plan_manifest(committed.decode("utf-8"))
+        digests = [self.text_digest(item) for item in manifest["acceptance"]]
+        return {
+            "schema_version": 1,
+            "plan_path": self.SOURCE,
+            "plan_digest": "sha256:" + hashlib.sha256(committed).hexdigest(),
+            "source_head": head,
+            "primary_invariant_digest": state["primary_invariant_digest"],
+            "affected_invariant_digests": [self.text_digest("the source invariant")],
+            "candidate_lifecycle_identity_digest": state[
+                "candidate_lifecycle_identity_digest"
+            ],
+            "candidate_lifecycle_digest": identity,
+            "independent_review_receipt_digest": self.text_digest(
+                "transfer descope receipt"
+            ),
+            "source_acceptance_digests": digests,
+            "retained_acceptance_digests": [
+                digest for digest in digests if digest != self.live_digest
+            ],
+            "deferred_acceptance_digests": [self.live_digest],
+            "deferred_backlog_path": self.DESTINATION,
+            "bounded_write_scope": True,
+            "source_scope_unchanged": True,
+            "validation_authority_unchanged": True,
+            "invariant_boundaries_unchanged": True,
+            "primary_invariant_unchanged": True,
+            "safety_conditions_unchanged": True,
+            "external_effect_authority_unchanged": True,
+            "independent_invariant_count": 1,
+        }
+
+    def reserve(self, ledger: Path) -> dict:
+        reserved = self.run_verifier(
+            "init",
+            "--plan",
+            self.SOURCE,
+            "--execution-state",
+            str(ledger),
+            "--group-id",
+            "transfer-demo",
+        )
+        self.assertEqual(reserved.returncode, 0, reserved.stderr)
+        return json.loads(reserved.stdout)
+
+    def authorize(self, reserved: dict, **overrides: str) -> Path:
+        record = json.loads(
+            self.verifier.requirement_path(self.repo, self.SOURCE).read_text(
+                encoding="utf-8"
+            )
+        )
+        value = {
+            "schema_version": self.verifier.TRANSFER_SCHEMA_VERSION,
+            "record_type": self.verifier.AUTHORIZATION_RECORD_TYPE,
+            "repository_identity": record["repository_identity"],
+            "source_plan_path": self.SOURCE,
+            "source_plan_digest": self.verifier.digest_bytes(
+                (self.repo / self.SOURCE).read_bytes()
+            ),
+            "destination_plan_path": self.DESTINATION,
+            "destination_plan_digest": self.verifier.digest_bytes(
+                (self.repo / self.DESTINATION).read_bytes()
+            ),
+            "live_acceptance_digest": record["live_acceptance_digest"],
+            "source_record_digest": reserved["record_digest"],
+            "execution_genesis_digest": record["execution_genesis_digest"],
+            "run_id": record["run_id"],
+            "authorization": (
+                "Move the live-evidence obligation of the source plan to the "
+                "deferred destination plan and keep the stopped record unchanged."
+            ),
+            "record_digest": "",
+        }
+        value.update(overrides)
+        value["record_digest"] = self.verifier.self_digest(value)
+        path = self.state / "authorization.json"
+        path.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    def transfer(self, ledger: Path, authorization: Path) -> subprocess.CompletedProcess[str]:
+        return self.run_verifier(
+            "transfer",
+            "--source-plan",
+            self.SOURCE,
+            "--destination-plan",
+            self.DESTINATION,
+            "--execution-state",
+            str(ledger),
+            "--owner-authorization",
+            str(authorization),
+        )
+
+    def partition(self) -> tuple[Path, dict, subprocess.CompletedProcess[str]]:
+        ledger = self.descope_ledger()
+        reserved = self.reserve(ledger)
+        authorization = self.authorize(reserved)
+        published = self.transfer(ledger, authorization)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        record = json.loads(published.stdout)
+        self.track(Path(record["record_path"]))
+        return ledger, reserved, published
+
+    def test_the_record_lives_at_the_canonical_account_home_identity(self) -> None:
+        """Historical evidence keeps one identity outside every worktree.
+
+        A repository-local location would make an authorized partition lose the
+        original record, so the canonical path derives from the account home,
+        the repository identity and the plan path alone.
+        """
+
+        path = self.verifier.requirement_path(self.repo, self.SOURCE)
+        home = self.verifier.account_home()
+        self.assertEqual(
+            path.parent, home / self.verifier.STATE_RELATIVE_DIRECTORY
+        )
+        self.assertFalse(path.is_relative_to(self.repo))
+        key = self.verifier.record_key(
+            {
+                "repository_identity": self.verifier.repository_identity(self.repo),
+                "plan_path": self.SOURCE,
+                "record_type": self.verifier.REQUIREMENT_RECORD_TYPE,
+            }
+        )
+        self.assertEqual(path.name, f"{key}.json")
+
+    def test_a_reservation_event_must_name_the_exact_record(self) -> None:
+        """The ledger reservation binds the record, or it binds nothing.
+
+        A forged or duplicated reservation must refuse instead of standing in
+        for the original obligation.
+        """
+
+        digest = "sha256:" + "a" * 64
+        event = {
+            "event_type": "required_evidence_reserved",
+            "event_id": "reserve-001",
+            "event_digest": "sha256:" + "c" * 64,
+            "invariant_digests": [digest],
+        }
+        self.assertEqual(
+            self.verifier.ledger_reservation({"events": [event]}, digest),
+            event["event_digest"],
+        )
+        self.assertEqual(self.verifier.ledger_reservation({"events": []}, digest), "")
+        with self.assertRaises(self.verifier.EvidenceError):
+            self.verifier.ledger_reservation(
+                {"events": [event, dict(event, event_id="reserve-002")]}, digest
+            )
+        with self.assertRaises(self.verifier.EvidenceError):
+            self.verifier.ledger_reservation(
+                {"events": [event]}, "sha256:" + "b" * 64
+            )
+
+    def test_a_verified_transfer_releases_only_the_source_gate(self) -> None:
+        self.partition()
+        released = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertEqual(released.returncode, 0, released.stderr)
+        report = json.loads(released.stdout)
+        self.assertEqual(report["obligation"], "transferred")
+        self.assertTrue(report["released"])
+        self.assertFalse(report["satisfied"])
+        refused = self.run_verifier("require", "--plan", self.DESTINATION)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("live-evidence obligation", refused.stderr)
+
+    def test_the_source_can_no_longer_bind_the_demonstration_itself(self) -> None:
+        self.partition()
+        report = self.state / "report.json"
+        report.write_text("{}\n", encoding="utf-8")
+        refused = self.run_verifier(
+            "bind", "--plan", self.SOURCE, "--report", str(report)
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("destination plan", refused.stderr)
+
+    def test_an_exact_replay_is_idempotent_and_publishes_nothing_new(self) -> None:
+        """Crash recovery repeats the same transfer, or it stops.
+
+        The one-time transfer is locked and journalled, so an exact retry
+        returns the same record and any other attempt refuses.
+        """
+
+        ledger, reserved, published = self.partition()
+        original = json.loads(published.stdout)
+        authorization = self.authorize(reserved)
+        replayed = self.transfer(ledger, authorization)
+        self.assertEqual(replayed.returncode, 0, replayed.stderr)
+        repeated = json.loads(replayed.stdout)
+        self.assertEqual(repeated["outcome"], "idempotent")
+        self.assertEqual(repeated["record_digest"], original["record_digest"])
+
+    def test_a_second_destination_for_the_same_obligation_refuses(self) -> None:
+        ledger, reserved, _ = self.partition()
+        other = "docs/plan/backlog/382-other.md"
+        self.write_destination(other, carries=True)
+        authorization = self.authorize(reserved, destination_plan_path=other)
+        conflicting = self.run_verifier(
+            "transfer",
+            "--source-plan",
+            self.SOURCE,
+            "--destination-plan",
+            other,
+            "--execution-state",
+            str(ledger),
+            "--owner-authorization",
+            str(authorization),
+        )
+        self.assertNotEqual(conflicting.returncode, 0, conflicting.stdout)
+
+    def test_a_destination_that_drops_the_item_loses_the_release(self) -> None:
+        """Deleting the moved acceptance item must not satisfy anything.
+
+        The source release depends on the destination still carrying the exact
+        transferred item, so gutting the destination refuses both gates.
+        """
+
+        self.partition()
+        self.write_destination(self.DESTINATION, carries=False)
+        refused = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("would be lost", refused.stderr)
+        blocked = self.run_verifier("require", "--plan", self.DESTINATION)
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
+
+    def test_a_missing_destination_plan_refuses_the_release(self) -> None:
+        self.partition()
+        (self.repo / self.DESTINATION).unlink()
+        refused = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("missing", refused.stderr)
+
+    def test_an_ordinary_lifecycle_promotion_keeps_the_obligation(self) -> None:
+        """A deferred destination is started later, from another directory.
+
+        Resolving the destination by its recorded path alone would let the
+        normal backlog to active move silently drop the obligation, so the
+        destination is resolved by its plan identity in one lifecycle location.
+        """
+
+        self.partition()
+        (self.repo / self.PROMOTED).write_text(
+            (self.repo / self.DESTINATION).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (self.repo / self.DESTINATION).unlink()
+        released = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertEqual(released.returncode, 0, released.stderr)
+        self.assertEqual(
+            json.loads(released.stdout)["destination_plan_path"], self.PROMOTED
+        )
+        refused = self.run_verifier("require", "--plan", self.PROMOTED)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+
+    def test_two_lifecycle_copies_of_the_destination_refuse(self) -> None:
+        self.partition()
+        (self.repo / self.PROMOTED).write_text(
+            (self.repo / self.DESTINATION).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        refused = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("more than one lifecycle location", refused.stderr)
+
+    def test_a_replaced_source_record_invalidates_the_release(self) -> None:
+        self.partition()
+        path = self.verifier.requirement_path(self.repo, self.SOURCE)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["reserved_group_id"] = "replaced-demo"
+        record["record_digest"] = self.verifier.self_digest(record)
+        self.verifier.write_private_json(path, record)
+        refused = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("transferred", refused.stderr)
+
+    def test_a_missing_source_record_refuses_instead_of_recreating_evidence(self) -> None:
+        self.partition()
+        self.verifier.requirement_path(self.repo, self.SOURCE).unlink()
+        refused = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("missing", refused.stderr)
+
+    def test_an_unauthorized_transfer_refuses(self) -> None:
+        ledger = self.descope_ledger()
+        reserved = self.reserve(ledger)
+        authorization = self.authorize(
+            reserved, authorization="please proceed", record_digest=""
+        )
+        value = json.loads(authorization.read_text(encoding="utf-8"))
+        value["record_digest"] = self.verifier.self_digest(value)
+        authorization.write_text(
+            json.dumps(value, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+        refused = self.transfer(ledger, authorization)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+
+    def test_a_forged_authorization_digest_refuses(self) -> None:
+        ledger = self.descope_ledger()
+        reserved = self.reserve(ledger)
+        authorization = self.authorize(reserved)
+        value = json.loads(authorization.read_text(encoding="utf-8"))
+        value["destination_plan_path"] = "docs/plan/backlog/382-other.md"
+        authorization.write_text(
+            json.dumps(value, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+        refused = self.transfer(ledger, authorization)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("digest", refused.stderr)
+
+    def test_a_transfer_without_a_stopped_partition_refuses(self) -> None:
+        """Custody moves only out of a checked acceptance partition.
+
+        A running or unclassified execution has no owner-checked partition, so
+        the transfer must refuse before it releases anything.
+        """
+
+        ledger = self.state / "execution.json"
+        lifecycle = self.state / "lifecycle.json"
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        prepared = self.run_state(
+            "prepare-parent-direct",
+            str(ledger),
+            "--run-id",
+            "transfer-run-001",
+            "--plan",
+            self.SOURCE,
+            "--source-head",
+            head,
+            "--lifecycle-state",
+            str(lifecycle),
+            "--reviewer-registry",
+            str(self.state / "reviewers.json"),
+            "--continuation-registry",
+            str(self.state / "continuation.json"),
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        reserved = self.reserve(ledger)
+        authorization = self.authorize(reserved)
+        refused = self.transfer(ledger, authorization)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        still_required = self.run_verifier("require", "--plan", self.SOURCE)
+        self.assertNotEqual(still_required.returncode, 0, still_required.stdout)
+
+    def test_a_transfer_that_contradicts_the_partition_refuses(self) -> None:
+        ledger = self.descope_ledger()
+        reserved = self.reserve(ledger)
+        other = "docs/plan/backlog/382-other.md"
+        self.write_destination(other, carries=True)
+        authorization = self.authorize(reserved, destination_plan_path=other)
+        refused = self.run_verifier(
+            "transfer",
+            "--source-plan",
+            self.SOURCE,
+            "--destination-plan",
+            other,
+            "--execution-state",
+            str(ledger),
+            "--owner-authorization",
+            str(authorization),
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("defers to another plan", refused.stderr)
+
+    def test_the_report_environment_variable_cannot_waive_either_gate(self) -> None:
+        """The gate reads private evidence only.
+
+        PROJECT_AGENT_WORKFLOW_REQUIRED_EVIDENCE configures the non-gating
+        verify command, so pointing it anywhere must not change require.
+        """
+
+        self.partition()
+        self.write_destination(self.DESTINATION, carries=False)
+        forged = self.state / "forged.json"
+        forged.write_text("{}\n", encoding="utf-8")
+        environment = dict(os.environ)
+        environment["PROJECT_AGENT_WORKFLOW_REQUIRED_EVIDENCE"] = str(forged)
+        refused = subprocess.run(
+            [sys.executable, str(VERIFIER_SCRIPT), "require", "--plan", self.SOURCE],
+            cwd=self.repo,
+            check=False,
+            text=True,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+
+    def test_every_lifecycle_entrypoint_reaches_the_same_result(self) -> None:
+        """No completion path may bypass the verifier's conclusion."""
+
+        self.partition()
+        self.write_destination(self.DESTINATION, carries=False)
+        for script in ("complete-plan.sh", "finalize-active-plan.sh"):
+            with self.subTest(script=script):
+                blocked = subprocess.run(
+                    ["bash", str(ROOT / "scripts" / script), self.SOURCE],
+                    cwd=self.repo,
+                    check=False,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
+
+    def test_show_reports_the_obligation_without_changing_it(self) -> None:
+        _, reserved, _ = self.partition()
+        path = self.verifier.requirement_path(self.repo, self.SOURCE)
+        before = path.read_bytes()
+        shown = self.run_verifier("show", "--plan", self.SOURCE)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        report = json.loads(shown.stdout)
+        self.assertEqual(report["record_digest"], reserved["record_digest"])
+        self.assertEqual(report["state"], "reserved")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_the_destination_reserves_the_inherited_contract(self) -> None:
+        """A deferred destination declares no contract of its own.
+
+        The transfer record is then the only authority for the inherited
+        obligation, and reserving it must still bind the exact moved item.
+        """
+
+        self.partition()
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        (self.repo / self.PROMOTED).write_text(
+            (self.repo / self.DESTINATION)
+            .read_text(encoding="utf-8")
+            .replace("status: backlog", "status: in_progress"),
+            encoding="utf-8",
+        )
+        (self.repo / self.DESTINATION).unlink()
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "promote destination")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        ledger = self.state / "destination-execution.json"
+        prepared = self.run_state(
+            "prepare-parent-direct",
+            str(ledger),
+            "--run-id",
+            "transfer-destination-001",
+            "--plan",
+            self.PROMOTED,
+            "--source-head",
+            head,
+            "--lifecycle-state",
+            str(self.state / "destination-lifecycle.json"),
+            "--reviewer-registry",
+            str(self.state / "destination-reviewers.json"),
+            "--continuation-registry",
+            str(self.state / "destination-continuation.json"),
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        reserved = self.run_verifier(
+            "init",
+            "--plan",
+            self.PROMOTED,
+            "--execution-state",
+            str(ledger),
+            "--group-id",
+            "transfer-demo",
+        )
+        self.assertEqual(reserved.returncode, 0, reserved.stderr)
+        report = json.loads(reserved.stdout)
+        self.assertEqual(report["obligation_origin"], "transferred")
+        self.assertEqual(report["live_acceptance_digest"], self.live_digest)
+        refused = self.run_verifier("require", "--plan", self.PROMOTED)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("reserves the demonstration", refused.stderr)
+
+
+class MemberRetentionBindingTests(unittest.TestCase):
+    """Retention is the exact accepted bytes, not a pathname that still differs.
+
+    A member's result is accepted once, at one baseline, as one frozen tree. The
+    live report may claim retention only for bytes it can reproduce from those
+    immutable Git objects, so a later commit that rewrites the member's content
+    or mode is refused even though the path still differs from that member's
+    own baseline.
+    """
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.repo = Path(self.temporary.name) / "project"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.name", "Test")
+        git(self.repo, "config", "user.email", "test@example.invalid")
+        (self.repo / "keep.txt").write_text("baseline\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "baseline")
+        self.base = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        (self.repo / "member.txt").write_text("member result\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "member result")
+        self.published = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.result_tree = git(
+            self.repo, "rev-parse", "HEAD^{tree}"
+        ).stdout.strip()
+        module = importlib.util.spec_from_file_location(
+            "retention_verifier", VERIFIER_SCRIPT
+        )
+        self.verifier = importlib.util.module_from_spec(module)
+        module.loader.exec_module(self.verifier)
+
+    def member(self, **overrides: object) -> dict:
+        patch = self.verifier.git_bytes(
+            self.repo,
+            "-c",
+            "core.abbrev=40",
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            self.base,
+            self.result_tree,
+        )
+        record = {
+            "base_commit": self.base,
+            "published_commit": self.published,
+            "result_tree": self.result_tree,
+            "changed_paths": ["member.txt"],
+            "patch_digest": self.verifier.digest_bytes(patch),
+        }
+        record.update(overrides)
+        return record
+
+    def retained(self, final_tip: str, **overrides: object) -> None:
+        self.verifier.verify_changes_retained(self.repo, self.member(**overrides), final_tip)
+
+    def test_an_exactly_retained_member_result_passes(self) -> None:
+        self.retained(self.published)
+
+    def test_a_valid_but_wrong_patch_digest_is_refused(self) -> None:
+        wrong = "sha256:" + "0" * 64
+        with self.assertRaises(self.verifier.EvidenceError) as refusal:
+            self.retained(self.published, patch_digest=wrong)
+        self.assertIn("reproduce the reported patch digest", str(refusal.exception))
+
+    def test_reported_changed_paths_must_be_exactly_the_result_paths(self) -> None:
+        with self.assertRaises(self.verifier.EvidenceError) as refusal:
+            self.retained(self.published, changed_paths=["member.txt", "keep.txt"])
+        self.assertIn("not exactly the paths", str(refusal.exception))
+
+    def test_a_later_commit_that_overwrites_the_member_content_is_refused(self) -> None:
+        """The name-only proof accepted this: the path still differs from base."""
+
+        (self.repo / "member.txt").write_text("overwritten\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "overwrite the member result")
+        final_tip = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        name_only = git(
+            self.repo, "diff", "--name-only", f"{self.base}..{final_tip}"
+        ).stdout.split()
+        self.assertIn("member.txt", name_only)
+        with self.assertRaises(self.verifier.EvidenceError) as refusal:
+            self.retained(final_tip)
+        self.assertIn("accepted member work was overwritten", str(refusal.exception))
+
+    def test_a_later_mode_change_is_refused(self) -> None:
+        git(self.repo, "update-index", "--chmod=+x", "member.txt")
+        git(self.repo, "commit", "-q", "-m", "make the member result executable")
+        final_tip = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        with self.assertRaises(self.verifier.EvidenceError) as refusal:
+            self.retained(final_tip)
+        self.assertIn("accepted member work was overwritten", str(refusal.exception))
+
+    def test_a_result_tree_that_is_not_a_tree_is_refused(self) -> None:
+        with self.assertRaises(self.verifier.EvidenceError) as refusal:
+            self.retained(self.published, result_tree=self.published)
+        self.assertIn("must name one Git tree", str(refusal.exception))
 
 
 class RunnerTaskWorktreeBoundaryTests(unittest.TestCase):
@@ -6669,45 +9345,6 @@ class CandidatePreflightAuthorityTests(unittest.TestCase):
         self.assertFalse(observed["lease_released_before_handler"])
 
 
-class CandidatePreflightEvidenceBoundaryTests(unittest.TestCase):
-    """Diagnostic output must never be reachable as validation evidence."""
-
-    def test_preflight_never_persists_a_lifecycle_transition(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        start = source.index("def preflight_candidate(")
-        end = source.index("def validate_candidate(", start)
-        body = source[start:end]
-        self.assertNotIn("lifecycle_state.persist", body)
-        self.assertNotIn("focused_validation_count", body)
-        self.assertNotIn("authoritative_validation_count", body)
-        self.assertNotIn("begin_plan_execution_attempt", body)
-        self.assertIn('"is_validation_evidence": False', body)
-        self.assertIn('"evidence_class": "diagnostic"', body)
-        self.assertNotIn("reserve_output_artifacts", body)
-
-    def test_preflight_rechecks_the_stop_gate_inside_the_protected_interval(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        start = source.index("def preflight_candidate(")
-        end = source.index("def validate_candidate(", start)
-        body = source[start:end]
-        self.assertEqual(body.count("enforce_plan_execution_gate("), 2)
-        gate = body.rindex("enforce_plan_execution_gate(")
-        claim = body.index("claim_single_preflight(")
-        spawn = body.index("execute_validation_operation(")
-        self.assertLess(gate, claim)
-        self.assertLess(claim, spawn)
-
-    def test_preflight_does_not_consume_or_reset_the_correction_budget(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        start = source.index("def preflight_candidate(")
-        end = source.index("def validate_candidate(", start)
-        body = source[start:end]
-        self.assertNotIn("correction_requested", body)
-        self.assertNotIn("correction_count", body)
-        self.assertNotIn("review", body)
-        self.assertNotIn("adversarial_preflight", body)
-
-
 class CandidatePreflightStopRaceTests(unittest.TestCase):
     """A committed stop must prevent both the one-start claim and the spawn."""
 
@@ -6834,13 +9471,564 @@ class CandidatePreflightStopRaceTests(unittest.TestCase):
         spawn.assert_called_once()
 
 
-class CandidatePreflightRunnerIdentityTests(unittest.TestCase):
-    """Root and generated runners must not diverge."""
+class DispatchProvenanceTests(unittest.TestCase):
+    """Parent dispatch bytes must match this exact launch, not worker claims."""
 
-    def test_root_and_generated_runners_stay_identical(self) -> None:
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.folder = Path(self.temporary.name)
+        self.manifest = {
+            "schema_version": RUNNER.SCHEMA_VERSION, "source_head": "a" * 40,
+            "plan_path": "docs/plan/active/001-test.md", "plan_digest": "b" * 64,
+            "orchestration_run_id": "run-test", "plan_execution_attempt_id": "execution-test",
+            "worker_attempt_id": "initial-0-custom-test", "worker_attempt_label": "custom",
+            "worker_result": {"kind": "custom", "command": ["python3", "worker.py"]},
+        }
+        self.expected = {"attempt_kind": "initial", "correction_round": 0, "correction_lineage": None}
+        self.record = WORKER_BACKENDS.build_dispatch_record(
+            backend_id="custom_command", model=None, reasoning=None,
+            attempt_id=self.manifest["worker_attempt_id"], attempt_label="custom",
+            orchestration_run_id="run-test", plan_execution_attempt_id="execution-test",
+            source_head="a" * 40, plan_path=self.manifest["plan_path"], plan_digest="b" * 64,
+            attempt_lineage={"attempt_kind": "initial", "correction_round": 0, "attempt_label": "custom"},
+            command=["python3", "worker.py"],
+        )
+        self.publish_record()
+
+    def publish_record(self) -> None:
+        label = self.record["attempt_label"]
+        prefix = "worker" if label == "custom" else f"worker-{label}"
+        path = self.folder / f"{prefix}-dispatch.json"
+        data = (json.dumps(self.record, sort_keys=True) + "\n").encode()
+        path.write_bytes(data)
+        self.manifest["worker_dispatch_records"] = [{"path": str(path), "digest": hashlib.sha256(data).hexdigest()}]
+
+    def verify(self) -> None:
+        RUNNER.verify_dispatch_records(self.manifest, self.folder / "manifest.json", self.expected)
+
+    def test_non_codex_record_round_trip_uses_parent_resolved_backend(self) -> None:
+        class LocalBackend(WORKER_BACKENDS.WorkerBackend):
+            backend_id = "fixture-local"
+
+            def command(self, **kwargs: Any) -> list[str]:
+                return [kwargs["executable"], "--fixture-model", kwargs["model"]]
+
+        implementation = WORKER_BACKENDS.Implementation("fixture-local", "sandboxed_runner")
+        registry = json.loads((ROOT / "docs/agent/capability-registry.json").read_bytes())
+        next(entry for entry in registry["capabilities"] if entry["id"] == "plan_implementation")[
+            "implementations"] = [implementation.as_record()]
+        # Register a synthetic adapter only in this test. No installed routing changes.
+        with (
+            mock.patch.dict(WORKER_BACKENDS.BACKEND_KINDS, {"fixture-local": frozenset({"sandboxed_runner"})}),
+            mock.patch.dict(WORKER_BACKENDS.SCHEMA_V1_IMPLEMENTATIONS, {"plan_implementation": (implementation,)}),
+            mock.patch.dict(WORKER_BACKENDS.RUNNER_BACKENDS, {"fixture-local": LocalBackend}),
+            mock.patch.object(RUNNER, "load_worker_backends", return_value=WORKER_BACKENDS),
+            mock.patch.object(RUNNER, "capability_registry_path", side_effect=AssertionError("live registry consulted")),
+        ):
+            backend = WORKER_BACKENDS.dispatch_backend(registry)
+            command = backend.command(executable="fixture-worker", model="fixture-model")
+            identifier = "initial-0-primary-local"
+            self.manifest.update(worker_attempt_id=identifier, worker_attempt_label="primary")
+            self.manifest["worker_result"] = {
+                "kind": backend.backend_id, "command": command,
+                "attempts": [{"attempt_id": identifier, "label": "primary", "model": "fixture-model",
+                              "reasoning_effort": None, "command": command}],
+            }
+            self.record = WORKER_BACKENDS.build_dispatch_record(
+                backend_id=backend.backend_id, model="fixture-model", reasoning=None,
+                attempt_id=identifier, attempt_label="primary", orchestration_run_id="run-test",
+                plan_execution_attempt_id="execution-test", source_head="a" * 40,
+                plan_path=self.manifest["plan_path"], plan_digest="b" * 64,
+                attempt_lineage={"attempt_kind": "initial", "correction_round": 0, "attempt_label": "primary"},
+                command=command, backend_registry=registry,
+            )
+            self.publish_record()
+            self.verify()
+            self.record["backend_id"] = "codex"
+            self.publish_record()
+            with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+                self.verify()
+            self.record["backend_id"] = backend.backend_id
+            self.publish_record()
+            with mock.patch.dict(WORKER_BACKENDS.RUNNER_BACKENDS, {"fixture-local": WORKER_BACKENDS.CodexBackend}):
+                with self.assertRaisesRegex(RUNNER.RunnerError, "resolved parent backend"):
+                    self.verify()
+            self.record["backend_registry"] = None
+            self.publish_record()
+            with self.assertRaisesRegex(RUNNER.RunnerError, "parent registry snapshot"):
+                self.verify()
+
+    def test_custom_record_never_uses_the_managed_registry_to_select_identity(self) -> None:
+        with mock.patch.object(RUNNER, "resolve_plan_implementation_backend") as resolve:
+            self.verify()
+            resolve.assert_not_called()
+        self.record["backend_id"] = "fixture-local"
+        self.publish_record()
+        with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+            self.verify()
+
+    def test_current_and_legacy_records(self) -> None:
+        self.verify()
+        self.assertEqual(self.record["capability"], "plan_implementation")
+        self.assertIsNone(self.record["requested_model"])
+        self.manifest["schema_version"] = RUNNER.LEGACY_MANIFEST_SCHEMA_VERSION
+        with self.assertRaisesRegex(RUNNER.RunnerError, "legacy manifest"):
+            self.verify()
+        del self.manifest["worker_dispatch_records"]
+        self.verify()
+
+    def test_missing_record_and_worker_claim_do_not_supply_provenance(self) -> None:
+        del self.manifest["worker_dispatch_records"]
+        self.manifest["worker_result"]["dispatch_record"] = self.record
+        with self.assertRaisesRegex(RUNNER.RunnerError, "coverage"):
+            self.verify()
+
+    def test_swapped_stale_or_forged_record_rejected_even_with_updated_digest(self) -> None:
+        original = dict(self.record)
+        for key, value in {
+            "attempt_id": "initial-0-custom-other", "source_head": "c" * 40,
+            "orchestration_run_id": "other-run", "plan_execution_attempt_id": "other-execution",
+            "plan_path": "docs/plan/active/002-other.md", "plan_digest": "c" * 64,
+            "capability": "deep_review", "backend_id": "codex", "requested_model": "gpt-5.6-sol",
+            "requested_reasoning": "high", "adapter_digest": "sha256:" + "0" * 64,
+            "unknown_worker_claim": True,
+        }.items():
+            with self.subTest(field=key):
+                self.record = {**original, key: value}
+                self.publish_record()
+                with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+                    self.verify()
+
+    def test_wrong_command_path_digest_and_symlink_are_rejected(self) -> None:
+        self.manifest["worker_result"]["command"].append("changed")
+        with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+            self.verify()
+        self.manifest["worker_result"]["command"].pop()
+        binding = self.manifest["worker_dispatch_records"][0]
+        binding["digest"] = "0" * 64
+        with self.assertRaisesRegex(RUNNER.RunnerError, "digest"):
+            self.verify()
+        self.publish_record()
+        binding = self.manifest["worker_dispatch_records"][0]
+        binding["path"] = str(self.folder / "other.json")
+        with self.assertRaisesRegex(RUNNER.RunnerError, "fixed attempt sibling"):
+            self.verify()
+        self.publish_record()
+        path = self.folder / "worker-dispatch.json"
+        other = self.folder / "other.json"
+        other.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(other)
+        with self.assertRaises(RUNNER.RunnerError):
+            self.verify()
+
+    def test_correction_binds_prior_manifest_and_cannot_replay_initial(self) -> None:
+        self.expected = {"attempt_kind": "correction", "correction_round": 1,
+                         "correction_lineage": {"prior_manifest_digest": "sha256:" + "d" * 64}}
+        self.manifest["correction_lineage"] = {
+            "correction_round": 1, "prior_manifest_digest": "d" * 64,
+            "prior_patch_digest": "e" * 64, "correction_brief_digest": "f" * 64,
+        }
+        with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+            self.verify()
+        self.record["attempt_lineage"] = {"attempt_kind": "correction", "attempt_label": "custom",
+                                         **self.manifest["correction_lineage"]}
+        self.publish_record()
+        self.verify()
+        original = dict(self.record["attempt_lineage"])
+        for field in ("prior_manifest_digest", "prior_patch_digest", "correction_brief_digest"):
+            with self.subTest(field=field):
+                self.record["attempt_lineage"] = {**original, field: "0" * 64}
+                self.publish_record()
+                with self.assertRaisesRegex(RUNNER.RunnerError, "exact attempt derivation"):
+                    self.verify()
+
+
+class WorkerBackendRegistryTests(unittest.TestCase):
+    """The Capability Registry resolves every capability to its Codex implementation."""
+
+    EXPECTED_RESOLUTIONS = {
+        "repository_exploration": ("read_only", {"backend": "codex", "kind": "native_profile", "profiles": ["repo_explorer"]}),
+        "bounded_implementation": ("writable", {"backend": "codex", "kind": "native_profile", "profiles": ["fast_scoped_worker", "scoped_worker"]}),
+        "plan_implementation": ("writable", {"backend": "codex", "kind": "sandboxed_runner"}),
+        "evidence_synthesis": ("read_only", {"backend": "codex", "kind": "native_profile", "profiles": ["evidence_synthesizer"]}),
+        "documentation_research": ("read_only", {"backend": "codex", "kind": "native_profile", "profiles": ["docs_researcher"]}),
+        "deep_review": ("read_only", {"backend": "codex", "kind": "native_profile", "profiles": ["change_reviewer"]}),
+    }
+
+    def registry_document(self) -> dict[str, Any]:
+        return json.loads(CAPABILITY_REGISTRY.read_text(encoding="utf-8"))
+
+    def test_both_registry_copies_resolve_every_capability_to_codex(self) -> None:
+        self.assertEqual(CAPABILITY_REGISTRY.read_bytes(), TEMPLATE_CAPABILITY_REGISTRY.read_bytes())
+        self.assertEqual(WORKER_BACKENDS_SCRIPT.read_bytes(), TEMPLATE_WORKER_BACKENDS_SCRIPT.read_bytes())
+        registry = WORKER_BACKENDS.load_registry(CAPABILITY_REGISTRY)
+        self.assertEqual(list(registry), list(self.EXPECTED_RESOLUTIONS))
+        for capability, (access, record) in self.EXPECTED_RESOLUTIONS.items():
+            with self.subTest(capability=capability):
+                self.assertEqual(registry[capability].access, access)
+                self.assertEqual(
+                    WORKER_BACKENDS.resolve(registry, capability).as_record(), record
+                )
+        backend = WORKER_BACKENDS.resolve_plan_implementation(CAPABILITY_REGISTRY)
+        self.assertIsInstance(backend, WORKER_BACKENDS.CodexBackend)
+        self.assertEqual(backend.backend_id, "codex")
+        with self.assertRaisesRegex(WORKER_BACKENDS.RegistryError, "unknown capability"):
+            WORKER_BACKENDS.resolve(registry, "unlisted_capability")
+
+    def test_registry_refuses_every_malformed_document(self) -> None:
+        def mutated(change) -> bytes:
+            document = self.registry_document()
+            change(document)
+            return json.dumps(document).encode("utf-8")
+
+        def capability(document: dict[str, Any], identifier: str) -> dict[str, Any]:
+            return next(entry for entry in document["capabilities"] if entry["id"] == identifier)
+
+        def set_first_implementation(identifier: str, value: dict[str, Any]):
+            return lambda document: capability(document, identifier)["implementations"].__setitem__(0, value)
+
+        cases = {
+            "unknown top-level key": mutated(lambda d: d.__setitem__("default", "codex")),
+            "boolean schema version": mutated(lambda d: d.__setitem__("schema_version", True)),
+            "float schema version": mutated(lambda d: d.__setitem__("schema_version", 1.0)),
+            "future schema version": mutated(lambda d: d.__setitem__("schema_version", 2)),
+            "capabilities not a list": mutated(lambda d: d.__setitem__("capabilities", {})),
+            "omitted capability": mutated(lambda d: d["capabilities"].pop()),
+            "repeated capability": mutated(lambda d: d["capabilities"].append(d["capabilities"][0])),
+            "reordered capabilities": mutated(lambda d: d["capabilities"].reverse()),
+            "unknown capability key": mutated(lambda d: d["capabilities"][0].__setitem__("model", "any")),
+            "wrong access": mutated(lambda d: capability(d, "deep_review").__setitem__("access", "writable")),
+            "empty implementations": mutated(lambda d: capability(d, "deep_review").__setitem__("implementations", [])),
+            "repeated implementation": mutated(
+                lambda d: capability(d, "deep_review")["implementations"].append(
+                    capability(d, "deep_review")["implementations"][0]
+                )
+            ),
+            "unknown backend": mutated(set_first_implementation(
+                "plan_implementation", {"backend": "opencode-go", "kind": "sandboxed_runner"}
+            )),
+            "unknown kind": mutated(set_first_implementation(
+                "plan_implementation", {"backend": "codex", "kind": "process"}
+            )),
+            "sandboxed runner outside plan_implementation": mutated(set_first_implementation(
+                "repository_exploration", {"backend": "codex", "kind": "sandboxed_runner"}
+            )),
+            "native profile for plan_implementation": mutated(set_first_implementation(
+                "plan_implementation", {"backend": "codex", "kind": "native_profile", "profiles": ["scoped_worker"]}
+            )),
+            "runner with profiles": mutated(set_first_implementation(
+                "plan_implementation", {"backend": "codex", "kind": "sandboxed_runner", "profiles": ["scoped_worker"]}
+            )),
+            "malformed profile": mutated(set_first_implementation(
+                "repository_exploration", {"backend": "codex", "kind": "native_profile", "profiles": ["../repo_explorer"]}
+            )),
+            "writable profile for a read-only capability": mutated(set_first_implementation(
+                "repository_exploration", {"backend": "codex", "kind": "native_profile", "profiles": ["scoped_worker"]}
+            )),
+            "reordered profiles": mutated(set_first_implementation(
+                "bounded_implementation",
+                {"backend": "codex", "kind": "native_profile", "profiles": ["scoped_worker", "fast_scoped_worker"]},
+            )),
+            "extra implementation": mutated(
+                lambda d: capability(d, "repository_exploration")["implementations"].append(
+                    {"backend": "codex", "kind": "native_profile", "profiles": ["docs_researcher"]}
+                )
+            ),
+            "empty profiles": mutated(set_first_implementation(
+                "repository_exploration", {"backend": "codex", "kind": "native_profile", "profiles": []}
+            )),
+            "repeated profile": mutated(set_first_implementation(
+                "repository_exploration",
+                {"backend": "codex", "kind": "native_profile", "profiles": ["repo_explorer", "repo_explorer"]},
+            )),
+            "duplicate JSON key": b'{"schema_version": 1, "schema_version": 1, "capabilities": []}',
+            "not an object": b"[]",
+            "not UTF-8": b"\xff\xfe",
+            "not JSON": b"{",
+            "oversized": b" " * (WORKER_BACKENDS.REGISTRY_MAX_BYTES + 1),
+        }
+        for name, raw in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaises(WORKER_BACKENDS.RegistryError):
+                    WORKER_BACKENDS.parse_registry(raw)
+
+    def test_registry_reader_refuses_missing_symlinked_and_non_regular_files(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="capability-registry-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        valid = root / "valid.json"
+        shutil.copyfile(CAPABILITY_REGISTRY, valid)
+        self.assertEqual(list(WORKER_BACKENDS.load_registry(valid)), list(self.EXPECTED_RESOLUTIONS))
+        linked = root / "linked.json"
+        linked.symlink_to(valid)
+        directory = root / "directory.json"
+        directory.mkdir()
+        oversized = root / "oversized.json"
+        oversized.write_bytes(b" " * (WORKER_BACKENDS.REGISTRY_MAX_BYTES + 1))
+        fifo = root / "fifo.json"
+        os.mkfifo(fifo)
+        real_parent = root / "real"
+        real_parent.mkdir()
+        shutil.copyfile(CAPABILITY_REGISTRY, real_parent / "capability-registry.json")
+        linked_parent = root / "linked"
+        linked_parent.symlink_to(real_parent, target_is_directory=True)
+        for path, message in (
+            (root / "missing.json", "missing"),
+            (root / "missing-parent" / "capability-registry.json", "missing"),
+            (linked, "cannot be opened safely"),
+            (linked_parent / "capability-registry.json", "cannot be opened safely"),
+            (directory, "not a regular file"),
+            (fifo, "not a regular file"),
+            (oversized, "exceeds"),
+        ):
+            with self.subTest(path=path.name):
+                with self.assertRaisesRegex(WORKER_BACKENDS.RegistryError, message):
+                    WORKER_BACKENDS.load_registry(path)
+
+    def test_generated_flat_copy_resolves_plan_implementation_with_the_standard_library_only(self) -> None:
+        project = Path(tempfile.mkdtemp(prefix="generated-worker-backends-"))
+        self.addCleanup(shutil.rmtree, project, True)
+        scripts = project / ".project-agent-workflow/scripts"
+        registry = project / ".project-agent-workflow/docs/agent/capability-registry.json"
+        scripts.mkdir(parents=True)
+        registry.parent.mkdir(parents=True)
+        module = scripts / "worker_backends.py"
+        shutil.copyfile(TEMPLATE_WORKER_BACKENDS_SCRIPT, module)
+        shutil.copyfile(TEMPLATE_CAPABILITY_REGISTRY, registry)
+        result = subprocess.run(
+            [sys.executable, "-I", str(module), "resolve", "plan_implementation"],
+            cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            SCRIPT.read_bytes(),
-            TEMPLATE_SCRIPT.read_bytes(),
+            json.loads(result.stdout),
+            {
+                "access": "writable",
+                "capability": "plan_implementation",
+                "implementation": {"backend": "codex", "kind": "sandboxed_runner"},
+            },
+        )
+        override = subprocess.run(
+            [sys.executable, "-I", str(module), "resolve", "plan_implementation", "--registry", str(registry)],
+            cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        self.assertEqual(override.returncode, 2)
+        self.assertIn("unrecognized arguments", override.stderr)
+        registry.unlink()
+        missing = subprocess.run(
+            [sys.executable, "-I", str(module), "resolve", "plan_implementation"],
+            cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("capability registry is missing", missing.stderr)
+
+    def broken_registry(self) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="broken-capability-registry-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        broken = root / "capability-registry.json"
+        broken.write_text('{"schema_version": 1, "capabilities": []}\n', encoding="utf-8")
+        return broken
+
+    def enter_repository(self, repo: Path) -> None:
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(repo)
+
+    def run_args(self, plan_path: str, root: Path, **overrides: Any) -> argparse.Namespace:
+        values: dict[str, Any] = {
+            "git_bin": "git",
+            "plan": plan_path,
+            "worker_binary": None,
+            "worker_arg": [],
+            "lifecycle_state": str(root / "lifecycle.json"),
+            "orchestration_run_id": "registry-refusal-run",
+            "output_dir": str(root / "output"),
+        }
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def test_codex_run_refuses_an_unresolved_registry_before_any_effect(self) -> None:
+        helper = SandboxedPlanWorkerTests(methodName="test_dependent_attempt_forwards_reviewer_registry")
+        temporary, repo, plan_path = helper.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.enter_repository(repo)
+        broken = self.broken_registry()
+        with (
+            mock.patch.object(RUNNER, "capability_registry_path", return_value=broken),
+            mock.patch.object(RUNNER, "open_lifecycle_state") as lifecycle,
+            mock.patch.object(RUNNER, "begin_plan_execution_attempt") as begin,
+            mock.patch.object(RUNNER, "execute_isolated_attempt") as attempt,
+        ):
+            with self.assertRaisesRegex(RUNNER.RunnerError, "could not resolve plan_implementation"):
+                RUNNER.run_worker(self.run_args(plan_path, root))
+        lifecycle.assert_not_called()
+        begin.assert_not_called()
+        attempt.assert_not_called()
+        self.assertFalse((root / "lifecycle.json").exists())
+        self.assertFalse((root / "output").exists())
+
+    def test_custom_worker_run_does_not_consult_the_registry(self) -> None:
+        helper = SandboxedPlanWorkerTests(methodName="test_dependent_attempt_forwards_reviewer_registry")
+        temporary, repo, plan_path = helper.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.enter_repository(repo)
+
+        class ReachedLifecycle(Exception):
+            pass
+
+        with (
+            mock.patch.object(RUNNER, "capability_registry_path", return_value=self.broken_registry()),
+            mock.patch.object(RUNNER, "open_lifecycle_state", side_effect=ReachedLifecycle),
+        ):
+            with self.assertRaises(ReachedLifecycle):
+                RUNNER.run_worker(
+                    self.run_args(plan_path, root, worker_binary=sys.executable)
+                )
+
+    def test_codex_correction_refuses_an_unresolved_registry_before_any_effect(self) -> None:
+        helper = SandboxedPlanWorkerTests(methodName="test_dependent_attempt_forwards_reviewer_registry")
+        temporary, repo, plan_path = helper.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        initial = helper.run_with_fake_codex(
+            repo, plan_path, "primary_success", output_dir=root / "initial-output"
+        )
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        manifest_path = Path(initial.stdout.strip())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        lifecycle_path = Path(manifest["lifecycle_state_path"])
+        lifecycle_before = lifecycle_path.read_bytes()
+        brief = root / "correction-brief.txt"
+        brief.write_text("Correct the candidate.\n", encoding="utf-8")
+        self.enter_repository(repo)
+        args = self.run_args(
+            plan_path,
+            root,
+            prior_manifest=str(manifest_path),
+            correction_brief=str(brief),
+            lifecycle_state=str(lifecycle_path),
+            orchestration_run_id=manifest["orchestration_run_id"],
+            output_dir=str(root / "correction-output"),
+        )
+        with (
+            mock.patch.object(RUNNER, "capability_registry_path", return_value=self.broken_registry()),
+            mock.patch.object(RUNNER, "begin_plan_execution_attempt") as begin,
+            mock.patch.object(RUNNER, "execute_isolated_attempt") as attempt,
+        ):
+            with self.assertRaisesRegex(RUNNER.RunnerError, "could not resolve plan_implementation"):
+                RUNNER.correct_worker(args)
+        begin.assert_not_called()
+        attempt.assert_not_called()
+        self.assertEqual(lifecycle_path.read_bytes(), lifecycle_before)
+        self.assertFalse((root / "correction-output").exists())
+
+    def test_custom_worker_correction_does_not_consult_the_registry(self) -> None:
+        helper = SandboxedPlanWorkerTests(methodName="test_dependent_attempt_forwards_reviewer_registry")
+        temporary, repo, plan_path = helper.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        initial = helper.run_with_fake_codex(
+            repo, plan_path, "primary_success", output_dir=root / "initial-output"
+        )
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        manifest_path = Path(initial.stdout.strip())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        brief = root / "correction-brief.txt"
+        brief.write_text("Correct the candidate.\n", encoding="utf-8")
+        self.enter_repository(repo)
+
+        class ReachedLineage(Exception):
+            pass
+
+        args = self.run_args(
+            plan_path,
+            root,
+            prior_manifest=str(manifest_path),
+            correction_brief=str(brief),
+            lifecycle_state=manifest["lifecycle_state_path"],
+            orchestration_run_id=manifest["orchestration_run_id"],
+            output_dir=str(root / "correction-output"),
+            worker_binary=sys.executable,
+        )
+        with (
+            mock.patch.object(RUNNER, "capability_registry_path", return_value=self.broken_registry()),
+            mock.patch.object(RUNNER, "next_correction_lineage", side_effect=ReachedLineage),
+        ):
+            with self.assertRaises(ReachedLineage):
+                RUNNER.correct_worker(args)
+
+    def test_primary_fallback_and_correction_attempts_take_their_command_from_the_resolved_backend(self) -> None:
+        helper = SandboxedPlanWorkerTests(methodName="test_dependent_attempt_forwards_reviewer_registry")
+        temporary, repo, plan_path = helper.make_repo(["allowed.txt"])
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        record = root / "backend-commands.jsonl"
+        wrapper = root / "recording-runner.py"
+        wrapper.write_text(
+            textwrap.dedent(
+                f"""\
+                import importlib.util
+                import json
+                import sys
+
+                spec = importlib.util.spec_from_file_location("recording_runner", {str(SCRIPT)!r})
+                runner = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = runner
+                spec.loader.exec_module(runner)
+                resolve = runner.resolve_plan_implementation_backend
+
+
+                def recording_backend():
+                    backend = resolve()
+
+                    class RecordingBackend(type(backend)):
+                        def command(self, **values):
+                            argv = super().command(**values)
+                            with open({str(record)!r}, "a", encoding="utf-8") as handle:
+                                handle.write(json.dumps(argv) + "\\n")
+                            return argv
+
+                    return RecordingBackend()
+
+
+                runner.resolve_plan_implementation_backend = recording_backend
+                sys.exit(runner.main(sys.argv[1:]))
+                """
+            ),
+            encoding="utf-8",
+        )
+
+        def recorded_models() -> list[str]:
+            lines = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
+            commands = [json.loads(line) for line in lines]
+            for command in commands:
+                self.assertEqual(command[1:5], ["exec", "--dangerously-bypass-approvals-and-sandbox", "--ignore-user-config", "--ephemeral"])
+            return [command[command.index("--model") + 1] for command in commands]
+
+        with mock.patch.dict(globals(), {"SCRIPT": wrapper}):
+            initial = helper.run_with_fake_codex(
+                repo, plan_path, "unavailable_then_success", output_dir=root / "initial-output"
+            )
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            manifest_path = Path(initial.stdout.strip())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                recorded_models(),
+                [attempt["model"] for attempt in manifest["worker_result"]["attempts"]],
+            )
+            self.assertEqual(recorded_models(), ["gpt-5.6-terra", "gpt-5.6-luna"])
+            brief = root / "correction-brief.txt"
+            brief.write_text("Correct the candidate.\n", encoding="utf-8")
+            correction = helper.run_correction_with_fake_codex(
+                repo, plan_path, manifest_path, brief, "primary_success",
+                output_dir=root / "correction-output",
+            )
+            self.assertEqual(correction.returncode, 0, correction.stderr)
+        self.assertEqual(
+            recorded_models(), ["gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-terra"]
         )
 
 
@@ -6852,6 +10040,38 @@ def load_adapter_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+# The OpenCode Go transport is the credential boundary for delegated inference,
+# so its cases belong to the same sandboxed-execution entrypoint as the worker's.
+# Importing the classes here runs them under this file's `unittest.main()`.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from opencode_go_transport import (  # noqa: E402
+    AuthorizationGateTests,
+    BoundaryConfigurationTests,
+    BudgetTests,
+    CredentialBoundaryTests,
+    OrdinaryInferencePathTests,
+    ProcessLifetimeTests,
+    RequestAdmissionTests,
+    SandboxedCredentialIsolationTests,
+    UpstreamOutcomeTests,
+)
+
+# Read-only capability dispatch runs one sandboxed OpenCode process through the
+# same relay, so its resolution, snapshot, evidence and isolation cases run here
+# as well.
+from opencode_go_helpers import (  # noqa: E402
+    OpenCodeGoConfigurationTests,
+    OpenCodeGoSandboxTests,
+    ReadOnlyEvidenceTests,
+    ReadOnlyInputSnapshotTests,
+    ReadOnlyInvocationTests,
+    ReadOnlyLayoutTests,
+    ReadOnlyResolutionTests,
+    RealOpenCodeConformanceTests,
+)
 
 
 if __name__ == "__main__":

@@ -14,14 +14,20 @@ a direct task can never impersonate a plan.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import os
 import json
+import shlex
+import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, chdir, contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 
@@ -112,6 +118,29 @@ SUPPORTED_PROFILE_MARKERS = (
     PurePosixPath("scripts/check-copier-template.py"),
     PurePosixPath(".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"),
 )
+
+# A new task worktree of a uv-locked project gets its own environment synced
+# exactly to the lock file before it is reported. The sync never downloads an
+# interpreter, runs with the worktree as its working directory, ignores an
+# inherited environment, project or cache selection, and names the default user
+# cache explicitly, so no variable or configuration file can move its
+# persistent writes away from the worktree's .venv and that cache.
+UV_PROJECT_FILES = ("pyproject.toml", "uv.lock")
+UV_SYNC_ARGUMENTS = ("sync", "--locked", "--no-python-downloads")
+UV_CHECK_ARGUMENTS = ("sync", "--locked", "--check", "--no-python-downloads")
+UV_ISOLATED_VARIABLES = (
+    "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_CACHE_DIR", "UV_NO_CACHE",
+)
+# The default user cache is what uv reports with every configuration file and
+# every cache-selecting variable ignored.
+UV_CACHE_RESOLUTION_ARGUMENTS = ("--no-config", "cache", "dir")
+UV_CACHE_RESOLUTION_EXCLUDED = ("UV_CONFIG_FILE",)
+UV_CACHE_RESOLUTION_TIMEOUT_SECONDS = 30
+SESSION_MEMBER_ENVIRONMENT_REASON = (
+    "schema-2 member worktree is not provisioned, because member retirement "
+    "refuses ignored files such as .venv"
+)
+UV_SYNC_TIMEOUT_SECONDS = 600
 
 
 def validate_allowed_root(raw: str, repository: Path) -> Path:
@@ -219,7 +248,9 @@ def resolve_task(repository: Path, args: argparse.Namespace, start_commit: str) 
     if plan_selected:
         return plan_task(committed_plan(repository, plan_selected, start_commit))
     purpose = getattr(args, "purpose", None) or "bounded direct task"
-    return direct_task(direct_selected, purpose)
+    task = direct_task(direct_selected, purpose)
+    guard.validate_task(task)
+    return task
 
 
 def task_at_commit(repository: Path, task: dict[str, Any], start_commit: str) -> dict[str, Any]:
@@ -330,15 +361,63 @@ def reject_checkout_filters(repository: Path, start_commit: str) -> None:
             raise WorktreeError("managed worktree creation rejects checkout filters")
 
 
-def verify_history(repository: Path, start: str, accepted: str, tip: str) -> None:
+def validate_accepted_base(
+    repository: Path,
+    start: str,
+    tip: str,
+    ref: str | None,
+    commit: str | None,
+) -> dict[str, str] | None:
+    """Check a parent-selected source; never accept or fetch it."""
+
+    if ref is None and commit is None:
+        return None
+    if (
+        not isinstance(ref, str)
+        or not isinstance(commit, str)
+        or not ref.startswith("refs/remotes/origin/")
+        or ref == "refs/remotes/origin/HEAD"
+        or OID_RE.fullmatch(commit) is None
+        or git(repository, "check-ref-format", ref, check=False).returncode != 0
+    ):
+        raise WorktreeError("accepted base requires a full origin branch ref and commit")
+    if git(repository, "symbolic-ref", "--quiet", ref, check=False).returncode != 1:
+        raise WorktreeError("accepted base ref must be direct, not symbolic")
+    observed = git(repository, "show-ref", "--verify", "--hash", ref, check=False)
+    if observed.returncode != 0 or observed.stdout.decode("ascii", "strict").strip() != commit:
+        raise WorktreeError("accepted base ref no longer matches the selected commit")
+    if git_text(repository, "cat-file", "-t", commit) != "commit":
+        raise WorktreeError("accepted base must identify a commit object")
+    if not is_ancestor(repository, commit, tip):
+        raise WorktreeError("managed tip does not contain the accepted base")
+    if git(repository, "merge-base", start, commit, check=False).returncode != 0:
+        raise WorktreeError("accepted base does not share the bound task history")
+    return {"ref": ref, "commit": commit}
+
+
+def verify_history(
+    repository: Path,
+    start: str,
+    accepted: str,
+    tip: str,
+    accepted_base: dict[str, str] | None = None,
+) -> None:
     if not is_ancestor(repository, start, accepted) or not is_ancestor(repository, accepted, tip):
         raise WorktreeError("managed branch history no longer contains the bound commits")
-    payload = git_text(repository, "rev-list", "--parents", f"{accepted}..{tip}")
+    lower = start if accepted_base is not None else accepted
+    payload = git_text(repository, "rev-list", "--parents", f"{lower}..{tip}")
+    additional_history = False
     for line in payload.splitlines():
         fields = line.split()
         for parent in fields[1:]:
             if not is_ancestor(repository, start, parent):
-                raise WorktreeError("managed branch contains unrelated merged history")
+                if accepted_base is None or not is_ancestor(
+                    repository, parent, accepted_base["commit"]
+                ):
+                    raise WorktreeError("managed branch contains unrelated merged history")
+                additional_history = True
+    if accepted_base is not None and not additional_history:
+        raise WorktreeError("managed history does not need an accepted base allowance")
 
 
 def validate_lease(owner: dict[str, Any], requested_owner: str, now: int) -> None:
@@ -566,6 +645,195 @@ def normalize_required_hook_modes(
 
     for relative in required_hooks:
         normalize_hook_mode(worktree, relative)
+
+
+def environment_retry_command(worktree: Path) -> str:
+    """The exact command that repeats the locked sync for a kept worktree.
+
+    It refuses a .venv symbolic link before uv can write through it, so
+    following it never writes outside the worktree's own .venv.
+    """
+
+    unset = " ".join(f"-u {name}" for name in UV_ISOLATED_VARIABLES)
+    resolution_unset = " ".join(
+        f"-u {name}" for name in (*UV_ISOLATED_VARIABLES, *UV_CACHE_RESOLUTION_EXCLUDED)
+    )
+    return (
+        f"cd {shlex.quote(str(worktree))} && test ! -L .venv && "
+        f'cache="$(env {resolution_unset} uv {" ".join(UV_CACHE_RESOLUTION_ARGUMENTS)})" && '
+        f'env {unset} uv {" ".join(UV_SYNC_ARGUMENTS)} --cache-dir "$cache"'
+    )
+
+
+def absent_project_files(worktree: Path) -> dict[str, Any] | None:
+    """The skip outcome for a checkout that is not a uv-locked project."""
+
+    absent = [name for name in UV_PROJECT_FILES if not os.path.lexists(worktree / name)]
+    if not absent:
+        return None
+    return {"status": "skipped", "reason": " and ".join(absent) + " absent from the checkout"}
+
+
+def environment_failure(worktree: Path, reason: str) -> dict[str, Any]:
+    return {
+        "status": "failed",
+        "reason": reason,
+        "retry_command": environment_retry_command(worktree),
+    }
+
+
+def default_user_cache(
+    uv: str, worktree: Path, environment: dict[str, str]
+) -> tuple[str | None, str | None]:
+    """Resolve the default user uv cache; return it or why it could not be resolved."""
+
+    command = "uv " + " ".join(UV_CACHE_RESOLUTION_ARGUMENTS)
+    try:
+        resolved = subprocess.run(
+            [uv, *UV_CACHE_RESOLUTION_ARGUMENTS],
+            cwd=worktree,
+            env={
+                name: value
+                for name, value in environment.items()
+                if name not in UV_CACHE_RESOLUTION_EXCLUDED
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=UV_CACHE_RESOLUTION_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, (
+            f"{command} did not finish within {UV_CACHE_RESOLUTION_TIMEOUT_SECONDS} seconds"
+        )
+    except OSError as exc:
+        return None, f"uv could not be started: {exc}"
+    cache = resolved.stdout.strip()
+    if resolved.returncode != 0 or "\n" in cache or not os.path.isabs(cache):
+        return None, f"{command} did not report an absolute default user cache"
+    return cache, None
+
+
+def run_isolated_uv(worktree: Path, arguments: tuple[str, ...]) -> str | None:
+    """Run one bounded uv command in the worktree; return why it failed, if it did."""
+
+    uv = shutil.which("uv")
+    if uv is None:
+        return "uv is not installed or not on PATH"
+    command = "uv " + " ".join(arguments)
+    environment = {
+        name: value for name, value in os.environ.items() if name not in UV_ISOLATED_VARIABLES
+    }
+    cache, failure = default_user_cache(uv, worktree, environment)
+    if cache is None:
+        return failure
+    try:
+        # uv progress goes to descriptor 2 so the JSON report stays the only
+        # stdout, whatever object currently stands in for sys.stderr.
+        process = subprocess.Popen(
+            [uv, *arguments, "--cache-dir", cache],
+            cwd=worktree,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=2,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return f"uv could not be started: {exc}"
+    try:
+        returncode = process.wait(timeout=UV_SYNC_TIMEOUT_SECONDS)
+    except BaseException as exc:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return f"{command} did not finish within {UV_SYNC_TIMEOUT_SECONDS} seconds"
+        raise
+    if returncode != 0:
+        return f"{command} exited with status {returncode}"
+    return None
+
+
+def provision_environment(worktree: Path) -> dict[str, Any]:
+    """Sync a newly created worktree's .venv exactly to its committed uv.lock.
+
+    A checkout without both project files is left exactly as before. Every
+    other outcome that is not a completed sync is reported as a failure with
+    the retry command, so an unprovisioned worktree is never silently used.
+    """
+
+    skipped = absent_project_files(worktree)
+    if skipped is not None:
+        return skipped
+    venv = worktree / ".venv"
+    if os.path.lexists(venv):
+        return environment_failure(worktree, ".venv already exists in the new checkout")
+    failure = run_isolated_uv(worktree, UV_SYNC_ARGUMENTS)
+    if failure is not None:
+        return environment_failure(worktree, failure)
+    if venv.is_symlink() or not venv.is_dir():
+        return environment_failure(
+            worktree, "uv sync --locked did not create the worktree's .venv directory"
+        )
+    return {
+        "status": "synced",
+        "command": "uv " + " ".join(UV_SYNC_ARGUMENTS),
+        "environment": str(venv),
+    }
+
+
+def resumed_environment(worktree: Path) -> dict[str, Any]:
+    """Refuse to resume a uv-locked worktree whose .venv does not match uv.lock.
+
+    Resuming never re-syncs, so a creation whose sync failed, timed out or was
+    killed would otherwise hand back a missing or partial environment as if it
+    were ready. uv's own read-only check decides instead of the mere presence
+    of a .venv directory, and the retry command clears the refusal.
+    """
+
+    skipped = absent_project_files(worktree)
+    if skipped is not None:
+        return skipped
+    if (worktree / ".venv").is_symlink():
+        return environment_failure(
+            worktree, "the worktree's .venv is a symbolic link; remove it before retrying"
+        )
+    failure = run_isolated_uv(worktree, UV_CHECK_ARGUMENTS)
+    if failure is not None:
+        return environment_failure(
+            worktree, f"resumed worktree's .venv is not synced to uv.lock: {failure}"
+        )
+    return {
+        "status": "skipped",
+        "reason": "resumed worktree is not re-synced; uv sync --locked --check confirmed its .venv",
+    }
+
+
+def session_member_worktree(repository: Path, args: argparse.Namespace) -> bool:
+    group = guard.parallel_group_module()
+    if group is None:
+        return False
+    try:
+        return group.session_enrolment(repository, getattr(args, "plan", None)) is not None
+    except group.GroupError as exc:
+        raise WorktreeError(str(exc)) from exc
+
+
+def report_environment_failure(result: dict[str, Any]) -> None:
+    """Refuse a worktree whose locked environment could not be synced."""
+
+    environment = result["environment"]
+    if environment["status"] != "failed":
+        return
+    raise WorktreeError(
+        f"task worktree environment provisioning failed: {environment['reason']}. "
+        f"The worktree {result['worktree']} and its ownership record were kept; "
+        f"retry the locked sync with: {environment['retry_command']}"
+    )
 
 
 def create_worktree(
@@ -834,6 +1102,7 @@ def reject_retired_record(paths: dict[str, Path]) -> None:
 
 
 def create(args: argparse.Namespace) -> None:
+    refuse_session_operation(args, "create")
     repository = repository_root()
     allowed_root = resolve_allowed_root(repository, args.allowed_root)
     target = validate_target(args.worktree, allowed_root, must_exist=False, allow_existing=True)
@@ -863,12 +1132,16 @@ def create(args: argparse.Namespace) -> None:
             paths,
             identity,
         )
-    print(
-        json.dumps(
-            {"operation": "create", "record": str(paths["record"]), **record},
-            sort_keys=True,
-        )
-    )
+        environment = provision_environment(Path(record["worktree_path"]))
+    result = {
+        "operation": "create",
+        "record": str(paths["record"]),
+        **record,
+        "worktree": record["worktree_path"],
+        "environment": environment,
+    }
+    print(json.dumps(result, sort_keys=True))
+    report_environment_failure(result)
 
 
 def refresh_lease(
@@ -878,6 +1151,9 @@ def refresh_lease(
     paths: dict[str, Path],
     owner_id: str,
     lease_seconds: int,
+    *,
+    accepted_base_ref: str | None = None,
+    accepted_base_commit: str | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Rebind an existing task worktree to the requesting owner."""
 
@@ -889,15 +1165,20 @@ def refresh_lease(
             raise WorktreeError("interrupted resume journal has different bound facts")
         if pending["owner"]["id"] != owner_id and record["owner"]["lease_expires_at"] > now:
             raise WorktreeError("interrupted resume belongs to a different owner")
-        paths["journal"].unlink()
     validate_lease(record["owner"], owner_id, now)
     target, tip = verify_record_context(repository, allowed_root, record)
-    verify_history(repository, record["start_commit"], record["accepted_tip"], tip)
+    accepted_base = validate_accepted_base(
+        repository, record["start_commit"], tip, accepted_base_ref, accepted_base_commit
+    )
+    verify_history(
+        repository, record["start_commit"], record["accepted_tip"], tip, accepted_base
+    )
     bound_task = task_at_commit(repository, record["task"], record["start_commit"])
     if bound_task != record["task"]:
         raise WorktreeError("bound task identity changed or mismatched")
     updated = dict(record)
-    updated["accepted_tip"] = tip
+    if accepted_base is None:
+        updated["accepted_tip"] = tip
     updated["owner"] = {"id": owner_id, "lease_expires_at": now + lease_seconds}
     updated = add_content_digest(updated)
     atomic_write(paths["journal"], updated)
@@ -925,17 +1206,24 @@ def read_task_record(paths: dict[str, Path]) -> dict:
         ) from exc
 
 
-def prepare(args: argparse.Namespace) -> None:
+def prepare_ungrouped(args: argparse.Namespace, *, emit: bool = True) -> dict[str, Any]:
     """Create or resume the task worktree without another owner prompt."""
 
     repository = repository_root()
-    allowed_root = resolve_allowed_root(repository, args.allowed_root)
     start_commit = git_text(repository, "rev-parse", "--verify", "HEAD^{commit}")
     task = resolve_task(repository, args, start_commit)
     source_ref = current_source_ref(repository, args.source_ref)
     identity = repository_identity(repository)
     paths = metadata_paths(identity, task)
+    explicit_base = (
+        getattr(args, "accepted_base_ref", None) is not None
+        or getattr(args, "accepted_base_commit", None) is not None
+    )
+    if explicit_base and not paths["record"].exists():
+        raise WorktreeError("accepted base requires an existing serial task record")
+    allowed_root = resolve_allowed_root(repository, args.allowed_root)
     ensure_metadata_directory(paths["directory"])
+    session_member = session_member_worktree(repository, args)
     with locked_file(paths["lock"]):
         if paths["record"].exists():
             record = read_task_record(paths)
@@ -946,10 +1234,10 @@ def prepare(args: argparse.Namespace) -> None:
                 paths,
                 args.owner_id,
                 args.lease_seconds,
+                accepted_base_ref=getattr(args, "accepted_base_ref", None),
+                accepted_base_commit=getattr(args, "accepted_base_commit", None),
             )
-            print(
-                json.dumps(
-                    {
+            result = {
                         "operation": "prepare",
                         "outcome": "resumed",
                         "record": str(paths["record"]),
@@ -957,12 +1245,21 @@ def prepare(args: argparse.Namespace) -> None:
                         "branch_ref": updated["branch_ref"],
                         "source_ref": updated["source_ref"],
                         "task": task_label(updated["task"]),
-                        "accepted_tip": tip,
-                    },
-                    sort_keys=True,
-                )
-            )
-            return
+                        "accepted_tip": updated["accepted_tip"],
+                        "environment": (
+                            {"status": "skipped", "reason": SESSION_MEMBER_ENVIRONMENT_REASON}
+                            if session_member
+                            else resumed_environment(target)
+                        ),
+                    }
+            if explicit_base:
+                result["current_tip"] = tip
+            if emit:
+                print(json.dumps(result, sort_keys=True))
+            report_environment_failure(result)
+            return result
+        if explicit_base:
+            raise WorktreeError("accepted base requires an existing serial task record")
         reject_retired_record(paths)
         default_target, default_branch = default_placement(task, allowed_root)
         target = validate_target(
@@ -989,9 +1286,12 @@ def prepare(args: argparse.Namespace) -> None:
             paths,
             identity,
         )
-    print(
-        json.dumps(
-            {
+        environment = (
+            {"status": "skipped", "reason": SESSION_MEMBER_ENVIRONMENT_REASON}
+            if session_member
+            else provision_environment(Path(record["worktree_path"]))
+        )
+    result = {
                 "operation": "prepare",
                 "outcome": "created",
                 "record": str(paths["record"]),
@@ -1000,10 +1300,44 @@ def prepare(args: argparse.Namespace) -> None:
                 "source_ref": record["source_ref"],
                 "task": task_label(record["task"]),
                 "accepted_tip": record["accepted_tip"],
-            },
-            sort_keys=True,
+                "environment": environment,
+            }
+    if emit:
+        print(json.dumps(result, sort_keys=True))
+    report_environment_failure(result)
+    return result
+
+
+def prepare(args: argparse.Namespace) -> None:
+    if not prepare_session_member(args, resume=False):
+        prepare_ungrouped(args)
+
+
+def prepare_session_member(args: argparse.Namespace, *, resume: bool) -> bool:
+    group = guard.parallel_group_module()
+    if group is None:
+        return False
+    try:
+        return group.session_member_prepare(group.worktree_manager(), args, resume=resume)
+    except group.GroupError as exc:
+        raise WorktreeError(str(exc)) from exc
+
+
+def refuse_session_operation(args: argparse.Namespace, operation: str) -> None:
+    group = guard.parallel_group_module()
+    if group is None:
+        return
+    try:
+        enrolled = group.session_enrolment(repository_root(), args.plan)
+    except group.GroupError as exc:
+        raise WorktreeError(str(exc)) from exc
+    if enrolled is not None:
+        raise WorktreeError(
+            f"schema-2 member {operation} is closed; a member session implements in "
+            "its session-bound worktree and hands its frozen result to integration "
+            "through the adapter member-ready operation. "
+            "Members never publish, accept or retire their own result."
         )
-    )
 
 
 def load_bound_record(
@@ -1049,30 +1383,48 @@ def inspect_record(args: argparse.Namespace) -> None:
     allowed_root, record, paths = load_bound_record(
         repository, args, allow_resume_journal=True
     )
-    target, tip = verify_record_context(repository, allowed_root, record)
-    verify_history(repository, record["start_commit"], record["accepted_tip"], tip)
-    pending_resume = paths["journal"].exists()
-    if pending_resume:
-        pending = read_record(paths["journal"])
-        immutable_keys = RECORD_KEYS - {"accepted_tip", "owner", "content_digest"}
-        if any(pending[key] != record[key] for key in immutable_keys):
-            raise WorktreeError("interrupted resume journal has different bound facts")
-    print(
-        json.dumps(
-            {
-                "operation": "inspect",
-                "record": record,
-                "current_tip": tip,
-                "status_digest": status_digest(target),
-                "lease_active": record["owner"]["lease_expires_at"] > int(time.time()),
-                "pending_resume": pending_resume,
-            },
-            sort_keys=True,
-        )
+    explicit_base = (
+        getattr(args, "accepted_base_ref", None) is not None
+        or getattr(args, "accepted_base_commit", None) is not None
     )
+    with locked_file(paths["lock"]) if explicit_base else nullcontext():
+        if explicit_base:
+            record = read_task_record(paths)
+        target, tip = verify_record_context(repository, allowed_root, record)
+        accepted_base = validate_accepted_base(
+            repository,
+            record["start_commit"],
+            tip,
+            getattr(args, "accepted_base_ref", None),
+            getattr(args, "accepted_base_commit", None),
+        )
+        verify_history(
+            repository, record["start_commit"], record["accepted_tip"], tip, accepted_base
+        )
+        pending_resume = paths["journal"].exists()
+        if pending_resume:
+            pending = read_record(paths["journal"])
+            immutable_keys = RECORD_KEYS - {"accepted_tip", "owner", "content_digest"}
+            if any(pending[key] != record[key] for key in immutable_keys):
+                raise WorktreeError("interrupted resume journal has different bound facts")
+        print(
+            json.dumps(
+                {
+                    "operation": "inspect",
+                    "record": record,
+                    "current_tip": tip,
+                    "status_digest": status_digest(target),
+                    "lease_active": record["owner"]["lease_expires_at"] > int(time.time()),
+                    "pending_resume": pending_resume,
+                },
+                sort_keys=True,
+            )
+        )
 
 
 def resume(args: argparse.Namespace) -> None:
+    if prepare_session_member(args, resume=True):
+        return
     repository = repository_root()
     allowed_root, record, paths = load_bound_record(
         repository, args, allow_resume_journal=True
@@ -1080,22 +1432,24 @@ def resume(args: argparse.Namespace) -> None:
     with locked_file(paths["lock"]):
         record = read_task_record(paths)
         updated, target, tip = refresh_lease(
-            repository, allowed_root, record, paths, args.owner_id, args.lease_seconds
+            repository, allowed_root, record, paths, args.owner_id, args.lease_seconds,
+            accepted_base_ref=getattr(args, "accepted_base_ref", None),
+            accepted_base_commit=getattr(args, "accepted_base_commit", None),
         )
-    print(
-        json.dumps(
-            {
-                "operation": "resume",
-                "record": str(paths["record"]),
-                "worktree": str(target),
-                "branch_ref": updated["branch_ref"],
-                "source_ref": updated["source_ref"],
-                "accepted_tip": tip,
-                "status_digest": status_digest(target),
-            },
-            sort_keys=True,
-        )
-    )
+    result = {
+        "operation": "resume",
+        "record": str(paths["record"]),
+        "worktree": str(target),
+        "branch_ref": updated["branch_ref"],
+        "source_ref": updated["source_ref"],
+        "accepted_tip": updated["accepted_tip"],
+        "status_digest": status_digest(target),
+        "environment": resumed_environment(target),
+    }
+    if getattr(args, "accepted_base_ref", None) is not None:
+        result["current_tip"] = tip
+    print(json.dumps(result, sort_keys=True))
+    report_environment_failure(result)
 
 
 EVIDENCE_DIRECTORIES = (".agent-logs", ".agent-artifacts")
@@ -1114,6 +1468,71 @@ PUBLICATION_KEYS = {
 def worktree_is_clean(worktree: Path) -> bool:
     payload = git(worktree, "status", "--porcelain", "--untracked-files=all", "-z").stdout
     return payload.strip(b"\0") == b""
+
+
+def require_frozen_result(worktree: Path, tree: str) -> None:
+    """Require the worktree to still hold exactly one frozen result tree.
+
+    A member session hands off staged and untracked work that its integration
+    published without ever committing it here, so ordinary cleanliness would
+    refuse a worktree whose content is already safe. Matching the frozen tree
+    is the stronger fact: it proves nothing was added or changed after the
+    freeze integration verified and published.
+
+    Every comparison here is made total, because what this check admits is
+    then destroyed. Ignored files are enumerated rather than excluded, since a
+    local environment, credentials or an editor's state are exactly the
+    unrecoverable bytes an exclusion would hide. Submodules are forced visible
+    for the same reason: a dirty submodule is work, not noise.
+    """
+
+    index = git(
+        worktree,
+        "diff-index",
+        "--cached",
+        "--ignore-submodules=none",
+        "--quiet",
+        tree,
+        check=False,
+    )
+    if index.returncode != 0:
+        raise WorktreeError(
+            "the member worktree index no longer matches its frozen result; the "
+            "worktree is preserved"
+        )
+    working = git(
+        worktree, "diff-files", "--ignore-submodules=none", "--quiet", check=False
+    )
+    if working.returncode != 0:
+        raise WorktreeError(
+            "the member worktree changed after its frozen result; the worktree "
+            "is preserved"
+        )
+    untracked = git(worktree, "ls-files", "--others", "-z").stdout
+    if untracked.strip(b"\0") != b"":
+        raise WorktreeError(
+            "the member worktree gained untracked or ignored work after its "
+            "frozen result; the worktree is preserved"
+        )
+    nested = git(
+        worktree,
+        "submodule",
+        "foreach",
+        "--recursive",
+        "git status --porcelain --ignored",
+        check=False,
+    )
+    if nested.returncode != 0:
+        raise WorktreeError(
+            "the member worktree submodules cannot be inspected; the worktree "
+            "is preserved"
+        )
+    for line in nested.stdout.decode("utf-8", "replace").splitlines():
+        if line.strip() and not line.startswith("Entering "):
+            raise WorktreeError(
+                "a member worktree submodule holds work after its frozen "
+                "result; the worktree is preserved"
+            )
 
 
 def load_restructure_module():
@@ -1339,9 +1758,12 @@ def relocate_evidence(target: Path, destination_root: Path, slug: str) -> list[s
 
 
 def publication_journal(
-    record: dict[str, Any], accepted_commit: str, source_tip_before: str
+    record: dict[str, Any],
+    accepted_commit: str,
+    source_tip_before: str,
+    accepted_base: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    value = {
         "operation": "publish",
         "repository_identity": record["repository_identity"],
         "task": record["task"],
@@ -1351,6 +1773,9 @@ def publication_journal(
         "source_tip_before": source_tip_before,
         "accepted_commit": accepted_commit,
     }
+    if accepted_base is not None:
+        value["accepted_base"] = accepted_base
+    return value
 
 
 def read_publication_journal(path: Path) -> dict[str, Any]:
@@ -1363,13 +1788,68 @@ def read_publication_journal(path: Path) -> dict[str, Any]:
     if len(data) > MAX_RECORD_BYTES:
         raise WorktreeError("publication journal exceeds the size limit")
     value = json.loads(data.decode("utf-8"), object_pairs_hook=guard.reject_duplicate_json_keys)
+    if not isinstance(value, dict):
+        raise WorktreeError("publication journal schema is invalid")
     unsigned = dict(value)
     observed = unsigned.pop("content_digest", None)
-    if set(unsigned) != PUBLICATION_KEYS:
+    if set(unsigned) - {"accepted_base"} != PUBLICATION_KEYS:
         raise WorktreeError("publication journal schema is invalid")
     if observed != digest_bytes(canonical_json(unsigned)):
         raise WorktreeError("publication journal digest does not match its content")
+    if "accepted_base" in unsigned:
+        base = unsigned["accepted_base"]
+        if (
+            not isinstance(base, dict)
+            or set(base) != {"ref", "commit"}
+            or not isinstance(base["ref"], str)
+            or not isinstance(base["commit"], str)
+            or not base["ref"].startswith("refs/remotes/origin/")
+            or base["ref"] == "refs/remotes/origin/HEAD"
+            or OID_RE.fullmatch(base["commit"]) is None
+            or git(path.parent, "check-ref-format", base["ref"], check=False).returncode != 0
+        ):
+            raise WorktreeError("publication journal accepted base is invalid")
     return unsigned
+
+
+def quarantine_worktree(target: Path) -> Path:
+    """Move one worktree to a private sibling path Git still resolves.
+
+    Removal needs the worktree registered, so the quarantine stays inside the
+    same parent and is re-registered by path. The name is private to this
+    transaction, so a concurrent preparation for the same task finds the
+    original path absent rather than usable.
+    """
+
+    quarantine = target.with_name(f".{target.name}.retiring-{os.getpid()}")
+    if quarantine.exists() or quarantine.is_symlink():
+        raise WorktreeError("a previous retirement quarantine is still present")
+    target.rename(quarantine)
+    moved = git(quarantine, "worktree", "repair", check=False)
+    if moved.returncode != 0:
+        release_quarantine(quarantine, target)
+        raise WorktreeError(
+            "the member worktree could not be quarantined for removal; the "
+            "worktree is preserved"
+        )
+    return quarantine
+
+
+def release_quarantine(quarantine: Path, target: Path) -> None:
+    """Return a quarantined worktree to the exact path it was registered at.
+
+    Preserving the directory is not enough: the quarantine re-registered it by
+    its temporary path, so restoring the bytes without repairing that
+    registration would leave the task unusable after a refusal.
+    """
+
+    quarantine.rename(target)
+    repaired = git(target, "worktree", "repair", check=False)
+    if repaired.returncode != 0:
+        raise WorktreeError(
+            "the preserved member worktree could not be re-registered at its "
+            f"bound path {target}; repair it before retrying retirement"
+        )
 
 
 def retire_worktree(
@@ -1380,6 +1860,7 @@ def retire_worktree(
     *,
     anchor: Path | None = None,
     published: bool = False,
+    frozen_result_tree: str | None = None,
 ) -> None:
     """Remove the exact task worktree and its temporary local branch.
 
@@ -1400,9 +1881,29 @@ def retire_worktree(
     if anchor == target:
         raise WorktreeError("refusing to retire the pre-existing checkout")
     if target.exists():
-        if not worktree_is_clean(target):
-            raise WorktreeError("task worktree still holds uncommitted or untracked work")
-        git(anchor, "worktree", "remove", str(target))
+        if frozen_result_tree is not None:
+            # Checking and then forcing are two operations on a live path, and
+            # only the second is destructive. Moving the exact checked
+            # directory aside first closes that window: whatever arrives at the
+            # original path afterwards is no longer what gets removed, and the
+            # quarantined copy is rechecked where nothing else can reach it.
+            quarantine = quarantine_worktree(target)
+            try:
+                require_frozen_result(quarantine, frozen_result_tree)
+            except BaseException:
+                release_quarantine(quarantine, target)
+                raise
+            # The frozen result is already published, so removal discards a
+            # verified copy rather than unreviewed work.
+            git(anchor, "worktree", "remove", "--force", str(quarantine))
+            if quarantine.exists() or quarantine.is_symlink():
+                raise WorktreeError("quarantined member worktree remains after removal")
+        else:
+            if not worktree_is_clean(target):
+                raise WorktreeError(
+                    "task worktree still holds uncommitted or untracked work"
+                )
+            git(anchor, "worktree", "remove", str(target))
     git(anchor, "worktree", "prune")
     if target.exists() or target.is_symlink():
         raise WorktreeError("task worktree directory remains after removal")
@@ -1414,6 +1915,111 @@ def retire_worktree(
         raise WorktreeError("temporary task branch remains after deletion")
 
 
+@contextmanager
+def canonical_serial_publication(
+    record: dict[str, Any], target: Path, checkout: Path,
+    source_tip: str, accepted_commit: str,
+):
+    """Keep adopted serial acceptance current through the source-ref advance."""
+    if record["task"]["kind"] != PLAN_TASK:
+        yield
+        return
+    policy_path = "docs/agent/delegation-policy.json"
+    entries = git(checkout, "ls-tree", "-z", source_tip, "--", policy_path).stdout
+    if not entries:
+        yield
+        return
+    rows = [row for row in entries.split(b"\0") if row]
+    if len(rows) != 1 or rows[0].split(b" ", 1)[0] not in {b"100644", b"100755"}:
+        raise WorktreeError("published execution policy is not a regular Git file")
+    try:
+        policy = json.loads(git(checkout, "show", f"{source_tip}:{policy_path}").stdout)
+    except (ValueError, UnicodeError) as exc:
+        raise WorktreeError("published execution policy is invalid") from exc
+    if not isinstance(policy, dict):
+        raise WorktreeError("published execution policy is not an object")
+    if "controller_adoption_commit" not in policy:
+        if policy.get("policy_version") == "necessity-1":
+            raise WorktreeError("published prospective policy omits controller adoption")
+        yield
+        return
+    control = policy["controller_adoption_commit"]
+    if control is None:
+        # Seed/legacy installation retains its existing protocol, not a new
+        # prospective acceptance guarantee.
+        yield
+        return
+    if not isinstance(control, str) or len(control) != 40 or any(
+        char not in "0123456789abcdef" for char in control
+    ):
+        raise WorktreeError("published controller adoption is not an exact commit")
+    physical = Path(__file__).resolve()
+    script_repository = Path(git_text(physical.parent, "rev-parse", "--show-toplevel"))
+    relative = physical.relative_to(script_repository).as_posix()
+    if relative not in {
+        "scripts/manage-plan-worktrees.py",
+        ".project-agent-workflow/scripts/manage-plan-worktrees.py",
+    }:
+        raise WorktreeError("publication has no supported physical script layout")
+    controller_path = str(PurePosixPath(relative).with_name("plan-execution-state.py"))
+    raw = git(checkout, "show", f"{control}:{controller_path}").stdout
+    name = "_task_publication_controller"
+    previous_module = sys.modules.get(name)
+    previous_bytecode = sys.dont_write_bytecode
+    controller = ModuleType(name)
+    # Never execute candidate C or place an old copy elsewhere to evade its
+    # physical-file pin. The approved Git bytes verify this actual path.
+    controller.__file__ = str(target / controller_path)
+    sys.modules[name] = controller
+    sys.dont_write_bytecode = True
+    try:
+        exec(compile(raw, controller.__file__, "exec"), controller.__dict__)
+        try:
+            with chdir(checkout):
+                published = controller.necessity_policy(policy_path, source_tip, adopted=True)
+                controller.necessity_verify_control(published)
+            with ExitStack() as locks:
+                with chdir(target):
+                    index_lock = locks.enter_context(
+                        controller.necessity_read_lock(controller.necessity_index(target))
+                    )
+                    fcntl.flock(index_lock.fileno(), fcntl.LOCK_SH)
+                    pointer = controller.necessity_pointer(target)
+                    state_path = Path(pointer["state_path"])
+                    state_lock = locks.enter_context(controller.necessity_read_lock(state_path))
+                    fcntl.flock(state_lock.fileno(), fcntl.LOCK_SH)
+                    state = controller.read_state(state_path)
+                    if state["execution_policy"]["digest"] != published["digest"]:
+                        raise controller.StateError("publication policy differs from the current execution")
+                    controller.necessity_operation(
+                        SimpleNamespace(command="check", state=str(state_path),
+                            run_id=state["run_id"], operation="completion", plan=None,
+                            implementation_mode="parent_direct"),
+                        state,
+                    )
+                    committed = controller.git_output(
+                        target, "diff", "--binary", "--full-index", state["source_head"],
+                        accepted_commit, "--", *controller.plan_write_scope(state),
+                    )
+                    if controller.digest(committed) != state["accepted_candidate_digest"]:
+                        raise controller.StateError("publication commit differs from the accepted product")
+                if (git_text(target, "rev-parse", "HEAD") != accepted_commit
+                        or exact_ref_tip(target, record["branch_ref"]) != accepted_commit
+                        or not worktree_is_clean(target)):
+                    raise WorktreeError("task candidate changed before its source advance")
+                # Leave the producer cwd before yielding; later retirement can
+                # remove that directory. Both canonical locks remain held.
+                yield
+        except controller.StateError as exc:
+            raise WorktreeError(f"canonical serial publication refused: {exc}") from exc
+    finally:
+        sys.dont_write_bytecode = previous_bytecode
+        if previous_module is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous_module
+
+
 def publish(args: argparse.Namespace) -> None:
     """Publish the accepted commit, then retire this exact task worktree.
 
@@ -1423,6 +2029,7 @@ def publish(args: argparse.Namespace) -> None:
     worktree that still holds work.
     """
 
+    refuse_session_operation(args, "publication")
     repository = repository_root()
     allowed_root, record, paths = load_bound_record(repository, args, allow_resume_journal=True)
     with locked_file(paths["lock"]):
@@ -1430,7 +2037,16 @@ def publish(args: argparse.Namespace) -> None:
         now = int(time.time())
         validate_lease(record["owner"], args.owner_id, now)
         target, tip = verify_record_context(repository, allowed_root, record)
-        verify_history(repository, record["start_commit"], record["accepted_tip"], tip)
+        accepted_base = validate_accepted_base(
+            repository,
+            record["start_commit"],
+            tip,
+            getattr(args, "accepted_base_ref", None),
+            getattr(args, "accepted_base_commit", None),
+        )
+        verify_history(
+            repository, record["start_commit"], record["accepted_tip"], tip, accepted_base
+        )
         source_ref = record["source_ref"]
         branch_ref = record["branch_ref"]
         branch_short = branch_ref.removeprefix("refs/heads/")
@@ -1466,8 +2082,14 @@ def publish(args: argparse.Namespace) -> None:
                 or resumed["source_ref"] != source_ref
                 or resumed["worktree_path"] != record["worktree_path"]
                 or resumed["repository_identity"] != record["repository_identity"]
+                or resumed.get("accepted_base") != accepted_base
             ):
                 raise WorktreeError("an interrupted publication has different bound facts")
+        if accepted_base is not None:
+            validate_accepted_base(
+                repository, record["start_commit"], tip,
+                accepted_base["ref"], accepted_base["commit"],
+            )
         if retaining_transition:
             validate_retained_replan_transition(
                 target,
@@ -1490,14 +2112,21 @@ def publish(args: argparse.Namespace) -> None:
                 )
             if git_text(checkout, "rev-parse", "HEAD") != source_tip:
                 raise WorktreeError("the source checkout drifted from its branch tip")
-            if resumed is None:
-                atomic_write(
-                    journal_path,
-                    add_content_digest(
-                        publication_journal(record, accepted_commit, source_tip)
-                    ),
-                )
-            git(checkout, "merge", "--ff-only", accepted_commit)
+            with (nullcontext() if retaining_transition else canonical_serial_publication(
+                    record, target, checkout, source_tip, accepted_commit)):
+                if resumed is None:
+                    atomic_write(
+                        journal_path,
+                        add_content_digest(
+                            publication_journal(record, accepted_commit, source_tip, accepted_base)
+                        ),
+                    )
+                if accepted_base is not None:
+                    validate_accepted_base(
+                        repository, record["start_commit"], tip,
+                        accepted_base["ref"], accepted_base["commit"],
+                    )
+                git(checkout, "merge", "--ff-only", accepted_commit)
         observed = exact_ref_tip(repository, source_ref)
         if observed != accepted_commit and not (
             observed is not None and is_ancestor(repository, accepted_commit, observed)
@@ -1506,6 +2135,7 @@ def publish(args: argparse.Namespace) -> None:
         if git_text(checkout, "rev-parse", "HEAD") != observed:
             raise WorktreeError("the source checkout does not reflect the published commit")
         if retaining_transition:
+            guard.release_unwritten_plan_id_reservations(checkout, target)
             updated = dict(record)
             updated["accepted_tip"] = accepted_commit
             updated["owner"] = {
@@ -1534,6 +2164,7 @@ def publish(args: argparse.Namespace) -> None:
         retire_worktree(
             repository, target, branch_ref, branch_short, anchor=checkout, published=True
         )
+        guard.release_unwritten_plan_id_reservations(checkout, target)
         journal_path.unlink(missing_ok=True)
         # `publish` is the one command that runs with a resume journal present,
         # so it is also the one that can leave a journal behind with no record
@@ -1614,12 +2245,224 @@ def recover_stranded_record(
         git(anchor, "branch", "-D", branch_short)
     if exact_ref_tip(anchor, branch_ref) is not None:
         raise WorktreeError("temporary task branch remains after deletion")
+    guard.release_unwritten_plan_id_reservations(anchor, raw)
     paths["journal"].unlink(missing_ok=True)
     paths["publication"].unlink(missing_ok=True)
     paths["record"].unlink(missing_ok=True)
 
 
+INTEGRATION_AUTHORIZATION_SCHEMA_VERSION = 1
+INTEGRATION_AUTHORIZATION_KIND = "parallel_group_member_retirement"
+INTEGRATION_AUTHORIZATION_KEYS = (
+    "adapter_version",
+    "repository_identity",
+    "group_id",
+    "plan_path",
+    "member_worktree_path",
+    "member_branch_ref",
+    "member_head",
+    "member_result_tree",
+    "target_ref",
+    "published_commit",
+    "assembly_record_digest",
+    "assembled_patch_digest",
+    "handoff_record_digest",
+)
+
+
+def canonical_digest(value: Any) -> str:
+    """Digest one record exactly as the parallel-plan adapter digests it."""
+
+    import hashlib
+
+    payload = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def load_integration_authorization(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Read one integration-authored member retirement authorization.
+
+    A member session never retires its own worktree. Integration proves, with
+    bytes it verified itself, that this exact member result already reached the
+    group target, and only that proof reopens retirement for the member.
+    """
+
+    selected = getattr(args, "integration_authorization", None)
+    if not selected:
+        return None
+    path = Path(selected).expanduser().absolute()
+    if path.is_symlink() or not path.is_file():
+        raise WorktreeError("integration authorization must be a private regular file")
+    stat_result = path.stat()
+    if stat_result.st_uid != os.getuid():
+        raise WorktreeError("integration authorization belongs to another account")
+    if stat_result.st_mode & 0o077:
+        raise WorktreeError("integration authorization is group or world accessible")
+    try:
+        authorization = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise WorktreeError("integration authorization is not valid UTF-8 JSON") from exc
+    if not isinstance(authorization, dict):
+        raise WorktreeError("integration authorization must contain a JSON object")
+    if authorization.get("schema_version") != INTEGRATION_AUTHORIZATION_SCHEMA_VERSION:
+        raise WorktreeError("integration authorization must declare schema_version 1")
+    if authorization.get("authorization_kind") != INTEGRATION_AUTHORIZATION_KIND:
+        raise WorktreeError("integration authorization names another authorization kind")
+    missing = [
+        key for key in INTEGRATION_AUTHORIZATION_KEYS if key not in authorization
+    ]
+    if missing:
+        raise WorktreeError(
+            "integration authorization omits " + ", ".join(sorted(missing))
+        )
+    expected = canonical_digest(
+        {
+            key: value
+            for key, value in authorization.items()
+            if key != "authorization_digest"
+        }
+    )
+    if expected != authorization.get("authorization_digest"):
+        raise WorktreeError("integration authorization digest verification failed")
+    return authorization
+
+
+def verify_integration_authorization(
+    repository: Path,
+    args: argparse.Namespace,
+    record: dict[str, Any],
+    tip: str,
+    authorization: dict[str, Any],
+) -> None:
+    group = guard.parallel_group_module()
+    if group is None:
+        raise WorktreeError(
+            "integration authorization requires the installed parallel group authority"
+        )
+    try:
+        enrolled = group.session_enrolment(repository, args.plan)
+    except group.GroupError as exc:
+        raise WorktreeError(str(exc)) from exc
+    if enrolled is None:
+        raise WorktreeError(
+            "integration authorization applies only to a committed schema-2 member"
+        )
+    if authorization["group_id"] != enrolled["group_id"]:
+        raise WorktreeError("integration authorization names another execution group")
+    if authorization["plan_path"] != args.plan:
+        raise WorktreeError("integration authorization names another member plan")
+    if authorization["repository_identity"] != repository_identity(repository):
+        raise WorktreeError("integration authorization names another repository or clone")
+    if authorization["member_worktree_path"] != record["worktree_path"]:
+        raise WorktreeError("integration authorization names another member worktree")
+    if authorization["member_branch_ref"] != record["branch_ref"]:
+        raise WorktreeError("integration authorization names another member branch")
+    if authorization["member_head"] != tip:
+        # The member worktree moved after integration verified it, so the
+        # published descendant no longer describes everything this branch holds.
+        raise WorktreeError(
+            "the member worktree advanced after integration verified its result; "
+            "retirement is refused and the work is preserved"
+        )
+    published_commit = authorization["published_commit"]
+    if not authorization["member_result_tree"]:
+        raise WorktreeError("integration authorization names no frozen member result")
+    # The authorization is a file, and a self-digest names no author. The
+    # parent-owned group state is the fact that decides: it records this
+    # member's publication only for the authenticated integration session.
+    try:
+        state_path = group.session_state_path(repository, enrolled["group_id"])
+        state = group.read_state(state_path)
+        group.require_session_state(repository, state_path, state)
+        member = group.require_member(state, args.plan)
+    except group.GroupError as exc:
+        raise WorktreeError(
+            f"integration authorization has no live group publication: {exc}"
+        ) from exc
+    if not member["publication"]["published"]:
+        raise WorktreeError(
+            "the group authority records no publication for this member; the "
+            "member worktree is preserved"
+        )
+    if member["publication"]["commit"] != published_commit:
+        raise WorktreeError(
+            "integration authorization names another published commit than the "
+            "group authority recorded"
+        )
+    if member["handoff"] is None or (
+        member["handoff"]["record_digest"] != authorization["handoff_record_digest"]
+    ):
+        raise WorktreeError(
+            "integration authorization names another member handoff than the "
+            "group authority published"
+        )
+    # The authorization names the tree that retirement will approve for
+    # removal, so a self-selected tree would let a member freeze extra work
+    # after publication and have it deleted. The recorded handoff patch digest
+    # is the authority's own description of the published bytes, so the named
+    # tree must reproduce exactly that diff against the admitted baseline.
+    frozen = git(
+        repository,
+        "-c", "core.abbrev=40", "diff", "--binary", "--full-index", "--no-color",
+        "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+        member["base_commit"], authorization["member_result_tree"],
+        check=False,
+    )
+    if frozen.returncode != 0 or digest_bytes(frozen.stdout) != (
+        member["handoff"]["patch_digest"]
+    ):
+        raise WorktreeError(
+            "integration authorization names another member result than the "
+            "group authority published; the worktree is preserved"
+        )
+    recorded = any(
+        event["event_type"] == "member_published"
+        and event["detail"].get("plan_path") == args.plan
+        and event["detail"].get("assembly_digest")
+        == authorization["assembly_record_digest"]
+        for event in state["events"]
+    )
+    if not recorded:
+        raise WorktreeError(
+            "integration authorization names another assembled result than the "
+            "group authority published"
+        )
+    if exact_ref_tip(repository, authorization["target_ref"]) is None:
+        raise WorktreeError("integration authorization names an unknown target ref")
+    if not is_ancestor(repository, published_commit, authorization["target_ref"]):
+        raise WorktreeError(
+            "the authorized publication is not reachable from the group target; "
+            "the member worktree is preserved"
+        )
+    # A handoff records the binding as stopped the moment it proves the session
+    # process live, so the recorded state alone says nothing about now. Forced
+    # removal destroys whatever that process still holds open, so retirement
+    # requires the exact recorded incarnation to be gone.
+    binding = member["session_binding"]
+    if binding is None:
+        raise WorktreeError(
+            "the group authority records no member session for this worktree; "
+            "the worktree is preserved"
+        )
+    try:
+        exited = group.session_process_has_exited(binding["process_identity"])
+    except group.GroupError as exc:
+        raise WorktreeError(
+            f"the member session process cannot be verified: {exc}"
+        ) from exc
+    if not exited:
+        raise WorktreeError(
+            "the member session process is still running; stop it before "
+            "retirement and the worktree is preserved"
+        )
+
+
 def retire(args: argparse.Namespace) -> None:
+    authorization = load_integration_authorization(args)
+    if authorization is None:
+        refuse_session_operation(args, "retirement")
     """Retire a task worktree the current transaction did not publish.
 
     Retirement outside a successful publication stays explicit. A stopped
@@ -1637,7 +2480,12 @@ def retire(args: argparse.Namespace) -> None:
     )
     with locked_file(paths["lock"]):
         record = read_task_record(paths)
-        validate_lease(record["owner"], args.owner_id, int(time.time()))
+        if authorization is None:
+            validate_lease(record["owner"], args.owner_id, int(time.time()))
+        # An integration-authorized retirement replaces the owner lease with
+        # verified publication evidence: the member session owns this worktree
+        # and never releases it, so the authorization is the only fact that may
+        # remove it.
         if record["repository_identity"] != repository_identity(repository):
             raise WorktreeError("ownership record belongs to another repository or clone")
         if record["allowed_root"] != str(allowed_root):
@@ -1664,8 +2512,14 @@ def retire(args: argparse.Namespace) -> None:
         target, tip = verify_record_context(repository, allowed_root, record)
         branch_ref = record["branch_ref"]
         branch_short = branch_ref.removeprefix("refs/heads/")
-        source_tip = exact_ref_tip(repository, record["source_ref"])
-        published = source_tip is not None and is_ancestor(repository, tip, source_tip)
+        if authorization is not None:
+            verify_integration_authorization(
+                repository, args, record, tip, authorization
+            )
+            published = True
+        else:
+            source_tip = exact_ref_tip(repository, record["source_ref"])
+            published = source_tip is not None and is_ancestor(repository, tip, source_tip)
         if not published and not args.stopped:
             raise WorktreeError(
                 f"{branch_ref} is not reachable from {record['source_ref']}; publish it "
@@ -1683,7 +2537,16 @@ def retire(args: argparse.Namespace) -> None:
         relocated = relocate_evidence(
             target, checkout, PurePosixPath(record["worktree_path"]).name
         )
-        retire_worktree(repository, target, branch_ref, branch_short)
+        retire_worktree(
+            repository,
+            target,
+            branch_ref,
+            branch_short,
+            frozen_result_tree=(
+                authorization["member_result_tree"] if authorization else None
+            ),
+        )
+        guard.release_unwritten_plan_id_reservations(checkout, target)
         paths["journal"].unlink(missing_ok=True)
         paths["publication"].unlink(missing_ok=True)
         paths["record"].unlink(missing_ok=True)
@@ -1732,6 +2595,8 @@ def parser() -> argparse.ArgumentParser:
     prepare_parser.add_argument("--source-ref")
     prepare_parser.add_argument("--worktree")
     prepare_parser.add_argument("--branch")
+    prepare_parser.add_argument("--session-id")
+    prepare_parser.add_argument("--session-pid", type=int)
     prepare_parser.set_defaults(handler=prepare)
 
     inspect_parser = sub.add_parser("inspect")
@@ -1741,6 +2606,8 @@ def parser() -> argparse.ArgumentParser:
     resume_parser = sub.add_parser("resume")
     add_task_arguments(resume_parser)
     add_owner_arguments(resume_parser)
+    resume_parser.add_argument("--session-id")
+    resume_parser.add_argument("--session-pid", type=int)
     resume_parser.set_defaults(handler=resume)
 
     publish_parser = sub.add_parser("publish")
@@ -1750,11 +2617,21 @@ def parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--retain-worktree", action="store_true")
     publish_parser.add_argument("--transition-journal")
     publish_parser.set_defaults(handler=publish)
+    for command_parser in (prepare_parser, inspect_parser, resume_parser, publish_parser):
+        command_parser.add_argument(
+            "--accepted-base-ref",
+            help="Direct refs/remotes/origin/ branch already accepted by the parent; paired with --accepted-base-commit",
+        )
+        command_parser.add_argument(
+            "--accepted-base-commit",
+            help="Full parent-accepted base commit; existing ungrouped serial tasks only",
+        )
 
     retire_parser = sub.add_parser("retire")
     add_task_arguments(retire_parser)
     retire_parser.add_argument("--owner-id", default="parent")
     retire_parser.add_argument("--stopped", action="store_true")
+    retire_parser.add_argument("--integration-authorization")
     retire_parser.set_defaults(handler=retire)
     return root
 
@@ -1764,6 +2641,28 @@ def validate_arguments(args: argparse.Namespace) -> None:
         raise WorktreeError("owner id is invalid")
     if hasattr(args, "lease_seconds") and not 60 <= args.lease_seconds <= MAX_LEASE_SECONDS:
         raise WorktreeError(f"lease seconds must be between 60 and {MAX_LEASE_SECONDS}")
+    base_ref = getattr(args, "accepted_base_ref", None)
+    base_commit = getattr(args, "accepted_base_commit", None)
+    if base_ref is None and base_commit is None:
+        return
+    if base_ref is None or base_commit is None:
+        raise WorktreeError("--accepted-base-ref and --accepted-base-commit must be paired")
+    if (
+        getattr(args, "session_id", None) is not None
+        or getattr(args, "session_pid", None) is not None
+        or getattr(args, "retain_worktree", False)
+        or getattr(args, "transition_journal", None) is not None
+    ):
+        raise WorktreeError("accepted base is closed for session and retained transitions")
+    if getattr(args, "plan", None) is not None:
+        group = guard.parallel_group_module()
+        if group is not None:
+            try:
+                enrolled = group.enrolled_member(repository_root(), args.plan)
+            except group.GroupError as exc:
+                raise WorktreeError(str(exc)) from exc
+            if enrolled is not None:
+                raise WorktreeError("accepted base is closed for grouped task members")
 
 
 def main() -> int:

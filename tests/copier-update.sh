@@ -322,6 +322,16 @@ if grep -q '^  browser_run:$' "$browser_legacy_out/docs/agent/external-services.
   exit 1
 fi
 (cd "$browser_legacy_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
+test -f "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
+  "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/template/.project-agent-workflow/scripts/opencode_go_backend.py" \
+  "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_backend.py"
+cmp "$root/docs/agent/opencode-go.json" "$browser_legacy_out/docs/agent/opencode-go.json"
+if grep -q '^  opencode_go:$' "$browser_legacy_out/docs/agent/external-services.yaml"; then
+  echo "Copier update registered opencode_go in a project-owned older external-service policy" >&2
+  exit 1
+fi
 test -f "$browser_legacy_out/.agents/skills/browser-ops/SKILL.md"
 test -f "$browser_legacy_out/.project-agent-workflow/skills/browser-ops/references/browser-run-policy.md"
 test -f "$browser_legacy_out/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md"
@@ -329,18 +339,26 @@ test -f "$browser_legacy_out/.agents/skills/verify-copier-update/SKILL.md"
 test -f "$browser_legacy_out/.project-agent-workflow/skills/verify-copier-update/SKILL.md"
 test -x "$browser_legacy_out/.project-agent-workflow/skills/verify-copier-update/scripts/verify-copier-update.py"
 fixture_git "$browser_legacy_out" diff --check
+python3 "$root/tests/fixtures/orchestration/parent-authority-cli.py" \
+  "$browser_legacy_out/.project-agent-workflow/scripts/parent-authority.py"
 
 validator="$root/scripts/validate-copier-update.py"
 
 initial_copy="$tmp/non-git-initial-copy"
+validate_initial_copy() {
+  python3 "$validator" --initial-copy --destination "$initial_copy"
+}
+
 run_copier copy -q -f --trust --defaults --vcs-ref v1.2.2 \
   --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$initial_copy" >/dev/null
-python3 "$validator" --destination "$initial_copy" >/dev/null
+validate_initial_copy >/dev/null
+python3 "$root/tests/fixtures/orchestration/parent-authority-cli.py" \
+  "$initial_copy/.project-agent-workflow/scripts/parent-authority.py"
 test -x "$initial_copy/.project-agent-workflow/scripts/update-from-copier.sh"
 cmp "$validator" "$initial_copy/.project-agent-workflow/scripts/validate-copier-update.py"
 sed -i 's/^external_access_profile: restricted$/external_access_profile: task_scoped_default_allow/' \
   "$initial_copy/.copier-answers.yml"
-if python3 "$validator" --destination "$initial_copy" >/dev/null 2>&1; then
+if validate_initial_copy >/dev/null 2>&1; then
   echo "Copier validator accepted a task-scoped answer with a preserved version 1 policy" >&2
   exit 1
 fi
@@ -348,14 +366,14 @@ initial_policy="$initial_copy/docs/agent/external-services.yaml"
 initial_policy_backup="$tmp/non-git-initial-policy.yaml"
 cp "$initial_policy" "$initial_policy_backup"
 printf '%s\n' 'version: 2' 'access_profile: task_scoped_default_allow' >"$initial_policy"
-if python3 "$validator" --destination "$initial_copy" >/dev/null 2>&1; then
+if validate_initial_copy >/dev/null 2>&1; then
   echo "Copier validator accepted an incomplete version 2 external-service policy" >&2
   exit 1
 fi
 cp "$initial_policy_backup" "$initial_policy"
 sed -i 's/^external_access_profile: task_scoped_default_allow$/external_access_profile: restricted/' \
   "$initial_copy/.copier-answers.yml"
-python3 "$validator" --destination "$initial_copy" >/dev/null
+validate_initial_copy >/dev/null
 if "$initial_copy/.project-agent-workflow/scripts/update-from-copier.sh" -f >/dev/null 2>&1; then
   echo "Copier update wrapper accepted -f" >&2
   exit 1
@@ -595,8 +613,15 @@ if ! grep -q '^_commit: v1.4.2$' "$worker_contract_out/.copier-answers.yml"; the
   sed -n '1,12p' "$worker_contract_out/.copier-answers.yml" >&2
   exit 1
 fi
+# The v1.2.1 workspace-write worker still declares the retired Spark model.
+# The profile task leaves those exact bytes for the v1.4.2 migration, which
+# ends the worker read-only on Terra, while the Spark fast worker is replaced
+# in place.
 cmp "$root/template/.codex/agents/sequential_plan_worker.toml" \
   "$worker_contract_out/.codex/agents/sequential_plan_worker.toml"
+grep -q '^model = "gpt-5.6-terra"$' "$worker_contract_out/.codex/agents/sequential_plan_worker.toml"
+grep -q '^model = "gpt-5.6-terra"$' "$worker_contract_out/.codex/agents/fast_scoped_worker.toml"
+grep -q '^model_reasoning_effort = "medium"$' "$worker_contract_out/.codex/agents/fast_scoped_worker.toml"
 test "$worker_contract_agents_before" = "$(fixture_git "$worker_contract_out" hash-object AGENTS.md)"
 printf '\nUnexpected update overwrite.\n' >>"$worker_contract_out/AGENTS.md"
 if python3 "$validator" --destination "$worker_contract_out" >/dev/null 2>&1; then
@@ -604,6 +629,50 @@ if python3 "$validator" --destination "$worker_contract_out" >/dev/null 2>&1; th
   exit 1
 fi
 fixture_git "$worker_contract_out" restore AGENTS.md
+
+# gpt-5.3-codex-spark is retired, so an update replaces exactly that declared
+# model with gpt-5.6-terra in place. A declared non-medium reasoning effort
+# survives, and every other project-owned byte stays as committed.
+retired_model_out="$tmp/v141-to-current-retired-model"
+run_copier copy -q -f --trust --defaults --vcs-ref v1.4.1 \
+  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$retired_model_out" >/dev/null
+fixture_git "$retired_model_out" init -b main >/dev/null
+fixture_git "$retired_model_out" config user.email "ci@example.invalid"
+fixture_git "$retired_model_out" config user.name "CI"
+retired_fast_worker="$retired_model_out/.codex/agents/fast_scoped_worker.toml"
+retired_sequential_worker="$retired_model_out/.codex/agents/sequential_plan_worker.toml"
+sed -i 's/^model_reasoning_effort = "medium"$/model_reasoning_effort = "high"/' "$retired_fast_worker"
+printf '\nProject-owned retired-model policy marker.\n' >>"$retired_model_out/AGENTS.md"
+fixture_git "$retired_model_out" add -A
+fixture_git "$retired_model_out" commit -m "Create v1.4.1 retired-model fixture" >/dev/null
+grep -q '^model = "gpt-5.3-codex-spark"$' "$retired_fast_worker"
+grep -q '^model_reasoning_effort = "high"$' "$retired_fast_worker"
+grep -q '^model = "gpt-5.3-codex-spark"$' "$retired_sequential_worker"
+grep -q '^sandbox_mode = "read-only"$' "$retired_sequential_worker"
+retired_fast_expected="$tmp/v141-retired-fast-scoped-worker.toml"
+sed 's/^model = "gpt-5.3-codex-spark"$/model = "gpt-5.6-terra"/' "$retired_fast_worker" >"$retired_fast_expected"
+retired_sequential_expected="$tmp/v141-retired-sequential-worker.toml"
+sed 's/^model = "gpt-5.3-codex-spark"$/model = "gpt-5.6-terra"/' "$retired_sequential_worker" >"$retired_sequential_expected"
+run_copier update -q --trust --defaults --vcs-ref v1.4.2 "$retired_model_out" >/dev/null
+grep -q '^_commit: v1.4.2$' "$retired_model_out/.copier-answers.yml"
+cmp "$retired_fast_expected" "$retired_fast_worker"
+cmp "$retired_sequential_expected" "$retired_sequential_worker"
+cmp "$root/template/.codex/agents/sequential_plan_worker.toml" "$retired_sequential_worker"
+retired_changed_profiles=$(fixture_git "$retired_model_out" diff --name-only HEAD -- .codex/agents)
+if [ "$retired_changed_profiles" != "$(printf '%s\n%s' \
+  .codex/agents/fast_scoped_worker.toml .codex/agents/sequential_plan_worker.toml)" ]; then
+  echo "retired-model update changed an unexpected agent profile: $retired_changed_profiles" >&2
+  exit 1
+fi
+if ! fixture_git "$retired_model_out" diff --quiet HEAD -- AGENTS.md README.md docs; then
+  echo "retired-model update changed project-owned policy bytes" >&2
+  exit 1
+fi
+python3 "$validator" --destination "$retired_model_out" >/dev/null
+if grep -q 'gpt-5.3-codex-spark' "$retired_model_out"/.codex/agents/*.toml; then
+  echo "retired-model update left a seeded profile on gpt-5.3-codex-spark" >&2
+  exit 1
+fi
 
 wrapper_self_update_out="$tmp/v141-to-current-wrapper-self-update"
 wrapper_self_update_cwd="$tmp/v141-wrapper-outside-cwd"
@@ -650,6 +719,44 @@ if (cd "$wrapper_self_update_out" && \
   echo "Copier update helper accepted -f" >&2
   exit 1
 fi
+# A generated seed grants no authority. Its project-owned adoption must survive
+# the next real update together with local product/history and validation data.
+python3 - "$wrapper_self_update_out/docs/agent/delegation-policy.json" <<'EOF_EMPTY_POLICY'
+import json
+import sys
+from pathlib import Path
+value = json.loads(Path(sys.argv[1]).read_text())
+assert value["owner_instruction"] is None
+assert value["owner_source"] is None
+assert value["controller_adoption_commit"] is None
+EOF_EMPTY_POLICY
+fixture_git "$wrapper_self_update_out" add -A
+fixture_git "$wrapper_self_update_out" commit -qm "Install current offline fixture controller"
+fixture_controller_commit=$(fixture_git "$wrapper_self_update_out" rev-parse HEAD)
+python3 - "$wrapper_self_update_out" "$fixture_controller_commit" <<'EOF_ADOPTED_POLICY'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+path = root / "docs/agent/delegation-policy.json"
+value = json.loads(path.read_text())
+value.update(owner_instruction="Continue necessary review and correction without repetition ceilings in this offline preservation fixture only.",
+             owner_source="offline fixture; no real operational adoption", controller_adoption_commit=sys.argv[2])
+path.write_text(json.dumps(value, sort_keys=True) + "\n")
+(root / "project-owned-necessity.txt").write_text("retained project product\n")
+(root / "docs/plan/checked").mkdir(parents=True, exist_ok=True)
+(root / "docs/plan/checked/necessity-history.txt").write_text("retained project history\n")
+(root / "docs/agent/necessity-validation.sh").write_text("#!/bin/sh\nset -eu\ntest -f project-owned-necessity.txt\n")
+EOF_ADOPTED_POLICY
+necessity_policy_before="$tmp/necessity-policy-before.json"
+necessity_product_before="$tmp/necessity-product-before.txt"
+necessity_history_before="$tmp/necessity-history-before.txt"
+necessity_validation_before="$tmp/necessity-validation-before.sh"
+cp "$wrapper_self_update_out/docs/agent/delegation-policy.json" "$necessity_policy_before"
+cp "$wrapper_self_update_out/project-owned-necessity.txt" "$necessity_product_before"
+cp "$wrapper_self_update_out/docs/plan/checked/necessity-history.txt" "$necessity_history_before"
+cp "$wrapper_self_update_out/docs/agent/necessity-validation.sh" "$necessity_validation_before"
+(cd "$wrapper_self_update_out" && sh docs/agent/necessity-validation.sh)
 fixture_git "$wrapper_self_update_out" add -A
 fixture_git "$wrapper_self_update_out" commit -m "Accept current update wrapper" >/dev/null
 
@@ -667,6 +774,14 @@ if ! (cd "$wrapper_self_update_cwd" && \
 fi
 grep -q 'future-helper-byte-shift' \
   "$wrapper_self_update_out/.project-agent-workflow/scripts/run-copier-update.sh"
+if ! cmp -s "$necessity_policy_before" "$wrapper_self_update_out/docs/agent/delegation-policy.json" ||
+   ! cmp -s "$necessity_product_before" "$wrapper_self_update_out/project-owned-necessity.txt" ||
+   ! cmp -s "$necessity_history_before" "$wrapper_self_update_out/docs/plan/checked/necessity-history.txt" ||
+   ! cmp -s "$necessity_validation_before" "$wrapper_self_update_out/docs/agent/necessity-validation.sh"; then
+  echo "Copier update changed project-owned continuation, product, history or validation bytes" >&2
+  exit 1
+fi
+(cd "$wrapper_self_update_out" && sh docs/agent/necessity-validation.sh)
 
 custom_worker_out="$tmp/v121-to-v142-custom-worker"
 run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
@@ -731,6 +846,1053 @@ use_linear_sync: false
 use_graph_memory: false
 EOF
 
+run_pr_refresh_case() {
+  python3 - "$root" "$1" "$2" <<'PY_REFRESH_CASE'
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
+from validation_tools.pr_review_intake import _installed_refresh_case, _installed_repair_case, _installed_repair_restart_case
+project = Path(sys.argv[2])
+state = project / ".agent-artifacts/pr-refresh-case/state.json"
+if sys.argv[3] == "exercise" and state.exists():
+    # Updated consumers must initialize an absent state as well as retain the old one.
+    new_state = state.with_name("initialized-after-update.json")
+    if new_state.exists():
+        raise AssertionError("post-update initialization fixture must start absent")
+    _installed_refresh_case(project, new_state, "exercise")
+_installed_refresh_case(project, state, sys.argv[3])
+if sys.argv[3] == "exercise":
+    _installed_repair_case(project)
+    _installed_repair_restart_case(project)
+PY_REFRESH_CASE
+}
+
+run_python_source_case() {
+  python3 - "$root" "$1" <<'PY_SOURCE_CASE'
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / "tests"))
+from validation_tools.plan_authoring import _installed_scope_observation_case
+from validation_tools.worktrees import _installed_accepted_base_case
+_installed_scope_observation_case(Path(sys.argv[2]))
+_installed_accepted_base_case(Path(sys.argv[2]))
+PY_SOURCE_CASE
+}
+
+run_go_transport_case() {
+  python3 - "$root/tests" "$1/${2:-.project-agent-workflow/scripts/opencode_go_transport.py}" <<'PY_GO_TRANSPORT'
+import importlib.util
+import sys
+import unittest
+
+sys.path.insert(0, sys.argv[1])
+import opencode_go_transport as fixture
+
+spec = importlib.util.spec_from_file_location("copier_go_transport", sys.argv[2])
+transport = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = transport
+spec.loader.exec_module(transport)
+fixture.TRANSPORT = transport
+suite = unittest.defaultTestLoader.loadTestsFromName(
+    "OrdinaryInferencePathTests.test_one_admitted_request_reaches_the_fixed_upstream_with_the_parent_credential",
+    fixture,
+)
+result = unittest.TextTestRunner().run(suite)
+raise SystemExit(not result.wasSuccessful())
+PY_GO_TRANSPORT
+}
+
+run_go_resource_case() {
+  python3 - "$root/tests" "$1/${2:-.project-agent-workflow/scripts/opencode_go_backend.py}" <<'PY_GO_RESOURCE'
+import importlib.util
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import opencode_go_helpers as fixture
+
+spec = importlib.util.spec_from_file_location("copier_go_resource_backend", sys.argv[2])
+backend = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = backend
+spec.loader.exec_module(backend)
+fixture.OGB, fixture.WB, fixture.T = backend, backend.BACKENDS, backend.TRANSPORT
+suite = unittest.defaultTestLoader.loadTestsFromNames([
+    "OpenCodeGoSandboxTests.test_owned_resource_request_keeps_control_fds_out_of_the_real_runtime",
+    "OpenCodeGoSandboxTests.test_resource_requests_refuse_invalid_data_and_unavailable_manager_before_transport",
+], fixture)
+result = unittest.TextTestRunner().run(suite)
+raise SystemExit(not result.wasSuccessful())
+PY_GO_RESOURCE
+}
+
+run_serial_publication_case() {
+  if [ "$1" = "$root" ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+      NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
+      NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
+      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
+      NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
+      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
+      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
+      PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
+      NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
+  else
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+      --installed-scripts "$1/.project-agent-workflow/scripts" \
+      NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
+      NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
+      NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
+      NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
+      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
+      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
+      PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
+      NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
+  fi
+}
+
+run_execution_projection_case() {
+  python3 - "$1" "${2:-.project-agent-workflow/scripts/summarize-agent-run.py}" <<'PY_EXECUTION_PROJECTION'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+project, entrypoint = Path(sys.argv[1]), Path(sys.argv[1]) / sys.argv[2]
+def digest(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+with tempfile.TemporaryDirectory(prefix="installed-execution-projection-") as temporary:
+    root = Path(temporary)
+    metrics = {key: {"status": "not_observed", "value": None, "provenance": "not_observed"}
+               for key in ("provider_input_tokens", "provider_cached_input_tokens",
+                           "provider_output_tokens", "provider_reasoning_tokens",
+                           "model_response_count", "compaction_count", "helper_turn_count",
+                           "tool_call_count")}
+    manifest = {"run_id": "installed-source", "resource_observations": {
+        "schema_version": 1, "root_session_identity": {"status": "not_observed", "digest": None},
+        "evidence_digests": {"external_transcript": None, "codex_hooks": None}, "metrics": metrics}}
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    slots = ("route", "preflight", "review", "assessment", "open_review", "open_correction",
+             "failure", "diagnosis", "focused", "authoritative", "hold", "accepted",
+             "classification", "interrupted_correction")
+    work = {key: None for key in slots}
+    work.update(review_requests=1, formal_reviews=1, corrections_started=0,
+                corrections_completed=0, diagnosis_attempts=0, reconstructions=0)
+    work["review"] = {
+        "sequence": 1, "event_digest": digest(b"review"), "target_digest": "sha256:" + "a" * 64,
+        "evidence": {"finding_severities": ["Medium"], "manifest_digest": digest(manifest_path.read_bytes()),
+                     "manifest_reference": {"path": "PRIVATE_REFERENCE_PATH"},
+                     "cause": "PRIVATE_EVIDENCE_BODY"}}
+    work["hold"] = {
+        "sequence": 2, "event_digest": digest(b"hold"), "target_digest": "",
+        "evidence": {"reason": "unknown", "command": "PRIVATE_COMMAND_BODY"}}
+    state = {"schema_version": 8, "run_id": "installed-execution", "state": "active",
+             "plan_path": "docs/plan/active/277-example.md", "genesis_digest": "sha256:" + "d" * 64,
+             "events": [], "journal": {"event_count": 2, "path": "PRIVATE_JOURNAL_PATH"},
+             "current_work": work}
+    for key in ("candidate_generations", "correction_rounds", "parent_direct_remediation_rounds",
+                "focused_validation_events", "authoritative_validation_events"):
+        state[key] = 0
+    for key in ("repair_reason_codes", "replan_reason_codes", "descope_reason_codes",
+                "descope_pending_reason_codes", "review_reason_codes"):
+        state[key] = []
+    source = root / "state.json"
+    source.write_text(json.dumps(state))
+    original = source.read_bytes()
+    def run(fmt):
+        return subprocess.run([sys.executable, str(entrypoint), str(source), str(manifest_path),
+                               "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+    for fmt in ("json", "text"):
+        result = run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert not any(marker in result.stdout for marker in (
+            "PRIVATE_REFERENCE_PATH", "PRIVATE_EVIDENCE_BODY", "PRIVATE_COMMAND_BODY", "PRIVATE_JOURNAL_PATH"))
+        if fmt == "text":
+            assert "journal_verified=not_observed" in result.stdout and "declared_only" in result.stdout
+            assert "/current_work/hold" in result.stdout and "matching_bytes" in result.stdout
+            continue
+        report = json.loads(result.stdout)
+        observed = report["execution_runs"][0]
+        assert observed["source_digest"] == digest(original) and observed["event_count"] == 2
+        view = observed["projection"]
+        assert view["verification"] == "declared_only" and view["history"] == "not_loaded"
+        assert view["execution_authority"] == "not_observed" and view["causal_attribution"] == "not_observed"
+        assert view["run_counts"]["formal_reviews"] == 1 and view["run_counts"]["corrections_completed"] == 0
+        assert "/current_work/accepted" in view["null_slots"]
+        review, hold = view["retained_references"]
+        assert review["finding_severities"] == ["Medium"] and review["manifest_input_match"] == "matching_bytes"
+        assert hold["pointer"] == "/current_work/hold" and hold["target_digest"] == ""
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+    stale = run("json")
+    assert stale.returncode == 0, stale.stderr
+    assert json.loads(stale.stdout)["execution_runs"][0]["projection"]["retained_references"][0]["manifest_input_match"] == "no_matching_bytes"
+    assert source.read_bytes() == original
+    # Observe the actual installed optional journal surface, not a copied source assertion.
+    import copy
+    initial = copy.deepcopy(state)
+    initial["journal"]["event_count"] = 0
+    initial["current_work"] = {
+        key: 0 if isinstance(value, int) else None for key, value in work.items()
+    }
+    def encoded(value):
+        return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    rows = [encoded({"record_type": "prospective_execution_journal", "genesis": initial})]
+    previous = state["genesis_digest"]
+    for sequence, (slot, kind) in enumerate(
+            (("review", "parent_review"), ("hold", "continuation_assessed")), 1):
+        event = {
+            "schema_version": 8, "sequence": sequence, "event_id": f"operation:{sequence}",
+            "event_type": kind, "target_digest": work[slot]["target_digest"],
+            "evidence": work[slot]["evidence"], "elapsed_seconds": 31_536_001 + sequence * 0.5,
+            "monotonic_ns": 2**63 + sequence * 1000, "previous_event_digest": previous,
+        }
+        event["event_digest"] = digest(encoded(event)[:-1])
+        previous = event["event_digest"]
+        work[slot]["event_digest"] = event["event_digest"]
+        rows.append(encoded(event))
+    source.write_text(json.dumps(state))
+    journal = root / "explicit.jsonl"
+    original_journal = b"".join(rows)
+    journal.write_bytes(original_journal)
+    def journal_run(fmt):
+        return subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--execution-journal", str(journal),
+             "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+    for fmt in ("json", "text"):
+        result = journal_run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert not any(marker in result.stdout for marker in (
+            "PRIVATE_REFERENCE_PATH", "PRIVATE_EVIDENCE_BODY", "PRIVATE_COMMAND_BODY", "PRIVATE_JOURNAL_PATH", "operation:"))
+        if fmt == "text":
+            assert "selected_source_prefix_only" in result.stdout and "execution_authority=not_observed" in result.stdout
+            line = next(line for line in result.stdout.splitlines() if line.startswith("- input="))
+            fields = dict(token.split("=", 1) for token in line.split()[1:])
+            assert int(fields["source_lines"]) == 3 and int(fields["source_bytes"]) == len(original_journal)
+            assert fields["complete_jsonl_input"] == "True"
+        else:
+            view = json.loads(result.stdout)["execution_journals"]["journals"][0]
+            assert view["observed_event_count"] == 2 and view["complete"]
+            assert view["latest_observed_event"]["event_type"] == "continuation_assessed"
+            assert view["events"][1]["source_line"] == 3 and view["events"][1]["monotonic_ns"] == 2**63 + 2000
+            assert view["events"][1]["elapsed_seconds"] == 31_536_002
+            assert view["snapshot_correspondence"][0]["complete_metadata_correspondence"]
+    journal.write_bytes(original_journal[:-5])
+    incomplete = journal_run("json")
+    assert incomplete.returncode == 1, incomplete.stderr
+    view = json.loads(incomplete.stdout)["execution_journals"]["journals"][0]
+    assert not view["complete"] and view["observed_event_count"] == 1
+    assert view["snapshot_correspondence"][0]["retained_references"][1]["correspondence"] == "not_observed"
+    journal.write_bytes(original_journal)
+    work["hold"]["target_digest"] = "sha256:" + "c" * 64
+    source.write_text(json.dumps(state))
+    conflict = journal_run("json")
+    assert conflict.returncode == 1, conflict.stderr
+    view = json.loads(conflict.stdout)["execution_journals"]["journals"][0]
+    assert view["snapshot_correspondence"][0]["retained_references"][1]["correspondence"] == "conflicting_metadata"
+    assert journal.read_bytes() == original_journal
+    state["current_work"]["hold"]["sequence"] = 3
+    source.write_text(json.dumps(state))
+    refused = run("json")
+    assert refused.returncode == 1 and refused.stdout == ""
+    # Accepted source declarations stay advisory in every actual delivery lane.
+    accepted_state = json.loads(original)
+    accepted_state["accepted_source_head"] = "c" * 40
+    accepted_state["journal"]["event_count"] = 3
+    accepted_state["current_work"]["accepted"] = {
+        "sequence": 3, "event_digest": digest(b"accepted-source"),
+        "target_digest": "sha256:" + "b" * 64,
+        "evidence": {"accepted_source_head": "c" * 40, "body": "PRIVATE_ACCEPTED_BODY"},
+    }
+    source.write_text(json.dumps(accepted_state))
+    accepted_original = source.read_bytes()
+    for fmt in ("json", "text"):
+        result = subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--accepted-source-references",
+             "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr
+        if fmt == "text":
+            line = next(line for line in result.stdout.splitlines()
+                        if line.strip().startswith("accepted_source_references="))
+            accepted_view = json.loads(line.split("=", 1)[1])
+        else:
+            projection = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            assert projection["verification"] == "declared_only"
+            assert projection["execution_authority"] == projection["causal_attribution"] == "not_observed"
+            accepted_view = projection["accepted_source_references"]
+        assert accepted_view["snapshot"] == {"pointer": "/accepted_source_head", "value": "c" * 40}
+        assert accepted_view["retained"] == {
+            "pointer": "/current_work/accepted/evidence/accepted_source_head",
+            "value": "c" * 40, "sequence": 3, "event_digest": digest(b"accepted-source"),
+            "target_digest": "sha256:" + "b" * 64,
+        }
+        assert accepted_view["correspondence"] == "matching_metadata"
+    assert source.read_bytes() == accepted_original
+    accepted_state["current_work"]["accepted"]["evidence"]["accepted_source_head"] = "d" * 40
+    source.write_text(json.dumps(accepted_state))
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), str(source), "--accepted-source-references"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert "PRIVATE_" not in refused.stderr
+    assert run("json").returncode == 0
+    source.write_bytes(original)
+    # Declaration-only consumers need no extra raw capture in any delivery lane.
+    command_state = json.loads(original)
+    command_state["journal"]["event_count"] = 4
+    command_rows = [
+        {"command_index": 1, "output_digest": digest(b"unselected capture"), "exit_status": 1},
+        {"command_index": 2, "output_digest": None, "exit_status": -15},
+        {"command_index": 3, "output_digest": digest(b""), "exit_status": None},
+    ]
+    command_state["current_work"]["focused"] = {
+        "sequence": 3, "event_digest": digest(b"command-focus"), "target_digest": "sha256:" + "a" * 64,
+        "evidence": {"commands": [
+            {"command": "PRIVATE_COMMAND", "output_digest": row["output_digest"], "exit_status": row["exit_status"]}
+            for row in command_rows], "path": "PRIVATE_CAPTURE_REFERENCE"},
+    }
+    command_state["current_work"]["failure"] = copy.deepcopy(command_state["current_work"]["focused"])
+    command_state["current_work"]["authoritative"] = {
+        "sequence": 4, "event_digest": digest(b"command-authoritative"), "target_digest": "sha256:" + "a" * 64,
+        "evidence": {"commands": [{"command": "PRIVATE_COMMAND", "output_digest": None, "exit_status": 0}]},
+    }
+    expected_commands = {
+        "/current_work/focused": command_rows, "/current_work/failure": command_rows,
+        "/current_work/authoritative": [{"command_index": 1, "output_digest": None, "exit_status": 0}],
+    }
+    source.write_text(json.dumps(command_state))
+    command_original = source.read_bytes()
+    for fmt in ("json", "text"):
+        baseline = run(fmt)
+        result = subprocess.run(
+            [sys.executable, str(entrypoint), str(source), str(manifest_path),
+             "--command-references", "--format", fmt], cwd=project, capture_output=True, text=True, check=False)
+        assert baseline.returncode == result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr
+        assert "output_input_match" not in result.stdout and "output_input_numbers" not in result.stdout
+        if fmt == "text":
+            observed, pointer = {}, None
+            for line in result.stdout.splitlines():
+                if line.strip().startswith("/current_work/"):
+                    pointer = line.strip().split(":", 1)[0]
+                elif line.strip().startswith("command_outputs="):
+                    observed[pointer] = json.loads(line.split("=", 1)[1])
+            assert observed == expected_commands
+            stripped = "\n".join(line for line in result.stdout.splitlines()
+                                 if not line.strip().startswith("command_outputs=")) + "\n"
+            assert stripped == baseline.stdout
+        else:
+            report = json.loads(result.stdout)
+            assert "command_output_inputs" not in report
+            projection = report["execution_runs"][0]["projection"]
+            assert projection["verification"] == "declared_only"
+            assert projection["execution_authority"] == projection["causal_attribution"] == "not_observed"
+            observed = {row["pointer"]: row.pop("command_outputs")
+                        for row in projection["retained_references"] if "command_outputs" in row}
+            assert observed == expected_commands
+            assert report == json.loads(baseline.stdout)
+    assert source.read_bytes() == command_original
+    command_state["current_work"]["failure"]["evidence"]["commands"][0]["exit_status"] = 0
+    source.write_text(json.dumps(command_state))
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), str(source), "--command-references"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert "PRIVATE_" not in refused.stderr
+    assert run("json").returncode == 0
+    source.write_bytes(original)
+    # Exercise the optional surface in the root, fresh copy and every update lane.
+    diagnosis_state = json.loads(original)
+    diagnosis_state["journal"]["event_count"] = 3
+    declared = {
+        "failure_digest": digest(b"declared-failure"),
+        "review_receipt_digest": digest(b"declared-review"),
+        "result": "confirmed",
+        "invariant_digest": digest(b"declared-invariant"),
+        "reproduction_digest": digest(b"declared-reproduction"),
+    }
+    diagnosis_state["current_work"]["diagnosis"] = {
+        "sequence": 3, "event_digest": digest(b"diagnosis"),
+        "target_digest": "sha256:" + "a" * 64,
+        "evidence": {**declared, "path": "PRIVATE_DIAGNOSIS_PATH",
+                     "cause": "PRIVATE_DIAGNOSIS_BODY"},
+    }
+    source.write_text(json.dumps(diagnosis_state))
+    diagnosis_original = source.read_bytes()
+    for fmt in ("json", "text"):
+        result = subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--diagnosis-references", "--format", fmt],
+            cwd=project, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr
+        if fmt == "text":
+            line = next(line for line in result.stdout.splitlines()
+                        if line.strip().startswith("diagnosis_references="))
+            assert json.loads(line.split("=", 1)[1]) == declared
+        else:
+            view = json.loads(result.stdout)["execution_runs"][0]["projection"]
+            assert view["verification"] == "declared_only"
+            assert view["execution_authority"] == view["causal_attribution"] == "not_observed"
+            row = next(row for row in view["retained_references"]
+                       if row["pointer"] == "/current_work/diagnosis")
+            assert row["sequence"] == 3 and row["event_digest"] == digest(b"diagnosis")
+            assert row["diagnosis_references"] == declared
+    assert source.read_bytes() == diagnosis_original
+    ordinary = run("json")
+    assert ordinary.returncode == 0, ordinary.stderr
+    references = json.loads(ordinary.stdout)["execution_runs"][0]["projection"]["retained_references"]
+    assert all("diagnosis_references" not in row for row in references)
+    diagnosis_state["current_work"]["diagnosis"]["evidence"]["result"] = "PRIVATE_INVALID_RESULT"
+    source.write_text(json.dumps(diagnosis_state))
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), str(source), "--diagnosis-references", "--format", "json"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert run("json").returncode == 0
+    # Exercise reservation identity and partial-prefix behavior in every actual delivery lane.
+    source.write_bytes(diagnosis_original)
+    request_initial = copy.deepcopy(initial)
+    request_initial["genesis_digest"] = digest(b"installed-review-request-source")
+    request_rows = [encoded({"record_type": "prospective_execution_journal", "genesis": request_initial})]
+    previous = request_initial["genesis_digest"]
+    for sequence in range(1, 9):
+        event = {
+            "schema_version": 8, "sequence": sequence, "event_id": f"request:{sequence}",
+            "event_type": "review_started" if sequence in (1, 2, 5) else "review_failed",
+            "target_digest": "sha256:" + "a" * 64,
+            "evidence": {"body": "PRIVATE_REQUEST_BODY", "path": "PRIVATE_REQUEST_PATH"},
+            "elapsed_seconds": sequence * 0.5, "monotonic_ns": sequence * 1000,
+            "previous_event_digest": previous,
+        }
+        if sequence in (1, 2, 5):
+            event["evidence"]["review_round"] = 2
+        elif sequence == 3:
+            event["evidence"].update(
+                reservation_digest=json.loads(request_rows[1])["event_digest"], reason="refused")
+        elif sequence == 4:
+            event["event_type"] = "parent_review"
+            event["target_digest"] = "sha256:" + "b" * 64
+            event["evidence"]["receipt"] = {
+                "review_reservation_digest": json.loads(request_rows[2])["event_digest"],
+                "body": "PRIVATE_RECEIPT_BODY"}
+        elif sequence == 6:
+            event["evidence"].update(reservation_digest=None, reason="unknown")
+        elif sequence == 7:
+            event["evidence"]["reservation_digest"] = request_initial["genesis_digest"]
+        else:
+            event["evidence"].update(
+                reservation_digest=json.loads(request_rows[5])["event_digest"], reason=False)
+        event["event_digest"] = digest(encoded(event)[:-1])
+        previous = event["event_digest"]
+        request_rows.append(encoded(event))
+    request_journal = root / "request-links.jsonl"
+    request_original = b"".join(request_rows[:8])
+    request_journal.write_bytes(request_original)
+    omp_source = root / "omp.jsonl"
+    omp_records = [
+        {"type": "session", "version": 3, "id": "PRIVATE_OMP_SESSION", "timestamp": 0},
+        {"type": "message", "id": "PRIVATE_OMP_RESPONSE", "timestamp": 4000,
+         "message": {"role": "assistant", "timestamp": 0, "completedAt": 4000,
+                     "duration": 4000, "ttft": 1000, "stopReason": "stop",
+                     "content": [{"text": "PRIVATE_OMP_BODY"}]}},
+    ]
+    omp_original = b"".join(encoded(row) for row in omp_records)
+    omp_source.write_bytes(omp_original)
+    def request_run(fmt, selected=True):
+        return subprocess.run(
+            [sys.executable, str(entrypoint), str(source), "--diagnosis-references",
+             "--execution-journal", str(request_journal), "--reconstruction-links",
+             "--prior-execution-links", "--parent-timeout-links", "--omp-session", str(omp_source),
+             *(["--review-request-links"] if selected else []), "--format", fmt],
+            cwd=project, capture_output=True, text=True, check=False)
+    expected = None
+    for fmt in ("json", "text"):
+        result = request_run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr and "request:" not in result.stdout
+        assert digest(omp_original) in result.stdout
+        if fmt == "json":
+            report = json.loads(result.stdout)
+            timing = report["omp_sessions"]
+            assert timing["sessions"][0]["model_responses"] == 1
+            assert timing["sessions"][0]["reported_response_duration"]["sum"] == 4.0
+            assert timing["recorded_interval_union_seconds"] == 4.0
+            journals = report["execution_journals"]
+            assert journals["execution_authority"] == journals["causal_attribution"] == "not_observed"
+            expected = journals["review_request_links"]["links"]
+            assert [row["referenced_sequence"] for row in expected] == [1, 2, None, 0]
+            assert [row["closure"]["sequence"] for row in expected] == [3, 4, 6, 7]
+            assert [row["request_correspondence"] for row in expected] == [
+                "matching_metadata", "matching_metadata", "not_observed", "conflicting_metadata"]
+            assert [row["target_correspondence"] for row in expected] == [
+                "matching_metadata", "conflicting_metadata", "not_observed", "not_observed"]
+            assert expected[0]["request"]["event_digest"] == json.loads(request_rows[1])["event_digest"]
+            assert expected[1]["request"]["event_digest"] == json.loads(request_rows[2])["event_digest"]
+            assert expected[0]["failure_reason"] == "refused"
+            assert [row["sequence"] for row in
+                    journals["review_request_links"]["requests_without_observed_closure"]] == [5]
+            diagnosis = next(row for row in report["execution_runs"][0]["projection"]["retained_references"]
+                             if row["pointer"] == "/current_work/diagnosis")
+            assert diagnosis["diagnosis_references"] == declared
+        else:
+            rendered = [json.loads(line.split("review request link: ", 1)[1])
+                        for line in result.stdout.splitlines() if "review request link: " in line]
+            assert rendered == expected
+    ordinary = request_run("json", selected=False)
+    assert ordinary.returncode == 0, ordinary.stderr
+    assert "review_request_links" not in json.loads(ordinary.stdout)["execution_journals"]
+    assert request_journal.read_bytes() == request_original
+    request_journal.write_bytes(b"".join(request_rows))
+    partial = request_run("json")
+    assert partial.returncode == 1, partial.stderr
+    journals = json.loads(partial.stdout)["execution_journals"]
+    assert not journals["complete"] and journals["journals"][0]["observed_event_count"] == 7
+    assert journals["journals"][0]["diagnostics"] == [{"source_line": 9, "code": "unsupported_event_shape"}]
+    assert journals["review_request_links"]["links"] == expected
+    assert request_run("json", selected=False).returncode == 0
+    assert request_journal.read_bytes() == b"".join(request_rows)
+    assert source.read_bytes() == diagnosis_original
+    assert omp_source.read_bytes() == omp_original
+    # Keep declared repair roles distinct in root, fresh and updated consumers.
+    def checked_rows(label, kinds, commit=None):
+        header = copy.deepcopy(initial)
+        header["genesis_digest"] = digest(label.encode())
+        header["prior_execution"] = None
+        rows = [encoded({"record_type": "prospective_execution_journal", "genesis": header})]
+        previous = header["genesis_digest"]
+        for sequence, kind in enumerate(kinds, 1):
+            event = {
+                "schema_version": 8, "sequence": sequence, "event_id": f"checked:{sequence}",
+                "event_type": kind, "target_digest": digest((label + "-patch").encode()),
+                "evidence": {"body": "PRIVATE_CHECKED_BODY", "path": "../PRIVATE_CHECKED_PATH"},
+                "elapsed_seconds": sequence / 2, "monotonic_ns": sequence * 1000,
+                "previous_event_digest": previous,
+            }
+            if kind == "implementation_accepted":
+                event["evidence"]["accepted_source_head"] = commit
+            event["event_digest"] = digest(encoded(event)[:-1])
+            previous = event["event_digest"]
+            rows.append(encoded(event))
+        return header, rows
+    checked_source, checked_source_rows = checked_rows(
+        "installed-failed-source",
+        ["focused_validation", "failure_diagnosis", "repair_classification"] + ["elapsed_checkpoint"] * 27)
+    checked_repair, checked_repair_rows = checked_rows(
+        "installed-accepted-repair", ["implementation_accepted"], "1" * 40)
+    checked_child = copy.deepcopy(initial)
+    checked_child["genesis_digest"] = digest(b"installed-checked-repair-child")
+    checked_child["prior_execution"] = {
+        "state": "accepted", "genesis_digest": checked_repair["genesis_digest"],
+        "event_chain_digest": json.loads(checked_repair_rows[1])["event_digest"],
+        "state_path": "../PRIVATE_REPAIR_STATE_PATH",
+        "transition": {
+            "kind": "checked_repair_resume", "source_genesis_digest": checked_source["genesis_digest"],
+            "failure_digest": json.loads(checked_source_rows[1])["event_digest"],
+            "diagnosis_digest": json.loads(checked_source_rows[2])["event_digest"],
+            "classification_digest": json.loads(checked_source_rows[3])["event_digest"],
+            "repair_genesis_digest": checked_repair["genesis_digest"], "repair_accepted_commit": "1" * 40,
+            "checked_repair": "../PRIVATE_CHECKED_PLAN_PATH",
+        },
+    }
+    checked_paths = [root / name for name in (
+        "checked-child.jsonl", "checked-source.jsonl", "checked-repair.jsonl")]
+    checked_bytes = [
+        encoded({"record_type": "prospective_execution_journal", "genesis": checked_child}),
+        b"".join(checked_source_rows), b"".join(checked_repair_rows)]
+    for path, raw in zip(checked_paths, checked_bytes):
+        path.write_bytes(raw)
+    def checked_run(fmt, selected=True):
+        args = [sys.executable, str(entrypoint), str(source), "--diagnosis-references",
+                "--reconstruction-links", "--prior-execution-links", "--parent-timeout-links",
+                "--review-request-links", "--omp-session", str(omp_source), "--format", fmt]
+        for path in checked_paths:
+            args += ["--execution-journal", str(path)]
+        if selected:
+            args.append("--checked-repair-links")
+        return subprocess.run(args, cwd=project, capture_output=True, text=True, check=False)
+    old_checked = checked_run("json", selected=False)
+    assert old_checked.returncode == 0, old_checked.stderr
+    for fmt in ("json", "text"):
+        result = checked_run(fmt)
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_" not in result.stdout + result.stderr and "checked:" not in result.stdout
+        if fmt == "json":
+            report = json.loads(result.stdout)
+            links = report["execution_journals"].pop("checked_repair_links")
+            assert report == json.loads(old_checked.stdout)
+            link = links[0]
+            assert link["declaration"] == "checked_repair_resume"
+            assert [link[role]["reference"]["sequence"] for role in (
+                "failure", "diagnosis", "classification", "repair")] == [1, 2, 3, 1]
+            assert [link[role]["correspondence"] for role in (
+                "failure", "diagnosis", "classification", "repair")] == ["matching_metadata"] * 4
+            assert link["repair"]["commit_correspondence"] == "matching_metadata"
+            assert link["repair"]["observed_accepted_commit"] == "1" * 40
+            assert link["failure"]["reference"]["target_digest"] != link["repair"]["reference"]["target_digest"]
+            assert report["execution_journals"]["journals"][1]["event_details_omitted"] == 10
+    assert [path.read_bytes() for path in checked_paths] == checked_bytes
+    checked_paths[1].write_bytes(b"".join(checked_source_rows[:4]) + b'{"broken":\n')
+    partial = checked_run("json")
+    assert partial.returncode == 1, partial.stderr
+    journals = json.loads(partial.stdout)["execution_journals"]
+    assert not journals["complete"]
+    assert journals["checked_repair_links"] == links
+    assert source.read_bytes() == diagnosis_original and omp_source.read_bytes() == omp_original
+    omp_link = root / "omp-link"
+    omp_link.symlink_to(omp_source)
+    refused = subprocess.run(
+        [sys.executable, str(entrypoint), "--omp-session", str(omp_link), "--format", "json"],
+        cwd=project, capture_output=True, text=True, check=False)
+    assert (refused.returncode, refused.stdout) == (1, "")
+    assert "Traceback" not in refused.stderr and "PRIVATE_" not in refused.stderr
+    assert omp_source.read_bytes() == omp_original
+PY_EXECUTION_PROJECTION
+}
+
+run_custom_tool_import_case() {
+  python3 - "$1" "${2:-.project-agent-workflow/scripts/import-codex-transcript.py}" <<'PY_CUSTOM_TOOL_IMPORT'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+project = Path(sys.argv[1])
+entrypoint = project / sys.argv[2]
+with tempfile.TemporaryDirectory(prefix="installed-custom-tool-") as temporary:
+    root = Path(temporary)
+    source = root / "session.jsonl"
+    run = root / "installed-custom-tools"
+    freeform = "recorded fixture only\nnot parsed arguments"
+    payloads = [
+        {"type": "custom_tool_call", "name": "fixture", "namespace": "functions",
+         "call_id": "installed-call", "input": freeform},
+        {"type": "custom_tool_call_output", "name": "fixture",
+         "call_id": "installed-call",
+         "output": {"text": "installed result", "usage": {"input_tokens": 999}}},
+    ]
+    original = "".join(json.dumps({"type": "response_item", "payload": payload}) + "\n"
+                       for payload in payloads).encode()
+    source.write_bytes(original)
+    result = subprocess.run(
+        ["python3", str(entrypoint), str(source), "--run-id", "installed-custom-tools", "--run-dir", str(run)],
+        cwd=project, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    normalized = (run / "raw/transcript.jsonl").read_bytes()
+    records = [json.loads(line) for line in normalized.splitlines()]
+    assert [record["record_type"] for record in records] == ["tool_call", "tool_result"]
+    call = json.loads(records[0]["content"])
+    assert call["input"] == freeform and "arguments" not in call
+    assert [record["metadata"]["call_id"] for record in records] == ["installed-call", "installed-call"]
+    assert json.loads(records[1]["content"]) == {
+        "text": "installed result", "usage": {"input_tokens": "[REDACTED]"},
+    }
+    manifest = json.loads((run / "manifest.json").read_text())
+    resources = manifest["resource_observations"]
+    assert resources["metrics"]["tool_call_count"] == {
+        "status": "observed", "value": 1, "provenance": "deterministic_proxy",
+    }
+    assert resources["metrics"]["provider_input_tokens"]["status"] == "not_observed"
+    assert resources["metrics"]["provider_input_tokens"]["value"] is None
+    assert resources["evidence_digests"]["external_transcript"] == "sha256:" + hashlib.sha256(normalized).hexdigest()
+    assert source.read_bytes() == original
+    checked = subprocess.run(
+        ["python3", str(entrypoint.with_name("check-agent-log-manifest.py")), str(run / "manifest.json")],
+        cwd=project, capture_output=True, text=True, check=False,
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+PY_CUSTOM_TOOL_IMPORT
+}
+
+run_comparison_input_case() {
+  python3 - "$root" "$1" "${2:-.project-agent-workflow/scripts/compare-harness-runs.py}" <<'PY_COMPARISON_INPUT_CASE'
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+source = Path(sys.argv[1]) / "tests/test-harness-comparison.py"
+spec = importlib.util.spec_from_file_location("installed_comparison_input_fixture", source)
+fixtures = importlib.util.module_from_spec(spec)
+exec(compile(source.read_bytes(), str(source), "exec"), fixtures.__dict__)
+project = Path(sys.argv[2])
+command = project / sys.argv[3]
+with tempfile.TemporaryDirectory(prefix="installed-comparison-input-") as temporary:
+    arguments, rejections = fixtures.comparison_file_inputs(Path(temporary))
+    valid = subprocess.run(
+        [sys.executable, str(command), *arguments, "--format", "json"],
+        cwd=project, capture_output=True, text=True, check=False,
+    )
+    assert valid.returncode == 0, valid.stderr
+    report = json.loads(valid.stdout)
+    digests = [entry["digest"] for entry in report["evidence"]]
+    transcript = fixtures.sha(
+        f"transcript:old_model_current_instructions/{fixtures.CASE_IDS[0]}#1"
+    )
+    assert digests.count(transcript) == 2
+    assert digests.count(fixtures.digest_bytes(fixtures.ORDERING_ATTESTATION)) == 1
+    assert report["ordering_evidence"]["verification"] == "digest_matched"
+    for name, arguments in rejections.items():
+        rejected = subprocess.run(
+            [sys.executable, str(command), *arguments, "--format", "json"],
+            cwd=project, capture_output=True, text=True, check=False,
+        )
+        assert rejected.returncode != 0, name
+        assert rejected.stdout == "", name
+
+with tempfile.TemporaryDirectory(prefix="installed-baseline100-") as temporary:
+    root = Path(temporary)
+    payload, records = fixtures.baseline100_fixture()
+    harness = fixtures.HarnessComparisonBase()
+    ordinary = harness.run_comparison(payload, records, command=command, cwd=project, paired_elapsed=True)
+    assert ordinary.returncode == 0, ordinary.stderr
+    ordinary_report = json.loads(ordinary.stdout)
+    canonical_path = root / "canonical.json"
+    canonical_raw = ordinary.stdout.encode("utf-8")
+    canonical_path.write_bytes(canonical_raw)
+    canonical = (canonical_path, "canonical", fixtures.digest_bytes(canonical_raw))
+    production_path = root / "production.json"
+    production_path.write_bytes(canonical_raw)
+    production = (production_path, "candidate", canonical[2])
+    references = {"canonical": canonical, "production": production}
+    indexed = harness.run_comparison(
+        payload, records, command=command, cwd=project, paired_elapsed=True, references=references,
+    )
+    assert indexed.returncode == 0, indexed.stderr
+    report = json.loads(indexed.stdout)
+    assert report["comparisons"] == ordinary_report["comparisons"]
+    assert report["paired_elapsed_seconds"] == ordinary_report["paired_elapsed_seconds"]
+
+    def metrics(report, role):
+        group = next(
+            item for item in report["baseline_relative_indices"][role]["configurations"]
+            if item["configuration_id"] == "candidate"
+        )
+        return {key: value for dimension in group["dimensions"].values() for key, value in dimension.items()}
+
+    assert {key: value["index"] for key, value in metrics(report, "canonical").items()} == {
+        "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+        "billed_cost_total": 200.0, "human_interventions_total": 200.0, "completed_fraction": 100.0,
+    }
+    assert all(value["index"] == 100 for value in metrics(report, "production").values())
+    assert metrics(report, "canonical")["elapsed_seconds_mean"]["reference"]["value"] == 100.0000004
+    assert report["baseline_relative_indices"]["canonical"]["source_report_digest"] == canonical[2]
+    next(row for row in records if row["configuration_id"] == "candidate")["outcome"] = "timed_out"
+    censored = harness.run_comparison(payload, records, command=command, cwd=project, references=references)
+    assert censored.returncode == 0, censored.stderr
+    censored_metrics = metrics(json.loads(censored.stdout), "canonical")
+    assert censored_metrics["completed_fraction"]["index"] == 75
+    assert censored_metrics["acceptance_pass_fraction"]["index"] == 150
+    for key in ("elapsed_seconds_mean", "billed_cost_total", "human_interventions_total"):
+        assert censored_metrics[key]["index"] is None
+        assert censored_metrics[key]["current"]["denominator"] == 4
+        assert censored_metrics[key]["current"]["observation_count"] == 4
+    for record in records:
+        if record["configuration_id"] == "candidate":
+            record["billed_cost"]["currency"] = "EUR"
+    text = harness.run_comparison(
+        payload, records, command=command, cwd=project, references=references, fmt="text",
+    )
+    assert text.returncode == 0, text.stderr
+    rows = [
+        [cell.strip() for cell in line.split("|")] for line in text.stdout.splitlines()
+        if line.startswith("| candidate |")
+    ]
+    elapsed_rows = [row for row in rows if len(row) == 9 and row[3] == "elapsed_seconds_mean"]
+    cost_rows = [row for row in rows if len(row) == 9 and row[3] == "billed_cost_total"]
+
+    def measurement(cell):
+        value, counts = cell.rsplit(" (", 1)
+        observed, total = counts.rstrip(")").split("/")
+        return float(value), int(observed), int(total)
+
+    assert len(elapsed_rows) == len(cost_rows) == 2
+    assert all(row[4] == "undefined" for row in elapsed_rows + cost_rows)
+    assert measurement(elapsed_rows[0][5]) == (50, 4, 4)
+    assert measurement(elapsed_rows[0][6]) == (100.0000004, 4, 4)
+    assert measurement(elapsed_rows[1][6]) == (50, 4, 4)
+    assert measurement(cost_rows[0][5]) == (4, 4, 4)
+    assert measurement(cost_rows[0][6]) == (8, 4, 4)
+    assert all(row[7].split(" / ") == ["EUR", "USD"] for row in cost_rows)
+    repeated_sample_report = json.loads(canonical_raw)
+    repeated_sample_report["observations"][1]["source_digest"] = repeated_sample_report["observations"][0]["source_digest"]
+    repeated_sample_raw = (json.dumps(repeated_sample_report) + "\n").encode("utf-8")
+    repeated_sample_path = root / "repeated-sample-reference.json"
+    repeated_sample_path.write_bytes(repeated_sample_raw)
+    for rejected_references in (
+        {"canonical": (canonical_path, "canonical", fixtures.sha("stale-pin"))},
+        {"canonical": canonical, "production": (canonical_path, "candidate", canonical[2])},
+        {"canonical": (repeated_sample_path, "canonical", fixtures.digest_bytes(repeated_sample_raw))},
+    ):
+        rejected = harness.run_comparison(
+            payload, records, command=command, cwd=project, references=rejected_references,
+        )
+        assert rejected.returncode != 0
+        assert rejected.stdout == ""
+    # The Root public wrapper delegates to shared code; installed entries are that code.
+    comparison_code = fixtures.TEMPLATE_COMMAND if command == fixtures.ROOT_COMMAND else command
+    grading_payload, grading_records = fixtures.grading_baseline100_fixture(comparison_code=comparison_code)
+    graded = harness.run_comparison(grading_payload, grading_records, command=command, cwd=project)
+    assert graded.returncode == 0, graded.stderr
+    grading_path = root / "grading-reference.json"
+    grading_raw = graded.stdout.encode("utf-8")
+    grading_path.write_bytes(grading_raw)
+    grading_reference = (grading_path, "canonical", fixtures.digest_bytes(grading_raw))
+    grading_options = {"canonical": grading_reference}
+    matched = harness.run_comparison(
+        grading_payload, grading_records, command=command, cwd=project, references=grading_options,
+    )
+    assert matched.returncode == 0, matched.stderr
+    matched_report = json.loads(matched.stdout)
+    assert all(
+        group["grading_contracts_match"]
+        for group in matched_report["baseline_relative_indices"]["canonical"]["configurations"]
+    )
+    assert {key: value["index"] for key, value in metrics(matched_report, "canonical").items()} == {
+        "acceptance_pass_fraction": 200.0, "elapsed_seconds_mean": 200.000001,
+        "billed_cost_total": 200.0, "human_interventions_total": 200.0, "completed_fraction": 100.0,
+    }
+    assert matched_report["comparisons"] == json.loads(graded.stdout)["comparisons"]
+    legacy_payload, legacy_records = fixtures.baseline100_fixture()
+    for current_payload, current_records, selected in (
+        (grading_payload, grading_records, {"canonical": canonical}),
+        (legacy_payload, legacy_records, grading_options),
+    ):
+        incompatible = harness.run_comparison(
+            current_payload, current_records, command=command, cwd=project, references=selected,
+        )
+        assert incompatible.returncode == 0, incompatible.stderr
+        incompatible_report = json.loads(incompatible.stdout)
+        for group in incompatible_report["baseline_relative_indices"]["canonical"]["configurations"]:
+            assert group["grading_contracts_match"] is False
+        for value in metrics(incompatible_report, "canonical").values():
+            assert value["index"] is None and "grading_contract_mismatch" in value["reasons"]
+        text = harness.run_comparison(
+            current_payload, current_records, command=command, cwd=project, references=selected, fmt="text",
+        )
+        assert text.returncode == 0 and "grading_contract_mismatch" in text.stdout, text.stderr
+    unknown_records = json.loads(json.dumps(grading_records))
+    unknown = next(row for row in unknown_records if row["configuration_id"] == "candidate")
+    del unknown["quality"]["judgment"]["grading_identity"]
+    unobserved = harness.run_comparison(
+        grading_payload, unknown_records, command=command, cwd=project, references=grading_options,
+    )
+    assert unobserved.returncode == 0, unobserved.stderr
+    unobserved_report = json.loads(unobserved.stdout)
+    for value in metrics(unobserved_report, "canonical").values():
+        assert value["index"] is None and "current_grading_identity_not_observed" in value["reasons"]
+        assert value["current"]["denominator"] == 4
+    historical_report = json.loads(grading_raw)
+    historical_report["protocol"]["grading_contract"]["comparison_digest"] = fixtures.sha("historical installed comparator")
+    historical_path = root / "historical-grading-reference.json"
+    historical_raw = (json.dumps(historical_report) + "\n").encode("utf-8")
+    historical_path.write_bytes(historical_raw)
+    historical = harness.run_comparison(
+        grading_payload, grading_records, command=command, cwd=project,
+        references={"canonical": (historical_path, "canonical", fixtures.digest_bytes(historical_raw))},
+    )
+    assert historical.returncode == 0, historical.stderr
+    for value in metrics(json.loads(historical.stdout), "canonical").values():
+        assert value["index"] is None and "grading_contract_mismatch" in value["reasons"]
+    invalid_records = json.loads(json.dumps(grading_records))
+    invalid_records[0]["quality"]["judgment"]["grading_identity"]["case_id"] = fixtures.CASE_IDS[1]
+    malformed = harness.run_comparison(
+        grading_payload, invalid_records, command=command, cwd=project, references=grading_options,
+    )
+    assert malformed.returncode != 0 and malformed.stdout == ""
+    assert grading_path.read_bytes() == grading_raw
+    print(f"grading-source actual consumer: {command}; all five matching indices, bidirectional legacy incompatibility, unknown identities, historical versions and cross-case refusal observed")
+    print(f"baseline100 actual consumer: {command}; synthetic arithmetic, separate references, JSON/text measurement basis, censoring and pin/alias/sample-identity refusal observed")
+PY_COMPARISON_INPUT_CASE
+}
+
+run_paired_elapsed_case() {
+  python3 - "$root" "$1" <<'PY_PAIRED_ELAPSED_CASE'
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+source = Path(sys.argv[1]) / "tests/test-harness-comparison.py"
+spec = importlib.util.spec_from_file_location("installed_paired_elapsed_inputs", source)
+fixtures = importlib.util.module_from_spec(spec)
+exec(compile(source.read_bytes(), str(source), "exec"), fixtures.__dict__)
+project = Path(sys.argv[2])
+command = project / ".project-agent-workflow/scripts/compare-harness-runs.py"
+for scenario in ("complete", "missing-censored", "empty", "interpolation", "unrounded"):
+    expected_pairs = 3
+    if scenario == "complete":
+        protocol, records = fixtures.paired_elapsed_fixture([10, 100, 20], [15, 105, 21])
+        expected = {
+            "count": 3, "mean": 3.666667, "median": 5, "min": 1, "max": 5,
+            "p25": 3, "p75": 5, "interquartile_range": 2,
+        }
+        expected_deltas = [5, 5, 1]
+    elif scenario == "missing-censored":
+        protocol, records = fixtures.paired_elapsed_fixture([None, 100, 20], [5, 200, None])
+        records = [
+            row for row in records
+            if not (row["slot"] == "old_model_current_instructions" and row["repetition"] == 3)
+        ]
+        for row in records:
+            if row["slot"] == "new_model_current_instructions" and row["repetition"] > 1:
+                row["outcome"] = "timed_out" if row["repetition"] == 2 else "model_unavailable"
+                row["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+        expected = {
+            "count": 1, "mean": 100, "median": 100, "min": 100, "max": 100,
+            "p25": 100, "p75": 100, "interquartile_range": 0,
+        }
+        expected_deltas = [100]
+    elif scenario == "empty":
+        protocol, records = fixtures.paired_elapsed_fixture([None] * 3, [None] * 3)
+        expected = {
+            "count": 0, "mean": None, "median": None, "min": None, "max": None,
+            "p25": None, "p75": None, "interquartile_range": None,
+        }
+        expected_deltas = []
+    elif scenario == "interpolation":
+        protocol, records = fixtures.paired_elapsed_fixture([0] * 4, [1, 2, 9, 20])
+        expected_pairs = 4
+        expected = {
+            "count": 4, "mean": 8, "median": 5.5, "min": 1, "max": 20,
+            "p25": 1.75, "p75": 11.75, "interquartile_range": 10,
+        }
+        expected_deltas = [1, 2, 9, 20]
+    else:
+        protocol, records = fixtures.paired_elapsed_fixture(
+            [0] * 4, [0.00000049, 0.00000049, 0.00000049, 0.00000149],
+        )
+        expected_pairs = 4
+        expected = {
+            "count": 4, "mean": 0.000001, "median": 0, "min": 0, "max": 0.000001,
+            "p25": 0, "p75": 0.000001, "interquartile_range": 0,
+        }
+        expected_deltas = [0, 0, 0, 0.000001]
+    with tempfile.TemporaryDirectory(prefix="installed-paired-elapsed-") as temporary:
+        inputs = Path(temporary)
+        protocol_path = inputs / "protocol.json"
+        protocol_path.write_text(json.dumps(protocol) + "\n", encoding="utf-8")
+        arguments = ["--protocol", str(protocol_path), "--paired-elapsed"]
+        for index, record in enumerate(records):
+            path = inputs / f"observation-{index}.json"
+            path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            arguments += ["--observation", str(path)]
+        for index, payload in enumerate(fixtures.evidence_payloads(records)):
+            path = inputs / f"evidence-{index}.bin"
+            path.write_bytes(payload)
+            arguments += ["--evidence", str(path)]
+        for output_format in ("json", "text"):
+            result = subprocess.run(
+                [sys.executable, str(command), *arguments, "--format", output_format],
+                cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            if output_format == "text":
+                deltas = [
+                    float(value) for value in re.findall(
+                        r"\bdelta_seconds=(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)", result.stdout, re.I,
+                    )
+                ]
+                assert deltas == expected_deltas, (scenario, deltas)
+                quartiles = dict(re.findall(
+                    r"\b(p25|p75|interquartile_range)=([^\s]+)", result.stdout,
+                ))
+                for key in ("p25", "p75", "interquartile_range"):
+                    value = None if quartiles[key] == "not_observed" else float(quartiles[key])
+                    assert value == expected[key], (scenario, key, value)
+                continue
+            report = json.loads(result.stdout)
+            group = report["paired_elapsed_seconds"]["comparisons"][0]
+            assert group["delta_summary"] == expected, (scenario, group["delta_summary"])
+            assert group["expected_pairs"] == expected_pairs
+            assert group["missing_pairs"] == expected_pairs - expected["count"]
+            assert [row["delta_seconds"] for row in group["pairs"] if row["status"] == "observed"] == expected_deltas
+            assert report["comparisons"][0]["recommendation"] == "insufficient_evidence"
+            if scenario == "missing-censored":
+                first, timeout, unavailable = group["pairs"]
+                assert first["missing_reasons"] == ["baseline_elapsed_not_observed"]
+                assert timeout["candidate_outcome"] == "timed_out" and timeout["timeout_censored"]
+                assert unavailable["missing_reasons"] == [
+                    "baseline_observation_missing", "candidate_elapsed_not_observed",
+                ]
+                assert unavailable["candidate_outcome"] == "model_unavailable"
+                summaries = {row["slot"]: row for row in report["configuration_summaries"]}
+                assert summaries["old_model_current_instructions"]["quality_denominator"] == 2
+                assert summaries["new_model_current_instructions"]["quality_denominator"] == 3
+
+harness = fixtures.HarnessComparisonBase()
+for scenario in ("finite", "unobserved", "censored", "unsuccessful"):
+    values = [0.00000049, 4, 3, 2, 1, 5.00000049]
+    if scenario == "unobserved":
+        values[0] = None
+    payload, records = fixtures.paired_elapsed_fixture([0] * 6, values)
+    for record in records:
+        outcome = None
+        if scenario == "censored" and record["repetition"] == 2:
+            outcome = "timed_out"
+        if scenario == "unsuccessful" and record["slot"] == "new_model_current_instructions":
+            outcome = {1: "failed", 2: "model_unavailable"}.get(record["repetition"])
+        if outcome is not None:
+            record["outcome"] = outcome
+            record["quality"] = {"status": "not_observed", "acceptance_result": None, "judgment": None}
+    expected_reason = {"unobserved": "incomplete_pairs", "censored": "timeout_censored"}.get(scenario)
+    for output_format in ("json", "text"):
+        result = harness.run_comparison(
+            payload, records, command=command, cwd=project, fmt=output_format,
+            paired_elapsed=True, median_interval=True,
+        )
+        assert result.returncode == 0, result.stderr
+        if output_format == "json":
+            report = json.loads(result.stdout)
+            row = report["paired_elapsed_seconds"]["comparisons"][0]["case_median_intervals"][0]
+            assert row["expected_pairs"] == 6
+            assert row["measured_pairs"] == (5 if scenario == "unobserved" else 6)
+            assert row["timeout_censored_pairs"] == (1 if scenario == "censored" else 0)
+            if expected_reason is None:
+                assert row["status"] == "conditional"
+                assert row["lower_seconds"] == values[0] and row["upper_seconds"] == values[-1]
+                assert row["order_statistic_rank"] == 1
+                assert row["conditional_coverage"] == {"numerator": 62, "denominator": 64}
+            else:
+                assert row["status"] == "undefined" and row["reasons"] == [expected_reason]
+                assert row["lower_seconds"] is row["upper_seconds"] is row["conditional_coverage"] is None
+            assert report["comparisons"][0]["recommendation"] == "insufficient_evidence"
+        else:
+            row = next(
+                [cell.strip() for cell in line.split("|")[1:-1]]
+                for line in result.stdout.splitlines()
+                if line.startswith('| "' + fixtures.CASE_IDS[0] + '" |')
+            )
+            assert row[1] == ("5/6" if scenario == "unobserved" else "6/6")
+            assert row[2] == ("1" if scenario == "censored" else "0")
+            if expected_reason is None:
+                assert row[3] == "conditional"
+                assert (float(row[4]), float(row[5])) == (values[0], values[-1])
+                assert (int(row[6]), row[7]) == (1, "62/64")
+            else:
+                assert row[3] == "undefined" and row[8] == expected_reason
+                assert row[4:8] == ["undefined"] * 4
+PY_PAIRED_ELAPSED_CASE
+}
+
 prepare_lane() {
   lane=$1
   base_ref=$2
@@ -777,6 +1939,14 @@ EOF
     test ! -e "$out/.project-agent-workflow"
     test ! -e "$out/.project-agent-workflow-migration"
   fi
+  if [ "$lane" = "earliest-supported" ] || [ "$lane" = "oldest-supported" ] || [ "$lane" = "latest-stable" ]; then
+      # Keep test-owned advisory state ignored even on historical templates
+      # that predate the current artifact convention; do not alter Gitignore.
+      printf '%s\n' '/.agent-artifacts/pr-refresh-case/' >>"$out/.git/info/exclude"
+      run_pr_refresh_case "$out" seed
+      fixture_git "$out" hash-object "$out/.agent-artifacts/pr-refresh-case/state.json" \
+        >"$tmp/$lane-pr-refresh-before.digest"
+  fi
   run_adoption "$out" "$target_ref" "$@" >/dev/null
   printf '%s\n' "$out"
 }
@@ -790,8 +1960,7 @@ seeded_agent_profile_model() {
   case "$1" in
     change_reviewer) echo gpt-5.6-sol ;;
     docs_researcher|evidence_synthesizer|repo_explorer) echo gpt-5.6-luna ;;
-    scoped_worker) echo gpt-5.6-terra ;;
-    fast_scoped_worker|sequential_plan_worker) echo gpt-5.3-codex-spark ;;
+    scoped_worker|fast_scoped_worker|sequential_plan_worker) echo gpt-5.6-terra ;;
   esac
 }
 
@@ -858,9 +2027,12 @@ assert_managed_orchestration_reports() {
   grep -q 'run-sandboxed-plan-worker.py' "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
   grep -q 'sequential_plan_worker' "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
   grep -q 'The main agent owns task interpretation, integration, validation acceptance, planning updates, commits, and the final report.' "$managed_orchestration"
-  grep -q '^DEFAULT_CODEX_MODEL = "gpt-5.3-codex-spark"$' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+  grep -q '^DEFAULT_CODEX_MODEL = "gpt-5.6-terra"$' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
   grep -q '^DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"$' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q '^TERRA_CODEX_MODEL = "gpt-5.6-terra"$' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+  if grep -qi 'spark' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"; then
+    echo "updated writable runner still names the retired gpt-5.3-codex-spark: $out" >&2
+    exit 1
+  fi
   grep -q 'def select_plan_writable_profile' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
   grep -q 'def open_availability_state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
   grep -q -- '--availability-state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
@@ -1096,6 +2268,9 @@ validate_common_lane() {
     [ -n "$path" ] || continue
     test -f "$out/$path"
   done
+  cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
+    "$out/.project-agent-workflow/scripts/opencode_go_transport.py"
+  grep -q 'OpenCode Go Inference' "$out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
   if [ ! -x "$out/.githooks/pre-commit" ]; then
     echo "updated project is missing an executable pre-commit hook: $out" >&2
     exit 1
@@ -1107,13 +2282,131 @@ validate_common_lane() {
     exit 1
   fi
   assert_agent_profiles "$out"
+  if [ -f "$tmp/${out##*/}-pr-refresh-before.digest" ]; then
+    # Check the actual old private bytes before opting the installed consumer
+    # into schema2 or granting the isolated fake-provider fixture read policy.
+    before_refresh=$(cat "$tmp/${out##*/}-pr-refresh-before.digest")
+    [ "$(fixture_git "$out" hash-object "$out/.agent-artifacts/pr-refresh-case/state.json")" = "$before_refresh" ]
+    run_pr_refresh_case "$out" exercise
+    echo "updated installed advisory refresh passed: ${out##*/}" >&2
+  fi
+  run_python_source_case "$out"
+  echo "updated installed Python source observation passed: ${out##*/}" >&2
+  run_paired_elapsed_case "$out"
+  echo "updated installed paired terminal elapsed descriptions passed: ${out##*/}" >&2
+  run_comparison_input_case "$out"
+  echo "updated installed comparison input identities passed: ${out##*/}" >&2
+  run_custom_tool_import_case "$out"
+  echo "updated installed custom tool transcript import passed: ${out##*/}" >&2
+  run_execution_projection_case "$out"
+  echo "updated installed execution projection observations passed: ${out##*/}" >&2
+  run_go_transport_case "$out"
+  echo "updated installed Go default-path HTTP boundary passed: ${out##*/}" >&2
+  run_go_resource_case "$out"
+  echo "updated installed owned-resource request or explicit pre-transport refusal passed: ${out##*/}" >&2
+  run_serial_publication_case "$out"
+  echo "updated installed canonical serial publication checks passed: ${out##*/}" >&2
 }
+
+# The declared update witness also exercises a genuinely fresh copy, not only
+# updated consumers or direct copies of the managed Python source.
+run_comparison_input_case "$root" scripts/compare-harness-runs.py
+echo "root comparison input identities passed" >&2
+run_custom_tool_import_case "$root" scripts/import-codex-transcript.py
+echo "root custom tool transcript import passed" >&2
+run_execution_projection_case "$root" scripts/summarize-agent-run.py
+echo "root execution projection observations passed" >&2
+run_go_transport_case "$root" scripts/project_workflow/opencode_go_transport.py
+echo "root Go default-path HTTP boundary passed" >&2
+run_go_resource_case "$root" scripts/project_workflow/opencode_go_backend.py
+echo "root owned-resource request and explicit pre-transport refusal passed" >&2
+run_serial_publication_case "$root"
+echo "root canonical serial publication checks passed" >&2
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  NecessityExecutionTest.test_parent_timeout_fresh_execution_contract \
+  NecessityExecutionTest.test_parent_timeout_preparation_contract \
+  NecessityExecutionTest.test_timeout_option_preserves_first_preparation_registry_creation \
+  NecessityExecutionTest.test_parent_timeout_accepts_only_separately_adopted_workflow_delta \
+  NecessityExecutionTest.test_parent_timeout_refuses_unrecorded_current_target \
+  NecessityExecutionTest.test_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
+  NecessityExecutionTest.test_parent_timeout_large_history_and_retained_restoration \
+  NecessityExecutionTest.test_parent_timeout_refuses_retained_high_findings \
+  NecessityExecutionTest.test_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
+  NecessityExecutionTest.test_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
+  NecessityExecutionTest.test_parent_timeout_rechecks_current_target_under_admission_locks \
+  NecessityExecutionTest.test_parent_timeout_rejects_fifo_evidence_without_effects \
+  NecessityExecutionTest.test_parent_timeout_registry_races_refuse_without_recreating_locks \
+  NecessityExecutionTest.test_parent_timeout_rejects_unsafe_existing_state_locks \
+  NecessityExecutionTest.test_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
+echo "root parent-timeout fresh execution and default registry contracts passed" >&2
+fresh_refresh_out="$tmp/pr-refresh-fresh"
+run_copier copy -q -f --trust --vcs-ref "$target_ref" --data-file "$root/tests/fixtures/python.answers.yml" \
+  "$update_source" "$fresh_refresh_out" >/dev/null
+fixture_git "$fresh_refresh_out" init -b main >/dev/null
+run_pr_refresh_case "$fresh_refresh_out" exercise
+echo "fresh installed advisory refresh passed" >&2
+run_python_source_case "$fresh_refresh_out"
+echo "fresh installed Python source observation passed" >&2
+run_paired_elapsed_case "$fresh_refresh_out"
+echo "fresh installed paired terminal elapsed descriptions passed" >&2
+run_comparison_input_case "$fresh_refresh_out"
+echo "fresh installed comparison input identities passed" >&2
+run_custom_tool_import_case "$fresh_refresh_out"
+echo "fresh installed custom tool transcript import passed" >&2
+run_execution_projection_case "$fresh_refresh_out"
+echo "fresh installed execution projection observations passed" >&2
+run_go_transport_case "$fresh_refresh_out"
+echo "fresh installed Go default-path HTTP boundary passed" >&2
+run_go_resource_case "$fresh_refresh_out"
+echo "fresh installed owned-resource request and explicit pre-transport refusal passed" >&2
+run_serial_publication_case "$fresh_refresh_out"
+echo "fresh installed canonical serial publication checks passed" >&2
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  --installed-scripts "$fresh_refresh_out/.project-agent-workflow/scripts" \
+  NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
+  NecessityExecutionTest.test_generated_parent_timeout_preparation_contract \
+  NecessityExecutionTest.test_generated_timeout_option_preserves_first_preparation_registry_creation \
+  NecessityExecutionTest.test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
+  NecessityExecutionTest.test_generated_parent_timeout_large_history_and_retained_restoration \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_retained_medium_findings \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
+  NecessityExecutionTest.test_generated_parent_timeout_rechecks_current_target_under_admission_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_fifo_evidence_without_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_registry_races_refuse_without_recreating_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
+echo "fresh installed parent-timeout and default registry contracts passed" >&2
 
 earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
 (cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
 agent_profile_expectations="repo_explorer:-:medium"
 validate_common_lane "$earliest_out"
 agent_profile_expectations=""
+# Consume only the actual updated installation's controller, authoring, parser,
+# metadata readers and dependencies. The case copies them into disposable offline repositories;
+# it never changes this project's owner policy, pointer, registry or adoption.
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  --installed-scripts "$earliest_out/.project-agent-workflow/scripts" \
+  NecessityExecutionTest.test_generated_corrected_repair_composes_with_installed_authoring \
+  NecessityExecutionTest.test_generated_independent_work_preparation_retains_source_and_registry \
+  NecessityExecutionTest.test_independent_activation_history_reader_preserves_source_without_callbacks \
+  NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
+  NecessityExecutionTest.test_generated_parent_timeout_preparation_contract \
+  NecessityExecutionTest.test_generated_timeout_option_preserves_first_preparation_registry_creation \
+  NecessityExecutionTest.test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
+  NecessityExecutionTest.test_generated_parent_timeout_large_history_and_retained_restoration \
+  NecessityExecutionTest.test_generated_parent_timeout_refuses_retained_medium_findings \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
+  NecessityExecutionTest.test_generated_parent_timeout_rechecks_current_target_under_admission_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_fifo_evidence_without_effects \
+  NecessityExecutionTest.test_generated_parent_timeout_registry_races_refuse_without_recreating_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
+  NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
+echo "updated installed parent-timeout and default registry contracts passed" >&2
 grep -q 'Codex hooks mode: `install_templates`' "$earliest_out/.project-agent-workflow/AGENTS.md"
 grep -q 'SkillSpector mode: `disabled`' "$earliest_out/.project-agent-workflow/AGENTS.md"
 grep -q 'MCP=`documented`' "$earliest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
@@ -1147,7 +2440,10 @@ fi
 
 latest_out=$(prepare_lane latest-stable "$latest_ref" "$root/tests/fixtures/python.answers.yml")
 (cd "$latest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="change_reviewer:-:max docs_researcher:gpt-5.4-mini:- scoped_worker:gpt-5.5:high"
+# Adoption recopies without the v1.4.2 migration, so the exact v1.2.1-era
+# workspace-write worker that v0.4.6 seeded keeps its bytes, including the
+# retired model, for that migration; only the other seeded fields change.
+agent_profile_expectations="change_reviewer:-:max docs_researcher:gpt-5.4-mini:- scoped_worker:gpt-5.5:high sequential_plan_worker:gpt-5.3-codex-spark:-"
 validate_common_lane "$latest_out"
 agent_profile_expectations=""
 test -f "$latest_out/docs/agent/SPEC_COPIER_ADOPTION.md"
@@ -1659,7 +2955,10 @@ fixture_git "$mature_out" commit -m "Customize mature project workflow" >/dev/nu
 
 run_adoption "$mature_out" "$target_ref" >/dev/null
 (cd "$mature_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="change_reviewer:-:max docs_researcher:legacy-model:legacy-effort scoped_worker:seed-equal-value:-"
+# Adoption recopies without the v1.4.2 migration, so the exact v1.2.1-era
+# workspace-write worker that v0.4.6 seeded keeps its bytes, including the
+# retired model, for that migration; only the other seeded fields change.
+agent_profile_expectations="change_reviewer:-:max docs_researcher:legacy-model:legacy-effort scoped_worker:seed-equal-value:- sequential_plan_worker:gpt-5.3-codex-spark:-"
 validate_common_lane "$mature_out"
 agent_profile_expectations=""
 grep -q 'Keep this project instruction.' "$mature_out/.codex/agents/docs_researcher.toml"
@@ -1751,7 +3050,11 @@ for plan_dir in active backlog checked handoffs; do
 done
 fixture_git "$v111_out" commit -m "Remove plan directory placeholders" >/dev/null
 run_copier update -q -f --trust --vcs-ref v1.2.1 "$v111_out" >/dev/null
+# The released v1.2.1 template predates the Spark retirement, so this
+# historical target still seeds its two Spark profiles.
+agent_profile_expectations="fast_scoped_worker:gpt-5.3-codex-spark:- sequential_plan_worker:gpt-5.3-codex-spark:-"
 assert_agent_profiles "$v111_out"
+agent_profile_expectations=""
 for plan_dir in active backlog checked handoffs; do
   if [ -e "$v111_out/docs/plan/$plan_dir/.gitkeep" ]; then
     echo "copier update recreated removed plan placeholder: docs/plan/$plan_dir/.gitkeep" >&2
@@ -1760,6 +3063,180 @@ for plan_dir in active backlog checked handoffs; do
 done
 grep -q '^_commit: v1.2.1$' "$v111_out/.copier-answers.yml"
 fixture_git "$v111_out" diff --check
+
+assert_capability_distribution() {
+  capability_out=$1
+  capability_bridge_mode=${2:-managed_bridge}
+  for capability_file in \
+    .agents/skills/capability-delegate/SKILL.md \
+    .project-agent-workflow/skills/capability-delegate/SKILL.md \
+    .project-agent-workflow/skills/capability-delegate/agents/openai.yaml \
+    .project-agent-workflow/skills/capability-delegate/references/worker-contract.md \
+    .project-agent-workflow/docs/agent/capability-registry.json \
+    .project-agent-workflow/scripts/worker_backends.py \
+    .project-agent-workflow/scripts/opencode_go_backend.py \
+    .project-agent-workflow/scripts/run-read-only-worker.py
+  do
+    if [ "$capability_bridge_mode" = preserve_project_bridge ] && [ "$capability_file" = .agents/skills/capability-delegate/SKILL.md ]; then
+      continue
+    fi
+    cmp "$root/template/$capability_file" "$capability_out/$capability_file"
+  done
+  python3 - "$capability_out" <<'PY_CAPABILITY_COPY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for capability, profile in (
+    ("repository_exploration", "repo_explorer"),
+    ("evidence_synthesis", "evidence_synthesizer"),
+    ("documentation_research", "docs_researcher"),
+    ("deep_review", "change_reviewer"),
+):
+    completed = subprocess.run(
+        [sys.executable, ".project-agent-workflow/scripts/run-read-only-worker.py",
+         capability, "--task", "Inspect the admitted policy without changing it.",
+         "--model", "glm-5.3", "--input", "docs/agent/PROJECT_POLICY.md",
+         "--backend-config", "docs/agent/opencode-go.json"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    result = json.loads(completed.stdout)
+    assert result["record_type"] == "read_only_resolution", result
+    assert result["capability"] == capability and result["profiles"] == [profile], result
+    assert result["backend"] == "codex" and result["process_started"] is False, result
+PY_CAPABILITY_COPY
+}
+assert_capability_distribution "$browser_legacy_out"
+
+opencode_go_out="$tmp/opencode-go-fresh-copy"
+run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
+  --data-file "$root/tests/fixtures/broad.answers.yml" "$update_source" "$opencode_go_out" >/dev/null
+run_python_source_case "$opencode_go_out"
+test -f "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
+  "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/docs/agent/opencode-go.json" "$opencode_go_out/docs/agent/opencode-go.json"
+assert_capability_distribution "$opencode_go_out"
+grep -q '^  opencode_go:$' "$opencode_go_out/docs/agent/external-services.yaml"
+grep -q 'OpenCode Go Inference' "$opencode_go_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
+(cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
+if (cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py \
+    authorize opencode_go read inference.chat_completions --task-authorized \
+    --target 'https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3' \
+    --effect ordinary >/dev/null 2>&1); then
+  echo "generated version 2 policy authorized opencode_go without a configured provider" >&2
+  exit 1
+fi
+
+opencode_go_v1_out="$tmp/opencode-go-fresh-copy-v1"
+run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
+  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$opencode_go_v1_out" >/dev/null
+cmp "$root/docs/agent/opencode-go.json" "$opencode_go_v1_out/docs/agent/opencode-go.json"
+grep -q '^version: 1$' "$opencode_go_v1_out/docs/agent/external-services.yaml"
+grep -q '^  opencode_go:$' "$opencode_go_v1_out/docs/agent/external-services.yaml"
+(cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
+if (cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py \
+    authorize opencode_go read inference.chat_completions >/dev/null 2>&1); then
+  echo "generated version 1 policy authorized a disabled opencode_go read" >&2
+  exit 1
+fi
+
+capability_collision_out="$tmp/capability-project-bridge-collision"
+run_copier copy -q -f --trust --vcs-ref v1.2.1 \
+  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$capability_collision_out" >/dev/null
+fixture_git "$capability_collision_out" init -b main >/dev/null
+fixture_git "$capability_collision_out" config user.email "ci@example.invalid"
+fixture_git "$capability_collision_out" config user.name "CI"
+mkdir -p "$capability_collision_out/.agents/skills/capability-delegate"
+printf '# Project-owned delegation bridge\n\nPreserve this policy.\n' \
+  >"$capability_collision_out/.agents/skills/capability-delegate/SKILL.md"
+cp "$capability_collision_out/.agents/skills/capability-delegate/SKILL.md" "$tmp/capability-project-bridge-before"
+fixture_git "$capability_collision_out" add -A
+fixture_git "$capability_collision_out" commit -qm "Create project-owned bridge collision"
+run_copier update -q --trust --defaults --vcs-ref "$target_ref" \
+  "$capability_collision_out" >"$tmp/capability-collision.stdout" 2>"$tmp/capability-collision.stderr"
+assert_capability_distribution "$capability_collision_out" preserve_project_bridge
+cmp "$tmp/capability-project-bridge-before" "$capability_collision_out/.agents/skills/capability-delegate/SKILL.md"
+
+python_lint_out="$tmp/python-lint-update"
+run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
+  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$python_lint_out" >/dev/null
+test ! -e "$python_lint_out/.project-agent-workflow/scripts/lint-python.py"
+test ! -e "$python_lint_out/.project-agent-workflow/tools/python-quality/requirements.txt"
+fixture_git "$python_lint_out" init -b main >/dev/null
+fixture_git "$python_lint_out" config user.email "ci@example.invalid"
+fixture_git "$python_lint_out" config user.name "CI"
+mkdir -p "$python_lint_out/src" "$python_lint_out/scripts" "$python_lint_out/.github/workflows"
+printf 'product_value = product_owned_symbol\n' >"$python_lint_out/src/product.py"
+printf '{"scripts":{"verify":"sh scripts/product-check.sh"},"private":true}\n' >"$python_lint_out/package.json"
+printf '[project]\nname = "product-owned"\nversion = "1.0.0"\n[tool.ruff.lint]\nignore = ["ALL"]\n' >"$python_lint_out/pyproject.toml"
+printf '# Product policy\n\nKeep this project-owned policy.\n' >"$python_lint_out/docs/agent/SPEC_PRODUCT.md"
+printf '#!/bin/sh\nset -eu\ngrep -q product_owned_symbol src/product.py\n' >"$python_lint_out/scripts/product-check.sh"
+printf 'name: Product verification\non: workflow_dispatch\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sh scripts/product-check.sh\n' >"$python_lint_out/.github/workflows/product-verify.yml"
+python_lint_snapshot="$tmp/python-lint-project-before.json"
+python3 - "$python_lint_out" "$python_lint_snapshot" <<'EOF_PYTHON_LINT_BEFORE'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+project, snapshot = map(Path, sys.argv[1:])
+paths = [
+    "src/product.py", "package.json", "pyproject.toml", "docs/agent/SPEC_PRODUCT.md",
+    "docs/agent/external-services.yaml", "scripts/product-check.sh",
+    ".github/workflows/product-verify.yml",
+]
+workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
+snapshot.write_text(json.dumps({
+    "files": {path: hashlib.sha256((project / path).read_bytes()).hexdigest() for path in paths},
+    "commands": [
+        line.strip() for line in workflow.splitlines()
+        if line.strip().startswith(("python3 ", "sh "))
+    ],
+}))
+EOF_PYTHON_LINT_BEFORE
+fixture_git "$python_lint_out" add -A
+fixture_git "$python_lint_out" commit -m "Preserve product code and validation before Python lint update" >/dev/null
+run_copier update -q --trust --defaults --vcs-ref "$target_ref" "$python_lint_out" >/dev/null
+for python_lint_file in scripts/lint-python.py tools/python-quality/requirements.txt tools/python-quality/ruff.toml; do
+  cmp "$root/template/.project-agent-workflow/$python_lint_file" \
+    "$python_lint_out/.project-agent-workflow/$python_lint_file"
+done
+python3 - "$python_lint_out" "$python_lint_snapshot" <<'EOF_PYTHON_LINT_AFTER'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+project, snapshot = map(Path, sys.argv[1:])
+before = json.loads(snapshot.read_text())
+for path, expected in before["files"].items():
+    if hashlib.sha256((project / path).read_bytes()).hexdigest() != expected:
+        raise SystemExit(f"Python lint update changed project-owned bytes: {path}")
+workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
+commands = [line.strip() for line in workflow.splitlines()]
+for command in before["commands"]:
+    if command not in commands:
+        raise SystemExit(f"Python lint update removed required validation: {command}")
+if "python3 -I .project-agent-workflow/scripts/lint-python.py" not in commands:
+    raise SystemExit("Python lint update omitted the managed CI check")
+EOF_PYTHON_LINT_AFTER
+(cd "$python_lint_out" && python3 -I .project-agent-workflow/scripts/lint-python.py && sh scripts/product-check.sh)
+if find "$python_lint_out" -name '*.rej' -print -quit | grep -q .; then
+  echo "Python lint update produced rejection files" >&2
+  exit 1
+fi
+if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$python_lint_out" --exclude-dir=.git >/dev/null; then
+  echo "Python lint update produced inline conflict markers" >&2
+  exit 1
+fi
+if [ -n "$(fixture_git "$python_lint_out" diff --diff-filter=D --name-only)" ]; then
+  echo "Python lint update deleted tracked project files" >&2
+  exit 1
+fi
+fixture_git "$python_lint_out" diff --check
 
 future_source="$update_source"
 future_out="$tmp/future-project"
@@ -1931,6 +3408,220 @@ if (cd "$outside_cwd" && "$wrapper_conflict_out/.project-agent-workflow/scripts/
 fi
 if ! fixture_git "$wrapper_conflict_out" ls-files -u | grep -q .; then
   echo "v1.2.2-to-v1.2.3 fixture did not create a real index conflict" >&2
+  exit 1
+fi
+
+# A supported Copier update must preserve project-owned plans, parallel
+# execution groups, agent configuration and archived plan history byte for
+# byte, including the directories this template never ships. The fixture
+# updates the released v1.4.1 boundary to the synthetic v1.4.2 tag of this
+# revision, so the managed core is genuinely rewritten while the
+# project-owned bytes are compared.
+preserved_project_out="$tmp/v141-to-current-project-preservation"
+run_copier copy -q -f --trust --defaults --vcs-ref v1.4.1 \
+  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$preserved_project_out" >/dev/null
+fixture_git "$preserved_project_out" init -b main >/dev/null
+fixture_git "$preserved_project_out" config user.email "ci@example.invalid"
+fixture_git "$preserved_project_out" config user.name "CI"
+mkdir -p "$preserved_project_out/docs/plan/active" \
+  "$preserved_project_out/docs/plan/backlog" \
+  "$preserved_project_out/docs/plan/execution-groups" \
+  "$preserved_project_out/docs/plan/checked/2026/08/01-15"
+cat >"$preserved_project_out/docs/plan/active/900-project-owned-work.md" <<'EOF_PRESERVED_ACTIVE'
+# Keep the project-owned active plan across a template update
+
+status: deferred
+primary_invariant: A template update never rewrites project-owned plan bytes.
+implementation_tier: 1
+
+## Tasks
+
+- [ ] Keep this plan readable after the update.
+EOF_PRESERVED_ACTIVE
+cat >"$preserved_project_out/docs/plan/backlog/901-project-owned-member-a.md" <<'EOF_PRESERVED_MEMBER_A'
+# Project-owned parallel member A
+
+status: backlog
+primary_invariant: Member A keeps its own plan bytes across a template update.
+implementation_tier: 1
+
+## Tasks
+
+- [ ] Run member A in its own session.
+EOF_PRESERVED_MEMBER_A
+cat >"$preserved_project_out/docs/plan/backlog/902-project-owned-member-b.md" <<'EOF_PRESERVED_MEMBER_B'
+# Project-owned parallel member B
+
+status: backlog
+primary_invariant: Member B keeps its own plan bytes across a template update.
+implementation_tier: 1
+
+## Tasks
+
+- [ ] Run member B in its own session.
+EOF_PRESERVED_MEMBER_B
+cat >"$preserved_project_out/docs/plan/execution-groups/900-project-owned-group.json" <<'EOF_PRESERVED_GROUP'
+{
+  "schema": 1,
+  "group_id": "900-project-owned-group",
+  "members": [
+    {"owner": "member-a", "plan": "docs/plan/backlog/901-project-owned-member-a.md"},
+    {"owner": "member-b", "plan": "docs/plan/backlog/902-project-owned-member-b.md"}
+  ]
+}
+EOF_PRESERVED_GROUP
+cat >"$preserved_project_out/docs/plan/checked/2026/08/01-15/899-project-owned-history.md" <<'EOF_PRESERVED_HISTORY'
+# Project-owned archived plan
+
+status: checked
+primary_invariant: Archived plan history survives a template update unchanged.
+implementation_tier: 1
+
+## Tasks
+
+- [x] Record the archived result.
+EOF_PRESERVED_HISTORY
+printf '%s\n' \
+  'version: 1' \
+  'enabled: true' \
+  'merge_target_refs:' \
+  '  - refs/heads/release' \
+  'protected_local_branch_refs:' \
+  '  - refs/heads/main' \
+  '  - refs/heads/release' \
+  >"$preserved_project_out/docs/agent/git-retirement.yaml"
+cat >"$preserved_project_out/docs/agent/opencode-go.json" <<'EOF_PRESERVED_OPENCODE_GO'
+{
+  "schema_version": 1,
+  "backend": "opencode-go",
+  "enabled_capabilities": ["repository_exploration"],
+  "protocol": "chat_completions",
+  "models": {"project-model": "glm-5.3"},
+  "limits": {
+    "wall_deadline_seconds": 45,
+    "max_upstream_requests": 4,
+    "max_request_bytes": 65536,
+    "max_response_bytes": 131072
+  }
+}
+EOF_PRESERVED_OPENCODE_GO
+preserved_manifest="$tmp/v141-project-preservation-manifest.txt"
+cat >"$preserved_manifest" <<'EOF_PRESERVED_MANIFEST'
+docs/plan/active/900-project-owned-work.md
+docs/plan/backlog/901-project-owned-member-a.md
+docs/plan/backlog/902-project-owned-member-b.md
+docs/plan/execution-groups/900-project-owned-group.json
+docs/plan/checked/2026/08/01-15/899-project-owned-history.md
+docs/agent/git-retirement.yaml
+docs/agent/opencode-go.json
+EOF_PRESERVED_MANIFEST
+fixture_git "$preserved_project_out" add -A
+fixture_git "$preserved_project_out" commit -m "Create project-owned plans, groups, configuration and history" >/dev/null
+preserved_before="$tmp/v141-project-preservation-before.txt"
+: >"$preserved_before"
+while IFS= read -r preserved_path || [ -n "$preserved_path" ]; do
+  if ! fixture_git "$preserved_project_out" ls-files --error-unmatch -- "$preserved_path" >/dev/null 2>&1; then
+    echo "project-owned preservation fixture did not track: $preserved_path" >&2
+    exit 1
+  fi
+  fixture_git "$preserved_project_out" hash-object -- "$preserved_path" >>"$preserved_before"
+done <"$preserved_manifest"
+grep -q '^_commit: v1.4.1$' "$preserved_project_out/.copier-answers.yml"
+private_evidence_before="$tmp/v141-private-evidence-before.txt"
+private_evidence_after="$tmp/v141-private-evidence-after.txt"
+# Ask the installed verifier where private evidence lives, so the snapshot
+# covers the directories the gate actually reads rather than a guessed path.
+private_evidence_directories=$(python3 - "$root/scripts/verify-parallel-plan-sessions.py" <<'EOF_PRIVATE_EVIDENCE_DIRECTORIES'
+import importlib.util
+import sys
+from pathlib import Path
+
+specification = importlib.util.spec_from_file_location("evidence", Path(sys.argv[1]))
+module = importlib.util.module_from_spec(specification)
+specification.loader.exec_module(module)
+print(module.required_evidence_directory())
+print(module.transfer_directory())
+EOF_PRIVATE_EVIDENCE_DIRECTORIES
+)
+snapshot_private_evidence() {
+  : >"$1"
+  for evidence_directory in $private_evidence_directories; do
+    [ -d "$evidence_directory" ] || continue
+    find "$evidence_directory" -maxdepth 1 -type f -name '*.json' -print \
+      | LC_ALL=C sort \
+      | while IFS= read -r evidence_file; do
+          printf '%s\n' "$(sha256sum "$evidence_file")"
+        done >>"$1"
+  done
+}
+snapshot_private_evidence "$private_evidence_before"
+run_copier update -q --trust --defaults --vcs-ref v1.4.2 "$preserved_project_out" >/dev/null
+snapshot_private_evidence "$private_evidence_after"
+preserved_after="$tmp/v141-project-preservation-after.txt"
+: >"$preserved_after"
+while IFS= read -r preserved_path || [ -n "$preserved_path" ]; do
+  if [ ! -f "$preserved_project_out/$preserved_path" ]; then
+    echo "Copier update removed a project-owned file: $preserved_path" >&2
+    exit 1
+  fi
+  fixture_git "$preserved_project_out" hash-object -- "$preserved_path" >>"$preserved_after"
+done <"$preserved_manifest"
+if ! cmp -s "$preserved_before" "$preserved_after"; then
+  echo "Copier update changed project-owned plan, group, configuration or history bytes" >&2
+  exit 1
+fi
+if [ -n "$(find "$preserved_project_out/docs/plan/execution-groups" -mindepth 1 ! -name '900-project-owned-group.json' -print -quit)" ]; then
+  echo "Copier update wrote into the project-owned execution-group directory" >&2
+  exit 1
+fi
+if find "$preserved_project_out" -name '*.rej' -print -quit | grep -q .; then
+  echo "the project-preservation update produced rejection files" >&2
+  exit 1
+fi
+if grep -q '^_commit: v1.4.1$' "$preserved_project_out/.copier-answers.yml"; then
+  echo "the project-preservation update did not advance the template revision" >&2
+  exit 1
+fi
+grep -q '^_commit: v1.4.2$' "$preserved_project_out/.copier-answers.yml"
+cmp "$root/template/.project-agent-workflow/scripts/run-parallel-plans.py" \
+  "$preserved_project_out/.project-agent-workflow/scripts/run-parallel-plans.py"
+cmp "$root/template/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py" \
+  "$preserved_project_out/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py"
+fixture_git "$preserved_project_out" diff --check
+# A template update rewrites managed project bytes. It must not reach the
+# private live-evidence records at all: they are evidence about the project,
+# they live under the account home, and an install or update that created,
+# changed or removed one would silently rewrite history the gate depends on.
+if [ -n "$(find "$preserved_project_out" -name 'required-evidence*' -print -quit)" ]; then
+  echo "Copier update wrote private live evidence into the project" >&2
+  exit 1
+fi
+(cd "$preserved_project_out" && python3 - <<'EOF_PRESERVED_EVIDENCE_LOCATION'
+import importlib.util
+from pathlib import Path
+
+script = Path(".project-agent-workflow/scripts/verify-parallel-plan-sessions.py")
+specification = importlib.util.spec_from_file_location("updated_verifier", script)
+module = importlib.util.module_from_spec(specification)
+specification.loader.exec_module(module)
+project = Path.cwd()
+home = module.account_home()
+for path in (module.required_evidence_directory(), module.transfer_directory()):
+    if path.is_relative_to(project) or not path.is_relative_to(home):
+        raise SystemExit(f"the updated project resolved live evidence to {path}")
+# This fixture project has no canonical origin, so no record can be keyed here.
+# The updated gate must refuse rather than invent a project-local location.
+try:
+    module.requirement_path(project, "docs/plan/active/900-project-owned-work.md")
+except module.EvidenceError as error:
+    if "remote.origin.url" not in str(error):
+        raise SystemExit(f"unexpected refusal without an origin: {error}") from error
+else:
+    raise SystemExit("the updated project keyed a live-evidence record with no origin")
+EOF_PRESERVED_EVIDENCE_LOCATION
+)
+if ! cmp -s "$private_evidence_before" "$private_evidence_after"; then
+  echo "Copier update changed private live-evidence records" >&2
   exit 1
 fi
 
