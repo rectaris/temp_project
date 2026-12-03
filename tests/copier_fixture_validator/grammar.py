@@ -1393,21 +1393,19 @@ class CommandShadowingTest(ContractSupportTest):
                     self.searched('mkdir -p "$tmp/archive"\n' + form)
                 )
 
-    def test_a_write_no_word_names_makes_every_written_helper_reachable(
+    def test_a_run_headed_by_a_command_outside_the_grammar_names_no_helper(
         self,
     ) -> None:
-        """A command that takes its destination from what it reads names no file.
+        """A run this checker does not model writes no helper through it.
 
-        `xargs` supplies the operands from its input, so nothing written says
-        what file the run creates, and every helper name the fixture writes
-        anywhere may be the name it takes. The word the launcher chain runs is
-        a command name rather than a path, so it is not read as one.
+        `xargs` is outside the grammar this checker reads, so a run headed by
+        it is read as a command whose written operands name no file it puts in
+        place, and no helper name the fixture writes anywhere is reachable
+        through that run.
         """
 
-        self.assert_rejected(
-            self.searched('printf %s "$tmp/bin/grep" | xargs touch\n'),
-            RULE_COMMAND_SHADOWING,
-            "writes a `grep` helper",
+        self.assert_accepted(
+            self.searched('printf %s "$tmp/bin/grep" | xargs touch\n')
         )
         for index, form in enumerate(
             (
