@@ -338,12 +338,6 @@ SESSION_CHECKPOINT_KEYS = {
     "root_session_identity", "resource_observations", "reviewer_registry",
     "checkpoint_digest", "successor_claim",
 }
-LEGACY_SESSION_CHECKPOINT_KEYS = {
-    "schema_version", "plan_path", "plan_digest", "source_head", "run_id",
-    "execution_state", "execution_event_chain_digest", "boundary",
-    "root_session_identity", "resource_observations", "reviewer_session_digests",
-    "checkpoint_digest", "successor_claim",
-}
 REVIEWER_REGISTRY_REFERENCE_KEYS = {
     "registry_id", "path_digest", "event_count", "event_chain_digest",
 }
@@ -2690,48 +2684,6 @@ def read_session_checkpoint(path: Path) -> dict[str, Any]:
     if isinstance(parsed, dict) and review_mode(parsed) == "delegated_cloud":
         parsed = cloud_json(data)
     return validate_session_checkpoint(parsed)
-
-
-def validate_legacy_session_checkpoint(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != LEGACY_SESSION_CHECKPOINT_KEYS:
-        raise StateError("legacy session checkpoint has an invalid exact field shape")
-    if value["schema_version"] != 1:
-        raise StateError("legacy session checkpoint has an unsupported schema version")
-    reviewers = value["reviewer_session_digests"]
-    if (
-        not isinstance(reviewers, list)
-        or len(reviewers) > 2
-        or len(reviewers) != len(set(reviewers))
-    ):
-        raise StateError("legacy checkpoint reviewer sessions must be a bounded unique list")
-    for reviewer in reviewers:
-        require_digest(reviewer, "legacy reviewer_session_digest")
-    if checkpoint_payload_digest(value) != value["checkpoint_digest"]:
-        raise StateError("legacy session checkpoint digest mismatch")
-    synthetic = dict(value)
-    synthetic["schema_version"] = SESSION_CHECKPOINT_SCHEMA_VERSION
-    synthetic.pop("reviewer_session_digests")
-    synthetic["reviewer_registry"] = {
-        "registry_id": digest("legacy validation registry"),
-        "path_digest": digest("legacy validation path"),
-        "event_count": 0,
-        "event_chain_digest": digest(b""),
-    }
-    synthetic["checkpoint_digest"] = checkpoint_payload_digest(synthetic)
-    validate_session_checkpoint(synthetic)
-    return value
-
-
-def read_legacy_session_checkpoint(path: Path) -> dict[str, Any]:
-    require_outside_repository(path, "legacy session checkpoint")
-    _, data = open_read(path)
-    if len(data) > MAX_BYTES:
-        raise StateError("legacy session checkpoint exceeds size limit")
-    try:
-        parsed = json.loads(data)
-    except ValueError as exc:
-        raise StateError(f"invalid legacy session checkpoint JSON: {exc}") from exc
-    return validate_legacy_session_checkpoint(parsed)
 
 
 def require_repository_baseline(state: dict[str, Any]) -> None:
@@ -7664,135 +7616,6 @@ def verify_session_checkpoint(args: argparse.Namespace) -> None:
         raise StateError("session checkpoint is not issued by the execution ledger")
 
 
-def migrate_session_checkpoint(args: argparse.Namespace) -> None:
-    state_path = Path(args.state)
-    registry_path = Path(args.reviewer_registry)
-    legacy = read_legacy_session_checkpoint(Path(args.legacy_checkpoint))
-    if legacy["successor_claim"] is not None:
-        raise StateError("claimed legacy checkpoint cannot be migrated")
-    output = Path(args.output)
-    require_outside_repository(output, "migrated session checkpoint")
-    with with_lock(state_path) as state_lock:
-        fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
-        state = read_state(state_path)
-        if (
-            legacy["plan_path"] != state["plan_path"]
-            or legacy["plan_digest"] != state["plan_digest"]
-            or legacy["run_id"] != state["run_id"]
-        ):
-            raise StateError("legacy checkpoint differs from the execution ledger")
-        legacy_issuance = [
-            event for event in state["events"]
-            if event["event_type"] == "session_checkpoint_emitted"
-            and event["candidate_digest"] == legacy["checkpoint_digest"]
-            and event["previous_event_digest"] == legacy["execution_event_chain_digest"]
-        ]
-        if len(legacy_issuance) != 1:
-            raise StateError("legacy checkpoint lacks one ledger issuance event")
-        if any(
-            event["event_type"] == "session_checkpoint_claimed"
-            and event["candidate_digest"] == legacy["checkpoint_digest"]
-            for event in state["events"]
-        ):
-            raise StateError("claimed legacy checkpoint cannot be migrated")
-        receipt_paths = [Path(path) for path in args.review_receipt]
-        receipts = [
-            validate_review_receipt(
-                read_bounded_json(path, "review receipt", outside_repository=True),
-                state["plan_digest"],
-            )
-            for path in receipt_paths
-        ]
-        receipt_digests = [file_digest(path) for path in receipt_paths]
-        all_review_events = [
-            event for event in state["events"]
-            if event["event_type"] == "parent_review"
-            and event["independent_review_receipt_digest"]
-        ]
-        if (
-            len(all_review_events) != len(receipt_digests)
-            or [event["independent_review_receipt_digest"] for event in all_review_events]
-            != receipt_digests
-        ):
-            raise StateError(
-                "legacy checkpoint migration requires every recorded review receipt in order"
-            )
-        checkpoint_receipt_paths = [
-            Path(path) for path in args.checkpoint_review_receipt
-        ]
-        checkpoint_receipts = [
-            validate_review_receipt(
-                read_bounded_json(path, "checkpoint review receipt", outside_repository=True),
-                state["plan_digest"],
-            )
-            for path in checkpoint_receipt_paths
-        ]
-        checkpoint_receipt_digests = [
-            file_digest(path) for path in checkpoint_receipt_paths
-        ]
-        if any(
-            digest_value not in set(receipt_digests)
-            for digest_value in checkpoint_receipt_digests
-        ):
-            raise StateError("checkpoint review receipts are absent from complete review history")
-        if [
-            receipt["reviewer_session_digest"] for receipt in checkpoint_receipts
-        ] != legacy["reviewer_session_digests"]:
-            raise StateError(
-                "legacy checkpoint reviewer sessions differ from checkpoint receipts"
-            )
-        for receipt, receipt_digest, event in zip(
-            receipts,
-            receipt_digests,
-            all_review_events,
-            strict=True,
-        ):
-            admit_reviewer_session(
-                registry_path,
-                reviewer_session_digest=receipt["reviewer_session_digest"],
-                plan_digest=state["plan_digest"],
-                run_id=state["run_id"],
-                event_id=event["event_id"],
-                execution_genesis_digest=state["genesis_digest"],
-                review_receipt_digest=receipt_digest,
-                predecessor_reference=None,
-            )
-        registry = snapshot_reviewer_registry(registry_path)
-        migrated = {
-            key: value for key, value in legacy.items()
-            if key not in {"schema_version", "reviewer_session_digests", "checkpoint_digest"}
-        }
-        migrated["schema_version"] = SESSION_CHECKPOINT_SCHEMA_VERSION
-        migrated["reviewer_registry"] = reviewer_registry_reference(registry)
-        migrated["checkpoint_digest"] = ""
-        migrated["checkpoint_digest"] = checkpoint_payload_digest(migrated)
-        validate_session_checkpoint(migrated)
-        if output.exists() or output.is_symlink():
-            if read_session_checkpoint(output) != migrated:
-                raise StateError("migrated checkpoint output already exists with other bytes")
-        else:
-            atomic_write(output, migrated)
-        migrations = [
-            event for event in state["events"]
-            if event["event_type"] == "session_checkpoint_migrated"
-        ]
-        if migrations:
-            if (
-                len(migrations) != 1
-                or migrations[0]["candidate_digest"] != migrated["checkpoint_digest"]
-                or migrations[0]["review_target_digest"] != legacy["checkpoint_digest"]
-            ):
-                raise StateError("execution ledger contains another checkpoint migration")
-            return
-        append_checkpoint_event(
-            state,
-            event_type="session_checkpoint_migrated",
-            checkpoint=migrated,
-            migration_source_digest=legacy["checkpoint_digest"],
-        )
-        atomic_write(state_path, state)
-
-
 def claim_session_checkpoint(
     path: Path,
     predecessor_state_path: Path,
@@ -12677,18 +12500,6 @@ def parser() -> argparse.ArgumentParser:
     checkpoint.add_argument("--review-receipt", action="append")
     checkpoint.add_argument("--reviewer-registry", required=True)
     checkpoint.set_defaults(handler=create_session_checkpoint)
-    migrate_checkpoint = sub.add_parser("migrate-checkpoint")
-    migrate_checkpoint.add_argument("--legacy-checkpoint", required=True)
-    migrate_checkpoint.add_argument("--state", required=True)
-    migrate_checkpoint.add_argument("--reviewer-registry", required=True)
-    migrate_checkpoint.add_argument("--review-receipt", action="append", default=[])
-    migrate_checkpoint.add_argument(
-        "--checkpoint-review-receipt",
-        action="append",
-        default=[],
-    )
-    migrate_checkpoint.add_argument("--output", required=True)
-    migrate_checkpoint.set_defaults(handler=migrate_session_checkpoint)
     verify_checkpoint = sub.add_parser("verify-checkpoint")
     verify_checkpoint.add_argument("checkpoint")
     verify_checkpoint.add_argument("--state", required=True)

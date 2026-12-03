@@ -889,7 +889,7 @@ def check_sandboxed_worker_fallback() -> None:
         '"registry-init"', '"--reviewer-registry"',
         '"reviewer_registry"', '"event_chain_digest"',
         '"execution_genesis_digest"', '"predecessor_checkpoint_bound"',
-        '"migrate-checkpoint"', '"session_checkpoint_migrated"',
+        '"session_checkpoint_migrated"',
         "MAX_MIGRATION_COMPATIBILITY_EVENTS", "reserved event capacity",
     ):
         if marker not in execution_state:
