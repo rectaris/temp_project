@@ -46,6 +46,21 @@ jobs:
       - name: Check plan completion
         run: sh scripts/check-agent-completion.sh --plans-only
 
+      - name: Install and probe bubblewrap
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          probe() {
+            bwrap --unshare-all --share-net --unshare-user --new-session \
+              --disable-userns --cap-drop ALL --die-with-parent --clearenv \
+              --ro-bind / / --proc /proc --dev /dev -- /bin/true
+          }
+          if ! probe; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            probe
+          fi
+
       - name: Lint package structure
         run: scripts/lint-project-workflow.sh
 
