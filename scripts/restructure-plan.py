@@ -697,6 +697,68 @@ def validate_owner_continuation_authorization(value: Any) -> str:
     return value
 
 
+def validate_light_created_plan_admission(
+    manifest: dict[str, str | list[str]], label: str
+) -> None:
+    """Require the reduced admission contract of a light Tier 1 plan.
+
+    A light plan replaces the omitted feasibility and completion-witness
+    fields with its light-boundary declaration, so this consumer checks the
+    reduced set itself instead of requiring the fields the plan intentionally
+    omits: Tier 1, a bounded primary invariant, exactly one acceptance item,
+    declared focused commands, a product-changing write scope, and none of
+    the omitted fields or integration gates.
+    """
+
+    tier = scalar(manifest, "implementation_tier")
+    if tier and tier != "1":
+        raise RestructureError(f"{label} a light Tier 1 plan requires implementation_tier: 1")
+    if not bounded_admission_text(scalar(manifest, "primary_invariant"), 400):
+        raise RestructureError(
+            f"{label} a light Tier 1 plan requires a bounded primary_invariant"
+        )
+    for field in (
+        "feasibility_evidence",
+        "completion_conditions",
+        "completion_witness_map",
+        "validation_witness_map",
+    ):
+        if items(manifest, field):
+            raise RestructureError(f"{label} a light Tier 1 plan omits {field}")
+    if scalar(manifest, "validation_witness_schema"):
+        raise RestructureError(f"{label} a light Tier 1 plan omits validation_witness_schema")
+    if scalar(manifest, "validation_witness_unassigned") or items(
+        manifest, "validation_witness_unassigned"
+    ):
+        raise RestructureError(
+            f"{label} a light Tier 1 plan cannot leave its verification unassigned"
+        )
+    if items(manifest, "integration_gates"):
+        raise RestructureError(
+            f"{label} a light Tier 1 plan declares no integration gates; "
+            "integration work follows the full admission contract"
+        )
+    acceptance = items(manifest, "acceptance")
+    if len(acceptance) != 1:
+        raise RestructureError(
+            f"{label} a light Tier 1 plan requires exactly one acceptance item, "
+            f"not {len(acceptance)}; a plan that needs several acceptance items is Tier 2"
+        )
+    if not items(manifest, "focused_validation"):
+        raise RestructureError(
+            f"{label} a light Tier 1 plan declares focused_validation commands"
+        )
+    if not [
+        path
+        for path in items(manifest, "write_scope")
+        if not admission_placeholder(path)
+        and not path.startswith(ADMISSION_LIFECYCLE_PREFIXES)
+    ]:
+        raise RestructureError(
+            f"{label} is a plan-lifecycle-only successor; a numbered plan must own at "
+            "least one write path outside plan-lifecycle records"
+        )
+
 def validate_created_plan_admission(
     manifest: dict[str, str | list[str]], label: str
 ) -> None:
@@ -704,6 +766,9 @@ def validate_created_plan_admission(
 
     if scalar(manifest, "plan_purpose") not in PLAN_PURPOSE_VALUES:
         raise RestructureError(f"{label} must declare plan_purpose: implementation")
+    if scalar(manifest, "light_tier_1") == "true":
+        validate_light_created_plan_admission(manifest, label)
+        return
     evidence_items = items(manifest, "feasibility_evidence")
     conditions = items(manifest, "completion_conditions")
     raw_map = items(manifest, "completion_witness_map")

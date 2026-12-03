@@ -2340,6 +2340,195 @@ class PlanAuthoringTest(unittest.TestCase):
                     planlib.validate_admission_record(parsed)
                     self.assertEqual(len(planlib.validate_validation_witness_map(parsed)), 2)
 
+    def light_input(self, profile: str) -> dict:
+        document = json.loads(json.dumps(self.accepted_case(profile)))
+        for key in ("feasibility_evidence", "witnesses", "completion_conditions"):
+            document.pop(key)
+        document["light_tier_1"] = True
+        document["focused_validation"] = ["tests/smoke.sh"]
+        first = document["acceptance_items"][0]
+        document["acceptance_items"] = [{"id": first["id"], "text": first["text"]}]
+        document["requirements"] = [document["requirements"][0]]
+        requirement = document["requirements"][0]
+        requirement["completion_conditions"] = []
+        requirement["acceptance_items"] = [first["id"]]
+        requirement["write_paths"] = [item["id"] for item in document["write_paths"]]
+        if profile == "root":
+            document["implementation_tier"] = "1"
+        else:
+            document["primary_invariant"] = (
+                "The loader keeps rejecting malformed configuration."
+            )
+        return document
+
+    def test_light_tier_one_plans_render_without_the_admission_fields(self):
+        planlib = load_module(PLANLIB, "planlib_for_light_authoring")
+        module = self.module()
+        for profile in ("root", "generated"):
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, self.light_input(profile))
+                    digest, report = module.check_authoring_input(
+                        root, source, profile=profile
+                    )
+                    self.assertIn("light-tier-1: true", report)
+                    path = module.write_authoring_input(
+                        root, source, expected_digest=digest, profile=profile
+                    )
+                    text = (root / path).read_text(encoding="utf-8")
+                    self.assertIn("light_tier_1: true", text)
+                    for field in (
+                        "feasibility_evidence",
+                        "completion_conditions",
+                        "completion_witness_map",
+                        "validation_witness_map",
+                        "validation_witness_schema",
+                    ):
+                        self.assertNotIn(f"\n{field}:", text)
+                    parsed = planlib.parse_manifest_text(text)
+                    self.assertEqual(planlib.validate_admission_record(parsed), [])
+
+    def test_light_tier_one_refusals(self):
+        module = self.module()
+        cases = {}
+
+        tier_two = self.light_input("root")
+        tier_two["implementation_tier"] = "2"
+        cases["tier two"] = (tier_two, "requires implementation_tier: 1")
+
+        with_evidence = self.light_input("root")
+        with_evidence["feasibility_evidence"] = [
+            {"kind": "existing_mechanism", "evidence": "The loader already rejects it."}
+        ]
+        cases["evidence present"] = (with_evidence, "omits feasibility_evidence")
+
+        two_items = self.light_input("root")
+        two_items["acceptance_items"].append(
+            {"id": "ac-second", "text": "A second acceptance item."}
+        )
+        two_items["requirements"][0]["acceptance_items"].append("ac-second")
+        cases["two acceptance items"] = (two_items, "exactly one acceptance item")
+
+        gated = self.light_input("root")
+        gated["integration_gates"] = ["Merge after the companion plan checks."]
+        cases["integration gates"] = (gated, "no integration gates")
+
+        false_declaration = self.light_input("root")
+        false_declaration["light_tier_1"] = False
+        cases["false declaration"] = (false_declaration, "must be true when it is declared")
+
+        no_focused = self.light_input("root")
+        del no_focused["focused_validation"]
+        cases["no focused validation"] = (no_focused, "focused_validation")
+
+        for name, (document, message) in cases.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, document)
+                    with self.assertRaises(module.AuthoringError) as caught:
+                        module.check_authoring_input(root, source, profile="root")
+                    self.assertIn(message, str(caught.exception))
+
+    def test_heavy_inputs_keep_the_full_admission_contract(self):
+        module = self.module()
+        cases = {}
+
+        missing_evidence = self.accepted_case("root")
+        missing_evidence = json.loads(json.dumps(missing_evidence))
+        missing_evidence["implementation_tier"] = "1"
+        del missing_evidence["feasibility_evidence"]
+        cases["tier one without evidence"] = (
+            missing_evidence, "missing required keys: feasibility_evidence"
+        )
+
+        declared_focused = json.loads(json.dumps(self.accepted_case("root")))
+        declared_focused["focused_validation"] = ["tests/smoke.sh"]
+        cases["declared focused validation"] = (
+            declared_focused, "unknown keys: focused_validation"
+        )
+
+        bare_acceptance = json.loads(json.dumps(self.accepted_case("root")))
+        for item in bare_acceptance["acceptance_items"]:
+            item.pop("witness", None)
+            item.pop("stage", None)
+            item.pop("authoritative_only_reason", None)
+        cases["bare acceptance items"] = (
+            bare_acceptance, "must declare its witness and stage"
+        )
+
+        for name, (document, message) in cases.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, document)
+                    with self.assertRaises(module.AuthoringError) as caught:
+                        module.check_authoring_input(root, source, profile="root")
+                    self.assertIn(message, str(caught.exception))
+
+    def test_light_legacy_argument_conversion_renders_a_light_plan(self):
+        module = self.module()
+        environ = {
+            "PLAN_AUTHORING_LIFECYCLE": "active",
+            "PLAN_AUTHORING_SLUG": "light-legacy-plan",
+            "PLAN_AUTHORING_SUMMARY": "Render a light plan from legacy arguments",
+            "PLAN_AUTHORING_SUMMARY_JA": "旧形式の引数から軽い計画を作る。",
+            "PLAN_ADMISSION_PURPOSE": "implementation",
+            "PLAN_ADMISSION_WRITE_SCOPE": "src/loader.py\n",
+            "PLAN_AUTHORING_LIGHT_TIER_1": "1",
+            "PLAN_ADMISSION_FOCUSED_VALIDATION": "git diff --check\n",
+            "PLAN_ADMISSION_ACCEPTANCE": "The loader rejects the malformed value.\n",
+            "PLAN_AUTHORING_PRIMARY_INVARIANT": (
+                "The loader keeps rejecting malformed configuration."
+            ),
+        }
+        document = module.legacy_input_document(environ)
+        self.assertTrue(document["light_tier_1"])
+        self.assertNotIn("feasibility_evidence", document)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repository(Path(tmp))
+            source = self.write_input(root, document)
+            digest, _ = module.check_authoring_input(
+                root, source, profile="generated", interface="legacy_arguments"
+            )
+            path = module.write_authoring_input(
+                root, source, expected_digest=digest,
+                profile="generated", interface="legacy_arguments",
+            )
+            text = (root / path).read_text(encoding="utf-8")
+            self.assertIn("light_tier_1: true", text)
+            self.assertNotIn("\nfeasibility_evidence:", text)
+
+    def test_root_policy_admits_only_the_reduced_light_set(self):
+        policy = load_module(
+            ROOT / "scripts/check-root-agent-policy.py", "root_policy_for_light_admission"
+        )
+        module = self.module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repository(Path(tmp))
+            source = self.write_input(root, self.light_input("root"))
+            digest, _ = module.check_authoring_input(root, source, profile="root")
+            path = module.write_authoring_input(
+                root, source, expected_digest=digest, profile="root"
+            )
+            text = (root / path).read_text(encoding="utf-8")
+
+        relative = "docs/plan/active/900-light-plan.md"
+        values = policy.parse_plan_manifest(text)
+        self.assertEqual(values["light_tier_1"], "true")
+        policy.check_plan_admission(relative, values)
+
+        heavy_text = text.replace("light_tier_1: true\n", "")
+        with self.assertRaises(SystemExit):
+            policy.check_plan_admission(relative, policy.parse_plan_manifest(heavy_text))
+
+        smuggled = text.replace(
+            "write_scope:", "feasibility_evidence:\n  - {}\nwrite_scope:", 1
+        )
+        with self.assertRaises(SystemExit):
+            policy.check_plan_admission(relative, policy.parse_plan_manifest(smuggled))
+
     def test_claim_wording_does_not_change_the_structural_decision(self):
         """The check proves references and digests, never that a witness establishes a condition."""
 

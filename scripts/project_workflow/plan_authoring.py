@@ -500,9 +500,35 @@ def build_document(
 
     if profile not in PROFILES:
         raise AuthoringError(f"unsupported authoring profile: {profile!r}")
+    # A light Tier 1 input declares that its change satisfies every
+    # light-boundary condition in the plan workflow specification. It carries
+    # the reduced field set instead of the admission fields, so the three
+    # admission keys move from required to refused and the directly declared
+    # focused commands become required. The declaration is an input key, never
+    # a field the renderer invents, and it is the only way to reach the
+    # reduced set: a heavy input that merely omits the admission fields stays
+    # refused as an incomplete input.
+    light = data.get("light_tier_1", False)
+    if light is not True:
+        if "light_tier_1" in data:
+            raise AuthoringError("light_tier_1 must be true when it is declared")
+        light = False
     required = set(COMMON_REQUIRED_KEYS) | set(PROFILE_REQUIRED_KEYS[profile])
     optional = set(COMMON_OPTIONAL_KEYS) | set(PROFILE_OPTIONAL_KEYS[profile])
+    optional.add("light_tier_1")
+    if light:
+        required -= {"feasibility_evidence", "completion_conditions", "witnesses"}
+        required.add("focused_validation")
+        optional |= {"feasibility_evidence", "completion_conditions", "witnesses"}
     exact_object(data, "authoring input", required, optional)
+    if light:
+        for key in ("feasibility_evidence", "completion_conditions", "witnesses"):
+            if key in data:
+                raise AuthoringError(f"a light Tier 1 input omits {key}")
+        if profile == PROFILE_ROOT and data["implementation_tier"] != "1":
+            raise AuthoringError("a light Tier 1 input requires implementation_tier: 1")
+        if "primary_invariant" not in data:
+            raise AuthoringError("a light Tier 1 input requires primary_invariant")
 
     if data["schema_version"] != SCHEMA_VERSION:
         raise AuthoringError(f"authoring input schema_version must be {SCHEMA_VERSION}")
@@ -568,18 +594,47 @@ def build_document(
         data.get("integration_gates", []), "integration_gates", MAX_LIST_ENTRIES, MAX_SECTION_BYTES
     )
 
-    feasibility = build_feasibility(data["feasibility_evidence"])
-    witnesses = build_witnesses(data["witnesses"])
+    if light:
+        feasibility = []
+        witnesses = {}
+        conditions = {}
+    else:
+        feasibility = build_feasibility(data["feasibility_evidence"])
+        witnesses = build_witnesses(data["witnesses"])
+        conditions = build_conditions(data["completion_conditions"], witnesses)
     write_paths = build_write_paths(data["write_paths"])
-    conditions = build_conditions(data["completion_conditions"], witnesses)
     acceptance_items = build_acceptance_items(
         data["acceptance_items"],
         witnesses,
         allow_placeholder="acceptance_items" in placeholder_keys,
         allow_unassigned=lifecycle == "backlog" and not legacy,
+        allow_bare=light,
     )
+    if light:
+        if len(acceptance_items) != 1:
+            raise AuthoringError(
+                "a light Tier 1 plan requires exactly one acceptance item, not "
+                f"{len(acceptance_items)}; a plan that needs several acceptance "
+                "items is Tier 2"
+            )
+        only_item = next(iter(acceptance_items.values()))
+        if only_item["stage"] or only_item["witness"]:
+            raise AuthoringError(
+                "a light Tier 1 acceptance item declares no witness or stage; "
+                "it is checked directly against the declared focused_validation"
+            )
+        if "unassigned_reason" in only_item:
+            raise AuthoringError(
+                "a light Tier 1 acceptance item cannot leave its verification unassigned"
+            )
+        if integration_gates:
+            raise AuthoringError(
+                "a light Tier 1 plan declares no integration gates; integration "
+                "work follows the full admission contract"
+            )
     requirements = build_requirements(
-        data["requirements"], write_paths, conditions, acceptance_items
+        data["requirements"], write_paths, conditions, acceptance_items,
+        allow_empty_conditions=light,
     )
 
     write_scope = [write_paths[item]["path"] for item in ordered_ids(requirements, "write_paths")]
@@ -599,38 +654,49 @@ def build_document(
 
     condition_ids = ordered_ids(requirements, "completion_conditions")
     acceptance_ids = ordered_ids(requirements, "acceptance_items")
-    focused: list[str] = []
-    for identifier in condition_ids:
-        command = witnesses[conditions[identifier]["witness"]]["command"]
-        if command not in focused:
-            focused.append(command)
-    for identifier in acceptance_ids:
-        item = acceptance_items[identifier]
-        if item["stage"] != "focused":
-            continue
-        command = witnesses[item["witness"]]["command"]
-        if command not in focused:
-            focused.append(command)
-    if not focused:
-        raise AuthoringError("completion witnesses must declare at least one focused command")
+    if light:
+        # No witness map is derived for a light plan, so its focused commands
+        # are the ones the input declares rather than a derivation from
+        # condition and acceptance witnesses it does not carry.
+        focused = unique_commands(
+            data["focused_validation"], "focused_validation", MAX_LIST_ENTRIES
+        )
+        completion_witness_map: list[dict[str, str]] = []
+        validation_witness_map: list[dict[str, str]] = []
+        unassigned: list[dict[str, str]] = []
+    else:
+        focused = []
+        for identifier in condition_ids:
+            command = witnesses[conditions[identifier]["witness"]]["command"]
+            if command not in focused:
+                focused.append(command)
+        for identifier in acceptance_ids:
+            item = acceptance_items[identifier]
+            if item["stage"] != "focused":
+                continue
+            command = witnesses[item["witness"]]["command"]
+            if command not in focused:
+                focused.append(command)
+        if not focused:
+            raise AuthoringError("completion witnesses must declare at least one focused command")
 
-    condition_texts = [conditions[identifier]["text"] for identifier in condition_ids]
-    completion_witness_map = [
-        {
-            "condition_sha256": text_digest(text),
-            "witness": witnesses[conditions[identifier]["witness"]]["command"],
-        }
-        for identifier, text in zip(condition_ids, condition_texts)
-    ]
+        condition_texts = [conditions[identifier]["text"] for identifier in condition_ids]
+        completion_witness_map = [
+            {
+                "condition_sha256": text_digest(text),
+                "witness": witnesses[conditions[identifier]["witness"]]["command"],
+            }
+            for identifier, text in zip(condition_ids, condition_texts)
+        ]
+        validation_witness_map = build_validation_witness_map(
+            acceptance_ids, acceptance_items, witnesses, focused, validation
+        )
+        unassigned = [
+            {"acceptance_sha256": text_digest(acceptance_items[item]["text"]),
+             "reason": acceptance_items[item]["unassigned_reason"]}
+            for item in acceptance_ids if "unassigned_reason" in acceptance_items[item]
+        ]
     acceptance_texts = [acceptance_items[identifier]["text"] for identifier in acceptance_ids]
-    validation_witness_map = build_validation_witness_map(
-        acceptance_ids, acceptance_items, witnesses, focused, validation
-    )
-    unassigned = [
-        {"acceptance_sha256": text_digest(acceptance_items[item]["text"]),
-         "reason": acceptance_items[item]["unassigned_reason"]}
-        for item in acceptance_ids if "unassigned_reason" in acceptance_items[item]
-    ]
     if (validation_witness_map or unassigned) and len(set(acceptance_texts)) != len(acceptance_texts):
         raise AuthoringError("acceptance items must be unique before witness mapping")
 
@@ -674,6 +740,8 @@ def build_document(
             data.get("validation_notes", []), "validation_notes", MAX_SECTION_ENTRIES, MAX_SECTION_BYTES
         ),
     }
+    if light:
+        document["light_tier_1"] = True
     if unassigned:
         document["validation_witness_unassigned"] = unassigned
     if "standing_continuation_authorization" in data:
@@ -902,6 +970,7 @@ def build_acceptance_items(
     *,
     allow_placeholder: bool,
     allow_unassigned: bool = False,
+    allow_bare: bool = False,
 ) -> dict[str, dict[str, str]]:
     entries = bounded_list(value, "acceptance_items", MAX_ACCEPTANCE_ITEMS)
     items: dict[str, dict[str, str]] = {}
@@ -954,7 +1023,7 @@ def build_acceptance_items(
                 )
             mapped.add(True)
         else:
-            if not allow_placeholder:
+            if not allow_placeholder and not allow_bare:
                 raise AuthoringError(f"{label} must declare its witness and stage")
             if "authoritative_only_reason" in record:
                 raise AuthoringError(f"{label} declares a reason without a witness")
@@ -970,6 +1039,8 @@ def build_requirements(
     write_paths: dict[str, dict[str, str]],
     conditions: dict[str, dict[str, str]],
     acceptance_items: dict[str, dict[str, str]],
+    *,
+    allow_empty_conditions: bool = False,
 ) -> list[dict[str, Any]]:
     entries = bounded_list(value, "requirements", MAX_REQUIREMENTS)
     requirements: list[dict[str, Any]] = []
@@ -989,7 +1060,8 @@ def build_requirements(
                 "text": bounded_text(record["text"], f"{label} text", MAX_TEXT_BYTES),
                 "write_paths": reference_list(record["write_paths"], f"{label} write_paths"),
                 "completion_conditions": reference_list(
-                    record["completion_conditions"], f"{label} completion_conditions"
+                    record["completion_conditions"], f"{label} completion_conditions",
+                    allow_empty=allow_empty_conditions,
                 ),
                 "acceptance_items": reference_list(
                     record["acceptance_items"], f"{label} acceptance_items"
@@ -1002,7 +1074,9 @@ def build_requirements(
     return requirements
 
 
-def reference_list(value: object, label: str) -> list[str]:
+def reference_list(value: object, label: str, *, allow_empty: bool = False) -> list[str]:
+    if allow_empty and value == []:
+        return []
     entries = bounded_list(value, label, MAX_LIST_ENTRIES)
     items = [
         bounded_identifier(item, f"{label} entry {index}")
@@ -1136,28 +1210,31 @@ def render_root_plan(document: dict[str, Any]) -> str:
     lines.append(f"human_design_required: {document['human_design_required']}")
     lines.append(f"human_approval_status: {document['human_approval_status']}")
     lines.append(f"implementation_tier: {document['implementation_tier']}")
+    if document.get("light_tier_1"):
+        lines.append("light_tier_1: true")
     for key in ("implementation_risk", "implementation_ambiguity"):
         if key in document:
             lines.append(f"{key}: {document[key]}")
     lines.extend(standing_authorization_line(document))
     lines.append(f"plan_purpose: {document['plan_purpose']}")
-    lines.extend(
-        manifest_list(
-            "feasibility_evidence", [compact_json(record) for record in document["feasibility_evidence"]]
+    if not document.get("light_tier_1"):
+        lines.extend(
+            manifest_list(
+                "feasibility_evidence", [compact_json(record) for record in document["feasibility_evidence"]]
+            )
         )
-    )
-    lines.extend(
-        manifest_list(
-            "completion_conditions",
-            [document["completion_conditions"][item]["text"] for item in document["condition_order"]],
+        lines.extend(
+            manifest_list(
+                "completion_conditions",
+                [document["completion_conditions"][item]["text"] for item in document["condition_order"]],
+            )
         )
-    )
-    lines.extend(
-        manifest_list(
-            "completion_witness_map",
-            [compact_json(record) for record in document["completion_witness_map"]],
+        lines.extend(
+            manifest_list(
+                "completion_witness_map",
+                [compact_json(record) for record in document["completion_witness_map"]],
+            )
         )
-    )
     lines.extend(manifest_list("write_scope", document["write_scope"]))
     lines.extend(manifest_list("preservation_scope", document["preservation_scope"]))
     lines.extend(manifest_list("context_files", document["context_files"]))
@@ -1198,25 +1275,28 @@ def render_generated_plan(document: dict[str, Any]) -> str:
     lines.append(f"human_approval_status: {document['human_approval_status']}")
     lines.extend(standing_authorization_line(document))
     lines.append(f"plan_purpose: {document['plan_purpose']}")
+    if document.get("light_tier_1"):
+        lines.append("light_tier_1: true")
     lines.extend(manifest_list("write_scope", document["write_scope"]))
     lines.extend(manifest_list("focused_validation", document["focused_validation"]))
-    lines.extend(
-        manifest_list(
-            "feasibility_evidence", [compact_json(record) for record in document["feasibility_evidence"]]
+    if not document.get("light_tier_1"):
+        lines.extend(
+            manifest_list(
+                "feasibility_evidence", [compact_json(record) for record in document["feasibility_evidence"]]
+            )
         )
-    )
-    lines.extend(
-        manifest_list(
-            "completion_conditions",
-            [document["completion_conditions"][item]["text"] for item in document["condition_order"]],
+        lines.extend(
+            manifest_list(
+                "completion_conditions",
+                [document["completion_conditions"][item]["text"] for item in document["condition_order"]],
+            )
         )
-    )
-    lines.extend(
-        manifest_list(
-            "completion_witness_map",
-            [compact_json(record) for record in document["completion_witness_map"]],
+        lines.extend(
+            manifest_list(
+                "completion_witness_map",
+                [compact_json(record) for record in document["completion_witness_map"]],
+            )
         )
-    )
     lines.extend(manifest_list("context_files", document["context_files"]))
     lines.extend(manifest_list("target_json", document["target_json"]))
     lines.extend(manifest_list("required_specs", document["required_specs"]))
@@ -1294,6 +1374,10 @@ def render_report(document: dict[str, Any], digest: str, *, next_plan_id: str, p
         f"next-plan-id: {next_plan_id}",
         f"target-path: {plan_path}",
     ]
+    if document.get("light_tier_1"):
+        lines.append(
+            "light-tier-1: true (reduced admission field set; no witness map is derived)"
+        )
     if document.get("validation_witness_unassigned"):
         lines.append("implementation-admission: blocked (unassigned verification)")
     for index, requirement in enumerate(document["requirements"], start=1):
@@ -1327,7 +1411,13 @@ def render_report(document: dict[str, Any], digest: str, *, next_plan_id: str, p
                 lines.append("    witness-command: none (verification remains unassigned)")
                 continue
             if not item["stage"]:
-                lines.append("    witness-command: none (legacy authoring placeholder)")
+                if document.get("light_tier_1"):
+                    lines.append(
+                        "    witness-command: none (light Tier 1: the item is checked "
+                        "directly against the declared focused_validation commands)"
+                    )
+                else:
+                    lines.append("    witness-command: none (legacy authoring placeholder)")
                 continue
             witness = document["witnesses"][item["witness"]]
             lines.append(f"    stage: {item['stage']}")
@@ -1901,6 +1991,70 @@ def legacy_input_document(environ: dict[str, str]) -> dict[str, Any]:
     completions = entries("PLAN_ADMISSION_COMPLETIONS")
     witness_commands = entries("PLAN_ADMISSION_WITNESSES")
     feasibility = entries("PLAN_ADMISSION_FEASIBILITY")
+    if environ.get("PLAN_AUTHORING_LIGHT_TIER_1", "") == "1":
+        if completions or witness_commands or feasibility:
+            raise AuthoringError(
+                "--light-tier-1 omits --feasibility, --completion and --witness"
+            )
+        focused_commands = entries("PLAN_ADMISSION_FOCUSED_VALIDATION")
+        acceptance_texts = entries("PLAN_ADMISSION_ACCEPTANCE")
+        invariant = environ.get("PLAN_AUTHORING_PRIMARY_INVARIANT", "").strip()
+        if len(acceptance_texts) != 1:
+            raise AuthoringError("--light-tier-1 requires exactly one --acceptance item")
+        if not focused_commands:
+            raise AuthoringError(
+                "--light-tier-1 requires at least one --focused-validation command"
+            )
+        if not invariant:
+            raise AuthoringError("--light-tier-1 requires --primary-invariant")
+        light_write_paths = [
+            {"id": f"wp-{index}", "path": path}
+            for index, path in enumerate(write_scope, start=1)
+        ]
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "profile": PROFILE_GENERATED,
+            "lifecycle": lifecycle,
+            "slug": environ.get("PLAN_AUTHORING_SLUG", ""),
+            "summary": environ.get("PLAN_AUTHORING_SUMMARY", ""),
+            "summary_ja": environ.get("PLAN_AUTHORING_SUMMARY_JA", ""),
+            "plan_purpose": purpose,
+            "task_types": ["environment_data_flow"],
+            "review_class": "B",
+            "human_design_required": "no",
+            "human_approval_status": "not_required",
+            "light_tier_1": True,
+            "primary_invariant": invariant,
+            "focused_validation": focused_commands,
+            "write_paths": light_write_paths,
+            "acceptance_items": [{"id": "ac-1", "text": acceptance_texts[0]}],
+            "requirements": [
+                {
+                    "id": "legacy-arguments",
+                    "text": (
+                        "Legacy argument interface: the caller declared the light "
+                        "Tier 1 boundary, one acceptance item, and the focused "
+                        "validation commands without requirement-level correspondence."
+                    ),
+                    "write_paths": [record["id"] for record in light_write_paths],
+                    "completion_conditions": [],
+                    "acceptance_items": ["ac-1"],
+                }
+            ],
+            "context_files": [CONTEXT_FILES_NONE],
+            "target_json": [CONTEXT_FILES_NONE],
+            "required_specs": LEGACY_REQUIRED_SPECS,
+            "validation": ["git diff --check"],
+            "acceptance_focus": ["TBD"],
+            "problem": ["TBD"],
+            "goal": ["TBD"],
+            "implementation_instructions": [
+                "Describe the executable steps for the next agent in English by default."
+            ],
+            "decisions": ["TBD"],
+            "tasks": ["TBD"],
+            "validation_notes": [],
+        }
     if len(completions) != len(witness_commands):
         raise AuthoringError("each --completion condition needs exactly one --witness command")
 
