@@ -19239,7 +19239,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     path.rename(saved)
                 os.mkfifo(path, 0o600)
                 try:
-                    refused = self.parent_timeout_start(fixture, prepare=generated, check=False, timeout=5)
+                    refused = self.parent_timeout_start(fixture, prepare=generated, check=False, timeout=30)
                     self.assertNotEqual(refused.returncode, 0, refused.stdout)
                     self.assertFalse(self.state.exists())
                     self.assertFalse(self.lifecycle.exists())
@@ -19315,7 +19315,7 @@ except (controller.StateError, OSError):
     raise SystemExit(77)
 """)
                     case.driver = actor
-                    refused = case.parent_timeout_start(fixture, check=False, timeout=5)
+                    refused = case.parent_timeout_start(fixture, check=False, timeout=30)
                     self.assertEqual(refused.returncode, 77, refused.stderr)
                     self.assertFalse(case.state.exists())
                     self.assertFalse(case.lifecycle.exists())
@@ -19371,7 +19371,11 @@ except (controller.StateError, OSError):
                     else:
                         os.link(unrelated, lock)
                     before = lock.stat()
-                    refused = case.parent_timeout_start(fixture, prepare=generated, check=False, timeout=5)
+                    # The timeout is a hang guard: the command must refuse the
+                    # unsafe lock instead of blocking on it. Thirty seconds
+                    # leaves room for startup on a slow 2 vCPU host, where the
+                    # refusal itself was measured beyond the former five.
+                    refused = case.parent_timeout_start(fixture, prepare=generated, check=False, timeout=30)
                     self.assertNotEqual(refused.returncode, 0, refused.stdout)
                     self.assertFalse(case.state.exists())
                     self.assertFalse(case.lifecycle.exists())
