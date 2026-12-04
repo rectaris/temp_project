@@ -274,6 +274,11 @@ jobs:
       # its owner or root. Give this job a private copy of the same
       # interpreter with group/other write permission removed, and build
       # the synced environment on that copy. The check itself is unchanged.
+      # The toolcache build also bakes an absolute library search path
+      # (RUNPATH=/opt/hostedtoolcache/Python/<version>/x64/lib) into the
+      # interpreter, so the copy is pointed at its own library directory
+      # below; otherwise sandboxed workers that start the copied
+      # interpreter cannot load libpython.
       - name: Copy Python into a job-private trusted tree
         run: |
           set -eu
@@ -290,7 +295,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap patchelf
           probe() {
             bwrap --unshare-all --share-net --unshare-user --new-session \
               --disable-userns --cap-drop ALL --die-with-parent --clearenv \
@@ -300,6 +305,9 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
             probe
           fi
+
+      - name: Point the copied Python at its own library directory
+        run: patchelf --set-rpath "$RUNNER_TEMP/trusted-python/lib" "$RUNNER_TEMP/trusted-python/bin/python3.12"
 
       - name: Test validation tools
         run: python3 tests/test-validation-tools.py
