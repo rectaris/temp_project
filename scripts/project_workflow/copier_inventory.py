@@ -466,6 +466,7 @@ SOURCE_REQUIRED = [
     "scripts/migrate-to-namespaced-layout.py",
     "scripts/update_hook_wiring.py",
     "scripts/update_agent_model_profiles.py",
+    "scripts/normalize_generated_modes.py",
 ]
 
 GENERATED_REQUIRED = [
