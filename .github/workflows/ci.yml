@@ -260,6 +260,10 @@ jobs:
 
   validate-tests-tools:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [intake, worktrees, plan, rest]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -317,15 +321,15 @@ jobs:
       - name: Point the copied Python at its own library directory
         run: patchelf --set-rpath "$RUNNER_TEMP/trusted-python/lib" "$RUNNER_TEMP/trusted-python/bin/python3.12"
 
-      - name: Test validation tools
-        run: python3 tests/test-validation-tools.py
+      - name: Test validation tools (${{ matrix.group }})
+        run: python3 tests/validation-tools-shard.py ${{ matrix.group }}
 
       - name: Test Copier update verification
-        if: always()
+        if: always() && matrix.group == 'rest'
         run: python3 tests/test-verify-copier-update.py
 
       - name: Test root plan lifecycle
-        if: always()
+        if: always() && matrix.group == 'rest'
         run: tests/root-plan-lifecycle.sh
 
   validate-smoke:

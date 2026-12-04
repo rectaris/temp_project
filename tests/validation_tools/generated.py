@@ -728,11 +728,30 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             ("validate-smoke", "tests/smoke.sh"),
             ("copier-update", "tests/copier-update-shard.sh"),
             ("validate-tests-template", "tests/test-hooks.py"),
+            ("validate-tests-tools", "tests/validation-tools-shard.py"),
         ):
             with self.subTest(job=job, command=command):
                 self.assertIn(command, jobs[job])
         self.assertIn("python3 tests/test-copier-fixture-validator.py", jobs["copier-fixture-validator"])
         self.assertIn("tests/copier-minimum.sh", jobs["minimum-compatibility"])
+        # The validation-tools matrix groups match the shard runner's
+        # groups: the runner partitions the aggregate suite by module,
+        # and "rest" is its catch-all group.
+        tools_job = jobs["validate-tests-tools"]
+        matrix_match = re.search(r"group: \[([^\]]+)\]", tools_job)
+        self.assertIsNotNone(matrix_match)
+        self.assertEqual(
+            sorted(name.strip() for name in matrix_match.group(1).split(",")),
+            ["intake", "plan", "rest", "worktrees"],
+        )
+        runner_text = (ROOT / "tests/validation-tools-shard.py").read_text(encoding="utf-8")
+        for module_name in (
+            "validation_tools.pr_review_intake",
+            "validation_tools.worktrees",
+            "validation_tools.plan",
+            "validation_tools.plan_authoring",
+        ):
+            self.assertIn(module_name, runner_text)
 
     @staticmethod
     def root_workflow_jobs() -> dict[str, str]:
