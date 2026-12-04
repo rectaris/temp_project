@@ -353,17 +353,12 @@ def lint_replan_fields(
 ) -> None:
     primary_invariant = planlib.manifest_scalar(values, "primary_invariant").strip()
     replan_source = planlib.manifest_scalar(values, "replan_source").strip()
-    replan_sources = values["replan_sources"]
+    replan_sources = planlib.manifest_list(values, "replan_sources")
     replan_contract = planlib.manifest_scalar(values, "replan_contract").strip()
-    integration_gates = values["integration_gates"]
-    successor_plans = values["successor_plans"]
-    inherited_digests = values["inherited_acceptance_digests"]
-    reason_codes = values["replan_reason_codes"]
-    assert isinstance(replan_sources, list)
-    assert isinstance(integration_gates, list)
-    assert isinstance(successor_plans, list)
-    assert isinstance(inherited_digests, list)
-    assert isinstance(reason_codes, list)
+    integration_gates = planlib.manifest_list(values, "integration_gates")
+    successor_plans = planlib.manifest_list(values, "successor_plans")
+    inherited_digests = planlib.manifest_list(values, "inherited_acceptance_digests")
+    reason_codes = planlib.manifest_list(values, "replan_reason_codes")
 
     list_fields = {
         "replan_sources": replan_sources,
