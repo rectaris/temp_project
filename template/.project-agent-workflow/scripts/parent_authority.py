@@ -36,6 +36,13 @@ class AuthorityError(ValueError):
     """An authority input is absent, divergent or unsafe."""
 
 
+class AuthorityArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse's default diagnostics interpolate caller-supplied values,
+        # and its exit code would bypass the refusal contract of main().
+        raise AuthorityError("invalid command arguments; use --help for syntax")
+
+
 def canonical(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
@@ -853,7 +860,7 @@ def launch_contract(repo: Path, bundle: Path, commit: str, accepted_ref: str, ex
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AuthorityArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["materialize", "verify", "launch-contract"])
     parser.add_argument("--repository", type=Path, required=True)
     parser.add_argument("--bundle", type=Path, required=True)
@@ -863,8 +870,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest-digest")
     parser.add_argument("--entrypoint")
     parser.add_argument("arguments", nargs="*")
-    args = parser.parse_args(argv)
     try:
+        args = parser.parse_args(argv)
         if args.operation == "materialize":
             if args.manifest_digest is not None or args.entrypoint is not None or args.arguments:
                 raise AuthorityError("materialize received arguments for another operation")
