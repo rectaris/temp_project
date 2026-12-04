@@ -474,6 +474,7 @@ jobs:
               "test_plan_execution_state", "tests/test-plan-execution-state.py"
           )
           module = importlib.util.module_from_spec(spec)
+          sys.modules[spec.name] = module
           spec.loader.exec_module(module)
           suite = unittest.defaultTestLoader.loadTestsFromModule(module)
 

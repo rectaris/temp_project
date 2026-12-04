@@ -660,7 +660,6 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         jobs = self.root_workflow_jobs()
         dedicated = {
             "plan-restructure": "python3 tests/test-plan-restructure.py",
-            "plan-execution-state": "python3 tests/test-plan-execution-state.py",
             "sandboxed-plan-worker": "python3 tests/test-sandboxed-plan-worker.py",
         }
         for job, command in dedicated.items():
@@ -670,23 +669,44 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                 self.assertIn("    runs-on: ubuntu-latest\n", jobs[job])
                 self.assertIn("        uses: actions/checkout@v4\n", jobs[job])
                 self.assertNotIn("    needs:", jobs[job])
-                self.assertNotIn(command, jobs["validate"])
+                self.assertNotIn(command, jobs["validate-static"])
         self.assertIn("bubblewrap", jobs["sandboxed-plan-worker"])
+        # The plan-execution-state suite runs as one matrix job split into
+        # four shards instead of one direct command.
+        self.assertIn("plan-execution-state", jobs)
+        shard_job = jobs["plan-execution-state"]
+        self.assertIn("    runs-on: ubuntu-latest\n", shard_job)
+        self.assertIn("        uses: actions/checkout@v4\n", shard_job)
+        self.assertNotIn("    needs:", shard_job)
+        self.assertIn("        shard: [0, 1, 2, 3]\n", shard_job)
+        self.assertIn("tests/test-plan-execution-state.py", shard_job)
+        self.assertIn('SHARD_COUNT: "4"', shard_job)
+        self.assertNotIn("tests/test-plan-execution-state.py", jobs["validate-static"])
 
     def test_existing_ci_jobs_and_commands_are_preserved(self) -> None:
         jobs = self.root_workflow_jobs()
-        for job in ("validate", "copier-fixture-validator", "minimum-compatibility"):
-            self.assertIn(job, jobs)
-        for command in (
-            "scripts/lint-project-workflow.sh",
-            "tests/smoke.sh",
-            "tests/test-hooks.py",
-            "tests/copier-update.sh",
-            "scripts/check-yaml.py",
-            "scripts/lint-github-actions.sh",
+        for job in (
+            "validate-static",
+            "validate-tests-template",
+            "validate-tests-harness",
+            "validate-tests-feedback",
+            "validate-tests-tools",
+            "validate-smoke",
+            "shell-and-fixture",
+            "copier-fixture-validator",
+            "minimum-compatibility",
         ):
-            with self.subTest(command=command):
-                self.assertIn(command, jobs["validate"])
+            self.assertIn(job, jobs)
+        for job, command in (
+            ("validate-static", "scripts/lint-project-workflow.sh"),
+            ("validate-static", "scripts/check-yaml.py"),
+            ("validate-static", "scripts/lint-github-actions.sh"),
+            ("validate-smoke", "tests/smoke.sh"),
+            ("validate-smoke", "tests/copier-update.sh"),
+            ("validate-tests-template", "tests/test-hooks.py"),
+        ):
+            with self.subTest(job=job, command=command):
+                self.assertIn(command, jobs[job])
         self.assertIn("python3 tests/test-copier-fixture-validator.py", jobs["copier-fixture-validator"])
         self.assertIn("tests/copier-minimum.sh", jobs["minimum-compatibility"])
 
