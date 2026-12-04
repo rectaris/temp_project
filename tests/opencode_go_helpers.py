@@ -594,6 +594,15 @@ def resource_environment_supported() -> bool:
         if result.returncode or not path.startswith("/") or ".." in Path(path).parts:
             return False
         root = Path("/sys/fs/cgroup") / path.lstrip("/")
+        # The runtime refuses a caller that is not under its owned user root,
+        # so a host whose manager exists but whose callers run under a system
+        # service (for example a hosted CI runner) has no delegation to use.
+        lines = Path("/proc/self/cgroup").read_text().splitlines()
+        if len(lines) != 1 or not lines[0].startswith("0::/") or ".." in Path(lines[0][3:]).parts:
+            return False
+        caller = Path(lines[0][3:])
+        if Path(path) != caller and Path(path) not in caller.parents:
+            return False
         return (root.stat().st_uid == os.getuid() and os.access(root, os.W_OK)
                 and (root / "cgroup.type").read_text().strip() == "domain"
                 and (root / "cgroup.kill").is_file()

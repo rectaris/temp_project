@@ -188,6 +188,7 @@ SOURCE_REQUIRED = [
     "template/.project-agent-workflow/ownership.yaml",
     "template/.githooks/pre-commit",
     "template/.github/hooks/plan-lifecycle.json",
+    "template/.github/pull_request_template.md",
     "template/.github/workflows/project-agent-workflow.yml",
     "template/.github/workflows/codex-ci-autofix.yml.jinja",
     "template/.github/codex/prompts/ci-autofix.md",
@@ -465,6 +466,7 @@ SOURCE_REQUIRED = [
     "scripts/migrate-to-namespaced-layout.py",
     "scripts/update_hook_wiring.py",
     "scripts/update_agent_model_profiles.py",
+    "scripts/normalize_generated_modes.py",
 ]
 
 GENERATED_REQUIRED = [

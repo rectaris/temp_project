@@ -39,6 +39,11 @@ _tasks:
       - "[[ _copier_conf.src_path ]]/scripts/update_agent_model_profiles.py"
       - "--destination"
       - "."
+  - command:
+      - "[[ _copier_python ]]"
+      - "[[ _copier_conf.src_path ]]/scripts/normalize_generated_modes.py"
+      - "--destination"
+      - "."
 
 _message_after_copy: |
   ローカルの Git hook はまだ有効ではありません。有効にするには次を実行してください。
