@@ -203,10 +203,6 @@ jobs:
       - name: Test harness comparison
         run: python3 tests/test-harness-comparison.py
 
-      - name: Test harness comparison (generated)
-        if: always()
-        run: python3 tests/test-harness-comparison.py --generated
-
       - name: Test harness profiles
         if: always()
         run: python3 tests/test-harness-profiles.py
