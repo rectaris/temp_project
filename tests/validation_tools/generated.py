@@ -682,6 +682,29 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         self.assertIn("tests/test-plan-execution-state.py", shard_job)
         self.assertIn('SHARD_COUNT: "4"', shard_job)
         self.assertNotIn("tests/test-plan-execution-state.py", jobs["validate-static"])
+        # The Copier update flow runs as one matrix job split into four
+        # section shards instead of one serial script run inside
+        # validate-smoke.
+        self.assertIn("copier-update", jobs)
+        update_job = jobs["copier-update"]
+        self.assertIn("    runs-on: ubuntu-latest\n", update_job)
+        self.assertIn("        uses: actions/checkout@v4\n", update_job)
+        self.assertNotIn("    needs:", update_job)
+        self.assertIn("COPIER_UPDATE_SECTIONS", update_job)
+        self.assertIn("tests/copier-update-shard.sh", update_job)
+        self.assertNotIn("tests/copier-update.sh", jobs["validate-smoke"])
+        # The matrix shards partition the shard runner's section list
+        # exactly: every section runs in exactly one shard, with no
+        # omission or duplication.
+        runner_text = (ROOT / "tests/copier-update-shard.sh").read_text(encoding="utf-8")
+        runner_match = re.search(r'^sections="([^"]+)"$', runner_text, re.MULTILINE)
+        self.assertIsNotNone(runner_match)
+        runner_sections = runner_match.group(1).split()
+        shard_sections: list[str] = []
+        for shard_match in re.finditer(r'sections: "([^"]+)"', update_job):
+            shard_sections.extend(shard_match.group(1).split(","))
+        self.assertEqual(sorted(shard_sections), sorted(runner_sections))
+        self.assertEqual(len(shard_sections), len(runner_sections))
 
     def test_existing_ci_jobs_and_commands_are_preserved(self) -> None:
         jobs = self.root_workflow_jobs()
@@ -692,6 +715,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             "validate-tests-feedback",
             "validate-tests-tools",
             "validate-smoke",
+            "copier-update",
             "shell-and-fixture",
             "copier-fixture-validator",
             "minimum-compatibility",
@@ -702,7 +726,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             ("validate-static", "scripts/check-yaml.py"),
             ("validate-static", "scripts/lint-github-actions.sh"),
             ("validate-smoke", "tests/smoke.sh"),
-            ("validate-smoke", "tests/copier-update.sh"),
+            ("copier-update", "tests/copier-update-shard.sh"),
             ("validate-tests-template", "tests/test-hooks.py"),
         ):
             with self.subTest(job=job, command=command):
