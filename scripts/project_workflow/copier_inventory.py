@@ -188,6 +188,7 @@ SOURCE_REQUIRED = [
     "template/.project-agent-workflow/ownership.yaml",
     "template/.githooks/pre-commit",
     "template/.github/hooks/plan-lifecycle.json",
+    "template/.github/pull_request_template.md",
     "template/.github/workflows/project-agent-workflow.yml",
     "template/.github/workflows/codex-ci-autofix.yml.jinja",
     "template/.github/codex/prompts/ci-autofix.md",
