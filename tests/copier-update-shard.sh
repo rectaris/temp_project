@@ -51,7 +51,7 @@ anchor_of() {
     01-early-updates) echo 'direct_push_update_out="$tmp/direct-push-to-patch-only"' ;;
     02-root-fresh-lanes) echo '# The declared update witness also exercises a genuinely fresh copy, not only' ;;
     03-replanned-prev1) echo 'replanned_history_out="$tmp/replanned-history-update"' ;;
-    04-adoption-lanes) echo 'v100_out=$(prepare_lane v100-repair v1.0.0' ;;
+    04-adoption-lanes) echo 'v100_out=$(prepare_lane v100-repair v1.0.0 "$root/tests/fixtures/python.answers.yml")' ;;
     05-repair-opencode) echo 'repair_out="$tmp/v110-preserved-hooks"' ;;
     06-future-preservation) echo 'future_source="$update_source"' ;;
     07-v145-transition) echo '# The synthetic v1.4.4 boundary is this template without the installed' ;;
