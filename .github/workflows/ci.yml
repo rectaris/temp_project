@@ -470,6 +470,9 @@ jobs:
           import sys
           import unittest
 
+          # Script execution puts the script's directory on sys.path; the
+          # suite imports tests/validation_tools lazily, so mirror that.
+          sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
           spec = importlib.util.spec_from_file_location(
               "test_plan_execution_state", "tests/test-plan-execution-state.py"
           )

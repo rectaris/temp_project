@@ -878,7 +878,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
 
     def test_root_ci_runs_the_gate_against_the_checked_out_commit_tree(self) -> None:
         jobs = self.root_workflow_jobs()
-        self.assertIn("sh scripts/check-agent-completion.sh --plans-only", jobs["validate"])
+        self.assertIn("sh scripts/check-agent-completion.sh --plans-only", jobs["validate-static"])
 
     def test_generated_workflow_runs_the_gate_and_watches_both_hook_surfaces(self) -> None:
         workflow = (

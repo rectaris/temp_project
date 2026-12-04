@@ -4160,10 +4160,11 @@ finally:
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
             (source / "scripts").mkdir()
-            shutil.copy2(
-                ROOT / "scripts/update_agent_model_profiles.py",
-                source / "scripts/update_agent_model_profiles.py",
-            )
+            for task_script in ("update_agent_model_profiles.py", "normalize_generated_modes.py"):
+                shutil.copy2(
+                    ROOT / "scripts" / task_script,
+                    source / "scripts" / task_script,
+                )
             log = write_omp(root / "session.jsonl", omp_records())
             existing = root / "existing"
             bridge = existing / ".agents/skills/inspect-agent-session/SKILL.md"
