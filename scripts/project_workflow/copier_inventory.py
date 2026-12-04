@@ -474,6 +474,7 @@ GENERATED_REQUIRED = [
     ".gitignore",
     ".githooks/pre-commit",
     ".github/hooks/plan-lifecycle.json",
+    ".github/pull_request_template.md",
     ".codex/config.toml",
     ".codex/agents/change_reviewer.toml",
     ".codex/agents/docs_researcher.toml",
