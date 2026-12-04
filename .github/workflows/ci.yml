@@ -107,8 +107,12 @@ jobs:
             git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
             git diff --check "$BEFORE_SHA..$HEAD_SHA"
           else
-            EMPTY_TREE=$(git hash-object -t tree /dev/null)
-            git diff --check "$EMPTY_TREE" "$HEAD_SHA"
+            if git cat-file -e "$HEAD_SHA^" 2>/dev/null; then
+              git diff --check "$HEAD_SHA^..$HEAD_SHA"
+            else
+              EMPTY_TREE=$(git hash-object -t tree /dev/null)
+              git diff --check "$EMPTY_TREE" "$HEAD_SHA"
+            fi
           fi
 
   copier-fixture-validator:
