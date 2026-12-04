@@ -348,6 +348,8 @@ class SuppliedScriptTest(FunctionTableSupportTest):
             "tests/smoke.sh": "run_root_python",
             "scripts/context-compress.sh": "usage",
             "tests/lib-copier.sh": "run_copier",
+            "scripts/lint-project-workflow.sh": "check_hook_activation",
+            "tests/copier-update.sh": "cleanup",
         }
         for relative, name in expected.items():
             with self.subTest(relative=relative):
@@ -356,15 +358,16 @@ class SuppliedScriptTest(FunctionTableSupportTest):
                 self.assertEqual(len(set(table.names)), len(table.names))
 
     def test_scripts_without_declarations_derive_an_empty_table(self) -> None:
-        for relative in ("scripts/lint-project-workflow.sh", "tests/copier-minimum.sh"):
+        for relative in ("tests/copier-minimum.sh",):
             with self.subTest(relative=relative):
                 self.assertEqual(derive(project((ROOT / relative).read_bytes())).names, ())
 
-    def test_nested_declaration_in_the_copier_fixture_is_rejected(self) -> None:
+    def test_copier_fixture_declares_its_helpers_at_the_top_level(self) -> None:
         fixture = (ROOT / "tests/copier-update.sh").read_bytes()
-        with self.assertRaises(ShellFunctionError) as raised:
-            derive(project(fixture))
-        self.assertIn("not at the top level", str(raised.exception))
+        table = derive(project(fixture))
+        self.assertIn("assert_managed_orchestration_reports", table)
+        self.assertIn("assert_managed_policy_routing", table)
+        self.assertEqual(len(set(table.names)), len(table.names))
 
     def test_module_never_executes_or_imports_the_supplied_script(self) -> None:
         text = (ROOT / "scripts/project_workflow/shell_functions.py").read_text(
