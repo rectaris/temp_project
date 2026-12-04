@@ -14,8 +14,6 @@ name: CI
 #   the plan-execution-state, sandboxed-plan-worker, plan-restructure, and
 #   Copier fixture validator suites (their own jobs).
 # - Formal-list suites CI does not run per pull request:
-#   tests/test-shell-functions.py currently has two pre-existing failures on
-#   main, so it stays formal-only until they are fixed;
 #   tests/test-git-retirement.py and tests/test-orca-coordinator.py are
 #   registered in the formal list and run under plan validation, not per
 #   pull request.
@@ -408,6 +406,10 @@ jobs:
       - name: Test Copier fixture
         if: always()
         run: python3 tests/test-copier-fixture.py
+
+      - name: Test shell functions
+        if: always()
+        run: python3 tests/test-shell-functions.py
 
   copier-fixture-validator:
     runs-on: ubuntu-latest
