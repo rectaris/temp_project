@@ -144,6 +144,7 @@ __all__ = [
     "RULE_RELEASE_PATH",
     "RULE_STATE_ORDER",
     "RULE_STRUCTURE",
+    "RULE_UNACCEPTED_COMMAND",
     "RULE_UPDATE_CHILD",
     "RULE_VERSION_COMMIT",
     "SOURCED_LIBRARY_PATHS",
@@ -274,6 +275,7 @@ RULE_CHILD_REAP = "child_reap"
 RULE_GUARDIAN = "guardian"
 RULE_ALTERNATE_PATH = "alternate_path"
 RULE_UNRESOLVED_DISPATCH = "unresolved_dispatch"
+RULE_UNACCEPTED_COMMAND = "unaccepted_command"
 
 RULES = (
     RULE_STRUCTURE,
@@ -290,6 +292,7 @@ RULES = (
     RULE_GUARDIAN,
     RULE_ALTERNATE_PATH,
     RULE_UNRESOLVED_DISPATCH,
+    RULE_UNACCEPTED_COMMAND,
 )
 
 SNAPSHOT_MARKER = "snapshot-validation-witness-provenance"
@@ -496,24 +499,35 @@ GROUP_WORDS = frozenset({"{", "}"})
 ASSIGNING_COMMANDS = frozenset(
     {
         "export",
-        "readonly",
         "local",
-        "declare",
-        "typeset",
         "set",
         "read",
+        "let",
+        "trap",
+        "wait",
+        "source",
+        ".",
+    }
+)
+# A command this checker does not accept in a fixture at all. Every one of
+# these once stood in ASSIGNING_COMMANDS as a surface that records what it
+# binds, but the accepted grammar no longer reads any of them: a fixture that
+# writes one is rejected outright, naming the command, so the settled answer
+# never depends on reading what such a command binds. Two of them never reach
+# this set, because the checked projections reject them first: `eval` as a
+# dynamic command and `select` as a loop this grammar does not open.
+UNACCEPTED_COMMANDS = frozenset(
+    {
+        "readonly",
+        "declare",
+        "typeset",
         "readarray",
         "mapfile",
         "getopts",
         "unset",
-        "let",
         "select",
         "eval",
-        "trap",
-        "wait",
         "coproc",
-        "source",
-        ".",
     }
 )
 # A command whose operands are paths rather than names. A fixture that sources
@@ -610,6 +624,12 @@ SEQUENCE_OPERATORS = frozenset({";", ";;"})
 # A word written after one of these opens the command that follows it rather
 # than being a command itself, so the command inherits the position it stands in.
 COMMAND_PREFIX_WORDS = frozenset({"do", "then", "else", "{"})
+# A condition is a command list the shell runs to decide a branch or a loop,
+# so the word written after one of these also stands where a command may
+# start: `if case ...` writes its `case` in command position even though a
+# condition word stands in front of it.
+CONDITION_PREFIX_WORDS = frozenset({"if", "elif", "while", "until", "!"})
+COMMAND_POSITION_PREFIX_WORDS = COMMAND_PREFIX_WORDS | CONDITION_PREFIX_WORDS
 SUBSHELL_OPEN = "("
 SUBSHELL_CLOSE = ")"
 # These operators put the element written before them in a subshell, so
@@ -1041,21 +1061,109 @@ def _command_positions(records: shell_lexical.LexicalProjection) -> frozenset[in
     Command position is decided from the checked record stream only: a word
     starts a command when the previous projected record is a newline or an
     operator. A reserved word written anywhere else is an ordinary argument.
+    A condition word (`if`, `elif`, `while`, `until`, or `!`) written in
+    command position likewise opens the command that follows it, because a
+    condition is a command list the shell runs: a `case` written as the
+    condition of a branch or a loop stands in command position even though
+    the condition word stands in front of it.
+    The word a redirection operator names as its target is an operand, not a
+    command, whatever it spells: skipping it keeps a target spelled `case`
+    from opening a case statement that was never written, and the position
+    the redirection itself stands in carries over to the word after the
+    target, so a command written behind a leading redirection still counts.
     """
 
     offsets: list[int] = []
     opens = True
+    skip_target = False
     for token in records.tokens:
         if token.kind != WORD:
-            if token.kind in (NEWLINE, OPERATOR):
+            if token.kind == OPERATOR and token.text in REDIRECTIONS:
+                skip_target = True
+            elif token.kind in (NEWLINE, OPERATOR):
                 opens = True
+            continue
+        if skip_target:
+            skip_target = False
             continue
         if opens:
             offsets.append(token.start.offset)
         # Only a reserved word standing in command position opens the command
         # written after it. The same text written as an argument is a word.
-        opens = opens and token.text in COMMAND_PREFIX_WORDS
+        opens = opens and token.text in COMMAND_POSITION_PREFIX_WORDS
     return frozenset(offsets)
+
+
+def _case_pattern_offsets(
+    records: shell_lexical.LexicalProjection,
+) -> frozenset[int]:
+    """Return the offset of every word a `case` arm writes as a pattern.
+
+    A pattern is written where a command list ends, so the token walk reads
+    each pattern as a run of a single word, but a pattern names a value the
+    head matches on rather than a command the shell runs. The patterns are
+    read from the checked record stream by following the shape the checked
+    projections accept: a head ends at its `in`, an arm writes its patterns
+    up to the closing parenthesis, an arm terminator opens the next arm's
+    patterns, the closing `esac` ends the reading whether it is written
+    after an arm body, after an arm terminator, or in place of every arm
+    (an empty `case` writes no pattern before its `esac`), and a `case`
+    written in an arm body opens a nested reading. An `esac` written where
+    a pattern would stand is the closing word unless the next record is
+    the closing parenthesis or a pattern separator, which are the records
+    that make it a pattern instead. A
+    word written as a pattern is never read as one of the keywords that
+    steer the scan, and a keyword steers the scan only where a command may
+    start, which is the same discipline the compound extents are read with.
+    """
+
+    commands = _command_positions(records)
+    patterns: list[int] = []
+    # One reading state per open `case`: "head" before its `in`, "patterns"
+    # while an arm's patterns are written, and "body" while an arm runs.
+    stack: list[str] = []
+    for index, token in enumerate(records.tokens):
+        if token.kind == OPERATOR:
+            if not stack:
+                continue
+            if token.text == ")" and stack[-1] == "patterns":
+                stack[-1] = "body"
+            elif token.text == ";;" and stack[-1] == "body":
+                stack[-1] = "patterns"
+            continue
+        if token.kind != WORD:
+            continue
+        if stack and stack[-1] == "patterns":
+            if token.text == CASE_TERMINATOR and (
+                token.start.offset in commands
+                or not (
+                    index + 1 < len(records.tokens)
+                    and records.tokens[index + 1].kind == OPERATOR
+                    and records.tokens[index + 1].text in (")", "|")
+                )
+            ):
+                # An `esac` in command position closes the case, and so
+                # does one written in place of every arm: no pattern
+                # follows it, because a pattern is closed by `)` or joined
+                # by `|`. Either way the words after it are commands again.
+                stack.pop()
+                continue
+            patterns.append(token.start.offset)
+            continue
+        if token.text == CASE_KEYWORD and token.start.offset in commands:
+            stack.append("head")
+            continue
+        if not stack:
+            continue
+        if stack[-1] == "head" and token.text == CASE_SUBJECT_END:
+            stack[-1] = "patterns"
+        elif (
+            stack[-1] == "body"
+            and token.text == CASE_TERMINATOR
+            and token.start.offset in commands
+        ):
+            stack.pop()
+    return frozenset(patterns)
 
 
 def _unconditional_positions(
@@ -1510,6 +1618,38 @@ def _command_runs(records: shell_lexical.LexicalProjection) -> tuple[_CommandRun
     if words:
         runs.append(_CommandRun(tuple(words)))
     return tuple(runs)
+
+
+def _loop_header_offsets(run: _CommandRun) -> frozenset[int]:
+    """Return the offsets of the words a run's loop heads write as their own.
+
+    The header extent is read from the run's tokens before any reserved
+    words are dropped: a head binds its variable name, and the words its
+    `in` list is written with are values it binds that name from, so none
+    of them is a command. Reading the extent first matters when the
+    variable name is itself a reserved word (`for do in unset; do ...`):
+    dropping the reserved words first would drop the name as well and
+    expose the first list word as the run's apparent command.
+    """
+
+    offsets: set[int] = set()
+    tokens = run.tokens
+    for index, token in enumerate(tokens[:-1]):
+        if _token_text(token) != LOOP_KEYWORD:
+            continue
+        name_token = tokens[index + 1]
+        written = _token_text(name_token)
+        if written is None or NAME_PATTERN.fullmatch(written) is None:
+            continue
+        offsets.add(name_token.start.offset)
+        rest = tokens[index + 2 :]
+        if not rest or _token_text(rest[0]) != LOOP_LIST_KEYWORD:
+            continue
+        for item in rest[1:]:
+            if _token_text(item) in LOOP_BODY_KEYWORDS:
+                break
+            offsets.add(item.start.offset)
+    return frozenset(offsets)
 
 
 _Parts = tuple[tuple[str, str], ...]
@@ -2090,6 +2230,28 @@ COPIER_VALUE_OPTIONS = frozenset(
         "--skip",
     }
 )
+# The launcher options that take the following word as their own operand,
+# keyed by launcher name as (short option letters, long option names). The
+# operand names no command: `env -u unset printf` runs `printf`, because
+# `unset` is the name `-u` removes from the environment. An option written
+# with its operand attached (`-uNAME`, `--unset=NAME`) takes no following
+# word. In a bundled short spelling, the first operand-taking letter
+# decides: when it is the bundle's last letter the bundle takes the
+# following word (`-iu`), and any letters after it are its attached
+# operand instead (`-uFOOu`, whose operand is `FOOu`).
+LAUNCHER_OPERAND_OPTIONS = {
+    "env": (frozenset({"u", "C", "S"}), frozenset({"--unset", "--chdir", "--split-string"})),
+    "exec": (frozenset({"a"}), frozenset()),
+    "timeout": (frozenset({"k", "s"}), frozenset({"--kill-after", "--signal"})),
+}
+# One of those options does not merely take an operand. `env -S` and
+# `env --split-string` take a string the launcher splits into the words
+# of the command it runs, so that operand supplies the command word
+# itself rather than naming no command: `env -S printf unset` runs
+# `printf`, and `env -S unset dest` runs `unset`.
+LAUNCHER_SPLIT_STRING_OPTIONS = {
+    "env": (frozenset({"S"}), frozenset({"--split-string"})),
+}
 # A launcher runs the command written after it, so the command word of a
 # dispatch may be written behind one of these rather than first.
 LAUNCHER_WORDS = LAUNCHER_COMMANDS | FORKING_LAUNCHERS
@@ -2103,13 +2265,15 @@ def _launched_command(literals: tuple[str | None, ...]) -> str | None:
 
     A launcher runs the command written after its own options, so a run whose
     own command word is a launcher names the command this checker reads behind
-    it rather than no command at all.
+    it rather than no command at all. A command an `env` split string supplies
+    is named by the string's first word, because that is the command the
+    split runs.
     """
 
-    places = _command_word_places(literals)
+    places, supplied = _command_word_reading(literals)
     if len(places) < 2:
         return None
-    written = literals[places[-1]]
+    written = supplied if supplied is not None else literals[places[-1]]
     return None if written is None else _basename(written)
 
 
@@ -2492,6 +2656,7 @@ class _Fixture:
         self._unsettled: frozenset[str] | None = None
         self._detached: tuple[tuple[int, int], ...] | None = None
         self._unaccepted: tuple[str, ...] | None = None
+        self._unaccepted_commands: tuple[tuple[str, Position], ...] | None = None
         self._unknown_binding = False
         self._resolved: dict[int, _Bindings] = {}
         self._settled: dict[int, _Bindings] = {}
@@ -2734,11 +2899,94 @@ class _Fixture:
                     names.update(NAME_PATTERN.findall(segment.text))
         return frozenset(names)
 
+    def unaccepted_commands(self) -> tuple[tuple[str, Position], ...]:
+        """Return every command this fixture writes that this checker rejects.
+
+        A command is read the way the binding surfaces read it: the run's own
+        command word, or the command a launcher runs when the run names none,
+        so a command written behind `command` is the command it launches. A
+        word written as an operand names no command, and a command word that
+        carries a slash names a file rather than a builtin, so neither is one,
+        whether the word is written directly or behind a launcher. The word a
+        loop head binds and the word a case head matches on are not commands
+        either, although each stands where a command word would stand once the
+        leading reserved words are dropped; neither are the words a loop
+        head's list is written with, and the header's extent is settled before
+        those reserved words are dropped, so a variable name spelled with a
+        reserved word does not expose a list word as a command. A word
+        written as the condition of a loop or a branch is one, because that
+        word is run. The words an arm
+        of a case writes as its patterns are not commands either, although
+        each is written where a command list ends and so reads as a run of a
+        single word. A name a `command -v` or `command -V` lookup writes is
+        not a command either, because a lookup only prints a description of
+        the named command and runs nothing. A command an `env` split string
+        supplies is one, read as the string's first word, because the split
+        runs that word as the command and the words written after the
+        string are its arguments. A command a fixture declares itself is
+        read as its own name, so an invocation under one of these names is
+        rejected whether the shell would run the builtin or the declared
+        body. The declaration itself writes no command, so a name that is
+        only declared is not one.
+        """
+
+        if self._unaccepted_commands is None:
+            declared = {
+                declaration.name_token.start.offset
+                for declaration in self.table.declarations
+            }
+            patterns = _case_pattern_offsets(self.records)
+            found: list[tuple[str, Position]] = []
+            for run in self.command_runs():
+                if not run.words:
+                    continue
+                word = run.words[0]
+                if word.start.offset in patterns:
+                    continue
+                if word.start.offset in _loop_header_offsets(run):
+                    continue
+                index = next(
+                    i
+                    for i, token in enumerate(run.tokens)
+                    if token.start.offset == word.start.offset
+                )
+                if index and _token_text(run.tokens[index - 1]) in (
+                    LOOP_KEYWORD,
+                    CASE_KEYWORD,
+                ):
+                    continue
+                command = run.command_name(self)
+                if command is not None:
+                    if (
+                        command in UNACCEPTED_COMMANDS
+                        and word.start.offset not in declared
+                    ):
+                        found.append((command, word.start))
+                    continue
+                literals = _run_literals(run)
+                places, supplied = _command_word_reading(literals)
+                if len(places) < 2:
+                    continue
+                if _command_lookup(literals, places):
+                    continue
+                written = (
+                    supplied if supplied is not None else literals[places[-1]]
+                )
+                if written is None or "/" in written:
+                    continue
+                if written in UNACCEPTED_COMMANDS:
+                    found.append((written, run.words[places[-1]].start))
+            self._unaccepted_commands = tuple(found)
+        return self._unaccepted_commands
+
     def unaccepted_constructs(self) -> tuple[str, ...]:
         """Return one description of every construct this checker does not read."""
 
         if self._unaccepted is None:
-            self._unaccepted = _unaccepted_constructs(self.records)
+            self._unaccepted = _unaccepted_constructs(self.records) + tuple(
+                f"the command {name!r} at offset {position.offset}"
+                for name, position in self.unaccepted_commands()
+            )
         return self._unaccepted
 
     def inside_declaration(self, offset: int) -> bool:
@@ -6034,6 +6282,101 @@ def _run_for(fixture: _Fixture, operation: _Operation) -> _CommandRun | None:
     return None
 
 
+def _command_lookup(
+    literals: tuple[str | None, ...], places: tuple[int, ...]
+) -> bool:
+    """Report whether a launched run only looks a command name up.
+
+    `command -v name` and `command -V name` print a description of the
+    named command and run nothing, so the name they write is queried
+    rather than invoked. Any other option written for `command`, and a
+    lookup option written for any other launcher, launches what follows.
+    """
+
+    if not places:
+        return False
+    # Each launcher position opens its own option segment, ending at the
+    # next command-word place. An option terminator ends only the segment
+    # it is written in: in `command -- command -v readonly` the outer `--`
+    # ends the outer `command`'s options, and the inner `command -v` still
+    # performs the lookup.
+    for index, place in enumerate(places[:-1]):
+        first = literals[place]
+        if first is None or _basename(first) != "command":
+            continue
+        for written in literals[place + 1 : places[index + 1]]:
+            if written is None:
+                return False
+            if written == OPTION_END:
+                break
+            if written.startswith(OPTION_MARK) and (
+                "v" in written[1:] or "V" in written[1:]
+            ):
+                return True
+    return False
+
+
+def _launcher_option_takes_operand(launcher: str, written: str) -> bool:
+    """Report whether one launcher option takes the following word as its operand.
+
+    An option with its operand attached (`-uNAME`, `--unset=NAME`) takes no
+    following word. A bundled short spelling is scanned from its first
+    letter: the first operand-taking letter stops the scan, and the bundle
+    takes a following word only when that letter is its last letter; any
+    letters after it are that letter's attached operand.
+    """
+
+    short_letters, long_names = LAUNCHER_OPERAND_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )
+    if written.startswith("--"):
+        return written in long_names
+    letters = written[1:]
+    for index, letter in enumerate(letters):
+        if letter in short_letters:
+            return index == len(letters) - 1
+    return False
+
+
+def _split_string_operand(
+    launcher: str, written: str
+) -> tuple[bool, str | None] | None:
+    """Return how one option's split-string operand is written, when it is one.
+
+    The result is ``None`` when the option is no split-string option. An
+    option with the string attached (`-Sprintf`, `--split-string=printf`)
+    reports ``True`` and the attached text; one whose string is the
+    following word (`-S`, `--split-string`) reports ``False`` and no text.
+    A bundled short spelling is scanned from its first letter, as for any
+    operand-taking option: an earlier operand-taking letter takes the
+    rest of the bundle as its own operand, so a split-string letter
+    written after it is that operand's text, not an option.
+    """
+
+    short_letters, long_names = LAUNCHER_SPLIT_STRING_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )
+    if not short_letters and not long_names:
+        return None
+    if written.startswith("--"):
+        name, separator, attached = written.partition("=")
+        if name not in long_names:
+            return None
+        return (True, attached) if separator else (False, None)
+    operand_letters = LAUNCHER_OPERAND_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )[0]
+    letters = written[1:]
+    for index, letter in enumerate(letters):
+        if letter in short_letters:
+            if index == len(letters) - 1:
+                return (False, None)
+            return (True, letters[index + 1 :])
+        if letter in operand_letters:
+            return None
+    return None
+
+
 def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     """Return every place one command run may write its command word at.
 
@@ -6043,7 +6386,24 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     because no written text says what it launches.
     """
 
+    return _command_word_reading(literals)[0]
+
+
+def _command_word_reading(
+    literals: tuple[str | None, ...],
+) -> tuple[tuple[int, ...], str | None]:
+    """Return one run's command-word places and the name a split string supplies.
+
+    The places are read as `_command_word_places` reads them. The second
+    element is the first word of a split string an `env` option supplies
+    as the command it runs, when that command is written inside the
+    string rather than at a place of its own; it is ``None`` when the
+    final place's own literal names the command, or names nothing this
+    checker can read.
+    """
+
     places: list[int] = []
+    supplied: str | None = None
     place = 0
     for _ in range(LAUNCHER_ROUNDS):
         if place >= len(literals):
@@ -6052,13 +6412,42 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
         literal = literals[place]
         if literal is None or _basename(literal) not in LAUNCHER_WORDS:
             break
+        launcher = _basename(literal)
         place += 1
         while place < len(literals):
             written = literals[place]
             if written is None:
                 break
             if written.startswith(OPTION_MARK) and written != OPTION_END:
+                split = _split_string_operand(launcher, written)
+                if split is not None:
+                    attached, text = split
+                    if attached:
+                        # The string rides inside the option word itself,
+                        # so that word is the place the command is written
+                        # at, and its first word is the command.
+                        words = (text or "").split()
+                        supplied = words[0] if words else None
+                        break
+                    # The following word is the string. A string of one
+                    # word is read as the command word it names, and the
+                    # walk continues from it as from any command word; a
+                    # string of more words names its first word as the
+                    # command, and the rest are that command's arguments
+                    # inside the string.
+                    place += 1
+                    if place < len(literals):
+                        operand = literals[place]
+                        if operand is not None:
+                            words = operand.split()
+                            if len(words) > 1:
+                                supplied = words[0]
+                    break
                 place += 1
+                if _launcher_option_takes_operand(launcher, written):
+                    # The word after this option is the option's own
+                    # operand, so it names no command either.
+                    place += 1
                 continue
             if "=" in written and not written.startswith(OPTION_MARK):
                 place += 1
@@ -6066,7 +6455,7 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
             if written == OPTION_END:
                 place += 1
             break
-    return tuple(places)
+    return tuple(places), supplied
 
 
 def _workflow_destinations(
@@ -6843,6 +7232,10 @@ def _check_sourced_libraries(
             findings.extend(
                 _library_finding(path, finding)
                 for finding in _check_command_shadowing(library)
+            )
+            findings.extend(
+                _library_finding(path, finding)
+                for finding in _check_unaccepted_commands(library)
             )
             findings.extend(_check_library_wrapper(fixture, path, library))
             pending.append((path, library))
@@ -8922,6 +9315,27 @@ def _shadowing_helpers(fixture: _Fixture) -> list[Finding]:
     return list(findings.values())
 
 
+def _check_unaccepted_commands(fixture: _Fixture) -> list[Finding]:
+    """Reject a fixture that writes a command this checker does not accept.
+
+    The settled machinery already refuses to read such a fixture, because an
+    unaccepted command stands among its unaccepted constructs and leaves every
+    written name unsettled. This rule names the command itself, so the author
+    of the fixture is told which written command to remove rather than which
+    name the checker could not settle.
+    """
+
+    return [
+        Finding(
+            RULE_UNACCEPTED_COMMAND,
+            f"the fixture writes the command `{name}`, which this checker "
+            "does not accept",
+            position,
+        )
+        for name, position in fixture.unaccepted_commands()
+    ]
+
+
 def _check_unresolved_dispatch(fixture: _Fixture) -> list[Finding]:
     """Reject a Copier update reached through an unresolved dispatch.
 
@@ -9037,6 +9451,7 @@ def check(
     findings.extend(_check_inventory_region(fixture, inventory))
     findings.extend(_check_direct_invocation(fixture))
     findings.extend(_check_command_shadowing(fixture))
+    findings.extend(_check_unaccepted_commands(fixture))
     findings.extend(_check_sourced_libraries(fixture, libraries))
     findings.extend(_check_unresolved_dispatch(fixture))
     if _is_transition(fixture):

@@ -14,9 +14,11 @@ if __spec__ is None or not __spec__.parent:  # allow direct execution of this mo
 from copier_fixture_validator.support import (
     COMPLIANT,
     ContractSupportTest,
+    INVENTORY_REGION,
     ROOT,
     RULE_COMMAND_SHADOWING,
     RULE_STRUCTURE,
+    RULE_UNACCEPTED_COMMAND,
     check,
     copier_fixture_validator,
     shell_execution,
@@ -1610,6 +1612,21 @@ class SourcedLibraryTest(ContractSupportTest):
     def test_a_fixture_that_sources_nothing_is_accepted(self) -> None:
         self.assert_accepted(COMPLIANT)
 
+    def test_an_unaccepted_command_written_in_the_library_is_rejected(self) -> None:
+        self.sourced = self.library("\nhelper() {\n  unset fixture_marker\n}\n")
+        try:
+            self.assert_rejected(
+                self.with_library(),
+                RULE_UNACCEPTED_COMMAND,
+                "writes the command `unset`",
+            )
+            self.assertIn(
+                f"the sourced library `{self.LIBRARY}`",
+                self.messages(self.with_library()),
+            )
+        finally:
+            self.sourced = self.library()
+
     def test_an_observed_command_declared_in_the_library_is_rejected(self) -> None:
         for name in sorted(copier_fixture_validator.OBSERVED_COMMANDS):
             if not name.isidentifier():
@@ -1916,6 +1933,387 @@ class SourcedLibraryTest(ContractSupportTest):
             self.assert_accepted(self.with_library())
         finally:
             self.sourced = self.library()
+
+
+class UnacceptedCommandTest(ContractSupportTest):
+    """A command this checker does not accept rejects the fixture outright.
+
+    Each of these commands once stood among the surfaces that record what a
+    command binds. The grammar no longer reads them: a fixture that writes
+    one is rejected naming the command, so no settled answer depends on
+    reading what it binds. Two of them, `eval` and `select`, are refused by
+    the checked projections before the fixture is built, and their rejection
+    names them there instead.
+    """
+
+    # One written invocation per command the fixture itself reads. `eval`
+    # and `select` are covered separately below, because the projections
+    # refuse their bytes before a fixture exists to read.
+    INVOCATIONS = {
+        "readonly": "readonly dest=/tmp/one\n",
+        "declare": "declare dest=/tmp/one\n",
+        "typeset": "typeset dest=/tmp/one\n",
+        "readarray": "readarray -t dest < /tmp/list\n",
+        "mapfile": "mapfile -t dest < /tmp/list\n",
+        "getopts": "getopts x dest\n",
+        "unset": "unset dest\n",
+        "coproc": "coproc printf x\n",
+    }
+
+    def build(self, body: str):
+        """Return the derived fixture for one written body."""
+
+        text = "#!/bin/sh\nset -eu\n" + body
+        records = shell_lexical.project(text)
+        table = shell_functions.derive(records)
+        graph = shell_execution.derive(records, table)
+        return copier_fixture_validator._Fixture(text, records, table, graph)
+
+    def test_each_unaccepted_command_is_named_in_its_rejection(self) -> None:
+        for name, invocation in self.INVOCATIONS.items():
+            with self.subTest(command=name):
+                self.assert_rejected(
+                    COMPLIANT + "\n" + invocation,
+                    RULE_UNACCEPTED_COMMAND,
+                    f"writes the command `{name}`",
+                )
+
+    def test_an_unaccepted_command_leaves_every_written_name_unsettled(self) -> None:
+        fixture = self.build(
+            'dest=/tmp/one\nreadonly other=/tmp/two\nprintf %s "$dest"\n'
+        )
+        self.assertEqual(
+            [name for name, _ in fixture.unaccepted_commands()], ["readonly"]
+        )
+        self.assertIn("dest", fixture.unsettled_names())
+        self.assertIn("other", fixture.unsettled_names())
+
+    def test_a_command_written_behind_a_launcher_is_rejected(self) -> None:
+        self.assert_rejected(
+            COMPLIANT + "\ncommand readonly dest=/tmp/one\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `readonly`",
+        )
+
+    def test_a_launcher_option_operand_spelled_like_a_command_is_accepted(
+        self,
+    ) -> None:
+        # The word an option takes as its operand names no command:
+        # `env -u unset printf` runs `printf`, because `unset` is the name
+        # `-u` removes from the environment, and `exec -a unset printf`
+        # runs `printf` under the name `unset`.
+        self.assert_accepted(COMPLIANT + "\nenv -u unset printf %s ok\n")
+        self.assert_accepted(COMPLIANT + "\nenv --unset unset printf %s ok\n")
+        self.assert_accepted(COMPLIANT + "\nexec -a unset printf %s ok\n")
+
+    def test_a_command_after_a_launcher_option_operand_is_rejected(self) -> None:
+        # Once the option's operand is consumed, the next word is the
+        # command the launcher runs, in both the separate-operand spelling
+        # and the attached-operand spelling.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -u FOO unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv --unset=FOO unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_bundled_option_stops_at_its_first_operand_taking_letter(
+        self,
+    ) -> None:
+        # In `-uFOOu` the first `u` already takes the rest of the bundle
+        # (`FOOu`) as its attached operand, so the trailing `u` is part of
+        # that operand, not another option: `printf` is the command `env`
+        # runs and `unset` is only its argument.
+        self.assert_accepted(COMPLIANT + "\nenv -uFOOu printf unset\n")
+        # The word after such a bundle is therefore the launched command,
+        # not an operand the bundle consumed.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -uFOOu unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_split_string_operand_is_the_command_it_supplies(
+        self,
+    ) -> None:
+        # `env -S` splits its operand into the words of the command it
+        # runs, so `printf` is the command in each of these spellings and
+        # `unset` only its argument: the string written as the following
+        # word, quoted with the argument inside it, attached to the
+        # option, and behind the long option in both of its spellings.
+        self.assert_accepted(COMPLIANT + "\nenv -S printf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv -S 'printf unset'\n")
+        self.assert_accepted(COMPLIANT + "\nenv -Sprintf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string printf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string=printf unset\n")
+
+    def test_a_word_after_an_attached_split_string_is_an_argument(
+        self,
+    ) -> None:
+        # The attached string supplies the command, so the word written
+        # after the option is that command's argument: `printf` runs and
+        # `select` is only the text it prints, in both spellings.
+        self.assert_accepted(COMPLIANT + "\nenv -Sprintf select\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string=printf select\n")
+
+    def test_a_separate_split_string_is_read_after_its_own_options(
+        self,
+    ) -> None:
+        # A split string written as the following word is read as its own
+        # words, not discarded as one more option: its `-u` takes `FOO`,
+        # `printf` is the command it supplies, and `select` is only that
+        # command's argument, in both spellings of the option.
+        self.assert_accepted(COMPLIANT + '\nenv -S "-u FOO printf" select\n')
+        self.assert_accepted(
+            COMPLIANT + '\nenv --split-string "-u FOO printf" select\n'
+        )
+
+    def test_a_whitespace_only_split_string_supplies_no_command(
+        self,
+    ) -> None:
+        # A split string of only whitespace splits into no words, so it
+        # supplies no command: the word written after the option is the
+        # command, and the word after that is its argument.
+        self.assert_accepted(COMPLIANT + "\nenv -S' ' printf select\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string=' ' printf select\n")
+
+    def test_a_split_string_naming_a_rejected_command_is_rejected(
+        self,
+    ) -> None:
+        # The first word of the split string is the command `env` runs,
+        # so a string naming a rejected command is rejected in each of
+        # the same spellings.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S 'unset dest'\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv -Sunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv --split-string=unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
+        # A launched word carrying a slash names a file, not the builtin,
+        # exactly as the same word written directly does.
+        self.assert_accepted(COMPLIANT + "\ncommand /tmp/unset x\n")
+
+    def test_a_loop_variable_spelled_like_a_command_is_accepted(self) -> None:
+        # The word a loop head binds is a variable name, not an invocation.
+        self.assert_accepted(
+            COMPLIANT
+            + '\nfor unset in one two; do\n  printf %s "$unset"\ndone\n'
+        )
+
+    def test_a_loop_list_word_after_a_reserved_word_variable_is_accepted(
+        self,
+    ) -> None:
+        # The header extent is settled before the reserved words are
+        # dropped: when the variable name is itself a reserved word, the
+        # words the head's list is written with are still list values,
+        # not invocations.
+        self.assert_accepted(
+            COMPLIANT + "\nfor do in unset; do\n  :\ndone\n"
+        )
+
+    def test_a_command_after_a_reserved_word_variable_loop_is_rejected(
+        self,
+    ) -> None:
+        # The header exemption ends with the loop: a command written
+        # after it is an invocation.
+        self.assert_rejected(
+            COMPLIANT + "\nfor do in unset; do\n  :\ndone\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_case_subject_spelled_like_a_command_is_accepted(self) -> None:
+        # The word a case head matches on and the words its arms write as
+        # patterns are values, not invocations.
+        self.assert_accepted(
+            COMPLIANT + "\ncase readonly in\n  readonly) :;;\nesac\n"
+        )
+        self.assert_accepted(
+            COMPLIANT + "\ncase thing in\n  x|readonly) :;;\n  unset) :;;\nesac\n"
+        )
+
+    def test_a_command_written_in_a_case_arm_body_is_rejected(self) -> None:
+        # An arm body runs its commands, so a command written there is an
+        # invocation even though the arm's pattern is not.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in\n  x) unset dest;;\nesac\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_after_a_case_closed_by_esac_is_rejected(self) -> None:
+        # An `esac` written after an arm terminator closes the case, so a
+        # command written after it is an invocation, not a pattern.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in\n  x) :;;\nesac\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_after_an_empty_case_is_rejected(self) -> None:
+        # An empty `case` writes no arm, so its `esac` stands right after
+        # the head's `in` and closes the case there: a command written
+        # after it is an invocation, not a pattern the case hides.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in esac\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_lookup_is_accepted(self) -> None:
+        # `command -v` and `command -V` only print a description of the
+        # named command; they run nothing.
+        self.assert_accepted(COMPLIANT + "\ncommand -v unset\n")
+        self.assert_accepted(COMPLIANT + "\ncommand -V readonly\n")
+
+    def test_a_lookup_behind_an_outer_option_terminator_is_accepted(
+        self,
+    ) -> None:
+        # The outer `--` ends only the outer `command`'s options; the
+        # inner `command -v` still only prints a description of the named
+        # command and runs nothing.
+        self.assert_accepted(COMPLIANT + "\ncommand -- command -v readonly\n")
+        self.assert_accepted(COMPLIANT + "\ncommand -- command -V unset\n")
+        # A terminator alone performs no lookup: the command written after
+        # it is launched, exactly as without the terminator.
+        self.assert_rejected(
+            COMPLIANT + "\ncommand -- unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_select_lookup_is_accepted(self) -> None:
+        # A lookup of the name `select` runs no `select` loop, so the
+        # projection-level rejection must not fire for it either.
+        self.assert_accepted(COMPLIANT + "\ncommand -v select\n")
+        self.assert_accepted(COMPLIANT + "\ncommand -V select\n")
+
+    def test_a_select_written_as_a_launcher_option_operand_is_accepted(
+        self,
+    ) -> None:
+        # The word an option of a launcher takes as its operand names no
+        # command, in the projection's reading as in the command reading:
+        # `env -u select printf` runs `printf`, because `select` is the
+        # name `-u` removes from the environment, and `exec -a select
+        # printf` runs `printf` under the name `select`.
+        self.assert_accepted(COMPLIANT + "\nenv -u select printf %s ok\n")
+        self.assert_accepted(COMPLIANT + "\nexec -a select printf %s ok\n")
+
+    def test_a_case_written_as_a_condition_writes_its_patterns(self) -> None:
+        # A `case` written as the condition of a branch or a loop stands in
+        # command position, so its arms write patterns, not commands.
+        self.assert_accepted(
+            COMPLIANT
+            + "\nif case thing in\n  unset) :;;\nesac; then :; fi\n"
+        )
+        self.assert_accepted(
+            COMPLIANT
+            + "\nwhile case thing in\n  unset) :;;\nesac; do :; done\n"
+        )
+        self.assert_accepted(
+            COMPLIANT
+            + "\nuntil case thing in\n  readonly) :;;\nesac; do :; done\n"
+        )
+
+    def test_a_command_in_a_condition_case_arm_body_is_rejected(self) -> None:
+        # An arm body of a condition `case` still runs its commands.
+        self.assert_rejected(
+            COMPLIANT
+            + "\nif case thing in\n  x) unset dest;;\nesac; then :; fi\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_written_as_a_condition_is_rejected(self) -> None:
+        # A condition word is run, so it is an invocation even though a
+        # reserved word stands in front of it.
+        self.assert_rejected(
+            COMPLIANT + "\nwhile unset; do\n  :\ndone\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_the_same_words_written_as_arguments_are_accepted(self) -> None:
+        self.assert_accepted(
+            COMPLIANT
+            + "\nprintf %s readonly declare typeset readarray mapfile"
+            " getopts unset select eval coproc\n"
+        )
+
+    def test_a_declared_command_invoked_under_an_unaccepted_name_is_rejected(
+        self,
+    ) -> None:
+        fixture = self.build('readonly() { :; }\nreadonly dest\n')
+        self.assertEqual(
+            [name for name, _ in fixture.unaccepted_commands()], ["readonly"]
+        )
+
+    def test_a_declaration_under_an_unaccepted_name_writes_no_command(self) -> None:
+        fixture = self.build('readonly() { :; }\nprintf %s x\n')
+        self.assertEqual(fixture.unaccepted_commands(), ())
+        self.assertEqual(fixture.unaccepted_constructs(), ())
+
+    def test_eval_is_rejected_by_the_projection_naming_it(self) -> None:
+        self.assert_rejected(
+            COMPLIANT + "\neval dest=/tmp/one\n",
+            RULE_STRUCTURE,
+            "dynamic `eval` command",
+        )
+
+    def test_a_select_loop_is_rejected_by_the_projection_naming_it(self) -> None:
+        self.assert_rejected(
+            COMPLIANT
+            + "\nselect dest in one two; do\n  printf %s \"$dest\"\n  break\ndone\n",
+            RULE_STRUCTURE,
+            "`select` loop",
+        )
+
+    def test_a_loop_variable_spelled_select_is_accepted(self) -> None:
+        # The word a `for` head binds is a variable name, not a command, so
+        # a loop over a variable spelled `select` runs no `select` loop.
+        self.assert_accepted(
+            COMPLIANT
+            + '\nfor select in one two; do\n  printf %s "$select"\ndone\n'
+        )
+
+    def test_a_redirection_target_spelled_case_opens_no_case(self) -> None:
+        # A redirection target is an operand, not a command, so a target
+        # spelled `case` opens no case statement: the `in` written as an
+        # argument on the next line switches nothing into pattern state,
+        # and the `unset` after it is read as the command it is.
+        self.assert_rejected(
+            self.mutate(
+                INVENTORY_REGION,
+                "\n: > case\nprintf in\nunset update_source\n" + INVENTORY_REGION,
+            ),
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_redirection_target_spelled_case_is_accepted(self) -> None:
+        # Naming a file `case` through a redirection writes no case
+        # statement and no command under that name.
+        self.assert_accepted(COMPLIANT + "\n: > case\n")
 
 
 class NameBindingTest(unittest.TestCase):
@@ -2539,9 +2937,7 @@ class WordGrammarTest(unittest.TestCase):
     def test_a_name_a_command_may_assign_is_never_settled(self) -> None:
         for assigning in (
             "export dest=/tmp/actual",
-            "readonly dest=/tmp/actual",
             "read dest",
-            "getopts x dest",
             'assign=export\n"$assign" dest=/tmp/actual',
             "command export dest=/tmp/actual",
             "printf -v dest /tmp/actual",
@@ -2558,7 +2954,6 @@ class WordGrammarTest(unittest.TestCase):
             "other=x dest=/tmp/new",
             'dest=/tmp/new other="a b" printf %s x',
             'export de"st"=/tmp/new',
-            "unset dest",
         ):
             source = f'dest=/tmp/old\n{written}\nprintf %s "$dest"\n'
             with self.subTest(written=written):
