@@ -1994,6 +1994,46 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `readonly`",
         )
 
+    def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
+        # A launched word carrying a slash names a file, not the builtin,
+        # exactly as the same word written directly does.
+        self.assert_accepted(COMPLIANT + "\ncommand /tmp/unset x\n")
+
+    def test_a_loop_variable_spelled_like_a_command_is_accepted(self) -> None:
+        # The word a loop head binds is a variable name, not an invocation.
+        self.assert_accepted(
+            COMPLIANT
+            + '\nfor unset in one two; do\n  printf %s "$unset"\ndone\n'
+        )
+
+    def test_a_case_subject_spelled_like_a_command_is_accepted(self) -> None:
+        # The word a case head matches on and the words its arms write as
+        # patterns are values, not invocations.
+        self.assert_accepted(
+            COMPLIANT + "\ncase readonly in\n  readonly) :;;\nesac\n"
+        )
+        self.assert_accepted(
+            COMPLIANT + "\ncase thing in\n  x|readonly) :;;\n  unset) :;;\nesac\n"
+        )
+
+    def test_a_command_written_in_a_case_arm_body_is_rejected(self) -> None:
+        # An arm body runs its commands, so a command written there is an
+        # invocation even though the arm's pattern is not.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in\n  x) unset dest;;\nesac\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_written_as_a_condition_is_rejected(self) -> None:
+        # A condition word is run, so it is an invocation even though a
+        # reserved word stands in front of it.
+        self.assert_rejected(
+            COMPLIANT + "\nwhile unset; do\n  :\ndone\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_the_same_words_written_as_arguments_are_accepted(self) -> None:
         self.assert_accepted(
             COMPLIANT

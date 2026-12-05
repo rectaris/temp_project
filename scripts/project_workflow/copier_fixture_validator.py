@@ -1072,6 +1072,58 @@ def _command_positions(records: shell_lexical.LexicalProjection) -> frozenset[in
     return frozenset(offsets)
 
 
+def _case_pattern_offsets(
+    records: shell_lexical.LexicalProjection,
+) -> frozenset[int]:
+    """Return the offset of every word a `case` arm writes as a pattern.
+
+    A pattern is written where a command list ends, so the token walk reads
+    each pattern as a run of a single word, but a pattern names a value the
+    head matches on rather than a command the shell runs. The patterns are
+    read from the checked record stream by following the shape the checked
+    projections accept: a head ends at its `in`, an arm writes its patterns
+    up to the closing parenthesis, an arm terminator opens the next arm's
+    patterns, and a `case` written in an arm body opens a nested reading. A
+    word written as a pattern is never read as one of the keywords that
+    steer the scan, and a keyword steers the scan only where a command may
+    start, which is the same discipline the compound extents are read with.
+    """
+
+    commands = _command_positions(records)
+    patterns: list[int] = []
+    # One reading state per open `case`: "head" before its `in`, "patterns"
+    # while an arm's patterns are written, and "body" while an arm runs.
+    stack: list[str] = []
+    for token in records.tokens:
+        if token.kind == OPERATOR:
+            if not stack:
+                continue
+            if token.text == ")" and stack[-1] == "patterns":
+                stack[-1] = "body"
+            elif token.text == ";;" and stack[-1] == "body":
+                stack[-1] = "patterns"
+            continue
+        if token.kind != WORD:
+            continue
+        if stack and stack[-1] == "patterns":
+            patterns.append(token.start.offset)
+            continue
+        if token.text == CASE_KEYWORD and token.start.offset in commands:
+            stack.append("head")
+            continue
+        if not stack:
+            continue
+        if stack[-1] == "head" and token.text == CASE_SUBJECT_END:
+            stack[-1] = "patterns"
+        elif (
+            stack[-1] == "body"
+            and token.text == CASE_TERMINATOR
+            and token.start.offset in commands
+        ):
+            stack.pop()
+    return frozenset(patterns)
+
+
 def _unconditional_positions(
     records: shell_lexical.LexicalProjection,
 ) -> frozenset[int]:
@@ -2756,11 +2808,18 @@ class _Fixture:
         command word, or the command a launcher runs when the run names none,
         so a command written behind `command` is the command it launches. A
         word written as an operand names no command, and a command word that
-        carries a slash names a file rather than a builtin, so neither is one.
-        A command a fixture declares itself is read as its own name, so an
-        invocation under one of these names is rejected whether the shell
-        would run the builtin or the declared body. The declaration itself
-        writes no command, so a name that is only declared is not one.
+        carries a slash names a file rather than a builtin, so neither is one,
+        whether the word is written directly or behind a launcher. The word a
+        loop head binds and the word a case head matches on are not commands
+        either, although each stands where a command word would stand once the
+        leading reserved words are dropped; a word written as the condition of
+        a loop or a branch is one, because that word is run. The words an arm
+        of a case writes as its patterns are not commands either, although
+        each is written where a command list ends and so reads as a run of a
+        single word. A command a fixture declares itself is read as its own
+        name, so an invocation under one of these names is rejected whether
+        the shell would run the builtin or the declared body. The declaration
+        itself writes no command, so a name that is only declared is not one.
         """
 
         if self._unaccepted_commands is None:
@@ -2768,24 +2827,41 @@ class _Fixture:
                 declaration.name_token.start.offset
                 for declaration in self.table.declarations
             }
+            patterns = _case_pattern_offsets(self.records)
             found: list[tuple[str, Position]] = []
             for run in self.command_runs():
                 if not run.words:
+                    continue
+                word = run.words[0]
+                if word.start.offset in patterns:
+                    continue
+                index = next(
+                    i
+                    for i, token in enumerate(run.tokens)
+                    if token.start.offset == word.start.offset
+                )
+                if index and _token_text(run.tokens[index - 1]) in (
+                    LOOP_KEYWORD,
+                    CASE_KEYWORD,
+                ):
                     continue
                 command = run.command_name(self)
                 if command is not None:
                     if (
                         command in UNACCEPTED_COMMANDS
-                        and run.words[0].start.offset not in declared
+                        and word.start.offset not in declared
                     ):
-                        found.append((command, run.words[0].start))
+                        found.append((command, word.start))
                     continue
                 literals = _run_literals(run)
-                launched = _launched_command(literals)
-                if launched is None or launched not in UNACCEPTED_COMMANDS:
-                    continue
                 places = _command_word_places(literals)
-                found.append((launched, run.words[places[-1]].start))
+                if len(places) < 2:
+                    continue
+                written = literals[places[-1]]
+                if written is None or "/" in written:
+                    continue
+                if written in UNACCEPTED_COMMANDS:
+                    found.append((written, run.words[places[-1]].start))
             self._unaccepted_commands = tuple(found)
         return self._unaccepted_commands
 
