@@ -2189,7 +2189,14 @@ snapshot.write_text(json.dumps({
 EOF_PYTHON_LINT_BEFORE
 fixture_git "$python_lint_out" add -A
 fixture_git "$python_lint_out" commit -m "Preserve product code and validation before Python lint update" >/dev/null
-run_copier update -q --trust --defaults --vcs-ref "$target_ref" "$python_lint_out" >/dev/null
+# The legacy $target_ref (v1.3.1) is older than this case's v1.4.5
+# starting point, and Copier rejects a downgrade, so this case tags
+# the current update-source commit as the synthetic v1.5.0 target:
+# v1.5.0 is the release that first shipped the Python lint wrapper,
+# and the tagged commit carries the current template bytes.
+python_lint_target_ref=v1.5.0
+fixture_git "$update_source" tag -f "$python_lint_target_ref"
+run_copier update -q --trust --defaults --vcs-ref "$python_lint_target_ref" "$python_lint_out" >/dev/null
 for python_lint_file in scripts/lint-python.py tools/python-quality/requirements.txt tools/python-quality/ruff.toml; do
   cmp "$root/template/.project-agent-workflow/$python_lint_file" \
     "$python_lint_out/.project-agent-workflow/$python_lint_file"
