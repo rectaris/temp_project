@@ -2025,6 +2025,21 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `unset`",
         )
 
+    def test_a_command_after_a_case_closed_by_esac_is_rejected(self) -> None:
+        # An `esac` written after an arm terminator closes the case, so a
+        # command written after it is an invocation, not a pattern.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in\n  x) :;;\nesac\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_lookup_is_accepted(self) -> None:
+        # `command -v` and `command -V` only print a description of the
+        # named command; they run nothing.
+        self.assert_accepted(COMPLIANT + "\ncommand -v unset\n")
+        self.assert_accepted(COMPLIANT + "\ncommand -V readonly\n")
+
     def test_a_command_written_as_a_condition_is_rejected(self) -> None:
         # A condition word is run, so it is an invocation even though a
         # reserved word stands in front of it.

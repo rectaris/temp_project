@@ -1083,7 +1083,9 @@ def _case_pattern_offsets(
     read from the checked record stream by following the shape the checked
     projections accept: a head ends at its `in`, an arm writes its patterns
     up to the closing parenthesis, an arm terminator opens the next arm's
-    patterns, and a `case` written in an arm body opens a nested reading. A
+    patterns, the closing `esac` ends the reading whether it is written
+    after an arm body or after an arm terminator, and a `case` written in
+    an arm body opens a nested reading. A
     word written as a pattern is never read as one of the keywords that
     steer the scan, and a keyword steers the scan only where a command may
     start, which is the same discipline the compound extents are read with.
@@ -1106,6 +1108,12 @@ def _case_pattern_offsets(
         if token.kind != WORD:
             continue
         if stack and stack[-1] == "patterns":
+            if (
+                token.text == CASE_TERMINATOR
+                and token.start.offset in commands
+            ):
+                stack.pop()
+                continue
             patterns.append(token.start.offset)
             continue
         if token.text == CASE_KEYWORD and token.start.offset in commands:
@@ -2816,8 +2824,11 @@ class _Fixture:
         a loop or a branch is one, because that word is run. The words an arm
         of a case writes as its patterns are not commands either, although
         each is written where a command list ends and so reads as a run of a
-        single word. A command a fixture declares itself is read as its own
-        name, so an invocation under one of these names is rejected whether
+        single word. A name a `command -v` or `command -V` lookup writes is
+        not a command either, because a lookup only prints a description of
+        the named command and runs nothing. A command a fixture declares
+        itself is read as its own name, so an invocation under one of these
+        names is rejected whether
         the shell would run the builtin or the declared body. The declaration
         itself writes no command, so a name that is only declared is not one.
         """
@@ -2856,6 +2867,8 @@ class _Fixture:
                 literals = _run_literals(run)
                 places = _command_word_places(literals)
                 if len(places) < 2:
+                    continue
+                if _command_lookup(literals, places):
                     continue
                 written = literals[places[-1]]
                 if written is None or "/" in written:
@@ -6166,6 +6179,32 @@ def _run_for(fixture: _Fixture, operation: _Operation) -> _CommandRun | None:
     if len(inside) == 1:
         return inside[0]
     return None
+
+
+def _command_lookup(
+    literals: tuple[str | None, ...], places: tuple[int, ...]
+) -> bool:
+    """Report whether a launched run only looks a command name up.
+
+    `command -v name` and `command -V name` print a description of the
+    named command and run nothing, so the name they write is queried
+    rather than invoked. Any other option written for `command`, and a
+    lookup option written for any other launcher, launches what follows.
+    """
+
+    if not places:
+        return False
+    first = literals[places[0]]
+    if first is None or _basename(first) != "command":
+        return False
+    for written in literals[places[0] + 1 : places[-1]]:
+        if written is None or written == OPTION_END:
+            return False
+        if written.startswith(OPTION_MARK) and (
+            "v" in written[1:] or "V" in written[1:]
+        ):
+            return True
+    return False
 
 
 def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
