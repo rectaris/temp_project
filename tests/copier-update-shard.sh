@@ -34,8 +34,8 @@ range_of() {
   case "$1" in
     01-update-boundaries) echo "193 563" ;;
     02-root-fresh) echo "1611 1759" ;;
-    06-future-preservation) echo "1760 2146" ;;
-    07-v145-transition) echo "2147 2393" ;;
+    06-future-preservation) echo "1760 2240" ;;
+    07-v145-transition) echo "2241 2487" ;;
   esac
 }
 
