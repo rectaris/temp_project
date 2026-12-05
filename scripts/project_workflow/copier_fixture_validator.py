@@ -2186,6 +2186,18 @@ COPIER_VALUE_OPTIONS = frozenset(
         "--skip",
     }
 )
+# The launcher options that take the following word as their own operand,
+# keyed by launcher name as (short option letters, long option names). The
+# operand names no command: `env -u unset printf` runs `printf`, because
+# `unset` is the name `-u` removes from the environment. An option written
+# with its operand attached (`-uNAME`, `--unset=NAME`) takes no following
+# word, and a bundled short spelling takes one only when the operand-taking
+# letter is its last letter (`-iu`).
+LAUNCHER_OPERAND_OPTIONS = {
+    "env": (frozenset({"u", "C", "S"}), frozenset({"--unset", "--chdir", "--split-string"})),
+    "exec": (frozenset({"a"}), frozenset()),
+    "timeout": (frozenset({"k", "s"}), frozenset({"--kill-after", "--signal"})),
+}
 # A launcher runs the command written after it, so the command word of a
 # dispatch may be written behind one of these rather than first.
 LAUNCHER_WORDS = LAUNCHER_COMMANDS | FORKING_LAUNCHERS
@@ -6229,6 +6241,23 @@ def _command_lookup(
     return False
 
 
+def _launcher_option_takes_operand(launcher: str, written: str) -> bool:
+    """Report whether one launcher option takes the following word as its operand.
+
+    An option with its operand attached (`-uNAME`, `--unset=NAME`) takes no
+    following word. A bundled short spelling takes one only when the
+    operand-taking letter is its last letter.
+    """
+
+    short_letters, long_names = LAUNCHER_OPERAND_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )
+    if written.startswith("--"):
+        return written in long_names
+    letters = written[1:]
+    return bool(letters) and letters[-1] in short_letters
+
+
 def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     """Return every place one command run may write its command word at.
 
@@ -6247,6 +6276,7 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
         literal = literals[place]
         if literal is None or _basename(literal) not in LAUNCHER_WORDS:
             break
+        launcher = _basename(literal)
         place += 1
         while place < len(literals):
             written = literals[place]
@@ -6254,6 +6284,10 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
                 break
             if written.startswith(OPTION_MARK) and written != OPTION_END:
                 place += 1
+                if _launcher_option_takes_operand(launcher, written):
+                    # The word after this option is the option's own
+                    # operand, so it names no command either.
+                    place += 1
                 continue
             if "=" in written and not written.startswith(OPTION_MARK):
                 place += 1

@@ -416,6 +416,20 @@ class _Walker:
         self.index += 1
         self.expect_command = False
 
+    def past_redirection(self, cursor: int) -> int | None:
+        """Return the first significant index after a redirection and its target.
+
+        A redirection written between a prefix and the word it governs, as
+        in `command -v >/dev/null select`, changes no reading: the operator
+        and the target it names are consumed together, so the word after
+        them keeps the role it would have had without the redirection.
+        """
+
+        target = self.significant(cursor + 1)
+        if target is None:
+            return None
+        return self.significant(target + 1)
+
     def command_lookup_follows(self) -> bool:
         """Report whether this `command` word only looks the next name up.
 
@@ -423,13 +437,21 @@ class _Walker:
         named command and run nothing, so the name they write is queried
         rather than invoked. Any other option written for `command`, an
         option end written before a lookup option, and a lookup option
-        written for any other prefix launch what follows instead. This
-        mirrors the reading the Copier fixture validator applies.
+        written for any other prefix launch what follows instead. A
+        redirection written between the options and the name changes
+        nothing, because it only redirects the description the lookup
+        prints. This mirrors the reading the Copier fixture validator
+        applies.
         """
 
         cursor = self.significant(self.index + 1)
         while cursor is not None:
             candidate = self.tokens[cursor]
+            if candidate.kind == OPERATOR:
+                if candidate.text not in REDIRECTION_OPERATORS:
+                    return False
+                cursor = self.past_redirection(cursor)
+                continue
             if candidate.kind != WORD:
                 return False
             value = candidate.literal_value
@@ -447,10 +469,18 @@ class _Walker:
 
         The queried name is an operand, not a command, whatever it spells:
         `command -v select` runs no `select` loop. Words written after it
-        are the lookup's own arguments, so command position ends here.
+        are the lookup's own arguments, so command position ends here. A
+        redirection written before the name is consumed with its target
+        first, so the name after it is still the queried one.
         """
 
         cursor = self.significant(self.index)
+        while (
+            cursor is not None
+            and self.tokens[cursor].kind == OPERATOR
+            and self.tokens[cursor].text in REDIRECTION_OPERATORS
+        ):
+            cursor = self.past_redirection(cursor)
         if cursor is None or self.tokens[cursor].kind != WORD:
             return
         self.index = cursor + 1
@@ -470,6 +500,14 @@ class _Walker:
             if cursor is None:
                 return
             candidate = self.tokens[cursor]
+            if candidate.kind == OPERATOR:
+                if candidate.text not in REDIRECTION_OPERATORS:
+                    return
+                past = self.past_redirection(cursor)
+                if past is None:
+                    return
+                self.index = past
+                continue
             if candidate.kind != WORD:
                 return
             value = candidate.literal_value

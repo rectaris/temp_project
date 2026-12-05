@@ -1995,6 +1995,32 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `readonly`",
         )
 
+    def test_a_launcher_option_operand_spelled_like_a_command_is_accepted(
+        self,
+    ) -> None:
+        # The word an option takes as its operand names no command:
+        # `env -u unset printf` runs `printf`, because `unset` is the name
+        # `-u` removes from the environment, and `exec -a unset printf`
+        # runs `printf` under the name `unset`.
+        self.assert_accepted(COMPLIANT + "\nenv -u unset printf %s ok\n")
+        self.assert_accepted(COMPLIANT + "\nenv --unset unset printf %s ok\n")
+        self.assert_accepted(COMPLIANT + "\nexec -a unset printf %s ok\n")
+
+    def test_a_command_after_a_launcher_option_operand_is_rejected(self) -> None:
+        # Once the option's operand is consumed, the next word is the
+        # command the launcher runs, in both the separate-operand spelling
+        # and the attached-operand spelling.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -u FOO unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv --unset=FOO unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

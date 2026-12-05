@@ -137,7 +137,10 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             "command -v select\n",
             "command -V select\n",
             "command -v eval\n",
+            "command -v >/dev/null select\n",
+            "command >/dev/null -v select\n",
             "f() {\n  command -v select\n}\n",
+            "f() {\n  command -v >/dev/null select\n}\n",
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
