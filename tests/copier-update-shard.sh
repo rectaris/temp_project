@@ -19,40 +19,30 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 fixture="$root/tests/copier-update.sh"
 
-sections="01-early-updates 02-root-fresh-lanes 03-replanned-prev1 04-adoption-lanes 05-repair-opencode 06-future-preservation 07-v145-transition"
+sections="01-update-boundaries 02-root-fresh 06-future-preservation 07-v145-transition"
 selected=${COPIER_UPDATE_SECTIONS:-all}
 
-# Line ranges of the fixture (1-based, inclusive). The prologue (1-195)
+# Line ranges of the fixture (1-based, inclusive). The prologue (1-192)
 # prepares the scratch directory, the update source, and the exit
-# handler. The shared definitions (805-2310) hold the answer files and
-# every helper function the later sections call; the first section does
-# not use them. One cross-section dependency exists by design of the
-# fixture: the capability assertions in 05-repair-opencode run against
-# the project that 01-early-updates generated and updated
-# (browser_legacy_out), so CI keeps those two sections in one shard.
-# Each range is anchored to the exact text of its first
+# handler. The shared definitions (564-1610) hold the installed-case
+# helpers the root-and-fresh section calls; the first section does not
+# use them. Each range is anchored to the exact text of its first
 # line, and the runner refuses to extract when an anchor no longer
 # matches, so an edit that moves a boundary fails loudly here instead
 # of silently running a different subset.
 range_of() {
   case "$1" in
-    01-early-updates) echo "196 804" ;;
-    02-root-fresh-lanes) echo "2311 2455" ;;
-    03-replanned-prev1) echo "2456 2791" ;;
-    04-adoption-lanes) echo "2792 2999" ;;
-    05-repair-opencode) echo "3000 3240" ;;
-    06-future-preservation) echo "3241 3627" ;;
-    07-v145-transition) echo "3628 3874" ;;
+    01-update-boundaries) echo "193 563" ;;
+    02-root-fresh) echo "1611 1681" ;;
+    06-future-preservation) echo "1682 2068" ;;
+    07-v145-transition) echo "2069 2315" ;;
   esac
 }
 
 anchor_of() {
   case "$1" in
-    01-early-updates) echo 'direct_push_update_out="$tmp/direct-push-to-patch-only"' ;;
-    02-root-fresh-lanes) echo '# The declared update witness also exercises a genuinely fresh copy, not only' ;;
-    03-replanned-prev1) echo 'replanned_history_out="$tmp/replanned-history-update"' ;;
-    04-adoption-lanes) echo 'v100_out=$(prepare_lane v100-repair v1.0.0 "$root/tests/fixtures/python.answers.yml")' ;;
-    05-repair-opencode) echo 'repair_out="$tmp/v110-preserved-hooks"' ;;
+    01-update-boundaries) echo 'validator="$root/scripts/validate-copier-update.py"' ;;
+    02-root-fresh) echo '# The declared update witness also exercises a genuinely fresh copy, not only' ;;
     06-future-preservation) echo 'future_source="$update_source"' ;;
     07-v145-transition) echo '# The synthetic v1.4.4 boundary is this template without the installed' ;;
   esac
@@ -102,26 +92,24 @@ slice=$(mktemp "$root/tests/.copier-update-shard.XXXXXX")
 trap 'rm -f "$slice"' EXIT HUP INT TERM
 
 {
-  extract 1 195
-  if section_selected 01-early-updates; then
-    check_anchor 196 "$(anchor_of 01-early-updates)"
-    echo "echo \"copier-update section 01-early-updates started at \$(date +%s)\" >&2"
-    extract 196 804
-    echo "echo \"copier-update section 01-early-updates finished at \$(date +%s)\" >&2"
+  extract 1 192
+  if section_selected 01-update-boundaries; then
+    check_anchor 193 "$(anchor_of 01-update-boundaries)"
+    echo "echo \"copier-update section 01-update-boundaries started at \$(date +%s)\" >&2"
+    extract 193 563
+    echo "echo \"copier-update section 01-update-boundaries finished at \$(date +%s)\" >&2"
   fi
   needs_helpers=0
-  for name in 02-root-fresh-lanes 03-replanned-prev1 04-adoption-lanes \
-    05-repair-opencode 06-future-preservation 07-v145-transition; do
+  for name in 02-root-fresh 06-future-preservation 07-v145-transition; do
     if section_selected "$name"; then
       needs_helpers=1
     fi
   done
   if [ "$needs_helpers" -eq 1 ]; then
-    check_anchor 805 'legacy_answers="$tmp/legacy-activation.answers.yml"'
-    extract 805 2310
+    check_anchor 564 'run_pr_refresh_case() {'
+    extract 564 1610
   fi
-  for name in 02-root-fresh-lanes 03-replanned-prev1 04-adoption-lanes \
-    05-repair-opencode 06-future-preservation 07-v145-transition; do
+  for name in 02-root-fresh 06-future-preservation 07-v145-transition; do
     if section_selected "$name"; then
       range=$(range_of "$name")
       first=${range% *}

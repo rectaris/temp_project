@@ -418,12 +418,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: early
-            sections: "01-early-updates,05-repair-opencode"
-          - shard: lanes
-            sections: "02-root-fresh-lanes,03-replanned-prev1"
-          - shard: adoption
-            sections: "04-adoption-lanes"
+          - shard: boundaries
+            sections: "01-update-boundaries"
+          - shard: root-fresh
+            sections: "02-root-fresh"
           - shard: transition
             sections: "06-future-preservation,07-v145-transition"
     name: copier-update (${{ matrix.shard }})
