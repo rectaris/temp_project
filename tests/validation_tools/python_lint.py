@@ -339,6 +339,7 @@ class PythonLintTest(unittest.TestCase):
             "template/.github/workflows/project-agent-workflow.yml": [
                 f"python3 -I {managed_script}"
             ],
+            "tests/copier-update.sh": [f"python3 -I {managed_script}"],
             "references/validation.md": [
                 f"python -I {root_script}", f"python3 -I {managed_script}"
             ],
