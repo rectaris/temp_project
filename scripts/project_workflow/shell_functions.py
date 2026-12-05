@@ -606,20 +606,27 @@ class _Walker:
             if value.startswith("-"):
                 attached = _split_string_attached(prefix, value)
                 if attached:
-                    # The command the prefix runs is the attached string's
-                    # first word, so the words written after the option are
-                    # that command's arguments, not a command of their own:
-                    # `env -Sprintf select` prints `select`, it opens no
-                    # `select` loop. A rejected word supplied as that first
-                    # word is still rejected, as it is written separately.
-                    supplied = attached.split()[0]
-                    if supplied in REJECTED_COMMAND_WORDS:
-                        raise self.fail(
-                            f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
-                            candidate,
-                        )
-                    self.expect_command = False
-                    return
+                    words = attached.split()
+                    if words:
+                        # The command the prefix runs is the attached
+                        # string's first word, so the words written after
+                        # the option are that command's arguments, not a
+                        # command of their own: `env -Sprintf select`
+                        # prints `select`, it opens no `select` loop. A
+                        # rejected word supplied as that first word is
+                        # still rejected, as it is written separately.
+                        supplied = words[0]
+                        if supplied in REJECTED_COMMAND_WORDS:
+                            raise self.fail(
+                                f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
+                                candidate,
+                            )
+                        self.expect_command = False
+                        return
+                    # A string of only whitespace splits into no words, so
+                    # it supplies no command: the word written after the
+                    # option is still the command the prefix runs, and the
+                    # scan continues to it as for any other option.
             if value.startswith("-") and _prefix_option_takes_operand(prefix, value):
                 self.consume_prefix_operand()
 

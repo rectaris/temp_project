@@ -2060,6 +2060,15 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(COMPLIANT + "\nenv -Sprintf select\n")
         self.assert_accepted(COMPLIANT + "\nenv --split-string=printf select\n")
 
+    def test_a_whitespace_only_split_string_supplies_no_command(
+        self,
+    ) -> None:
+        # A split string of only whitespace splits into no words, so it
+        # supplies no command: the word written after the option is the
+        # command, and the word after that is its argument.
+        self.assert_accepted(COMPLIANT + "\nenv -S' ' printf select\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string=' ' printf select\n")
+
     def test_a_split_string_naming_a_rejected_command_is_rejected(
         self,
     ) -> None:
@@ -2097,6 +2106,28 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(
             COMPLIANT
             + '\nfor unset in one two; do\n  printf %s "$unset"\ndone\n'
+        )
+
+    def test_a_loop_list_word_after_a_reserved_word_variable_is_accepted(
+        self,
+    ) -> None:
+        # The header extent is settled before the reserved words are
+        # dropped: when the variable name is itself a reserved word, the
+        # words the head's list is written with are still list values,
+        # not invocations.
+        self.assert_accepted(
+            COMPLIANT + "\nfor do in unset; do\n  :\ndone\n"
+        )
+
+    def test_a_command_after_a_reserved_word_variable_loop_is_rejected(
+        self,
+    ) -> None:
+        # The header exemption ends with the loop: a command written
+        # after it is an invocation.
+        self.assert_rejected(
+            COMPLIANT + "\nfor do in unset; do\n  :\ndone\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
         )
 
     def test_a_case_subject_spelled_like_a_command_is_accepted(self) -> None:

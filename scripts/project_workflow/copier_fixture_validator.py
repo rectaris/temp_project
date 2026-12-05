@@ -1620,6 +1620,38 @@ def _command_runs(records: shell_lexical.LexicalProjection) -> tuple[_CommandRun
     return tuple(runs)
 
 
+def _loop_header_offsets(run: _CommandRun) -> frozenset[int]:
+    """Return the offsets of the words a run's loop heads write as their own.
+
+    The header extent is read from the run's tokens before any reserved
+    words are dropped: a head binds its variable name, and the words its
+    `in` list is written with are values it binds that name from, so none
+    of them is a command. Reading the extent first matters when the
+    variable name is itself a reserved word (`for do in unset; do ...`):
+    dropping the reserved words first would drop the name as well and
+    expose the first list word as the run's apparent command.
+    """
+
+    offsets: set[int] = set()
+    tokens = run.tokens
+    for index, token in enumerate(tokens[:-1]):
+        if _token_text(token) != LOOP_KEYWORD:
+            continue
+        name_token = tokens[index + 1]
+        written = _token_text(name_token)
+        if written is None or NAME_PATTERN.fullmatch(written) is None:
+            continue
+        offsets.add(name_token.start.offset)
+        rest = tokens[index + 2 :]
+        if not rest or _token_text(rest[0]) != LOOP_LIST_KEYWORD:
+            continue
+        for item in rest[1:]:
+            if _token_text(item) in LOOP_BODY_KEYWORDS:
+                break
+            offsets.add(item.start.offset)
+    return frozenset(offsets)
+
+
 _Parts = tuple[tuple[str, str], ...]
 
 
@@ -2878,8 +2910,12 @@ class _Fixture:
         whether the word is written directly or behind a launcher. The word a
         loop head binds and the word a case head matches on are not commands
         either, although each stands where a command word would stand once the
-        leading reserved words are dropped; a word written as the condition of
-        a loop or a branch is one, because that word is run. The words an arm
+        leading reserved words are dropped; neither are the words a loop
+        head's list is written with, and the header's extent is settled before
+        those reserved words are dropped, so a variable name spelled with a
+        reserved word does not expose a list word as a command. A word
+        written as the condition of a loop or a branch is one, because that
+        word is run. The words an arm
         of a case writes as its patterns are not commands either, although
         each is written where a command list ends and so reads as a run of a
         single word. A name a `command -v` or `command -V` lookup writes is
@@ -2906,6 +2942,8 @@ class _Fixture:
                     continue
                 word = run.words[0]
                 if word.start.offset in patterns:
+                    continue
+                if word.start.offset in _loop_header_offsets(run):
                     continue
                 index = next(
                     i

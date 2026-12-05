@@ -195,6 +195,30 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             with self.subTest(source=source):
                 self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
 
+    def test_a_whitespace_only_attached_split_string_supplies_no_command(
+        self,
+    ) -> None:
+        # A split string of only whitespace splits into no words, so it
+        # supplies no command and raises nothing: the word written after
+        # the option is the command the prefix runs, and a word after
+        # that is its argument, in either spelling of the option.
+        for source in (
+            "env -S' ' printf select\n",
+            "env --split-string=' ' printf select\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ())
+
+    def test_a_command_after_a_whitespace_only_split_string_is_still_rejected(
+        self,
+    ) -> None:
+        # The whitespace-only string supplies no command, so a loop
+        # written after the option is the command the prefix runs.
+        self.assert_rejected(
+            "env -S' ' select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
     def test_an_attached_split_string_naming_a_rejected_command_is_rejected(
         self,
     ) -> None:
