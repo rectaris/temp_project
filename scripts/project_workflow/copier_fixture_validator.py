@@ -1106,8 +1106,12 @@ def _case_pattern_offsets(
     projections accept: a head ends at its `in`, an arm writes its patterns
     up to the closing parenthesis, an arm terminator opens the next arm's
     patterns, the closing `esac` ends the reading whether it is written
-    after an arm body or after an arm terminator, and a `case` written in
-    an arm body opens a nested reading. A
+    after an arm body, after an arm terminator, or in place of every arm
+    (an empty `case` writes no pattern before its `esac`), and a `case`
+    written in an arm body opens a nested reading. An `esac` written where
+    a pattern would stand is the closing word unless the next record is
+    the closing parenthesis or a pattern separator, which are the records
+    that make it a pattern instead. A
     word written as a pattern is never read as one of the keywords that
     steer the scan, and a keyword steers the scan only where a command may
     start, which is the same discipline the compound extents are read with.
@@ -1118,7 +1122,7 @@ def _case_pattern_offsets(
     # One reading state per open `case`: "head" before its `in`, "patterns"
     # while an arm's patterns are written, and "body" while an arm runs.
     stack: list[str] = []
-    for token in records.tokens:
+    for index, token in enumerate(records.tokens):
         if token.kind == OPERATOR:
             if not stack:
                 continue
@@ -1130,10 +1134,18 @@ def _case_pattern_offsets(
         if token.kind != WORD:
             continue
         if stack and stack[-1] == "patterns":
-            if (
-                token.text == CASE_TERMINATOR
-                and token.start.offset in commands
+            if token.text == CASE_TERMINATOR and (
+                token.start.offset in commands
+                or not (
+                    index + 1 < len(records.tokens)
+                    and records.tokens[index + 1].kind == OPERATOR
+                    and records.tokens[index + 1].text in (")", "|")
+                )
             ):
+                # An `esac` in command position closes the case, and so
+                # does one written in place of every arm: no pattern
+                # follows it, because a pattern is closed by `)` or joined
+                # by `|`. Either way the words after it are commands again.
                 stack.pop()
                 continue
             patterns.append(token.start.offset)

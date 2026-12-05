@@ -75,7 +75,9 @@ TRANSPARENT_COMMAND_PREFIXES = frozenset(
 # runs `printf`, because `select` is the name `-u` removes from the
 # environment. `env`'s split-string option is absent on purpose: its
 # operand supplies the command the prefix runs, so that word keeps the
-# command reading it would have without the option.
+# command reading it would have without the option. A split string written
+# attached to its option (`-Sprintf`, `--split-string=printf`) supplies
+# that command from inside the option word itself instead.
 PREFIX_OPERAND_OPTIONS = {
     "env": (frozenset({"u", "C"}), frozenset({"--unset", "--chdir"})),
     "exec": (frozenset({"a"}), frozenset()),
@@ -243,6 +245,42 @@ def _prefix_option_takes_operand(prefix: str, written: str) -> bool:
         if letter in short_letters:
             return index == len(letters) - 1
     return False
+
+
+def _split_string_attached(prefix: str, written: str) -> str | None:
+    """Return the string an `env` split-string option carries attached, if any.
+
+    `env -S` and `env --split-string` take a string the launcher splits
+    into the words of the command it runs. Written with the string as the
+    following word (`-S`, `--split-string`) the option carries nothing and
+    this returns ``None``, as it does for every other option. Written with
+    the string attached (`-Sprintf`, `--split-string=printf`) the string
+    rides inside the option word, and its first word is the command the
+    prefix runs. A bundled short spelling is scanned from its first
+    letter, as for any operand-taking option: an earlier operand-taking
+    letter takes the rest of the bundle as its own operand, so a split
+    letter written after it is that operand's text, not an option.
+    """
+
+    if prefix != "env":
+        return None
+    if written.startswith("--"):
+        name, separator, attached = written.partition("=")
+        if name != "--split-string" or not separator:
+            return None
+        return attached
+    operand_letters = PREFIX_OPERAND_OPTIONS.get(
+        prefix, (frozenset(), frozenset())
+    )[0]
+    letters = written[1:]
+    for index, letter in enumerate(letters):
+        if letter == "S":
+            if index == len(letters) - 1:
+                return None
+            return letters[index + 1 :]
+        if letter in operand_letters:
+            return None
+    return None
 
 
 class _Walker:
@@ -565,6 +603,23 @@ class _Walker:
             if not value.startswith("-") and ASSIGNMENT_PATTERN.match(value) is None:
                 return
             self.index = cursor + 1
+            if value.startswith("-"):
+                attached = _split_string_attached(prefix, value)
+                if attached:
+                    # The command the prefix runs is the attached string's
+                    # first word, so the words written after the option are
+                    # that command's arguments, not a command of their own:
+                    # `env -Sprintf select` prints `select`, it opens no
+                    # `select` loop. A rejected word supplied as that first
+                    # word is still rejected, as it is written separately.
+                    supplied = attached.split()[0]
+                    if supplied in REJECTED_COMMAND_WORDS:
+                        raise self.fail(
+                            f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
+                            candidate,
+                        )
+                    self.expect_command = False
+                    return
             if value.startswith("-") and _prefix_option_takes_operand(prefix, value):
                 self.consume_prefix_operand()
 

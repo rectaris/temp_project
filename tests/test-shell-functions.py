@@ -182,6 +182,27 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             "`select` loop",
         )
 
+    def test_an_attached_split_string_supplies_the_command(self) -> None:
+        # The string attached to `env`'s split-string option supplies the
+        # command the prefix runs, so the word after the option is that
+        # command's argument: `env -Sprintf select` prints `select`, it
+        # opens no `select` loop, in either spelling of the option.
+        for source in (
+            "env -Sprintf select\n",
+            "env --split-string=printf select\n",
+            "f() {\n  env -Sprintf select\n}\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_an_attached_split_string_naming_a_rejected_command_is_rejected(
+        self,
+    ) -> None:
+        # The attached string's first word is the command `env` runs, so
+        # a string naming a rejected command is rejected attached, too.
+        self.assert_rejected("env -Sselect dest in one; do :; done\n", "`select` loop")
+        self.assert_rejected("env --split-string=eval x\n", "dynamic `eval` command")
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

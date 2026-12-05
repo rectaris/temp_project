@@ -2051,6 +2051,15 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(COMPLIANT + "\nenv --split-string printf unset\n")
         self.assert_accepted(COMPLIANT + "\nenv --split-string=printf unset\n")
 
+    def test_a_word_after_an_attached_split_string_is_an_argument(
+        self,
+    ) -> None:
+        # The attached string supplies the command, so the word written
+        # after the option is that command's argument: `printf` runs and
+        # `select` is only the text it prints, in both spellings.
+        self.assert_accepted(COMPLIANT + "\nenv -Sprintf select\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string=printf select\n")
+
     def test_a_split_string_naming_a_rejected_command_is_rejected(
         self,
     ) -> None:
@@ -2114,6 +2123,16 @@ class UnacceptedCommandTest(ContractSupportTest):
         # command written after it is an invocation, not a pattern.
         self.assert_rejected(
             COMPLIANT + "\ncase thing in\n  x) :;;\nesac\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_command_after_an_empty_case_is_rejected(self) -> None:
+        # An empty `case` writes no arm, so its `esac` stands right after
+        # the head's `in` and closes the case there: a command written
+        # after it is an invocation, not a pattern the case hides.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in esac\nunset dest\n",
             RULE_UNACCEPTED_COMMAND,
             "writes the command `unset`",
         )
