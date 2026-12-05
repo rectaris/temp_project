@@ -2060,6 +2060,18 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(COMPLIANT + "\nenv -Sprintf select\n")
         self.assert_accepted(COMPLIANT + "\nenv --split-string=printf select\n")
 
+    def test_a_separate_split_string_is_read_after_its_own_options(
+        self,
+    ) -> None:
+        # A split string written as the following word is read as its own
+        # words, not discarded as one more option: its `-u` takes `FOO`,
+        # `printf` is the command it supplies, and `select` is only that
+        # command's argument, in both spellings of the option.
+        self.assert_accepted(COMPLIANT + '\nenv -S "-u FOO printf" select\n')
+        self.assert_accepted(
+            COMPLIANT + '\nenv --split-string "-u FOO printf" select\n'
+        )
+
     def test_a_whitespace_only_split_string_supplies_no_command(
         self,
     ) -> None:

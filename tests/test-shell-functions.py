@@ -195,6 +195,46 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             with self.subTest(source=source):
                 self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
 
+    def test_a_separate_split_string_supplies_the_command_after_its_options(
+        self,
+    ) -> None:
+        # A split string written as the following word is read as its own
+        # words: its environment options and their operands come first,
+        # and the first word after them is the command the prefix runs.
+        # `env -S "-u FOO printf" select` runs `printf` with `select` as
+        # its argument, so it opens no `select` loop, in either spelling
+        # of the option.
+        for source in (
+            'env -S "-u FOO printf" select\n',
+            'env --split-string "-u FOO printf" select\n',
+            'env -S "FOO=bar printf" select\n',
+            'f() {\n  env -S "-u FOO printf" select\n}\n',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_separate_split_string_naming_a_rejected_command_is_rejected(
+        self,
+    ) -> None:
+        # The command a separate split string supplies is the command
+        # `env` runs, even when environment options precede it inside the
+        # string, so a string naming a rejected command is rejected.
+        self.assert_rejected('env -S "select dest" x\n', "`select` loop")
+        self.assert_rejected('env -S "-u FOO eval" x\n', "dynamic `eval` command")
+
+    def test_a_separate_split_string_without_a_command_keeps_the_following_word(
+        self,
+    ) -> None:
+        # A split string of only environment options supplies no command,
+        # so the word written after it is the command the prefix runs:
+        # an ordinary command there is accepted, and a loop written there
+        # is still a loop.
+        self.assertEqual(self.names('env -S "-u FOO" printf select\n'), ())
+        self.assert_rejected(
+            'env -S "-u FOO" select dest in one; do :; done\n',
+            "`select` loop",
+        )
+
     def test_a_whitespace_only_attached_split_string_supplies_no_command(
         self,
     ) -> None:
