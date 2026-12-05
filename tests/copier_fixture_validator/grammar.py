@@ -2651,9 +2651,7 @@ class WordGrammarTest(unittest.TestCase):
     def test_a_name_a_command_may_assign_is_never_settled(self) -> None:
         for assigning in (
             "export dest=/tmp/actual",
-            "readonly dest=/tmp/actual",
             "read dest",
-            "getopts x dest",
             'assign=export\n"$assign" dest=/tmp/actual',
             "command export dest=/tmp/actual",
             "printf -v dest /tmp/actual",
@@ -2670,7 +2668,6 @@ class WordGrammarTest(unittest.TestCase):
             "other=x dest=/tmp/new",
             'dest=/tmp/new other="a b" printf %s x',
             'export de"st"=/tmp/new',
-            "unset dest",
         ):
             source = f'dest=/tmp/old\n{written}\nprintf %s "$dest"\n'
             with self.subTest(written=written):

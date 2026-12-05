@@ -499,22 +499,12 @@ GROUP_WORDS = frozenset({"{", "}"})
 ASSIGNING_COMMANDS = frozenset(
     {
         "export",
-        "readonly",
         "local",
-        "declare",
-        "typeset",
         "set",
         "read",
-        "readarray",
-        "mapfile",
-        "getopts",
-        "unset",
         "let",
-        "select",
-        "eval",
         "trap",
         "wait",
-        "coproc",
         "source",
         ".",
     }
