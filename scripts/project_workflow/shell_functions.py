@@ -227,6 +227,7 @@ class _Walker:
         self.list_continuation = False
         self.pending_declaration: Token | None = None
         self.pending_depth = 0
+        self.loop_variable_pending = False
         self.case_arm: list[bool] = []
         self.function_depth = 0
 
@@ -276,6 +277,9 @@ class _Walker:
 
     def handle_operator(self, token: Token) -> None:
         text = token.text
+        # An operator after `for` opens the arithmetic form instead, so no
+        # loop variable name follows it.
+        self.loop_variable_pending = False
         self.list_continuation = text in LIST_CONTINUATION_OPERATORS
         if text == "&" and self.pending_declaration is not None:
             if len(self.blocks) == self.pending_depth:
@@ -353,6 +357,15 @@ class _Walker:
                 self.case_arm[-1] = True
             self.index += 1
             return
+        if self.loop_variable_pending:
+            # The word a `for` head binds is a variable name, not a command,
+            # whatever it spells: `for select in ...` runs no `select` loop.
+            # A `select` written where a command itself stands is still
+            # rejected below, because no loop head precedes it.
+            self.loop_variable_pending = False
+            self.index += 1
+            self.expect_command = False
+            return
         if value is not None and value in REJECTED_COMMAND_WORDS:
             raise self.fail(f"unsupported {REJECTED_COMMAND_WORDS[value]}", token)
         if (
@@ -372,6 +385,8 @@ class _Walker:
             return
         if value in BLOCK_OPENERS:
             self.blocks.append(BLOCK_OPENERS[value])
+            if value == "for":
+                self.loop_variable_pending = True
             if value == "case":
                 self.case_arm.append(False)
                 self.expect_command = False

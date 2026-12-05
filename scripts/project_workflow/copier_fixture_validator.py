@@ -1055,14 +1055,25 @@ def _command_positions(records: shell_lexical.LexicalProjection) -> frozenset[in
     Command position is decided from the checked record stream only: a word
     starts a command when the previous projected record is a newline or an
     operator. A reserved word written anywhere else is an ordinary argument.
+    The word a redirection operator names as its target is an operand, not a
+    command, whatever it spells: skipping it keeps a target spelled `case`
+    from opening a case statement that was never written, and the position
+    the redirection itself stands in carries over to the word after the
+    target, so a command written behind a leading redirection still counts.
     """
 
     offsets: list[int] = []
     opens = True
+    skip_target = False
     for token in records.tokens:
         if token.kind != WORD:
-            if token.kind in (NEWLINE, OPERATOR):
+            if token.kind == OPERATOR and token.text in REDIRECTIONS:
+                skip_target = True
+            elif token.kind in (NEWLINE, OPERATOR):
                 opens = True
+            continue
+        if skip_target:
+            skip_target = False
             continue
         if opens:
             offsets.append(token.start.offset)

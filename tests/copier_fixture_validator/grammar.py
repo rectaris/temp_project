@@ -14,6 +14,7 @@ if __spec__ is None or not __spec__.parent:  # allow direct execution of this mo
 from copier_fixture_validator.support import (
     COMPLIANT,
     ContractSupportTest,
+    INVENTORY_REGION,
     ROOT,
     RULE_COMMAND_SHADOWING,
     RULE_STRUCTURE,
@@ -2083,6 +2084,33 @@ class UnacceptedCommandTest(ContractSupportTest):
             RULE_STRUCTURE,
             "`select` loop",
         )
+
+    def test_a_loop_variable_spelled_select_is_accepted(self) -> None:
+        # The word a `for` head binds is a variable name, not a command, so
+        # a loop over a variable spelled `select` runs no `select` loop.
+        self.assert_accepted(
+            COMPLIANT
+            + '\nfor select in one two; do\n  printf %s "$select"\ndone\n'
+        )
+
+    def test_a_redirection_target_spelled_case_opens_no_case(self) -> None:
+        # A redirection target is an operand, not a command, so a target
+        # spelled `case` opens no case statement: the `in` written as an
+        # argument on the next line switches nothing into pattern state,
+        # and the `unset` after it is read as the command it is.
+        self.assert_rejected(
+            self.mutate(
+                INVENTORY_REGION,
+                "\n: > case\nprintf in\nunset update_source\n" + INVENTORY_REGION,
+            ),
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_redirection_target_spelled_case_is_accepted(self) -> None:
+        # Naming a file `case` through a redirection writes no case
+        # statement and no command under that name.
+        self.assert_accepted(COMPLIANT + "\n: > case\n")
 
 
 class NameBindingTest(unittest.TestCase):
