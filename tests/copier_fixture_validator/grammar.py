@@ -2037,6 +2037,47 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `unset`",
         )
 
+    def test_a_split_string_operand_is_the_command_it_supplies(
+        self,
+    ) -> None:
+        # `env -S` splits its operand into the words of the command it
+        # runs, so `printf` is the command in each of these spellings and
+        # `unset` only its argument: the string written as the following
+        # word, quoted with the argument inside it, attached to the
+        # option, and behind the long option in both of its spellings.
+        self.assert_accepted(COMPLIANT + "\nenv -S printf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv -S 'printf unset'\n")
+        self.assert_accepted(COMPLIANT + "\nenv -Sprintf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string printf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv --split-string=printf unset\n")
+
+    def test_a_split_string_naming_a_rejected_command_is_rejected(
+        self,
+    ) -> None:
+        # The first word of the split string is the command `env` runs,
+        # so a string naming a rejected command is rejected in each of
+        # the same spellings.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S 'unset dest'\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv -Sunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv --split-string=unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

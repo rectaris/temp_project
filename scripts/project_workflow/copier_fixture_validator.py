@@ -2200,6 +2200,14 @@ LAUNCHER_OPERAND_OPTIONS = {
     "exec": (frozenset({"a"}), frozenset()),
     "timeout": (frozenset({"k", "s"}), frozenset({"--kill-after", "--signal"})),
 }
+# One of those options does not merely take an operand. `env -S` and
+# `env --split-string` take a string the launcher splits into the words
+# of the command it runs, so that operand supplies the command word
+# itself rather than naming no command: `env -S printf unset` runs
+# `printf`, and `env -S unset dest` runs `unset`.
+LAUNCHER_SPLIT_STRING_OPTIONS = {
+    "env": (frozenset({"S"}), frozenset({"--split-string"})),
+}
 # A launcher runs the command written after it, so the command word of a
 # dispatch may be written behind one of these rather than first.
 LAUNCHER_WORDS = LAUNCHER_COMMANDS | FORKING_LAUNCHERS
@@ -2213,13 +2221,15 @@ def _launched_command(literals: tuple[str | None, ...]) -> str | None:
 
     A launcher runs the command written after its own options, so a run whose
     own command word is a launcher names the command this checker reads behind
-    it rather than no command at all.
+    it rather than no command at all. A command an `env` split string supplies
+    is named by the string's first word, because that is the command the
+    split runs.
     """
 
-    places = _command_word_places(literals)
+    places, supplied = _command_word_reading(literals)
     if len(places) < 2:
         return None
-    written = literals[places[-1]]
+    written = supplied if supplied is not None else literals[places[-1]]
     return None if written is None else _basename(written)
 
 
@@ -2862,11 +2872,14 @@ class _Fixture:
         each is written where a command list ends and so reads as a run of a
         single word. A name a `command -v` or `command -V` lookup writes is
         not a command either, because a lookup only prints a description of
-        the named command and runs nothing. A command a fixture declares
-        itself is read as its own name, so an invocation under one of these
-        names is rejected whether
-        the shell would run the builtin or the declared body. The declaration
-        itself writes no command, so a name that is only declared is not one.
+        the named command and runs nothing. A command an `env` split string
+        supplies is one, read as the string's first word, because the split
+        runs that word as the command and the words written after the
+        string are its arguments. A command a fixture declares itself is
+        read as its own name, so an invocation under one of these names is
+        rejected whether the shell would run the builtin or the declared
+        body. The declaration itself writes no command, so a name that is
+        only declared is not one.
         """
 
         if self._unaccepted_commands is None:
@@ -2901,12 +2914,14 @@ class _Fixture:
                         found.append((command, word.start))
                     continue
                 literals = _run_literals(run)
-                places = _command_word_places(literals)
+                places, supplied = _command_word_reading(literals)
                 if len(places) < 2:
                     continue
                 if _command_lookup(literals, places):
                     continue
-                written = literals[places[-1]]
+                written = (
+                    supplied if supplied is not None else literals[places[-1]]
+                )
                 if written is None or "/" in written:
                     continue
                 if written in UNACCEPTED_COMMANDS:
@@ -6273,6 +6288,45 @@ def _launcher_option_takes_operand(launcher: str, written: str) -> bool:
     return False
 
 
+def _split_string_operand(
+    launcher: str, written: str
+) -> tuple[bool, str | None] | None:
+    """Return how one option's split-string operand is written, when it is one.
+
+    The result is ``None`` when the option is no split-string option. An
+    option with the string attached (`-Sprintf`, `--split-string=printf`)
+    reports ``True`` and the attached text; one whose string is the
+    following word (`-S`, `--split-string`) reports ``False`` and no text.
+    A bundled short spelling is scanned from its first letter, as for any
+    operand-taking option: an earlier operand-taking letter takes the
+    rest of the bundle as its own operand, so a split-string letter
+    written after it is that operand's text, not an option.
+    """
+
+    short_letters, long_names = LAUNCHER_SPLIT_STRING_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )
+    if not short_letters and not long_names:
+        return None
+    if written.startswith("--"):
+        name, separator, attached = written.partition("=")
+        if name not in long_names:
+            return None
+        return (True, attached) if separator else (False, None)
+    operand_letters = LAUNCHER_OPERAND_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )[0]
+    letters = written[1:]
+    for index, letter in enumerate(letters):
+        if letter in short_letters:
+            if index == len(letters) - 1:
+                return (False, None)
+            return (True, letters[index + 1 :])
+        if letter in operand_letters:
+            return None
+    return None
+
+
 def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     """Return every place one command run may write its command word at.
 
@@ -6282,7 +6336,24 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     because no written text says what it launches.
     """
 
+    return _command_word_reading(literals)[0]
+
+
+def _command_word_reading(
+    literals: tuple[str | None, ...],
+) -> tuple[tuple[int, ...], str | None]:
+    """Return one run's command-word places and the name a split string supplies.
+
+    The places are read as `_command_word_places` reads them. The second
+    element is the first word of a split string an `env` option supplies
+    as the command it runs, when that command is written inside the
+    string rather than at a place of its own; it is ``None`` when the
+    final place's own literal names the command, or names nothing this
+    checker can read.
+    """
+
     places: list[int] = []
+    supplied: str | None = None
     place = 0
     for _ in range(LAUNCHER_ROUNDS):
         if place >= len(literals):
@@ -6298,6 +6369,30 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
             if written is None:
                 break
             if written.startswith(OPTION_MARK) and written != OPTION_END:
+                split = _split_string_operand(launcher, written)
+                if split is not None:
+                    attached, text = split
+                    if attached:
+                        # The string rides inside the option word itself,
+                        # so that word is the place the command is written
+                        # at, and its first word is the command.
+                        words = (text or "").split()
+                        supplied = words[0] if words else None
+                        break
+                    # The following word is the string. A string of one
+                    # word is read as the command word it names, and the
+                    # walk continues from it as from any command word; a
+                    # string of more words names its first word as the
+                    # command, and the rest are that command's arguments
+                    # inside the string.
+                    place += 1
+                    if place < len(literals):
+                        operand = literals[place]
+                        if operand is not None:
+                            words = operand.split()
+                            if len(words) > 1:
+                                supplied = words[0]
+                    break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):
                     # The word after this option is the option's own
@@ -6310,7 +6405,7 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
             if written == OPTION_END:
                 place += 1
             break
-    return tuple(places)
+    return tuple(places), supplied
 
 
 def _workflow_destinations(
