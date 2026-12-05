@@ -1678,6 +1678,84 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
   NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
 echo "fresh installed parent-timeout and default registry contracts passed" >&2
+assert_capability_distribution() {
+  capability_out=$1
+  capability_bridge_mode=${2:-managed_bridge}
+  for capability_file in \
+    .agents/skills/capability-delegate/SKILL.md \
+    .project-agent-workflow/skills/capability-delegate/SKILL.md \
+    .project-agent-workflow/skills/capability-delegate/agents/openai.yaml \
+    .project-agent-workflow/skills/capability-delegate/references/worker-contract.md \
+    .project-agent-workflow/docs/agent/capability-registry.json \
+    .project-agent-workflow/scripts/worker_backends.py \
+    .project-agent-workflow/scripts/opencode_go_backend.py \
+    .project-agent-workflow/scripts/run-read-only-worker.py
+  do
+    if [ "$capability_bridge_mode" = preserve_project_bridge ] && [ "$capability_file" = .agents/skills/capability-delegate/SKILL.md ]; then
+      continue
+    fi
+    cmp "$root/template/$capability_file" "$capability_out/$capability_file"
+  done
+  python3 - "$capability_out" <<'PY_CAPABILITY_COPY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+for capability, profile in (
+    ("repository_exploration", "repo_explorer"),
+    ("evidence_synthesis", "evidence_synthesizer"),
+    ("documentation_research", "docs_researcher"),
+    ("deep_review", "change_reviewer"),
+):
+    completed = subprocess.run(
+        [sys.executable, ".project-agent-workflow/scripts/run-read-only-worker.py",
+         capability, "--task", "Inspect the admitted policy without changing it.",
+         "--model", "glm-5.3", "--input", "docs/agent/PROJECT_POLICY.md",
+         "--backend-config", "docs/agent/opencode-go.json"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    result = json.loads(completed.stdout)
+    assert result["record_type"] == "read_only_resolution", result
+    assert result["capability"] == capability and result["profiles"] == [profile], result
+    assert result["backend"] == "codex" and result["process_started"] is False, result
+PY_CAPABILITY_COPY
+}
+
+opencode_go_out="$tmp/opencode-go-fresh-copy"
+run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
+  --data-file "$root/tests/fixtures/broad.answers.yml" "$update_source" "$opencode_go_out" >/dev/null
+run_python_source_case "$opencode_go_out"
+test -f "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
+  "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
+cmp "$root/docs/agent/opencode-go.json" "$opencode_go_out/docs/agent/opencode-go.json"
+assert_capability_distribution "$opencode_go_out"
+grep -q '^  opencode_go:$' "$opencode_go_out/docs/agent/external-services.yaml"
+grep -q 'OpenCode Go Inference' "$opencode_go_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
+(cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
+if (cd "$opencode_go_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py \
+    authorize opencode_go read inference.chat_completions --task-authorized \
+    --target 'https://opencode.ai/inference/go/openai/v1/chat/completions#model=glm-5.3' \
+    --effect ordinary >/dev/null 2>&1); then
+  echo "generated version 2 policy authorized opencode_go without a configured provider" >&2
+  exit 1
+fi
+
+opencode_go_v1_out="$tmp/opencode-go-fresh-copy-v1"
+run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
+  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$opencode_go_v1_out" >/dev/null
+cmp "$root/docs/agent/opencode-go.json" "$opencode_go_v1_out/docs/agent/opencode-go.json"
+grep -q '^version: 1$' "$opencode_go_v1_out/docs/agent/external-services.yaml"
+grep -q '^  opencode_go:$' "$opencode_go_v1_out/docs/agent/external-services.yaml"
+(cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
+if (cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py \
+    authorize opencode_go read inference.chat_completions >/dev/null 2>&1); then
+  echo "generated version 1 policy authorized a disabled opencode_go read" >&2
+  exit 1
+fi
+
 
 future_source="$update_source"
 future_out="$tmp/future-project"

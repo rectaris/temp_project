@@ -365,8 +365,8 @@ class SuppliedScriptTest(FunctionTableSupportTest):
     def test_copier_fixture_declares_its_helpers_at_the_top_level(self) -> None:
         fixture = (ROOT / "tests/copier-update.sh").read_bytes()
         table = derive(project(fixture))
-        self.assertIn("assert_managed_orchestration_reports", table)
-        self.assertIn("assert_managed_policy_routing", table)
+        self.assertIn("run_pr_refresh_case", table)
+        self.assertIn("run_comparison_input_case", table)
         self.assertEqual(len(set(table.names)), len(table.names))
 
     def test_module_never_executes_or_imports_the_supplied_script(self) -> None:
