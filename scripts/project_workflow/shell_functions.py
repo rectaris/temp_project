@@ -422,9 +422,22 @@ class _Walker:
         A redirection written between a prefix and the word it governs, as
         in `command -v >/dev/null select`, changes no reading: the operator
         and the target it names are consumed together, so the word after
-        them keeps the role it would have had without the redirection.
+        them keeps the role it would have had without the redirection. A
+        descriptor written before the operator, as in `2>/dev/null`,
+        belongs to the redirection it numbers, so the reading may start at
+        the descriptor instead. Anything else written at the cursor is no
+        redirection, and nothing is past it.
         """
 
+        token = self.tokens[cursor]
+        if token.kind == IO_NUMBER:
+            operator = self.significant(cursor + 1)
+            if operator is None:
+                return None
+            cursor = operator
+            token = self.tokens[cursor]
+        if token.kind != OPERATOR or token.text not in REDIRECTION_OPERATORS:
+            return None
         target = self.significant(cursor + 1)
         if target is None:
             return None
@@ -438,18 +451,18 @@ class _Walker:
         rather than invoked. Any other option written for `command`, an
         option end written before a lookup option, and a lookup option
         written for any other prefix launch what follows instead. A
-        redirection written between the options and the name changes
-        nothing, because it only redirects the description the lookup
-        prints. This mirrors the reading the Copier fixture validator
-        applies.
+        redirection written between the options and the name, with any
+        descriptor that numbers it, changes nothing, because it only
+        redirects the description the lookup prints. This mirrors the
+        reading the Copier fixture validator applies.
         """
 
         cursor = self.significant(self.index + 1)
         while cursor is not None:
             candidate = self.tokens[cursor]
-            if candidate.kind == OPERATOR:
-                if candidate.text not in REDIRECTION_OPERATORS:
-                    return False
+            if candidate.kind == OPERATOR and candidate.text not in REDIRECTION_OPERATORS:
+                return False
+            if candidate.kind in (OPERATOR, IO_NUMBER):
                 cursor = self.past_redirection(cursor)
                 continue
             if candidate.kind != WORD:
@@ -470,17 +483,17 @@ class _Walker:
         The queried name is an operand, not a command, whatever it spells:
         `command -v select` runs no `select` loop. Words written after it
         are the lookup's own arguments, so command position ends here. A
-        redirection written before the name is consumed with its target
-        first, so the name after it is still the queried one.
+        redirection written before the name, with any descriptor that
+        numbers it, is consumed with its target first, so the name after
+        it is still the queried one.
         """
 
         cursor = self.significant(self.index)
-        while (
-            cursor is not None
-            and self.tokens[cursor].kind == OPERATOR
-            and self.tokens[cursor].text in REDIRECTION_OPERATORS
-        ):
-            cursor = self.past_redirection(cursor)
+        while cursor is not None:
+            past = self.past_redirection(cursor)
+            if past is None:
+                break
+            cursor = past
         if cursor is None or self.tokens[cursor].kind != WORD:
             return
         self.index = cursor + 1
@@ -500,9 +513,7 @@ class _Walker:
             if cursor is None:
                 return
             candidate = self.tokens[cursor]
-            if candidate.kind == OPERATOR:
-                if candidate.text not in REDIRECTION_OPERATORS:
-                    return
+            if candidate.kind in (OPERATOR, IO_NUMBER):
                 past = self.past_redirection(cursor)
                 if past is None:
                     return

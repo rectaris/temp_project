@@ -133,17 +133,34 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
     def test_a_command_lookup_runs_no_rejected_command(self) -> None:
         # `command -v` and `command -V` only print a description of the
         # named command, so a lookup of `select` or `eval` runs neither.
+        # A redirection written before the name, numbered or not, only
+        # redirects the description the lookup prints.
         for source in (
             "command -v select\n",
             "command -V select\n",
             "command -v eval\n",
             "command -v >/dev/null select\n",
             "command >/dev/null -v select\n",
+            "command -v 2>/dev/null select\n",
+            "command -v 2>/dev/null eval\n",
+            "command 2>/dev/null -v select\n",
             "f() {\n  command -v select\n}\n",
             "f() {\n  command -v >/dev/null select\n}\n",
+            "f() {\n  command -v 2>/dev/null select\n}\n",
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
+        # The descriptor and its redirection are consumed, but the word
+        # after them keeps its own role: a `select` written there without
+        # a lookup option is a loop, and an `eval` behind a plain prefix
+        # still runs.
+        self.assert_rejected(
+            "command 2>/dev/null select dest in one; do :; done\n",
+            "`select` loop",
+        )
+        self.assert_rejected("builtin 2>/dev/null eval\n", "dynamic `eval` command")
 
     def test_command_preceding_a_subshell_is_not_a_declaration(self) -> None:
         self.assertEqual(self.names("if ( x ); then y; fi\nf() { :; }\n"), ("f",))
