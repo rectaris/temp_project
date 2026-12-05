@@ -2041,6 +2041,37 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(COMPLIANT + "\ncommand -v unset\n")
         self.assert_accepted(COMPLIANT + "\ncommand -V readonly\n")
 
+    def test_a_select_lookup_is_accepted(self) -> None:
+        # A lookup of the name `select` runs no `select` loop, so the
+        # projection-level rejection must not fire for it either.
+        self.assert_accepted(COMPLIANT + "\ncommand -v select\n")
+        self.assert_accepted(COMPLIANT + "\ncommand -V select\n")
+
+    def test_a_case_written_as_a_condition_writes_its_patterns(self) -> None:
+        # A `case` written as the condition of a branch or a loop stands in
+        # command position, so its arms write patterns, not commands.
+        self.assert_accepted(
+            COMPLIANT
+            + "\nif case thing in\n  unset) :;;\nesac; then :; fi\n"
+        )
+        self.assert_accepted(
+            COMPLIANT
+            + "\nwhile case thing in\n  unset) :;;\nesac; do :; done\n"
+        )
+        self.assert_accepted(
+            COMPLIANT
+            + "\nuntil case thing in\n  readonly) :;;\nesac; do :; done\n"
+        )
+
+    def test_a_command_in_a_condition_case_arm_body_is_rejected(self) -> None:
+        # An arm body of a condition `case` still runs its commands.
+        self.assert_rejected(
+            COMPLIANT
+            + "\nif case thing in\n  x) unset dest;;\nesac; then :; fi\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_command_written_as_a_condition_is_rejected(self) -> None:
         # A condition word is run, so it is an invocation even though a
         # reserved word stands in front of it.

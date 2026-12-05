@@ -373,8 +373,11 @@ class _Walker:
             and value in TRANSPARENT_COMMAND_PREFIXES
             and not self.is_declaration_start()
         ):
+            lookup = value == "command" and self.command_lookup_follows()
             self.index += 1
             self.skip_prefix_arguments()
+            if lookup:
+                self.consume_lookup_operand()
             return
         if value in BLOCK_CLOSERS:
             self.close_block(token, value)
@@ -411,6 +414,46 @@ class _Walker:
         if self.top_level and not self.blocks and not self.function_depth:
             self.top_level_tokens.append(token)
         self.index += 1
+        self.expect_command = False
+
+    def command_lookup_follows(self) -> bool:
+        """Report whether this `command` word only looks the next name up.
+
+        `command -v name` and `command -V name` print a description of the
+        named command and run nothing, so the name they write is queried
+        rather than invoked. Any other option written for `command`, an
+        option end written before a lookup option, and a lookup option
+        written for any other prefix launch what follows instead. This
+        mirrors the reading the Copier fixture validator applies.
+        """
+
+        cursor = self.significant(self.index + 1)
+        while cursor is not None:
+            candidate = self.tokens[cursor]
+            if candidate.kind != WORD:
+                return False
+            value = candidate.literal_value
+            if value is None or not value.startswith("-"):
+                return False
+            if value == "--":
+                return False
+            if "v" in value[1:] or "V" in value[1:]:
+                return True
+            cursor = self.significant(cursor + 1)
+        return False
+
+    def consume_lookup_operand(self) -> None:
+        """Skip the name a `command -v` or `command -V` lookup queries.
+
+        The queried name is an operand, not a command, whatever it spells:
+        `command -v select` runs no `select` loop. Words written after it
+        are the lookup's own arguments, so command position ends here.
+        """
+
+        cursor = self.significant(self.index)
+        if cursor is None or self.tokens[cursor].kind != WORD:
+            return
+        self.index = cursor + 1
         self.expect_command = False
 
     def skip_prefix_arguments(self) -> None:

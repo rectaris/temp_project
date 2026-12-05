@@ -624,6 +624,12 @@ SEQUENCE_OPERATORS = frozenset({";", ";;"})
 # A word written after one of these opens the command that follows it rather
 # than being a command itself, so the command inherits the position it stands in.
 COMMAND_PREFIX_WORDS = frozenset({"do", "then", "else", "{"})
+# A condition is a command list the shell runs to decide a branch or a loop,
+# so the word written after one of these also stands where a command may
+# start: `if case ...` writes its `case` in command position even though a
+# condition word stands in front of it.
+CONDITION_PREFIX_WORDS = frozenset({"if", "elif", "while", "until", "!"})
+COMMAND_POSITION_PREFIX_WORDS = COMMAND_PREFIX_WORDS | CONDITION_PREFIX_WORDS
 SUBSHELL_OPEN = "("
 SUBSHELL_CLOSE = ")"
 # These operators put the element written before them in a subshell, so
@@ -1055,6 +1061,11 @@ def _command_positions(records: shell_lexical.LexicalProjection) -> frozenset[in
     Command position is decided from the checked record stream only: a word
     starts a command when the previous projected record is a newline or an
     operator. A reserved word written anywhere else is an ordinary argument.
+    A condition word (`if`, `elif`, `while`, `until`, or `!`) written in
+    command position likewise opens the command that follows it, because a
+    condition is a command list the shell runs: a `case` written as the
+    condition of a branch or a loop stands in command position even though
+    the condition word stands in front of it.
     The word a redirection operator names as its target is an operand, not a
     command, whatever it spells: skipping it keeps a target spelled `case`
     from opening a case statement that was never written, and the position
@@ -1079,7 +1090,7 @@ def _command_positions(records: shell_lexical.LexicalProjection) -> frozenset[in
             offsets.append(token.start.offset)
         # Only a reserved word standing in command position opens the command
         # written after it. The same text written as an argument is a word.
-        opens = opens and token.text in COMMAND_PREFIX_WORDS
+        opens = opens and token.text in COMMAND_POSITION_PREFIX_WORDS
     return frozenset(offsets)
 
 

@@ -130,6 +130,18 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             with self.subTest(source=source):
                 self.assert_rejected(source, "`select` loop")
 
+    def test_a_command_lookup_runs_no_rejected_command(self) -> None:
+        # `command -v` and `command -V` only print a description of the
+        # named command, so a lookup of `select` or `eval` runs neither.
+        for source in (
+            "command -v select\n",
+            "command -V select\n",
+            "command -v eval\n",
+            "f() {\n  command -v select\n}\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
     def test_command_preceding_a_subshell_is_not_a_declaration(self) -> None:
         self.assertEqual(self.names("if ( x ); then y; fi\nf() { :; }\n"), ("f",))
 
