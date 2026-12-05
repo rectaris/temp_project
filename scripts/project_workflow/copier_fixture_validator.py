@@ -2191,8 +2191,10 @@ COPIER_VALUE_OPTIONS = frozenset(
 # operand names no command: `env -u unset printf` runs `printf`, because
 # `unset` is the name `-u` removes from the environment. An option written
 # with its operand attached (`-uNAME`, `--unset=NAME`) takes no following
-# word, and a bundled short spelling takes one only when the operand-taking
-# letter is its last letter (`-iu`).
+# word. In a bundled short spelling, the first operand-taking letter
+# decides: when it is the bundle's last letter the bundle takes the
+# following word (`-iu`), and any letters after it are its attached
+# operand instead (`-uFOOu`, whose operand is `FOOu`).
 LAUNCHER_OPERAND_OPTIONS = {
     "env": (frozenset({"u", "C", "S"}), frozenset({"--unset", "--chdir", "--split-string"})),
     "exec": (frozenset({"a"}), frozenset()),
@@ -6228,16 +6230,24 @@ def _command_lookup(
 
     if not places:
         return False
-    first = literals[places[0]]
-    if first is None or _basename(first) != "command":
-        return False
-    for written in literals[places[0] + 1 : places[-1]]:
-        if written is None or written == OPTION_END:
-            return False
-        if written.startswith(OPTION_MARK) and (
-            "v" in written[1:] or "V" in written[1:]
-        ):
-            return True
+    # Each launcher position opens its own option segment, ending at the
+    # next command-word place. An option terminator ends only the segment
+    # it is written in: in `command -- command -v readonly` the outer `--`
+    # ends the outer `command`'s options, and the inner `command -v` still
+    # performs the lookup.
+    for index, place in enumerate(places[:-1]):
+        first = literals[place]
+        if first is None or _basename(first) != "command":
+            continue
+        for written in literals[place + 1 : places[index + 1]]:
+            if written is None:
+                return False
+            if written == OPTION_END:
+                break
+            if written.startswith(OPTION_MARK) and (
+                "v" in written[1:] or "V" in written[1:]
+            ):
+                return True
     return False
 
 
@@ -6245,8 +6255,10 @@ def _launcher_option_takes_operand(launcher: str, written: str) -> bool:
     """Report whether one launcher option takes the following word as its operand.
 
     An option with its operand attached (`-uNAME`, `--unset=NAME`) takes no
-    following word. A bundled short spelling takes one only when the
-    operand-taking letter is its last letter.
+    following word. A bundled short spelling is scanned from its first
+    letter: the first operand-taking letter stops the scan, and the bundle
+    takes a following word only when that letter is its last letter; any
+    letters after it are that letter's attached operand.
     """
 
     short_letters, long_names = LAUNCHER_OPERAND_OPTIONS.get(
@@ -6255,7 +6267,10 @@ def _launcher_option_takes_operand(launcher: str, written: str) -> bool:
     if written.startswith("--"):
         return written in long_names
     letters = written[1:]
-    return bool(letters) and letters[-1] in short_letters
+    for index, letter in enumerate(letters):
+        if letter in short_letters:
+            return index == len(letters) - 1
+    return False
 
 
 def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:

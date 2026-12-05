@@ -2021,6 +2021,22 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `unset`",
         )
 
+    def test_a_bundled_option_stops_at_its_first_operand_taking_letter(
+        self,
+    ) -> None:
+        # In `-uFOOu` the first `u` already takes the rest of the bundle
+        # (`FOOu`) as its attached operand, so the trailing `u` is part of
+        # that operand, not another option: `printf` is the command `env`
+        # runs and `unset` is only its argument.
+        self.assert_accepted(COMPLIANT + "\nenv -uFOOu printf unset\n")
+        # The word after such a bundle is therefore the launched command,
+        # not an operand the bundle consumed.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -uFOOu unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.
@@ -2066,6 +2082,22 @@ class UnacceptedCommandTest(ContractSupportTest):
         # named command; they run nothing.
         self.assert_accepted(COMPLIANT + "\ncommand -v unset\n")
         self.assert_accepted(COMPLIANT + "\ncommand -V readonly\n")
+
+    def test_a_lookup_behind_an_outer_option_terminator_is_accepted(
+        self,
+    ) -> None:
+        # The outer `--` ends only the outer `command`'s options; the
+        # inner `command -v` still only prints a description of the named
+        # command and runs nothing.
+        self.assert_accepted(COMPLIANT + "\ncommand -- command -v readonly\n")
+        self.assert_accepted(COMPLIANT + "\ncommand -- command -V unset\n")
+        # A terminator alone performs no lookup: the command written after
+        # it is launched, exactly as without the terminator.
+        self.assert_rejected(
+            COMPLIANT + "\ncommand -- unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
 
     def test_a_select_lookup_is_accepted(self) -> None:
         # A lookup of the name `select` runs no `select` loop, so the
