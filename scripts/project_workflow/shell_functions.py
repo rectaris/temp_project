@@ -69,6 +69,18 @@ REJECTED_COMMAND_WORDS = {
 TRANSPARENT_COMMAND_PREFIXES = frozenset(
     {"command", "builtin", "time", "exec", "env", "nohup"}
 )
+# The options of a transparent prefix that take the following word as
+# their own operand, keyed by prefix as (short option letters, long
+# option names). The operand names no command: `env -u select printf`
+# runs `printf`, because `select` is the name `-u` removes from the
+# environment. `env`'s split-string option is absent on purpose: its
+# operand supplies the command the prefix runs, so that word keeps the
+# command reading it would have without the option.
+PREFIX_OPERAND_OPTIONS = {
+    "env": (frozenset({"u", "C"}), frozenset({"--unset", "--chdir"})),
+    "exec": (frozenset({"a"}), frozenset()),
+    "time": (frozenset({"o", "f"}), frozenset({"--output", "--format"})),
+}
 LIST_CONTINUATION_OPERATORS = frozenset({"|", "&&", "||"})
 DECLARATION_TERMINATORS = frozenset({";", "&&", "||", "\n"})
 
@@ -207,6 +219,30 @@ def _segment_regions(segments: tuple[Segment, ...]) -> Iterator[tuple[Token, ...
             yield segment.tokens
             yield from _nested_regions(segment.tokens)
         yield from _segment_regions(segment.segments)
+
+
+def _prefix_option_takes_operand(prefix: str, written: str) -> bool:
+    """Report whether one prefix option takes the following word as its operand.
+
+    An option with its operand attached (`-uNAME`, `--unset=NAME`) takes
+    no following word. A bundled short spelling is scanned from its
+    first letter: the first operand-taking letter stops the scan, and
+    the bundle takes a following word only when that letter is its last
+    letter; any letters after it are that letter's attached operand.
+    This mirrors the reading the Copier fixture validator applies to
+    launcher options.
+    """
+
+    short_letters, long_names = PREFIX_OPERAND_OPTIONS.get(
+        prefix, (frozenset(), frozenset())
+    )
+    if written.startswith("--"):
+        return written in long_names
+    letters = written[1:]
+    for index, letter in enumerate(letters):
+        if letter in short_letters:
+            return index == len(letters) - 1
+    return False
 
 
 class _Walker:
@@ -375,7 +411,7 @@ class _Walker:
         ):
             lookup = value == "command" and self.command_lookup_follows()
             self.index += 1
-            self.skip_prefix_arguments()
+            self.skip_prefix_arguments(value)
             if lookup:
                 self.consume_lookup_operand()
             return
@@ -499,13 +535,15 @@ class _Walker:
         self.index = cursor + 1
         self.expect_command = False
 
-    def skip_prefix_arguments(self) -> None:
+    def skip_prefix_arguments(self, prefix: str) -> None:
         """Keep command position across a transparent prefix such as `command`.
 
         Only `command`, `builtin`, and `time` can actually run the `eval`
         builtin in the current shell. `exec`, `env`, and `nohup` are included
         as conservative over-rejection because they cost nothing and remove a
-        whole class of reader doubt.
+        whole class of reader doubt. An option of the prefix that takes the
+        following word as its operand takes that word with it, so the
+        operand is never read as the command the prefix runs.
         """
 
         while True:
@@ -527,6 +565,28 @@ class _Walker:
             if not value.startswith("-") and ASSIGNMENT_PATTERN.match(value) is None:
                 return
             self.index = cursor + 1
+            if value.startswith("-") and _prefix_option_takes_operand(prefix, value):
+                self.consume_prefix_operand()
+
+    def consume_prefix_operand(self) -> None:
+        """Skip the word a prefix option takes as its own operand.
+
+        The operand names no command, whatever it spells: in
+        `env -u select printf` the name `select` is what `-u` removes
+        from the environment, and `printf` is the command that runs. A
+        redirection written before the operand is consumed with its
+        target first, as everywhere else a prefix is read.
+        """
+
+        cursor = self.significant(self.index)
+        while cursor is not None:
+            past = self.past_redirection(cursor)
+            if past is None:
+                break
+            cursor = past
+        if cursor is None or self.tokens[cursor].kind != WORD:
+            return
+        self.index = cursor + 1
 
     def close_block(self, token: Token, value: str | None) -> None:
         if not self.blocks or self.blocks[-1] != value:

@@ -151,6 +151,37 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             with self.subTest(source=source):
                 self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
 
+    def test_a_launcher_option_operand_runs_no_rejected_command(self) -> None:
+        # The word an option of a transparent prefix takes as its operand
+        # names no command: `env -u select printf` runs `printf`, because
+        # `select` is the name `-u` removes from the environment, and
+        # `exec -a select printf` runs `printf` under the name `select`.
+        for source in (
+            "env -u select printf %s ok\n",
+            "env --unset select printf %s ok\n",
+            "env -uselect printf %s ok\n",
+            "exec -a select printf %s ok\n",
+            "exec -aselect printf %s ok\n",
+            "env -u eval printf %s ok\n",
+            "f() {\n  env -u select printf %s ok\n}\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_command_after_a_launcher_option_operand_is_still_rejected(
+        self,
+    ) -> None:
+        # Once the option's operand is consumed, the next word is the
+        # command the prefix runs, so a loop written there is a loop.
+        self.assert_rejected(
+            "env -u FOO select dest in one; do :; done\n",
+            "`select` loop",
+        )
+        self.assert_rejected(
+            "env select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

@@ -2146,6 +2146,17 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(COMPLIANT + "\ncommand -v select\n")
         self.assert_accepted(COMPLIANT + "\ncommand -V select\n")
 
+    def test_a_select_written_as_a_launcher_option_operand_is_accepted(
+        self,
+    ) -> None:
+        # The word an option of a launcher takes as its operand names no
+        # command, in the projection's reading as in the command reading:
+        # `env -u select printf` runs `printf`, because `select` is the
+        # name `-u` removes from the environment, and `exec -a select
+        # printf` runs `printf` under the name `select`.
+        self.assert_accepted(COMPLIANT + "\nenv -u select printf %s ok\n")
+        self.assert_accepted(COMPLIANT + "\nexec -a select printf %s ok\n")
+
     def test_a_case_written_as_a_condition_writes_its_patterns(self) -> None:
         # A `case` written as the condition of a branch or a loop stands in
         # command position, so its arms write patterns, not commands.
