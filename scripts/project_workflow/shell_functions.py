@@ -64,6 +64,7 @@ RESERVED_WORDS = (
 REJECTED_COMMAND_WORDS = {
     "eval": "dynamic `eval` command",
     "function": "`function` keyword declaration",
+    "select": "`select` loop",
 }
 TRANSPARENT_COMMAND_PREFIXES = frozenset(
     {"command", "builtin", "time", "exec", "env", "nohup"}

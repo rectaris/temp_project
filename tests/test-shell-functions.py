@@ -122,6 +122,14 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
         )
         self.assertEqual(self.names(source), ("f", "g"))
 
+    def test_a_select_loop_is_rejected_naming_the_loop(self) -> None:
+        for source in (
+            "select dest in one two; do\n  printf %s \"$dest\"\n  break\ndone\n",
+            "command select dest in one; do :; done\n",
+        ):
+            with self.subTest(source=source):
+                self.assert_rejected(source, "`select` loop")
+
     def test_command_preceding_a_subshell_is_not_a_declaration(self) -> None:
         self.assertEqual(self.names("if ( x ); then y; fi\nf() { :; }\n"), ("f",))
 

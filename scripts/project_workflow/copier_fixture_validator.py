@@ -144,6 +144,7 @@ __all__ = [
     "RULE_RELEASE_PATH",
     "RULE_STATE_ORDER",
     "RULE_STRUCTURE",
+    "RULE_UNACCEPTED_COMMAND",
     "RULE_UPDATE_CHILD",
     "RULE_VERSION_COMMIT",
     "SOURCED_LIBRARY_PATHS",
@@ -274,6 +275,7 @@ RULE_CHILD_REAP = "child_reap"
 RULE_GUARDIAN = "guardian"
 RULE_ALTERNATE_PATH = "alternate_path"
 RULE_UNRESOLVED_DISPATCH = "unresolved_dispatch"
+RULE_UNACCEPTED_COMMAND = "unaccepted_command"
 
 RULES = (
     RULE_STRUCTURE,
@@ -290,6 +292,7 @@ RULES = (
     RULE_GUARDIAN,
     RULE_ALTERNATE_PATH,
     RULE_UNRESOLVED_DISPATCH,
+    RULE_UNACCEPTED_COMMAND,
 )
 
 SNAPSHOT_MARKER = "snapshot-validation-witness-provenance"
@@ -514,6 +517,27 @@ ASSIGNING_COMMANDS = frozenset(
         "coproc",
         "source",
         ".",
+    }
+)
+# A command this checker does not accept in a fixture at all. Every one of
+# these once stood in ASSIGNING_COMMANDS as a surface that records what it
+# binds, but the accepted grammar no longer reads any of them: a fixture that
+# writes one is rejected outright, naming the command, so the settled answer
+# never depends on reading what such a command binds. Two of them never reach
+# this set, because the checked projections reject them first: `eval` as a
+# dynamic command and `select` as a loop this grammar does not open.
+UNACCEPTED_COMMANDS = frozenset(
+    {
+        "readonly",
+        "declare",
+        "typeset",
+        "readarray",
+        "mapfile",
+        "getopts",
+        "unset",
+        "select",
+        "eval",
+        "coproc",
     }
 )
 # A command whose operands are paths rather than names. A fixture that sources
@@ -2492,6 +2516,7 @@ class _Fixture:
         self._unsettled: frozenset[str] | None = None
         self._detached: tuple[tuple[int, int], ...] | None = None
         self._unaccepted: tuple[str, ...] | None = None
+        self._unaccepted_commands: tuple[tuple[str, Position], ...] | None = None
         self._unknown_binding = False
         self._resolved: dict[int, _Bindings] = {}
         self._settled: dict[int, _Bindings] = {}
@@ -2734,11 +2759,54 @@ class _Fixture:
                     names.update(NAME_PATTERN.findall(segment.text))
         return frozenset(names)
 
+    def unaccepted_commands(self) -> tuple[tuple[str, Position], ...]:
+        """Return every command this fixture writes that this checker rejects.
+
+        A command is read the way the binding surfaces read it: the run's own
+        command word, or the command a launcher runs when the run names none,
+        so a command written behind `command` is the command it launches. A
+        word written as an operand names no command, and a command word that
+        carries a slash names a file rather than a builtin, so neither is one.
+        A command a fixture declares itself is read as its own name, so an
+        invocation under one of these names is rejected whether the shell
+        would run the builtin or the declared body. The declaration itself
+        writes no command, so a name that is only declared is not one.
+        """
+
+        if self._unaccepted_commands is None:
+            declared = {
+                declaration.name_token.start.offset
+                for declaration in self.table.declarations
+            }
+            found: list[tuple[str, Position]] = []
+            for run in self.command_runs():
+                if not run.words:
+                    continue
+                command = run.command_name(self)
+                if command is not None:
+                    if (
+                        command in UNACCEPTED_COMMANDS
+                        and run.words[0].start.offset not in declared
+                    ):
+                        found.append((command, run.words[0].start))
+                    continue
+                literals = _run_literals(run)
+                launched = _launched_command(literals)
+                if launched is None or launched not in UNACCEPTED_COMMANDS:
+                    continue
+                places = _command_word_places(literals)
+                found.append((launched, run.words[places[-1]].start))
+            self._unaccepted_commands = tuple(found)
+        return self._unaccepted_commands
+
     def unaccepted_constructs(self) -> tuple[str, ...]:
         """Return one description of every construct this checker does not read."""
 
         if self._unaccepted is None:
-            self._unaccepted = _unaccepted_constructs(self.records)
+            self._unaccepted = _unaccepted_constructs(self.records) + tuple(
+                f"the command {name!r} at offset {position.offset}"
+                for name, position in self.unaccepted_commands()
+            )
         return self._unaccepted
 
     def inside_declaration(self, offset: int) -> bool:
@@ -6844,6 +6912,10 @@ def _check_sourced_libraries(
                 _library_finding(path, finding)
                 for finding in _check_command_shadowing(library)
             )
+            findings.extend(
+                _library_finding(path, finding)
+                for finding in _check_unaccepted_commands(library)
+            )
             findings.extend(_check_library_wrapper(fixture, path, library))
             pending.append((path, library))
     declared: dict[str, str] = {}
@@ -8922,6 +8994,27 @@ def _shadowing_helpers(fixture: _Fixture) -> list[Finding]:
     return list(findings.values())
 
 
+def _check_unaccepted_commands(fixture: _Fixture) -> list[Finding]:
+    """Reject a fixture that writes a command this checker does not accept.
+
+    The settled machinery already refuses to read such a fixture, because an
+    unaccepted command stands among its unaccepted constructs and leaves every
+    written name unsettled. This rule names the command itself, so the author
+    of the fixture is told which written command to remove rather than which
+    name the checker could not settle.
+    """
+
+    return [
+        Finding(
+            RULE_UNACCEPTED_COMMAND,
+            f"the fixture writes the command `{name}`, which this checker "
+            "does not accept",
+            position,
+        )
+        for name, position in fixture.unaccepted_commands()
+    ]
+
+
 def _check_unresolved_dispatch(fixture: _Fixture) -> list[Finding]:
     """Reject a Copier update reached through an unresolved dispatch.
 
@@ -9037,6 +9130,7 @@ def check(
     findings.extend(_check_inventory_region(fixture, inventory))
     findings.extend(_check_direct_invocation(fixture))
     findings.extend(_check_command_shadowing(fixture))
+    findings.extend(_check_unaccepted_commands(fixture))
     findings.extend(_check_sourced_libraries(fixture, libraries))
     findings.extend(_check_unresolved_dispatch(fixture))
     if _is_transition(fixture):

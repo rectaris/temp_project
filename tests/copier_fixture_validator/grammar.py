@@ -17,6 +17,7 @@ from copier_fixture_validator.support import (
     ROOT,
     RULE_COMMAND_SHADOWING,
     RULE_STRUCTURE,
+    RULE_UNACCEPTED_COMMAND,
     check,
     copier_fixture_validator,
     shell_execution,
@@ -1610,6 +1611,21 @@ class SourcedLibraryTest(ContractSupportTest):
     def test_a_fixture_that_sources_nothing_is_accepted(self) -> None:
         self.assert_accepted(COMPLIANT)
 
+    def test_an_unaccepted_command_written_in_the_library_is_rejected(self) -> None:
+        self.sourced = self.library("\nhelper() {\n  unset fixture_marker\n}\n")
+        try:
+            self.assert_rejected(
+                self.with_library(),
+                RULE_UNACCEPTED_COMMAND,
+                "writes the command `unset`",
+            )
+            self.assertIn(
+                f"the sourced library `{self.LIBRARY}`",
+                self.messages(self.with_library()),
+            )
+        finally:
+            self.sourced = self.library()
+
     def test_an_observed_command_declared_in_the_library_is_rejected(self) -> None:
         for name in sorted(copier_fixture_validator.OBSERVED_COMMANDS):
             if not name.isidentifier():
@@ -1916,6 +1932,102 @@ class SourcedLibraryTest(ContractSupportTest):
             self.assert_accepted(self.with_library())
         finally:
             self.sourced = self.library()
+
+
+class UnacceptedCommandTest(ContractSupportTest):
+    """A command this checker does not accept rejects the fixture outright.
+
+    Each of these commands once stood among the surfaces that record what a
+    command binds. The grammar no longer reads them: a fixture that writes
+    one is rejected naming the command, so no settled answer depends on
+    reading what it binds. Two of them, `eval` and `select`, are refused by
+    the checked projections before the fixture is built, and their rejection
+    names them there instead.
+    """
+
+    # One written invocation per command the fixture itself reads. `eval`
+    # and `select` are covered separately below, because the projections
+    # refuse their bytes before a fixture exists to read.
+    INVOCATIONS = {
+        "readonly": "readonly dest=/tmp/one\n",
+        "declare": "declare dest=/tmp/one\n",
+        "typeset": "typeset dest=/tmp/one\n",
+        "readarray": "readarray -t dest < /tmp/list\n",
+        "mapfile": "mapfile -t dest < /tmp/list\n",
+        "getopts": "getopts x dest\n",
+        "unset": "unset dest\n",
+        "coproc": "coproc printf x\n",
+    }
+
+    def build(self, body: str):
+        """Return the derived fixture for one written body."""
+
+        text = "#!/bin/sh\nset -eu\n" + body
+        records = shell_lexical.project(text)
+        table = shell_functions.derive(records)
+        graph = shell_execution.derive(records, table)
+        return copier_fixture_validator._Fixture(text, records, table, graph)
+
+    def test_each_unaccepted_command_is_named_in_its_rejection(self) -> None:
+        for name, invocation in self.INVOCATIONS.items():
+            with self.subTest(command=name):
+                self.assert_rejected(
+                    COMPLIANT + "\n" + invocation,
+                    RULE_UNACCEPTED_COMMAND,
+                    f"writes the command `{name}`",
+                )
+
+    def test_an_unaccepted_command_leaves_every_written_name_unsettled(self) -> None:
+        fixture = self.build(
+            'dest=/tmp/one\nreadonly other=/tmp/two\nprintf %s "$dest"\n'
+        )
+        self.assertEqual(
+            [name for name, _ in fixture.unaccepted_commands()], ["readonly"]
+        )
+        self.assertIn("dest", fixture.unsettled_names())
+        self.assertIn("other", fixture.unsettled_names())
+
+    def test_a_command_written_behind_a_launcher_is_rejected(self) -> None:
+        self.assert_rejected(
+            COMPLIANT + "\ncommand readonly dest=/tmp/one\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `readonly`",
+        )
+
+    def test_the_same_words_written_as_arguments_are_accepted(self) -> None:
+        self.assert_accepted(
+            COMPLIANT
+            + "\nprintf %s readonly declare typeset readarray mapfile"
+            " getopts unset select eval coproc\n"
+        )
+
+    def test_a_declared_command_invoked_under_an_unaccepted_name_is_rejected(
+        self,
+    ) -> None:
+        fixture = self.build('readonly() { :; }\nreadonly dest\n')
+        self.assertEqual(
+            [name for name, _ in fixture.unaccepted_commands()], ["readonly"]
+        )
+
+    def test_a_declaration_under_an_unaccepted_name_writes_no_command(self) -> None:
+        fixture = self.build('readonly() { :; }\nprintf %s x\n')
+        self.assertEqual(fixture.unaccepted_commands(), ())
+        self.assertEqual(fixture.unaccepted_constructs(), ())
+
+    def test_eval_is_rejected_by_the_projection_naming_it(self) -> None:
+        self.assert_rejected(
+            COMPLIANT + "\neval dest=/tmp/one\n",
+            RULE_STRUCTURE,
+            "dynamic `eval` command",
+        )
+
+    def test_a_select_loop_is_rejected_by_the_projection_naming_it(self) -> None:
+        self.assert_rejected(
+            COMPLIANT
+            + "\nselect dest in one two; do\n  printf %s \"$dest\"\n  break\ndone\n",
+            RULE_STRUCTURE,
+            "`select` loop",
+        )
 
 
 class NameBindingTest(unittest.TestCase):
