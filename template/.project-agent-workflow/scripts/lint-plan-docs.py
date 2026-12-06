@@ -156,6 +156,30 @@ def lint_replanned_index() -> None:
         fail(completed.stderr.strip() or "replanned contract verification failed")
 
 
+def lint_plan_id_uniqueness() -> None:
+    """Refuse a tree where one plan id names two different plan files.
+
+    Allocation serializes linked worktrees of one clone, but independent
+    clones can still pick the same id before either branch is visible to the
+    other. This check is the merge-time backstop: it runs over the whole tree
+    a change would publish, so a duplicate introduced on any branch fails
+    before it can be relied on. The only accepted duplicates are the exact
+    historical pairs recorded in planlib.LEGACY_PLAN_ID_COLLISION_FILES;
+    completed records are never renumbered to satisfy this lint.
+    """
+
+    for plan_id, paths in planlib.plan_files_by_id().items():
+        if len(paths) == 1:
+            continue
+        if set(paths) == planlib.LEGACY_PLAN_ID_COLLISION_FILES.get(plan_id, frozenset()):
+            continue
+        fail(
+            f"plan id {plan_id:03d} names multiple plan files: "
+            + ", ".join(paths)
+            + "; renumber the unpublished plan and update its references"
+        )
+
+
 def lint_manifest(path: Path) -> None:
     if not path.is_absolute():
         path = planlib.ROOT / path
@@ -820,6 +844,7 @@ def main() -> int:
     lint_plan_index()
     lint_checked_index()
     lint_replanned_index()
+    lint_plan_id_uniqueness()
     lint_manifests()
     lint_execution_groups()
     try:

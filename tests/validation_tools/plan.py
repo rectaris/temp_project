@@ -2928,6 +2928,68 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             module.lint_plan_index()
 
+    def test_generated_lint_rejects_duplicate_plan_ids(self) -> None:
+        def build(root: Path, extra_paths: list[str], module_name: str):
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+            for relative in extra_paths:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("# Fixture plan\n\nstatus: backlog\n", encoding="utf-8")
+            return self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", module_name
+            )
+
+        legacy_paths = [
+            path
+            for pair in (
+                (
+                    "docs/plan/checked/2026/10/01-15/411-discover-read-only-capabilities-through-registry.md",
+                    "docs/plan/checked/2026/10/16-31/411-publish-advisory-python-scope-diagnostics.md",
+                ),
+                (
+                    "docs/plan/checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md",
+                    "docs/plan/checked/2026/10/16-31/412-correct-public-scope-diagnostic-runtime-boundary.md",
+                ),
+                (
+                    "docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md",
+                    "docs/plan/checked/2026/10/16-31/413-resolve-pr43-public-base-conflicts.md",
+                ),
+            )
+            for path in pair
+        ]
+        accepted = {
+            "baseline": [],
+            "legacy pairs": legacy_paths,
+            "one legacy file alone": legacy_paths[:1],
+        }
+        for case, extra in accepted.items():
+            with self.subTest(accepted=case):
+                with tempfile.TemporaryDirectory() as tmp:
+                    module = build(Path(tmp), extra, f"id_unique_ok_{case.replace(' ', '_')}")
+                    module.lint_plan_id_uniqueness()
+        rejected = {
+            "same id in backlog": ["docs/plan/backlog/281-other.md"],
+            "same id in checked archive": [
+                "docs/plan/checked/2027/01/01-15/281-archived.md"
+            ],
+            "third file for a legacy id": legacy_paths
+            + ["docs/plan/active/411-third.md"],
+            "substituted legacy path": [
+                legacy_paths[0],
+                "docs/plan/checked/2026/10/16-31/411-a-different-plan.md",
+            ],
+            "new duplicate pair in checked archive": [
+                "docs/plan/checked/2027/01/01-15/282-first.md",
+                "docs/plan/checked/2027/01/16-31/282-second.md",
+            ],
+        }
+        for case, extra in rejected.items():
+            with self.subTest(rejected=case):
+                with tempfile.TemporaryDirectory() as tmp:
+                    module = build(Path(tmp), extra, f"id_unique_ng_{case.replace(' ', '_')}")
+                    with self.assertRaises(SystemExit):
+                        module.lint_plan_id_uniqueness()
+
     SHELVE_SPEC_INDEX = (
         "version: 1\n"
         "\n"
