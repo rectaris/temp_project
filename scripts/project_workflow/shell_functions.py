@@ -332,7 +332,9 @@ def _split_string_words(text: str) -> list[str] | None:
     """Split one `env -S` string into the words `env` itself reads.
 
     `env` splits the string with rules of its own, not the shell's and
-    not plain whitespace. Single quotes group literally; the only
+    not plain whitespace. Spaces, tabs, newlines, carriage returns,
+    vertical tabs, and form feeds separate words outside quotes.
+    Single quotes group literally; the only
     escapes read inside them are `\\'` and `\\\\`, which read as the
     character they escape there as elsewhere. Double quotes group,
     with escapes still read inside them. An unquoted backslash reads
@@ -391,7 +393,7 @@ def _split_string_words(text: str) -> list[str] | None:
             current.append(char)
             index += 1
             continue
-        if char in " \t\n":
+        if char in " \t\n\r\v\f":
             if current is not None:
                 words.append("".join(current))
                 current = None

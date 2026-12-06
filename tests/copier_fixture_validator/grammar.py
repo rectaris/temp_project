@@ -2204,6 +2204,31 @@ class UnacceptedCommandTest(ContractSupportTest):
         )
         self.assert_accepted(COMPLIANT + "\nenv -S '-u' select printf\n")
 
+    def test_a_nested_split_string_owed_by_a_split_string_is_read_as_a_string(
+        self,
+    ) -> None:
+        # A split string that ends still owing the string of a nested
+        # split-string option takes that string from the word written
+        # after it, and that string supplies the command:
+        # `env --split-string=-S '-u FOO printf' unset` runs `printf`
+        # with `unset` as its argument, in the separate spelling too.
+        self.assert_accepted(
+            COMPLIANT + "\nenv --split-string=-S '-u FOO printf' unset\n"
+        )
+        self.assert_accepted(COMPLIANT + "\nenv -S -S '-u FOO printf' unset\n")
+        self.assert_rejected(
+            COMPLIANT + "\nenv --split-string=-S '-u FOO unset' printf\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_carriage_return_separates_split_string_words(self) -> None:
+        # A carriage return separates the words of a split string as a
+        # space does, so the string supplies `printf` after the `-u`
+        # option and its operand, and the word written after the
+        # option is that command's argument.
+        self.assert_accepted(COMPLIANT + "\nenv -S '-u FOO\rprintf' unset\n")
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

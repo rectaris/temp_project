@@ -6393,6 +6393,40 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     return _command_word_reading(literals)[0]
 
 
+def _nested_split_string_reading(
+    literals: tuple[str | None, ...], cursor: int
+) -> tuple[int | None, str | None]:
+    """Read the split string written at one place, as `env` reads it.
+
+    A split string that ends still owing the string of a nested
+    split-string option takes that string from the word written after
+    it, and the string so taken is read as any split string is. The
+    second element of the result is the command such a string
+    supplies. The first element is the place ordinary scanning resumes
+    at when it supplies none — behind the string when it ends
+    complete, behind its operand when it ends still owing one — and
+    ``None`` when the string supplies the command, or when a word this
+    checker cannot read leaves the reading unsettled.
+    """
+
+    while cursor < len(literals):
+        text = literals[cursor]
+        if text is None:
+            return None, None
+        words = _split_string_words(text)
+        if words is None:
+            return None, None
+        supplied, pending = _split_string_scan(words)
+        if supplied is not None:
+            return None, supplied
+        if pending is None:
+            return cursor + 1, None
+        if pending == "operand":
+            return cursor + 2, None
+        cursor += 1
+    return None, None
+
+
 def _command_word_reading(
     literals: tuple[str | None, ...],
 ) -> tuple[tuple[int, ...], str | None]:
@@ -6441,7 +6475,9 @@ def _command_word_reading(
                         # the launcher runs, so the scan continues to it
                         # as for any other option; a scan that ends still
                         # owing an operand takes the word after the
-                        # option as that operand first.
+                        # option as that operand first, and one that ends
+                        # still owing a nested split string takes the
+                        # word after the option as that string.
                         words = _split_string_words(text or "")
                         supplied, pending = (
                             _split_string_scan(words)
@@ -6450,7 +6486,18 @@ def _command_word_reading(
                         )
                         if supplied is not None or words is None:
                             break
-                        place += 2 if pending == "operand" else 1
+                        if pending == "operand":
+                            place += 2
+                            continue
+                        if pending is None:
+                            place += 1
+                            continue
+                        resume, supplied = _nested_split_string_reading(
+                            literals, place + 1
+                        )
+                        if resume is None:
+                            break
+                        place = resume
                         continue
                     # The following word is the string. A string of one
                     # word is read as the command word it names, and the
@@ -6465,7 +6512,9 @@ def _command_word_reading(
                     # any other option; a scan that ends still owing an
                     # operand, whether the string is that option alone
                     # or ends with it, takes the word after the string
-                    # as that operand first.
+                    # as that operand first, and one that ends still
+                    # owing a nested split string takes the word after
+                    # the string as that string.
                     place += 1
                     if place < len(literals):
                         operand = literals[place]
@@ -6476,13 +6525,32 @@ def _command_word_reading(
                                 if pending == "operand":
                                     place += 2
                                     continue
+                                if pending == "string":
+                                    resume, supplied = (
+                                        _nested_split_string_reading(
+                                            literals, place + 1
+                                        )
+                                    )
+                                    if resume is None:
+                                        break
+                                    place = resume
+                                    continue
                             elif words is not None:
                                 supplied, pending = _split_string_scan(words)
                                 if supplied is not None:
                                     break
-                                if pending != "string":
-                                    place += 2 if pending == "operand" else 1
+                                if pending == "string":
+                                    resume, supplied = (
+                                        _nested_split_string_reading(
+                                            literals, place + 1
+                                        )
+                                    )
+                                    if resume is None:
+                                        break
+                                    place = resume
                                     continue
+                                place += 2 if pending == "operand" else 1
+                                continue
                     break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):

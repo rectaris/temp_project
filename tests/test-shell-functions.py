@@ -367,6 +367,18 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             (),
         )
 
+    def test_every_documented_whitespace_separates_split_string_words(self) -> None:
+        # `env` treats carriage returns, vertical tabs, and form feeds
+        # as word separators in a split string, like spaces, tabs, and
+        # newlines, so each of these strings supplies `printf` after
+        # the `-u` option and its operand, and the word written after
+        # the option is that command's argument.
+        for separator in ("\r", "\v", "\f"):
+            self.assertEqual(
+                self.names(f"env -S '-u FOO{separator}printf' select\n"),
+                (),
+            )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without
