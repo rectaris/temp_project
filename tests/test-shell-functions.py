@@ -379,6 +379,19 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
                 (),
             )
 
+    def test_an_unambiguous_long_option_abbreviation_takes_its_operand(self) -> None:
+        # GNU programs accept an abbreviation of a long option when it
+        # matches exactly one of them, so `--un` is `--unset` and the
+        # word after it is that option's operand, not the command:
+        # `env --un select printf` runs `printf`. The abbreviation of
+        # `--split-string` supplies its string the same way.
+        self.assertEqual(self.names("env --un select printf\n"), ())
+        self.assertEqual(self.names("env --sp printf select\n"), ())
+        self.assert_rejected(
+            "env --un printf select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

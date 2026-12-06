@@ -2276,6 +2276,24 @@ class UnacceptedCommandTest(ContractSupportTest):
         )
         self.assert_accepted(COMPLIANT + "\nenv -S 'env printf' unset\n")
 
+    def test_an_unambiguous_long_option_abbreviation_takes_its_operand(self) -> None:
+        # GNU programs accept an abbreviation of a long option when it
+        # matches exactly one of them, so `--un` is `--unset` and the
+        # word after it is that option's operand, not the command:
+        # `env --un unset printf` runs `printf`, while the word after
+        # the operand is the command.
+        self.assert_accepted(COMPLIANT + "\nenv --un unset printf\n")
+        self.assert_rejected(
+            COMPLIANT + "\nenv --un FOO unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv --split-str=unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

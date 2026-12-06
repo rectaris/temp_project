@@ -226,6 +226,28 @@ def _segment_regions(segments: tuple[Segment, ...]) -> Iterator[tuple[Token, ...
         yield from _segment_regions(segment.segments)
 
 
+def _long_option_name(
+    written_name: str, long_names: frozenset[str]
+) -> str | None:
+    """Return the long option a written name stands for, or None.
+
+    GNU programs accept an abbreviation of a long option when it
+    matches exactly one of them, so a written name also stands for the
+    option it abbreviates unambiguously: `--un` stands for `--unset`.
+    An exact spelling stands for itself, and a name that abbreviates
+    several options, or none, stands for nothing this reader can name.
+    """
+
+    if written_name in long_names:
+        return written_name
+    if len(written_name) <= 2:
+        return None
+    matches = [name for name in long_names if name.startswith(written_name)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def _prefix_option_takes_operand(prefix: str, written: str) -> bool:
     """Report whether one prefix option takes the following word as its operand.
 
@@ -242,7 +264,10 @@ def _prefix_option_takes_operand(prefix: str, written: str) -> bool:
         prefix, (frozenset(), frozenset())
     )
     if written.startswith("--"):
-        return written in long_names
+        name, separator, _attached = written.partition("=")
+        if separator:
+            return False
+        return _long_option_name(name, long_names) is not None
     letters = written[1:]
     for index, letter in enumerate(letters):
         if letter in short_letters:
@@ -269,7 +294,10 @@ def _split_string_attached(prefix: str, written: str) -> str | None:
         return None
     if written.startswith("--"):
         name, separator, attached = written.partition("=")
-        if name != "--split-string" or not separator:
+        if (
+            _long_option_name(name, frozenset({"--split-string"})) is None
+            or not separator
+        ):
             return None
         return attached
     operand_letters = PREFIX_OPERAND_OPTIONS.get(
@@ -300,7 +328,10 @@ def _split_string_is_separate(prefix: str, written: str) -> bool:
     if prefix != "env":
         return False
     if written.startswith("--"):
-        return written == "--split-string"
+        return (
+            _long_option_name(written, frozenset({"--split-string"}))
+            is not None
+        )
     operand_letters = PREFIX_OPERAND_OPTIONS.get(
         prefix, (frozenset(), frozenset())
     )[0]
@@ -472,7 +503,11 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
             continue
         if word.startswith("--"):
             name, separator, attached = word.partition("=")
-            if name in ("--unset", "--chdir"):
+            resolved = _long_option_name(
+                name,
+                frozenset({"--unset", "--chdir", "--split-string"}),
+            )
+            if resolved in ("--unset", "--chdir"):
                 if separator:
                     index += 1
                     continue
@@ -480,7 +515,7 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                     index += 2
                     continue
                 return None, "operand"
-            if name == "--split-string":
+            if resolved == "--split-string":
                 if separator:
                     nested = _split_string_words(attached)
                     if nested is None:

@@ -73,6 +73,7 @@ if __package__:
     # restating the rule, exactly as the checked execution graph does, so the
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
+    from .shell_functions import _long_option_name
     from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
     from .shell_lexical import NEWLINE, OPERATOR, Position, ShellLexicalError, Token, WORD
@@ -100,6 +101,7 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow import shell_execution, shell_functions, shell_lexical
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
+    from project_workflow.shell_functions import _long_option_name
     from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
     from project_workflow.shell_lexical import (
@@ -6332,7 +6334,10 @@ def _launcher_option_takes_operand(launcher: str, written: str) -> bool:
         launcher, (frozenset(), frozenset())
     )
     if written.startswith("--"):
-        return written in long_names
+        name, separator, _attached = written.partition("=")
+        if separator:
+            return False
+        return _long_option_name(name, long_names) is not None
     letters = written[1:]
     for index, letter in enumerate(letters):
         if letter in short_letters:
@@ -6362,7 +6367,7 @@ def _split_string_operand(
         return None
     if written.startswith("--"):
         name, separator, attached = written.partition("=")
-        if name not in long_names:
+        if _long_option_name(name, long_names) is None:
             return None
         return (True, attached) if separator else (False, None)
     operand_letters = LAUNCHER_OPERAND_OPTIONS.get(
