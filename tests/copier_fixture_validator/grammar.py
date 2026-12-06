@@ -2241,6 +2241,41 @@ class UnacceptedCommandTest(ContractSupportTest):
         )
         self.assert_accepted(COMPLIANT + "\nenv -S \"'printf'\" unset\n")
 
+    def test_a_commandless_one_word_split_string_leaves_the_next_word_as_the_command(
+        self,
+    ) -> None:
+        # A split string of one option or one assignment supplies no
+        # command, however many words it has, so the word written after
+        # the string is the command the launcher runs:
+        # `env -S '-i' unset dest` writes the command `unset`.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S '-i' unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S 'FOO=bar' unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_launcher_supplied_by_a_split_string_is_followed(self) -> None:
+        # A split string that supplies a launcher is followed into the
+        # words that remain, inside the string and after it alike, in
+        # the separate and attached spellings:
+        # `env -S 'env unset' dest` writes the command `unset`.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S 'env unset' dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv \"-Senv unset\" dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_accepted(COMPLIANT + "\nenv -S 'env printf' unset\n")
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

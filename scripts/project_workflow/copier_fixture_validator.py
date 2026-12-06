@@ -73,7 +73,6 @@ if __package__:
     # restating the rule, exactly as the checked execution graph does, so the
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
-    from .shell_functions import _split_string_scan
     from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
     from .shell_lexical import NEWLINE, OPERATOR, Position, ShellLexicalError, Token, WORD
@@ -101,7 +100,6 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow import shell_execution, shell_functions, shell_lexical
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
-    from project_workflow.shell_functions import _split_string_scan
     from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
     from project_workflow.shell_lexical import (
@@ -6393,37 +6391,96 @@ def _command_word_places(literals: tuple[str | None, ...]) -> tuple[int, ...]:
     return _command_word_reading(literals)[0]
 
 
-def _nested_split_string_reading(
-    literals: tuple[str | None, ...], cursor: int
-) -> tuple[int | None, str | None]:
-    """Read the split string written at one place, as `env` reads it.
+def _word_items(
+    literals: tuple[str | None, ...], start: int
+) -> list[tuple[str, int | None]]:
+    """Pair each word from one place on with its place, as scan items.
 
-    A split string that ends still owing the string of a nested
-    split-string option takes that string from the word written after
-    it, and the string so taken is read as any split string is. The
-    second element of the result is the command such a string
-    supplies. The first element is the place ordinary scanning resumes
-    at when it supplies none — behind the string when it ends
-    complete, behind its operand when it ends still owing one — and
-    ``None`` when the string supplies the command, or when a word this
-    checker cannot read leaves the reading unsettled.
+    The pairing stops at the first word this checker cannot read, as
+    the reading itself stops there: no written text says what such a
+    word launches or supplies.
     """
 
-    while cursor < len(literals):
-        text = literals[cursor]
-        if text is None:
-            return None, None
-        words = _split_string_words(text)
-        if words is None:
-            return None, None
-        supplied, pending = _split_string_scan(words)
-        if supplied is not None:
-            return None, supplied
-        if pending is None:
-            return cursor + 1, None
-        if pending == "operand":
-            return cursor + 2, None
-        cursor += 1
+    items: list[tuple[str, int | None]] = []
+    for index in range(start, len(literals)):
+        literal = literals[index]
+        if literal is None:
+            break
+        items.append((literal, index))
+    return items
+
+
+def _split_string_stream_reading(
+    items: list[tuple[str, int | None]], launcher: str
+) -> tuple[int | None, str | None]:
+    """Read the command a split string and the words after it name.
+
+    The items are the words the string splits into — each paired with
+    ``None``, as no place of its own names it — followed by the words
+    written after the string, each paired with its place. They are
+    read as the launcher reads its arguments: assignments and options
+    first, an option that takes an operand takes the following item
+    with it, and a split-string option splices the words its own
+    string splits into into the stream. A launcher a word in the
+    stream supplies is followed into the words that remain, inside
+    the string and after it alike, as `env -S 'env unset'` runs
+    `unset`. The first element of the result is the place the command
+    is written at when a word after the string names it; the second
+    is the command a word inside a string supplies; both are ``None``
+    when the stream names no command this checker can read.
+    """
+
+    stream = list(items)
+    index = 0
+    while index < len(stream):
+        word, place = stream[index]
+        if word == OPTION_END:
+            index += 1
+            if index >= len(stream):
+                return None, None
+            word, place = stream[index]
+            if place is not None:
+                return place, None
+            if _basename(word) in LAUNCHER_WORDS:
+                launcher = _basename(word)
+                index += 1
+                continue
+            return None, word
+        if word.startswith(OPTION_MARK):
+            split = _split_string_operand(launcher, word)
+            if split is not None:
+                attached, text = split
+                if attached:
+                    nested = _split_string_words(text or "")
+                    if nested is None:
+                        return None, None
+                    stream[index : index + 1] = [
+                        (nested_word, None) for nested_word in nested
+                    ]
+                    continue
+                if index + 1 >= len(stream):
+                    return None, None
+                nested = _split_string_words(stream[index + 1][0])
+                if nested is None:
+                    return None, None
+                stream[index : index + 2] = [
+                    (nested_word, None) for nested_word in nested
+                ]
+                continue
+            index += 1
+            if _launcher_option_takes_operand(launcher, word):
+                index += 1
+            continue
+        if "=" in word:
+            index += 1
+            continue
+        if place is not None:
+            return place, None
+        if _basename(word) in LAUNCHER_WORDS:
+            launcher = _basename(word)
+            index += 1
+            continue
+        return None, word
     return None, None
 
 
@@ -6463,107 +6520,51 @@ def _command_word_reading(
                     if attached:
                         # The string rides inside the option word itself,
                         # so that word is the place the command is written
-                        # at, and the command the string supplies, read
-                        # after its own assignments and options, is that
-                        # command. The string is split as `env` splits
-                        # it, so a quoted operand inside it is one word,
-                        # not several; a string `env` would refuse, or an
+                        # at. The string is split as `env` splits it, so
+                        # a quoted operand inside it is one word, not
+                        # several; a string `env` would refuse, or an
                         # expansion leaves unreadable, names no command
-                        # here. A string that supplies no command (only
-                        # whitespace, assignments, or options) leaves the
-                        # word written after the option as the command
-                        # the launcher runs, so the scan continues to it
-                        # as for any other option; a scan that ends still
-                        # owing an operand takes the word after the
-                        # option as that operand first, and one that ends
-                        # still owing a nested split string takes the
-                        # word after the option as that string.
+                        # here. The words the string splits into and the
+                        # words written after the option are read as one
+                        # stream, so a string that supplies no command
+                        # leaves a later word as the command, a string
+                        # that ends still owing an operand or a nested
+                        # split string takes that word from the stream,
+                        # and a launcher the string supplies is followed
+                        # into the words that remain.
                         words = _split_string_words(text or "")
-                        supplied, pending = (
-                            _split_string_scan(words)
-                            if words is not None
-                            else (None, None)
-                        )
-                        if supplied is not None or words is None:
+                        if words is None:
                             break
-                        if pending == "operand":
-                            place += 2
-                            continue
-                        if pending is None:
-                            place += 1
-                            continue
-                        resume, supplied = _nested_split_string_reading(
-                            literals, place + 1
+                        items = [(word, None) for word in words]
+                        items.extend(_word_items(literals, place + 1))
+                        resume, supplied = _split_string_stream_reading(
+                            items, launcher
                         )
-                        if resume is None:
-                            break
+                        if resume is not None:
+                            place = resume
+                        break
+                    # The following word is the string, and the words
+                    # it splits into and the words written after it are
+                    # read as one stream, as for the attached spelling:
+                    # the command is the word the stream reaches, read
+                    # as `env` reads it, so a quoted spelling supplies
+                    # the word itself, not the quoted text the fixture
+                    # writes.
+                    if place + 1 >= len(literals):
+                        break
+                    string_text = literals[place + 1]
+                    if string_text is None:
+                        break
+                    words = _split_string_words(string_text)
+                    if words is None:
+                        break
+                    items = [(word, None) for word in words]
+                    items.extend(_word_items(literals, place + 2))
+                    resume, supplied = _split_string_stream_reading(
+                        items, launcher
+                    )
+                    if resume is not None:
                         place = resume
-                        continue
-                    # The following word is the string. A string of one
-                    # word supplies that word as `env` reads it, so a
-                    # quoted spelling supplies the word itself, not the
-                    # quoted text the fixture writes; a word naming a
-                    # launcher instead continues the walk from the
-                    # string word, as from any command word, so a
-                    # further option of that launcher is read too. A
-                    # string of more words supplies the command read
-                    # after its own assignments and options, and the
-                    # rest are that command's arguments inside the
-                    # string. A string that supplies no command (only
-                    # whitespace, assignments, or options) leaves the
-                    # word written after the string as the command the
-                    # launcher runs, so the scan continues to it as for
-                    # any other option; a scan that ends still owing an
-                    # operand, whether the string is that option alone
-                    # or ends with it, takes the word after the string
-                    # as that operand first, and one that ends still
-                    # owing a nested split string takes the word after
-                    # the string as that string.
-                    place += 1
-                    if place < len(literals):
-                        operand = literals[place]
-                        if operand is not None:
-                            words = _split_string_words(operand)
-                            if words is not None and len(words) == 1:
-                                supplied_word, pending = _split_string_scan(
-                                    words
-                                )
-                                if pending == "operand":
-                                    place += 2
-                                    continue
-                                if pending == "string":
-                                    resume, supplied = (
-                                        _nested_split_string_reading(
-                                            literals, place + 1
-                                        )
-                                    )
-                                    if resume is None:
-                                        break
-                                    place = resume
-                                    continue
-                                if (
-                                    supplied_word is not None
-                                    and _basename(supplied_word)
-                                    not in LAUNCHER_WORDS
-                                ):
-                                    supplied = supplied_word
-                                    break
-                            elif words is not None:
-                                supplied, pending = _split_string_scan(words)
-                                if supplied is not None:
-                                    break
-                                if pending == "string":
-                                    resume, supplied = (
-                                        _nested_split_string_reading(
-                                            literals, place + 1
-                                        )
-                                    )
-                                    if resume is None:
-                                        break
-                                    place = resume
-                                    continue
-                                place += 2 if pending == "operand" else 1
-                                continue
                     break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):
