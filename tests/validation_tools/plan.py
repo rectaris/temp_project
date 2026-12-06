@@ -2993,6 +2993,29 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         module.lint_plan_id_uniqueness()
 
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+
+            def run_flag() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        str(scripts / "lint-plan-docs.py"),
+                        "--check-plan-id-uniqueness",
+                    ],
+                    cwd=root, capture_output=True, text=True,
+                )
+
+            accepted_run = run_flag()
+            self.assertEqual(accepted_run.returncode, 0, accepted_run.stderr)
+            duplicate = root / "docs/plan/backlog/281-other.md"
+            duplicate.parent.mkdir(parents=True, exist_ok=True)
+            duplicate.write_text("# Fixture plan\n\nstatus: backlog\n", encoding="utf-8")
+            refused_run = run_flag()
+            self.assertNotEqual(refused_run.returncode, 0)
+            self.assertIn("plan id 281 names multiple plan files", refused_run.stderr)
+
     SHELVE_SPEC_INDEX = (
         "version: 1\n"
         "\n"
