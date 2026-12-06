@@ -323,6 +323,7 @@ _SPLIT_STRING_ESCAPES = {
     "'": "'",
     '"': '"',
     "$": "$",
+    "_": " ",
 }
 
 
@@ -334,8 +335,10 @@ def _split_string_words(text: str) -> list[str] | None:
     read inside them. Double quotes group, with escapes still read
     inside them. An unquoted backslash reads the escape that follows
     it, and `\\c` ends the string where it stands. An unquoted `#` at
-    the start of a word comments out the rest of the string. A plain
-    whitespace split breaks a quoted operand such as
+    the start of a word comments out the rest of the string. An
+    unquoted `\\_` is an argument separator, as a plain space is,
+    while inside double quotes it reads as a space inside the word.
+    A plain whitespace split breaks a quoted operand such as
     `'FOO select BAR'` into pieces and mistakes one piece for the
     command the string supplies. The result is ``None`` when `env`
     would refuse the string (an unknown escape, an unterminated quote,
@@ -379,9 +382,9 @@ def _split_string_words(text: str) -> list[str] | None:
             continue
         if char == "#" and current is None:
             break
-        if current is None:
-            current = []
         if char in "'\"":
+            if current is None:
+                current = []
             quote = char
             index += 1
             continue
@@ -392,14 +395,25 @@ def _split_string_words(text: str) -> list[str] | None:
                 return None
             following = text[index + 1]
             if following == "c":
-                words.append("".join(current))
+                if current is not None:
+                    words.append("".join(current))
                 return words
+            if following == "_":
+                if current is not None:
+                    words.append("".join(current))
+                    current = None
+                index += 2
+                continue
             escaped = _SPLIT_STRING_ESCAPES.get(following)
             if escaped is None:
                 return None
+            if current is None:
+                current = []
             current.append(escaped)
             index += 2
             continue
+        if current is None:
+            current = []
         current.append(char)
         index += 1
     if quote is not None:

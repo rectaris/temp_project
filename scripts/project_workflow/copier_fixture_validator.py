@@ -73,6 +73,7 @@ if __package__:
     # restating the rule, exactly as the checked execution graph does, so the
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
+    from .shell_functions import _split_string_command
     from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
     from .shell_lexical import NEWLINE, OPERATOR, Position, ShellLexicalError, Token, WORD
@@ -100,6 +101,7 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow import shell_execution, shell_functions, shell_lexical
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
+    from project_workflow.shell_functions import _split_string_command
     from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
     from project_workflow.shell_lexical import (
@@ -2268,8 +2270,8 @@ def _launched_command(literals: tuple[str | None, ...]) -> str | None:
     A launcher runs the command written after its own options, so a run whose
     own command word is a launcher names the command this checker reads behind
     it rather than no command at all. A command an `env` split string supplies
-    is named by the string's first word, because that is the command the
-    split runs.
+    is named by the command the string supplies, read after its own
+    assignments and options, because that is the command the split runs.
     """
 
     places, supplied = _command_word_reading(literals)
@@ -2923,13 +2925,13 @@ class _Fixture:
         single word. A name a `command -v` or `command -V` lookup writes is
         not a command either, because a lookup only prints a description of
         the named command and runs nothing. A command an `env` split string
-        supplies is one, read as the string's first word, because the split
-        runs that word as the command and the words written after the
-        string are its arguments. A command a fixture declares itself is
-        read as its own name, so an invocation under one of these names is
-        rejected whether the shell would run the builtin or the declared
-        body. The declaration itself writes no command, so a name that is
-        only declared is not one.
+        supplies is one, read as the command the string supplies after its
+        own assignments and options, because the split runs that command
+        and the words written after the string are its arguments. A command
+        a fixture declares itself is read as its own name, so an invocation
+        under one of these names is rejected whether the shell would run
+        the builtin or the declared body. The declaration itself writes no
+        command, so a name that is only declared is not one.
         """
 
         if self._unaccepted_commands is None:
@@ -6397,11 +6399,11 @@ def _command_word_reading(
     """Return one run's command-word places and the name a split string supplies.
 
     The places are read as `_command_word_places` reads them. The second
-    element is the first word of a split string an `env` option supplies
-    as the command it runs, when that command is written inside the
-    string rather than at a place of its own; it is ``None`` when the
-    final place's own literal names the command, or names nothing this
-    checker can read.
+    element is the command a split string an `env` option supplies,
+    read after the string's own assignments and options, when that
+    command is written inside the string rather than at a place of its
+    own; it is ``None`` when the final place's own literal names the
+    command, or names nothing this checker can read.
     """
 
     places: list[int] = []
@@ -6427,27 +6429,34 @@ def _command_word_reading(
                     if attached:
                         # The string rides inside the option word itself,
                         # so that word is the place the command is written
-                        # at, and its first word is the command. The string
-                        # is split as `env` splits it, so a quoted operand
-                        # inside it is one word, not several; a string
-                        # `env` would refuse, or an expansion leaves
-                        # unreadable, names no command here.
+                        # at, and the command the string supplies, read
+                        # after its own assignments and options, is that
+                        # command. The string is split as `env` splits
+                        # it, so a quoted operand inside it is one word,
+                        # not several; a string `env` would refuse, or an
+                        # expansion leaves unreadable, names no command
+                        # here.
                         words = _split_string_words(text or "")
-                        supplied = words[0] if words else None
+                        supplied = (
+                            _split_string_command(words)
+                            if words is not None
+                            else None
+                        )
                         break
                     # The following word is the string. A string of one
                     # word is read as the command word it names, and the
                     # walk continues from it as from any command word; a
-                    # string of more words names its first word as the
-                    # command, and the rest are that command's arguments
-                    # inside the string.
+                    # string of more words supplies the command read
+                    # after its own assignments and options, and the
+                    # rest are that command's arguments inside the
+                    # string.
                     place += 1
                     if place < len(literals):
                         operand = literals[place]
                         if operand is not None:
                             words = _split_string_words(operand)
                             if words is not None and len(words) > 1:
-                                supplied = words[0]
+                                supplied = _split_string_command(words)
                     break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):

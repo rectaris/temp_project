@@ -297,6 +297,31 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             "`select` loop",
         )
 
+    def test_a_separator_escape_ends_the_word_it_stands_in(self) -> None:
+        # Outside quotes, `\_` is an argument separator in `env`'s own
+        # splitting, not part of a word: `printf\_` supplies `printf`,
+        # so the word after the option is its argument, and inside the
+        # string an option's operand ends where the separator stands,
+        # so the word after it is the command the string supplies.
+        self.assertEqual(self.names("env -S 'printf\\_' select\n"), ())
+        self.assert_rejected(
+            'env -S "-u a\\_select printf" x\n',
+            "`select` loop",
+        )
+
+    def test_a_separator_escape_inside_double_quotes_is_a_space(self) -> None:
+        # Inside double quotes, `\_` reads as a space inside the word,
+        # so the quoted text is one operand of `-u` and the word after
+        # it is the command the string supplies.
+        self.assert_rejected(
+            'env -S "-u \\"FOO\\_BAR\\" select" x\n',
+            "`select` loop",
+        )
+        self.assertEqual(
+            self.names('env -S "-u \\"FOO\\_BAR\\" printf" ok\n'),
+            (),
+        )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

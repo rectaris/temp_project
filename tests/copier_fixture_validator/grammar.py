@@ -2127,6 +2127,38 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `unset`",
         )
 
+    def test_a_split_string_supplying_a_rejected_command_behind_its_options_is_rejected(
+        self,
+    ) -> None:
+        # The command a split string supplies is read after the string's
+        # own assignments and options, so a rejected command written
+        # behind one of them is the command `env` runs: `-u` takes `FOO`
+        # as the name it removes, and what follows it is the command, in
+        # the separate and attached spellings alike.
+        self.assert_rejected(
+            COMPLIANT + '\nenv -S "-u FOO unset" dest\n',
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + '\nenv --split-string="-u FOO unset" dest\n',
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + '\nenv -S "FOO=bar unset" dest\n',
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_split_string_supplying_an_accepted_command_behind_its_options_is_accepted(
+        self,
+    ) -> None:
+        # Read after its own options, the string supplies `printf`, so
+        # the `unset` written after the string is that command's
+        # argument, not a command of its own.
+        self.assert_accepted(COMPLIANT + '\nenv -S "-u FOO printf" unset\n')
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.
