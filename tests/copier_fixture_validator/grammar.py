@@ -2308,6 +2308,20 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `unset`",
         )
 
+    def test_a_word_of_nothing_but_unquoted_expansions_may_supply_no_word(self) -> None:
+        # An unset variable expands to nothing, so a word of nothing
+        # but unquoted expansions may not stand in the arguments at
+        # all, and which word an option before it takes as its operand
+        # cannot be known: `-u ${NAME} unset printf` settles no
+        # command. A quoted expansion always supplies its word, so
+        # there the string supplies `unset`.
+        self.assert_accepted(COMPLIANT + "\nenv -S '-u ${NAME} unset printf' dest\n")
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S '-u \"${NAME}\" unset printf' dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

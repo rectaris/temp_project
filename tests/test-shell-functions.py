@@ -403,6 +403,22 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
         self.assertEqual(self.names("env -S 'printf %s ${HOME}' select\n"), ())
         self.assertEqual(self.names("env -S '${HOME}' select dest\n"), ())
 
+    def test_a_word_of_nothing_but_unquoted_expansions_may_supply_no_word(self) -> None:
+        # An unset variable expands to nothing, so a word of nothing
+        # but unquoted expansions may not stand in the arguments at
+        # all: whether `-u` in `-u ${NAME} select printf` takes the
+        # expansion or `select` as its operand cannot be known, and
+        # the reading settles nothing. A quoted expansion always
+        # supplies its word, so there `select` is the command.
+        self.assertEqual(
+            self.names("env -S '-u ${NAME} select printf' ok\n"),
+            (),
+        )
+        self.assert_rejected(
+            "env -S '-u \"${NAME}\" select printf' ok\n",
+            "`select` loop",
+        )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

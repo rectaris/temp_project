@@ -74,6 +74,7 @@ if __package__:
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
     from .shell_functions import _EXPANSION_MARK
+    from .shell_functions import _VANISHING_WORD
     from .shell_functions import _long_option_name
     from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
@@ -103,6 +104,7 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
     from project_workflow.shell_functions import _EXPANSION_MARK
+    from project_workflow.shell_functions import _VANISHING_WORD
     from project_workflow.shell_functions import _long_option_name
     from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
@@ -6467,11 +6469,19 @@ def _split_string_stream_reading(
     index = 0
     while index < len(stream):
         word, place = stream[index]
+        if word == _VANISHING_WORD:
+            # Whether this word stands in the arguments at all is
+            # unknown, so every word after it may stand one place
+            # earlier than it is read here, and the stream names no
+            # command.
+            return None, None
         if word == OPTION_END:
             index += 1
             if index >= len(stream):
                 return None, None
             word, place = stream[index]
+            if word == _VANISHING_WORD:
+                return None, None
             if place is not None:
                 return place, None
             if _basename(word) in LAUNCHER_WORDS:
@@ -6497,6 +6507,8 @@ def _split_string_stream_reading(
                     continue
                 if index + 1 >= len(stream):
                     return None, None
+                if stream[index + 1][0] == _VANISHING_WORD:
+                    return None, None
                 nested = _split_string_words(stream[index + 1][0])
                 if nested is None:
                     return None, None
@@ -6506,6 +6518,8 @@ def _split_string_stream_reading(
                 continue
             index += 1
             if _launcher_option_takes_operand(launcher, word):
+                if index < len(stream) and stream[index][0] == _VANISHING_WORD:
+                    return None, None
                 index += 1
             continue
         if "=" in word:

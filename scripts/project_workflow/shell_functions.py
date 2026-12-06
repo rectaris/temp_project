@@ -361,6 +361,8 @@ _SPLIT_STRING_ESCAPES = {
 
 _EXPANSION_MARK = "\x00"
 
+_VANISHING_WORD = "\x01"
+
 _EXPANSION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -405,14 +407,18 @@ def _split_string_words(text: str) -> list[str] | None:
     its value as one word, never split again, so it is read as
     `_EXPANSION_MARK` standing in the word it appears in: the word's
     place and its literal parts stay known, and only a reading that
-    would have to name that word is left unsettled. The result is
-    ``None`` when `env` would refuse the string (an unknown escape, an
-    unterminated quote, a trailing backslash, or a `$` that is not a
-    `${NAME}` expansion).
+    would have to name that word is left unsettled. A word of nothing
+    but unquoted expansions may supply no word at all, as an unset
+    variable expands to nothing, so it is read as `_VANISHING_WORD`:
+    whether it stands in the arguments at all is unknown. The result
+    is ``None`` when `env` would refuse the string (an unknown
+    escape, an unterminated quote, a trailing backslash, or a `$`
+    that is not a `${NAME}` expansion).
     """
 
     words: list[str] = []
     current: list[str] | None = None
+    solid = False
     quote: str | None = None
     index = 0
     while index < len(text):
@@ -432,6 +438,7 @@ def _split_string_words(text: str) -> list[str] | None:
                 # string: `'FOO\' select BAR'` is one word whose value
                 # holds a quote, not a string that ends at the escape.
                 current.append(text[index + 1])
+                solid = True
                 index += 2
                 continue
             if char == quote:
@@ -444,6 +451,7 @@ def _split_string_words(text: str) -> list[str] | None:
                     if expansion is None:
                         return None
                     current.append(_EXPANSION_MARK)
+                    solid = True
                     index = expansion
                     continue
                 if char == "\\":
@@ -453,15 +461,18 @@ def _split_string_words(text: str) -> list[str] | None:
                     if escaped is None:
                         return None
                     current.append(escaped)
+                    solid = True
                     index += 2
                     continue
             current.append(char)
+            solid = True
             index += 1
             continue
         if char in " \t\n\r\v\f":
             if current is not None:
-                words.append("".join(current))
+                words.append("".join(current) if solid else _VANISHING_WORD)
                 current = None
+                solid = False
             index += 1
             continue
         if char == "#" and current is None:
@@ -470,6 +481,7 @@ def _split_string_words(text: str) -> list[str] | None:
             if current is None:
                 current = []
             quote = char
+            solid = True
             index += 1
             continue
         if char == "$":
@@ -487,12 +499,17 @@ def _split_string_words(text: str) -> list[str] | None:
             following = text[index + 1]
             if following == "c":
                 if current is not None:
-                    words.append("".join(current))
+                    words.append(
+                        "".join(current) if solid else _VANISHING_WORD
+                    )
                 return words
             if following == "_":
                 if current is not None:
-                    words.append("".join(current))
+                    words.append(
+                        "".join(current) if solid else _VANISHING_WORD
+                    )
                     current = None
+                    solid = False
                 index += 2
                 continue
             escaped = _SPLIT_STRING_ESCAPES.get(following)
@@ -501,16 +518,18 @@ def _split_string_words(text: str) -> list[str] | None:
             if current is None:
                 current = []
             current.append(escaped)
+            solid = True
             index += 2
             continue
         if current is None:
             current = []
         current.append(char)
+        solid = True
         index += 1
     if quote is not None:
         return None
     if current is not None:
-        words.append("".join(current))
+        words.append("".join(current) if solid else _VANISHING_WORD)
     return words
 
 
@@ -527,8 +546,9 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
     second element is ``None`` when the scan is complete, ``"operand"``
     when its last option still awaits the word it takes, ``"string"``
     when a nested split-string option ends the scan still awaiting its
-    string, and ``"unknown"`` when the word in command position is an
-    expansion, whose value only the environment knows; `env` takes an
+    string, and ``"unknown"`` when a word the scan must step over is
+    an expansion or a word that may not stand in the arguments at
+    all, so which word the command is cannot be known; `env` takes an
     owed operand or string from the arguments written after the
     string, so a scan that ends owing either is not finished.
     """
@@ -537,10 +557,15 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
     index = 0
     while index < len(stream):
         word = stream[index]
+        if word == _VANISHING_WORD:
+            # Whether this word stands in the arguments at all is
+            # unknown, so every word after it may stand one place
+            # earlier than it is read here, and no reading is settled.
+            return None, "unknown"
         if word == "--":
             if index + 1 < len(stream):
                 following = stream[index + 1]
-                if _EXPANSION_MARK in following:
+                if following == _VANISHING_WORD or _EXPANSION_MARK in following:
                     return None, "unknown"
                 return following, None
             return None, None
@@ -560,6 +585,8 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                     index += 1
                     continue
                 if index + 1 < len(stream):
+                    if stream[index + 1] == _VANISHING_WORD:
+                        return None, "unknown"
                     index += 2
                     continue
                 return None, "operand"
@@ -571,6 +598,8 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                     stream[index : index + 1] = nested
                     continue
                 if index + 1 < len(stream):
+                    if stream[index + 1] == _VANISHING_WORD:
+                        return None, "unknown"
                     nested = _split_string_words(stream[index + 1])
                     if nested is None:
                         return None, None
@@ -604,6 +633,8 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                         spliced = True
                         break
                     if index + 1 < len(stream):
+                        if stream[index + 1] == _VANISHING_WORD:
+                            return None, "unknown"
                         nested = _split_string_words(stream[index + 1])
                         if nested is None:
                             return None, None
@@ -615,6 +646,8 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                 continue
             if skip_next:
                 if index + 1 < len(stream):
+                    if stream[index + 1] == _VANISHING_WORD:
+                        return None, "unknown"
                     index += 2
                     continue
                 return None, "operand"
