@@ -122,6 +122,323 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
         )
         self.assertEqual(self.names(source), ("f", "g"))
 
+    def test_a_select_loop_is_rejected_naming_the_loop(self) -> None:
+        for source in (
+            "select dest in one two; do\n  printf %s \"$dest\"\n  break\ndone\n",
+            "command select dest in one; do :; done\n",
+        ):
+            with self.subTest(source=source):
+                self.assert_rejected(source, "`select` loop")
+
+    def test_a_command_lookup_runs_no_rejected_command(self) -> None:
+        # `command -v` and `command -V` only print a description of the
+        # named command, so a lookup of `select` or `eval` runs neither.
+        # A redirection written before the name, numbered or not, only
+        # redirects the description the lookup prints.
+        for source in (
+            "command -v select\n",
+            "command -V select\n",
+            "command -v eval\n",
+            "command -v >/dev/null select\n",
+            "command >/dev/null -v select\n",
+            "command -v 2>/dev/null select\n",
+            "command -v 2>/dev/null eval\n",
+            "command 2>/dev/null -v select\n",
+            "f() {\n  command -v select\n}\n",
+            "f() {\n  command -v >/dev/null select\n}\n",
+            "f() {\n  command -v 2>/dev/null select\n}\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_launcher_option_operand_runs_no_rejected_command(self) -> None:
+        # The word an option of a transparent prefix takes as its operand
+        # names no command: `env -u select printf` runs `printf`, because
+        # `select` is the name `-u` removes from the environment, and
+        # `exec -a select printf` runs `printf` under the name `select`.
+        for source in (
+            "env -u select printf %s ok\n",
+            "env --unset select printf %s ok\n",
+            "env -uselect printf %s ok\n",
+            "exec -a select printf %s ok\n",
+            "exec -aselect printf %s ok\n",
+            "env -u eval printf %s ok\n",
+            "f() {\n  env -u select printf %s ok\n}\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_command_after_a_launcher_option_operand_is_still_rejected(
+        self,
+    ) -> None:
+        # Once the option's operand is consumed, the next word is the
+        # command the prefix runs, so a loop written there is a loop.
+        self.assert_rejected(
+            "env -u FOO select dest in one; do :; done\n",
+            "`select` loop",
+        )
+        self.assert_rejected(
+            "env select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
+    def test_an_attached_split_string_supplies_the_command(self) -> None:
+        # The string attached to `env`'s split-string option supplies the
+        # command the prefix runs, so the word after the option is that
+        # command's argument: `env -Sprintf select` prints `select`, it
+        # opens no `select` loop, in either spelling of the option.
+        for source in (
+            "env -Sprintf select\n",
+            "env --split-string=printf select\n",
+            "f() {\n  env -Sprintf select\n}\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_separate_split_string_supplies_the_command_after_its_options(
+        self,
+    ) -> None:
+        # A split string written as the following word is read as its own
+        # words: its environment options and their operands come first,
+        # and the first word after them is the command the prefix runs.
+        # `env -S "-u FOO printf" select` runs `printf` with `select` as
+        # its argument, so it opens no `select` loop, in either spelling
+        # of the option.
+        for source in (
+            'env -S "-u FOO printf" select\n',
+            'env --split-string "-u FOO printf" select\n',
+            'env -S "FOO=bar printf" select\n',
+            'f() {\n  env -S "-u FOO printf" select\n}\n',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ("f",) if source.startswith("f()") else ())
+
+    def test_a_separate_split_string_naming_a_rejected_command_is_rejected(
+        self,
+    ) -> None:
+        # The command a separate split string supplies is the command
+        # `env` runs, even when environment options precede it inside the
+        # string, so a string naming a rejected command is rejected.
+        self.assert_rejected('env -S "select dest" x\n', "`select` loop")
+        self.assert_rejected('env -S "-u FOO eval" x\n', "dynamic `eval` command")
+
+    def test_a_separate_split_string_without_a_command_keeps_the_following_word(
+        self,
+    ) -> None:
+        # A split string of only environment options supplies no command,
+        # so the word written after it is the command the prefix runs:
+        # an ordinary command there is accepted, and a loop written there
+        # is still a loop.
+        self.assertEqual(self.names('env -S "-u FOO" printf select\n'), ())
+        self.assert_rejected(
+            'env -S "-u FOO" select dest in one; do :; done\n',
+            "`select` loop",
+        )
+
+    def test_a_whitespace_only_attached_split_string_supplies_no_command(
+        self,
+    ) -> None:
+        # A split string of only whitespace splits into no words, so it
+        # supplies no command and raises nothing: the word written after
+        # the option is the command the prefix runs, and a word after
+        # that is its argument, in either spelling of the option.
+        for source in (
+            "env -S' ' printf select\n",
+            "env --split-string=' ' printf select\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ())
+
+    def test_a_command_after_a_whitespace_only_split_string_is_still_rejected(
+        self,
+    ) -> None:
+        # The whitespace-only string supplies no command, so a loop
+        # written after the option is the command the prefix runs.
+        self.assert_rejected(
+            "env -S' ' select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
+    def test_an_attached_split_string_naming_a_rejected_command_is_rejected(
+        self,
+    ) -> None:
+        # The attached string's first word is the command `env` runs, so
+        # a string naming a rejected command is rejected attached, too.
+        self.assert_rejected("env -Sselect dest in one; do :; done\n", "`select` loop")
+        self.assert_rejected("env --split-string=eval x\n", "dynamic `eval` command")
+
+    def test_a_quoted_split_string_operand_is_one_word(self) -> None:
+        # `env` splits its string with its own quoting, so the operand
+        # of `-u` in `"-u 'FOO select BAR' printf"` is the single word
+        # `FOO select BAR` and `printf` is the command the string
+        # supplies: the `select` inside the quotes is operand text, not
+        # a loop, in the separate and attached spellings alike.
+        for source in (
+            'env -S "-u \'FOO select BAR\' printf" ok\n',
+            'env --split-string "-u \'FOO select BAR\' printf" ok\n',
+            'env "-S-u \'FOO select BAR\' printf" ok\n',
+            'env --split-string="-u \'FOO select BAR\' printf" ok\n',
+            'env -S "-u \\"FOO select BAR\\" printf" ok\n',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ())
+
+    def test_a_quoted_command_inside_a_split_string_is_still_rejected(
+        self,
+    ) -> None:
+        # Quoting inside the string groups words without hiding the
+        # command they spell: a command name assembled from quoted
+        # pieces, or written inside quotes of its own, is the command
+        # `env` runs and is rejected as before.
+        self.assert_rejected("env -S \"s'elect' dest\" x\n", "`select` loop")
+        self.assert_rejected("env -S \"'eval' x\" y\n", "dynamic `eval` command")
+        self.assert_rejected(
+            "env -S \"-u 'FOO BAR' select\" x\n",
+            "`select` loop",
+        )
+
+    def test_a_separator_escape_ends_the_word_it_stands_in(self) -> None:
+        # Outside quotes, `\_` is an argument separator in `env`'s own
+        # splitting, not part of a word: `printf\_` supplies `printf`,
+        # so the word after the option is its argument, and inside the
+        # string an option's operand ends where the separator stands,
+        # so the word after it is the command the string supplies.
+        self.assertEqual(self.names("env -S 'printf\\_' select\n"), ())
+        self.assert_rejected(
+            'env -S "-u a\\_select printf" x\n',
+            "`select` loop",
+        )
+
+    def test_a_separator_escape_inside_double_quotes_is_a_space(self) -> None:
+        # Inside double quotes, `\_` reads as a space inside the word,
+        # so the quoted text is one operand of `-u` and the word after
+        # it is the command the string supplies.
+        self.assert_rejected(
+            'env -S "-u \\"FOO\\_BAR\\" select" x\n',
+            "`select` loop",
+        )
+        self.assertEqual(
+            self.names('env -S "-u \\"FOO\\_BAR\\" printf" ok\n'),
+            (),
+        )
+
+    def test_a_hash_escape_is_a_word_character(self) -> None:
+        # `\#` reads as a hash inside the word it stands in, not as the
+        # comment an unquoted `#` at a word's start would open, so the
+        # string still supplies `printf` and the word after the option
+        # is its argument.
+        self.assertEqual(self.names("env -S 'printf \\#foo' select\n"), ())
+        self.assertEqual(self.names("env -S 'printf a\\#b' select\n"), ())
+
+    def test_a_split_string_ending_on_an_option_takes_its_operand_from_the_following_words(
+        self,
+    ) -> None:
+        # A split string that ends with an option still owing its
+        # operand takes that operand from the words written after the
+        # string, as `env` takes it from its remaining arguments:
+        # `env -S '-u' select printf` removes `select` from the
+        # environment and runs `printf`, in the separate and attached
+        # spellings alike. The word after the operand is the command,
+        # and a loop written there is still a loop.
+        self.assertEqual(self.names("env -S '-u' select printf\n"), ())
+        self.assertEqual(self.names('env "-S-u" select printf\n'), ())
+        self.assert_rejected(
+            "env -S '-u' printf select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
+    def test_a_nested_split_string_at_the_end_of_a_split_string(self) -> None:
+        # A split string that ends with a nested split-string option
+        # takes its string from the words written after it, and that
+        # string supplies the command the prefix runs.
+        self.assertEqual(self.names("env -S '-S' printf select\n"), ())
+        self.assert_rejected("env -S '-S' select dest\n", "`select` loop")
+
+    def test_an_escaped_quote_inside_single_quotes_does_not_close_the_string(
+        self,
+    ) -> None:
+        # Inside single quotes `env` still reads `\'` and `\\` as the
+        # character they escape, so `'FOO\' select BAR'` is one word
+        # holding a quote — the operand of `-u` — and the string
+        # supplies `printf`; the word written after the option is that
+        # command's argument, not a loop of its own.
+        self.assertEqual(
+            self.names("env -S \"-u 'FOO\\' select BAR' printf\" select\n"),
+            (),
+        )
+
+    def test_every_documented_whitespace_separates_split_string_words(self) -> None:
+        # `env` treats carriage returns, vertical tabs, and form feeds
+        # as word separators in a split string, like spaces, tabs, and
+        # newlines, so each of these strings supplies `printf` after
+        # the `-u` option and its operand, and the word written after
+        # the option is that command's argument.
+        for separator in ("\r", "\v", "\f"):
+            self.assertEqual(
+                self.names(f"env -S '-u FOO{separator}printf' select\n"),
+                (),
+            )
+
+    def test_an_unambiguous_long_option_abbreviation_takes_its_operand(self) -> None:
+        # GNU programs accept an abbreviation of a long option when it
+        # matches exactly one of them, so `--un` is `--unset` and the
+        # word after it is that option's operand, not the command:
+        # `env --un select printf` runs `printf`. The abbreviation of
+        # `--split-string` supplies its string the same way.
+        self.assertEqual(self.names("env --un select printf\n"), ())
+        self.assertEqual(self.names("env --sp printf select\n"), ())
+        self.assert_rejected(
+            "env --un printf select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
+    def test_an_expansion_in_a_split_strings_arguments_keeps_its_command(self) -> None:
+        # A `${NAME}` expansion is replaced by its value as one word,
+        # so a string whose command stands before the expansion still
+        # supplies that command, and the word written after the option
+        # is its argument: `env -S 'printf %s ${HOME}' select` runs
+        # `printf`. An expansion in command position names a command
+        # this reader cannot know, and the words after it are that
+        # command's arguments, not a command of their own.
+        self.assertEqual(self.names("env -S 'printf %s ${HOME}' select\n"), ())
+        self.assertEqual(self.names("env -S '${HOME}' select dest\n"), ())
+
+    def test_a_word_of_nothing_but_unquoted_expansions_may_supply_no_word(self) -> None:
+        # An unset variable expands to nothing, so a word of nothing
+        # but unquoted expansions may not stand in the arguments at
+        # all: whether `-u` in `-u ${NAME} select printf` takes the
+        # expansion or `select` as its operand cannot be known, and
+        # the reading settles nothing. A quoted expansion always
+        # supplies its word, so there `select` is the command.
+        self.assertEqual(
+            self.names("env -S '-u ${NAME} select printf' ok\n"),
+            (),
+        )
+        self.assert_rejected(
+            "env -S '-u \"${NAME}\" select printf' ok\n",
+            "`select` loop",
+        )
+
+    def test_an_expansion_in_an_option_name_leaves_the_scan_unknown(self) -> None:
+        # An expansion standing in an option's name leaves which
+        # option it is unknown, so the string settles no command and
+        # the word written after the option is not read as one:
+        # `env -S '-${OPT} printf' select` may run `printf` through an
+        # option this reader cannot name.
+        self.assertEqual(self.names("env -S '-${OPT} printf' select\n"), ())
+        self.assertEqual(self.names("env -S '--${OPT} printf' select\n"), ())
+
+    def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
+        # The descriptor and its redirection are consumed, but the word
+        # after them keeps its own role: a `select` written there without
+        # a lookup option is a loop, and an `eval` behind a plain prefix
+        # still runs.
+        self.assert_rejected(
+            "command 2>/dev/null select dest in one; do :; done\n",
+            "`select` loop",
+        )
+        self.assert_rejected("builtin 2>/dev/null eval\n", "dynamic `eval` command")
+
     def test_command_preceding_a_subshell_is_not_a_declaration(self) -> None:
         self.assertEqual(self.names("if ( x ); then y; fi\nf() { :; }\n"), ("f",))
 

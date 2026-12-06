@@ -35,6 +35,7 @@ from project_workflow.copier_fixture_validator import (  # noqa: E402
     RULE_RELEASE_PATH,
     RULE_STATE_ORDER,
     RULE_STRUCTURE,
+    RULE_UNACCEPTED_COMMAND,
     RULE_UNRESOLVED_DISPATCH,
     RULE_UPDATE_CHILD,
     RULE_VERSION_COMMIT,
