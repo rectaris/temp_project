@@ -359,6 +359,31 @@ _SPLIT_STRING_ESCAPES = {
 }
 
 
+_EXPANSION_MARK = "\x00"
+
+_EXPANSION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _expansion_end(text: str, index: int) -> int | None:
+    """Return where the expansion at one `$` ends, or None when it is none.
+
+    `env` supports only the `${NAME}` expansion, with a name of
+    letters, digits, and underscores that does not start with a digit;
+    any other `$` — a bare `$NAME`, an empty or unterminated brace, a
+    name with other characters — is a string `env` refuses.
+    """
+
+    if index + 1 >= len(text) or text[index + 1] != "{":
+        return None
+    match = _EXPANSION_NAME.match(text, index + 2)
+    if match is None:
+        return None
+    end = match.end()
+    if end >= len(text) or text[end] != "}":
+        return None
+    return end + 1
+
+
 def _split_string_words(text: str) -> list[str] | None:
     """Split one `env -S` string into the words `env` itself reads.
 
@@ -376,10 +401,14 @@ def _split_string_words(text: str) -> list[str] | None:
     while inside double quotes it reads as a space inside the word.
     A plain whitespace split breaks a quoted operand such as
     `'FOO select BAR'` into pieces and mistakes one piece for the
-    command the string supplies. The result is ``None`` when `env`
-    would refuse the string (an unknown escape, an unterminated quote,
-    a trailing backslash) or when a `${...}` expansion, whose value
-    only the environment knows, leaves a word this reader cannot know.
+    command the string supplies. A `${NAME}` expansion is replaced by
+    its value as one word, never split again, so it is read as
+    `_EXPANSION_MARK` standing in the word it appears in: the word's
+    place and its literal parts stay known, and only a reading that
+    would have to name that word is left unsettled. The result is
+    ``None`` when `env` would refuse the string (an unknown escape, an
+    unterminated quote, a trailing backslash, or a `$` that is not a
+    `${NAME}` expansion).
     """
 
     words: list[str] = []
@@ -411,7 +440,12 @@ def _split_string_words(text: str) -> list[str] | None:
                 continue
             if quote == '"':
                 if char == "$":
-                    return None
+                    expansion = _expansion_end(text, index)
+                    if expansion is None:
+                        return None
+                    current.append(_EXPANSION_MARK)
+                    index = expansion
+                    continue
                 if char == "\\":
                     if index + 1 >= len(text):
                         return None
@@ -439,7 +473,14 @@ def _split_string_words(text: str) -> list[str] | None:
             index += 1
             continue
         if char == "$":
-            return None
+            expansion = _expansion_end(text, index)
+            if expansion is None:
+                return None
+            if current is None:
+                current = []
+            current.append(_EXPANSION_MARK)
+            index = expansion
+            continue
         if char == "\\":
             if index + 1 >= len(text):
                 return None
@@ -484,10 +525,12 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
     as `env` splices them into its arguments. The first element of the
     result is that command, or ``None`` when the scan names none. The
     second element is ``None`` when the scan is complete, ``"operand"``
-    when its last option still awaits the word it takes, and
-    ``"string"`` when a nested split-string option ends the scan still
-    awaiting its string; `env` takes both from the arguments written
-    after the string, so a scan that ends owing either is not finished.
+    when its last option still awaits the word it takes, ``"string"``
+    when a nested split-string option ends the scan still awaiting its
+    string, and ``"unknown"`` when the word in command position is an
+    expansion, whose value only the environment knows; `env` takes an
+    owed operand or string from the arguments written after the
+    string, so a scan that ends owing either is not finished.
     """
 
     stream = list(words)
@@ -496,13 +539,18 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
         word = stream[index]
         if word == "--":
             if index + 1 < len(stream):
-                return stream[index + 1], None
+                following = stream[index + 1]
+                if _EXPANSION_MARK in following:
+                    return None, "unknown"
+                return following, None
             return None, None
         if ASSIGNMENT_PATTERN.match(word) is not None:
             index += 1
             continue
         if word.startswith("--"):
             name, separator, attached = word.partition("=")
+            if _EXPANSION_MARK in name:
+                return None, None
             resolved = _long_option_name(
                 name,
                 frozenset({"--unset", "--chdir", "--split-string"}),
@@ -536,6 +584,13 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
             skip_next = False
             spliced = False
             for position, letter in enumerate(letters):
+                if letter == _EXPANSION_MARK:
+                    # The expansion stands where an option letter is
+                    # read, so which option this word is cannot be
+                    # known; an expansion after an operand or split
+                    # letter is never reached, as that letter's own
+                    # reading consumes the rest of the word first.
+                    return None, None
                 if letter in ("u", "C"):
                     skip_next = position == len(letters) - 1
                     break
@@ -565,19 +620,15 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                 return None, "operand"
             index += 1
             continue
+        if _EXPANSION_MARK in word:
+            # The word in command position is an expansion or carries
+            # one, so the command it names cannot be known, but its
+            # place is: the scan reports it as unknown rather than
+            # commandless, so the words after it are not read as a
+            # command of their own.
+            return None, "unknown"
         return word, None
     return None, None
-
-
-def _split_string_command(words: list[str]) -> str | None:
-    """Return the command a split string supplies, or None when it supplies none.
-
-    The words are scanned as `_split_string_scan` scans them; a scan
-    that ends still owing an operand or a nested string names no
-    command inside the string itself.
-    """
-
-    return _split_string_scan(words)[0]
 
 
 class _Walker:
@@ -895,6 +946,13 @@ class _Walker:
                         f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
                         token,
                     )
+                self.expect_command = False
+                return True
+            if pending == "unknown":
+                # The command is an expansion: its name cannot be
+                # known, but its place is, so the words written after
+                # the option are its arguments, not a command of
+                # their own.
                 self.expect_command = False
                 return True
             if pending is None:

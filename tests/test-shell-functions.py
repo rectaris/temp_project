@@ -392,6 +392,17 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             "`select` loop",
         )
 
+    def test_an_expansion_in_a_split_strings_arguments_keeps_its_command(self) -> None:
+        # A `${NAME}` expansion is replaced by its value as one word,
+        # so a string whose command stands before the expansion still
+        # supplies that command, and the word written after the option
+        # is its argument: `env -S 'printf %s ${HOME}' select` runs
+        # `printf`. An expansion in command position names a command
+        # this reader cannot know, and the words after it are that
+        # command's arguments, not a command of their own.
+        self.assertEqual(self.names("env -S 'printf %s ${HOME}' select\n"), ())
+        self.assertEqual(self.names("env -S '${HOME}' select dest\n"), ())
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

@@ -73,6 +73,7 @@ if __package__:
     # restating the rule, exactly as the checked execution graph does, so the
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
+    from .shell_functions import _EXPANSION_MARK
     from .shell_functions import _long_option_name
     from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
@@ -101,6 +102,7 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow import shell_execution, shell_functions, shell_lexical
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
+    from project_workflow.shell_functions import _EXPANSION_MARK
     from project_workflow.shell_functions import _long_option_name
     from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
@@ -6415,6 +6417,32 @@ def _word_items(
     return items
 
 
+def _option_name_expands(launcher: str, word: str) -> bool:
+    """Report whether an expansion stands in one option word's name.
+
+    An expansion in the operand an option carries attached leaves the
+    option itself known; one among the letters that name the option —
+    in a long name before its `=`, or in a bundle before its first
+    operand-taking or split-string letter — leaves the option itself
+    unknown, so no reading of the word can settle what it does.
+    """
+
+    if word.startswith("--"):
+        return _EXPANSION_MARK in word.partition("=")[0]
+    operand_letters = LAUNCHER_OPERAND_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )[0]
+    split_letters = LAUNCHER_SPLIT_STRING_OPTIONS.get(
+        launcher, (frozenset(), frozenset())
+    )[0]
+    for letter in word[1:]:
+        if letter == _EXPANSION_MARK:
+            return True
+        if letter in operand_letters or letter in split_letters:
+            return False
+    return False
+
+
 def _split_string_stream_reading(
     items: list[tuple[str, int | None]], launcher: str
 ) -> tuple[int | None, str | None]:
@@ -6450,8 +6478,12 @@ def _split_string_stream_reading(
                 launcher = _basename(word)
                 index += 1
                 continue
+            if _EXPANSION_MARK in word:
+                return None, None
             return None, word
         if word.startswith(OPTION_MARK):
+            if _option_name_expands(launcher, word):
+                return None, None
             split = _split_string_operand(launcher, word)
             if split is not None:
                 attached, text = split
@@ -6477,10 +6509,14 @@ def _split_string_stream_reading(
                 index += 1
             continue
         if "=" in word:
+            if _EXPANSION_MARK in word.partition("=")[0]:
+                return None, None
             index += 1
             continue
         if place is not None:
             return place, None
+        if _EXPANSION_MARK in word:
+            return None, None
         if _basename(word) in LAUNCHER_WORDS:
             launcher = _basename(word)
             index += 1

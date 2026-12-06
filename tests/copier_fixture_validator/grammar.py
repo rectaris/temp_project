@@ -2294,6 +2294,20 @@ class UnacceptedCommandTest(ContractSupportTest):
             "writes the command `unset`",
         )
 
+    def test_an_expansion_in_a_split_string_keeps_the_words_around_it(self) -> None:
+        # A `${NAME}` expansion is replaced by its value as one word:
+        # a command written before it still supplies the command, an
+        # assignment whose value expands is still an assignment, and
+        # an expansion in command position names a command this
+        # checker cannot know, whose arguments follow it.
+        self.assert_accepted(COMPLIANT + "\nenv -S 'printf %s ${HOME}' unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv -S '${HOME}' unset dest\n")
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S 'FOO=${HOME} unset' dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.
