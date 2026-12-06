@@ -745,6 +745,11 @@ def main() -> int:
         action="store_true",
         help="validate committed parallel execution group descriptions",
     )
+    parser.add_argument(
+        "--check-plan-id-uniqueness",
+        action="store_true",
+        help="validate only that no plan id names two different plan files",
+    )
     args = parser.parse_args()
     if args.print_owner_boundaries is not None:
         try:
@@ -842,6 +847,10 @@ def main() -> int:
     if args.check_execution_groups:
         lint_execution_groups()
         print("execution group lint passed")
+        return 0
+    if args.check_plan_id_uniqueness:
+        lint_plan_id_uniqueness()
+        print("plan id uniqueness lint passed")
         return 0
     lint_plan_index()
     lint_checked_index()
