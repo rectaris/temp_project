@@ -3730,6 +3730,37 @@ def check_checked_index() -> None:
         fail(str(exc))
 
 
+def check_plan_id_uniqueness() -> None:
+    """Apply the shared plan-id uniqueness check to this repository itself.
+
+    The shared linter's default run covers generated projects, but root
+    validation never invoked it for this repository's own plan tree: the
+    only shared-linter call here used --print-owner-boundaries, which
+    returns before the uniqueness check. Run that one check on its own,
+    with this repository as the working directory, so a duplicate plan id
+    introduced by an independent clone fails root validation as well. The
+    shared check keeps the recorded legacy collision pairs as its only
+    exceptions.
+    """
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
+            "--check-plan-id-uniqueness",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode:
+        fail(
+            "shared plan-id uniqueness check refused this repository: "
+            + (completed.stderr.strip() or completed.stdout.strip())
+        )
+
+
 def execution_group_members() -> dict[str, str]:
     """Return every enrolled member plan path mapped to its group description."""
 
@@ -4285,6 +4316,7 @@ def main() -> int:
     check_execution_groups()
     check_active_plans()
     check_checked_index()
+    check_plan_id_uniqueness()
     print("root agent policy check passed")
     return 0
 

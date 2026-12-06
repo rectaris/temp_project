@@ -29,6 +29,42 @@ CHECKED_DIR = ROOT / "docs/plan/checked"
 REPLANNED_DIR = ROOT / "docs/plan/replanned"
 OPEN_PLAN_DIRS = [ACTIVE_DIR, BACKLOG_DIR, SHELVED_DIR]
 PLAN_DIRS = [*OPEN_PLAN_DIRS, CHECKED_DIR, REPLANNED_DIR]
+# Directories whose files are plans in their own right, each owning its
+# identifier. Replanned records are lineage records of a source plan: they
+# deliberately carry the source plan's identifier and basename while the
+# source plan still exists, and the replanned index lint validates them by
+# source, contract, and successors instead. The identifier uniqueness lint
+# therefore covers only these directories.
+PLAN_ID_OWNING_DIRS = [*OPEN_PLAN_DIRS, CHECKED_DIR]
+
+# Historical record of the one plan-id collision that predates the uniqueness
+# lint: in October 2026 two independent lines of work each completed a plan
+# under 411, 412, and 413, and both checked files were kept (the checked index
+# points at the first of each pair). Completed records are never renumbered,
+# so the uniqueness lint accepts exactly these pairs of paths and nothing
+# else: a third file for one of these ids, or either path replaced by a
+# different file, is a new collision and fails. A project whose tree does not
+# contain these exact paths is unaffected.
+LEGACY_PLAN_ID_COLLISION_FILES: dict[int, frozenset[str]] = {
+    411: frozenset(
+        {
+            "docs/plan/checked/2026/10/01-15/411-discover-read-only-capabilities-through-registry.md",
+            "docs/plan/checked/2026/10/16-31/411-publish-advisory-python-scope-diagnostics.md",
+        }
+    ),
+    412: frozenset(
+        {
+            "docs/plan/checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md",
+            "docs/plan/checked/2026/10/16-31/412-correct-public-scope-diagnostic-runtime-boundary.md",
+        }
+    ),
+    413: frozenset(
+        {
+            "docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md",
+            "docs/plan/checked/2026/10/16-31/413-resolve-pr43-public-base-conflicts.md",
+        }
+    ),
+}
 
 REQUIRED_FIELDS = (
     "status",
@@ -2318,6 +2354,32 @@ def _plan_paths_for_id(plan_id: str) -> list[Path]:
         )
         paths.extend(directory.glob(pattern))
     return paths
+
+
+def plan_files_by_id() -> dict[int, list[str]]:
+    """Map every plan identifier to the distinct plan files carrying it.
+
+    The mapping keeps duplicates visible, unlike plan_ids(), so callers can
+    refuse a tree where one identifier names two different plans. Paths are
+    repository-relative POSIX strings, sorted for stable reporting. Only
+    PLAN_ID_OWNING_DIRS are scanned: replanned lineage records share their
+    source plan's identifier by design and are excluded.
+    """
+
+    files: dict[int, list[str]] = {}
+    for directory in PLAN_ID_OWNING_DIRS:
+        if not directory.exists():
+            continue
+        pattern = (
+            "**/[0-9][0-9][0-9]-*.md"
+            if directory == CHECKED_DIR
+            else "[0-9][0-9][0-9]-*.md"
+        )
+        for path in directory.glob(pattern):
+            files.setdefault(int(path.name[:3]), []).append(
+                path.relative_to(ROOT).as_posix()
+            )
+    return {plan_id: sorted(paths) for plan_id, paths in sorted(files.items())}
 
 
 def check_promotion(plan_id: str, source: str, destination: str) -> None:
