@@ -2072,6 +2072,25 @@ class UnacceptedCommandTest(ContractSupportTest):
             COMPLIANT + '\nenv --split-string "-u FOO printf" select\n'
         )
 
+    def test_a_quoted_split_string_operand_is_one_word(self) -> None:
+        # `env` splits its string with its own quoting, so the operand
+        # of `-u` in `"-u 'FOO select BAR' printf"` is the single word
+        # `FOO select BAR` and `printf` is the command it supplies: the
+        # `select` inside the quotes is operand text, not a loop, in the
+        # separate and attached spellings alike.
+        self.assert_accepted(
+            COMPLIANT + '\nenv -S "-u \'FOO select BAR\' printf" ok\n'
+        )
+        self.assert_accepted(
+            COMPLIANT + '\nenv --split-string "-u \'FOO select BAR\' printf" ok\n'
+        )
+        self.assert_accepted(
+            COMPLIANT + '\nenv "-S-u \'FOO select BAR\' printf" ok\n'
+        )
+        self.assert_accepted(
+            COMPLIANT + '\nenv --split-string="-u \'FOO select BAR\' printf" ok\n'
+        )
+
     def test_a_whitespace_only_split_string_supplies_no_command(
         self,
     ) -> None:

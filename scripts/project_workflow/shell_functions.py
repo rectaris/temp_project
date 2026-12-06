@@ -313,6 +313,102 @@ def _split_string_is_separate(prefix: str, written: str) -> bool:
     return False
 
 
+_SPLIT_STRING_ESCAPES = {
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "$": "$",
+}
+
+
+def _split_string_words(text: str) -> list[str] | None:
+    """Split one `env -S` string into the words `env` itself reads.
+
+    `env` splits the string with rules of its own, not the shell's and
+    not plain whitespace. Single quotes group literally, with no escape
+    read inside them. Double quotes group, with escapes still read
+    inside them. An unquoted backslash reads the escape that follows
+    it, and `\\c` ends the string where it stands. An unquoted `#` at
+    the start of a word comments out the rest of the string. A plain
+    whitespace split breaks a quoted operand such as
+    `'FOO select BAR'` into pieces and mistakes one piece for the
+    command the string supplies. The result is ``None`` when `env`
+    would refuse the string (an unknown escape, an unterminated quote,
+    a trailing backslash) or when a `${...}` expansion, whose value
+    only the environment knows, leaves a word this reader cannot know.
+    """
+
+    words: list[str] = []
+    current: list[str] | None = None
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if current is None:
+                current = []
+            if char == quote:
+                quote = None
+                index += 1
+                continue
+            if quote == '"':
+                if char == "$":
+                    return None
+                if char == "\\":
+                    if index + 1 >= len(text):
+                        return None
+                    escaped = _SPLIT_STRING_ESCAPES.get(text[index + 1])
+                    if escaped is None:
+                        return None
+                    current.append(escaped)
+                    index += 2
+                    continue
+            current.append(char)
+            index += 1
+            continue
+        if char in " \t\n":
+            if current is not None:
+                words.append("".join(current))
+                current = None
+            index += 1
+            continue
+        if char == "#" and current is None:
+            break
+        if current is None:
+            current = []
+        if char in "'\"":
+            quote = char
+            index += 1
+            continue
+        if char == "$":
+            return None
+        if char == "\\":
+            if index + 1 >= len(text):
+                return None
+            following = text[index + 1]
+            if following == "c":
+                words.append("".join(current))
+                return words
+            escaped = _SPLIT_STRING_ESCAPES.get(following)
+            if escaped is None:
+                return None
+            current.append(escaped)
+            index += 2
+            continue
+        current.append(char)
+        index += 1
+    if quote is not None:
+        return None
+    if current is not None:
+        words.append("".join(current))
+    return words
+
+
 def _split_string_command(words: list[str]) -> str | None:
     """Return the command a split string supplies, or None when it supplies none.
 
@@ -340,9 +436,9 @@ def _split_string_command(words: list[str]) -> str | None:
                 continue
             if name == "--split-string":
                 if separator:
-                    return _split_string_command(attached.split())
+                    return _split_string_supplied(attached)
                 if index + 1 < len(words):
-                    return _split_string_command(words[index + 1].split())
+                    return _split_string_supplied(words[index + 1])
                 return None
             index += 1
             continue
@@ -356,14 +452,30 @@ def _split_string_command(words: list[str]) -> str | None:
                 if letter == "S":
                     attached = letters[position + 1 :]
                     if attached:
-                        return _split_string_command(attached.split())
+                        return _split_string_supplied(attached)
                     if index + 1 < len(words):
-                        return _split_string_command(words[index + 1].split())
+                        return _split_string_supplied(words[index + 1])
                     return None
             index += 2 if skip_next else 1
             continue
         return word
     return None
+
+
+def _split_string_supplied(text: str) -> str | None:
+    """Return the command one split string supplies, splitting it as `env` does.
+
+    The string is split with `_split_string_words` before its command
+    is read, so a quoted or escaped piece of an option's operand is
+    never mistaken for that command. A string `env` would refuse, or
+    one an expansion leaves unreadable, supplies no command this
+    reader can name.
+    """
+
+    words = _split_string_words(text)
+    if words is None:
+        return None
+    return _split_string_command(words)
 
 
 class _Walker:
@@ -696,7 +808,7 @@ class _Walker:
                     # it opens no `select` loop. A rejected word supplied
                     # as that command is still rejected, as it is written
                     # separately.
-                    supplied = _split_string_command(attached.split())
+                    supplied = _split_string_supplied(attached)
                     if supplied is not None:
                         if supplied in REJECTED_COMMAND_WORDS:
                             raise self.fail(
@@ -724,7 +836,7 @@ class _Walker:
                     supplied_text = operand.literal_value
                     if supplied_text is None:
                         return
-                    supplied = _split_string_command(supplied_text.split())
+                    supplied = _split_string_supplied(supplied_text)
                     if supplied is not None:
                         if supplied in REJECTED_COMMAND_WORDS:
                             raise self.fail(

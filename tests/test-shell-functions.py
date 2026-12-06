@@ -267,6 +267,36 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
         self.assert_rejected("env -Sselect dest in one; do :; done\n", "`select` loop")
         self.assert_rejected("env --split-string=eval x\n", "dynamic `eval` command")
 
+    def test_a_quoted_split_string_operand_is_one_word(self) -> None:
+        # `env` splits its string with its own quoting, so the operand
+        # of `-u` in `"-u 'FOO select BAR' printf"` is the single word
+        # `FOO select BAR` and `printf` is the command the string
+        # supplies: the `select` inside the quotes is operand text, not
+        # a loop, in the separate and attached spellings alike.
+        for source in (
+            'env -S "-u \'FOO select BAR\' printf" ok\n',
+            'env --split-string "-u \'FOO select BAR\' printf" ok\n',
+            'env "-S-u \'FOO select BAR\' printf" ok\n',
+            'env --split-string="-u \'FOO select BAR\' printf" ok\n',
+            'env -S "-u \\"FOO select BAR\\" printf" ok\n',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.names(source), ())
+
+    def test_a_quoted_command_inside_a_split_string_is_still_rejected(
+        self,
+    ) -> None:
+        # Quoting inside the string groups words without hiding the
+        # command they spell: a command name assembled from quoted
+        # pieces, or written inside quotes of its own, is the command
+        # `env` runs and is rejected as before.
+        self.assert_rejected("env -S \"s'elect' dest\" x\n", "`select` loop")
+        self.assert_rejected("env -S \"'eval' x\" y\n", "dynamic `eval` command")
+        self.assert_rejected(
+            "env -S \"-u 'FOO BAR' select\" x\n",
+            "`select` loop",
+        )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

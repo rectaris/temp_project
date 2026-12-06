@@ -73,6 +73,7 @@ if __package__:
     # restating the rule, exactly as the checked execution graph does, so the
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
+    from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
     from .shell_lexical import NEWLINE, OPERATOR, Position, ShellLexicalError, Token, WORD
     from .shell_execution import (
@@ -99,6 +100,7 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow import shell_execution, shell_functions, shell_lexical
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
+    from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
     from project_workflow.shell_lexical import (
         NEWLINE,
@@ -6425,8 +6427,12 @@ def _command_word_reading(
                     if attached:
                         # The string rides inside the option word itself,
                         # so that word is the place the command is written
-                        # at, and its first word is the command.
-                        words = (text or "").split()
+                        # at, and its first word is the command. The string
+                        # is split as `env` splits it, so a quoted operand
+                        # inside it is one word, not several; a string
+                        # `env` would refuse, or an expansion leaves
+                        # unreadable, names no command here.
+                        words = _split_string_words(text or "")
                         supplied = words[0] if words else None
                         break
                     # The following word is the string. A string of one
@@ -6439,8 +6445,8 @@ def _command_word_reading(
                     if place < len(literals):
                         operand = literals[place]
                         if operand is not None:
-                            words = operand.split()
-                            if len(words) > 1:
+                            words = _split_string_words(operand)
+                            if words is not None and len(words) > 1:
                                 supplied = words[0]
                     break
                 place += 1
