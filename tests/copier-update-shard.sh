@@ -24,7 +24,7 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 
 # Line ranges of the fixture (1-based, inclusive). The prologue (1-192)
 # prepares the scratch directory, the update source, and the exit
-# handler. The shared definitions (564-1610) hold the installed-case
+# handler. The shared definitions (564-1614) hold the installed-case
 # helpers the root-and-fresh section calls; the first section does not
 # use them. Each range is anchored to the exact text of its first
 # line, and the runner refuses to extract when an anchor no longer
@@ -33,9 +33,9 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 range_of() {
   case "$1" in
     01-update-boundaries) echo "193 563" ;;
-    02-root-fresh) echo "1611 1759" ;;
-    06-future-preservation) echo "1760 2240" ;;
-    07-v145-transition) echo "2241 2487" ;;
+    02-root-fresh) echo "1615 1763" ;;
+    06-future-preservation) echo "1764 2244" ;;
+    07-v145-transition) echo "2245 2491" ;;
   esac
 }
 
@@ -107,7 +107,7 @@ trap 'rm -f "$slice"' EXIT HUP INT TERM
   done
   if [ "$needs_helpers" -eq 1 ]; then
     check_anchor 564 'run_pr_refresh_case() {'
-    extract 564 1610
+    extract 564 1614
   fi
   for name in 02-root-fresh 06-future-preservation 07-v145-transition; do
     if section_selected "$name"; then
