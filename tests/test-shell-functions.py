@@ -322,6 +322,14 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             (),
         )
 
+    def test_a_hash_escape_is_a_word_character(self) -> None:
+        # `\#` reads as a hash inside the word it stands in, not as the
+        # comment an unquoted `#` at a word's start would open, so the
+        # string still supplies `printf` and the word after the option
+        # is its argument.
+        self.assertEqual(self.names("env -S 'printf \\#foo' select\n"), ())
+        self.assertEqual(self.names("env -S 'printf a\\#b' select\n"), ())
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

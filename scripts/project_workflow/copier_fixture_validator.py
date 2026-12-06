@@ -6435,28 +6435,47 @@ def _command_word_reading(
                         # it, so a quoted operand inside it is one word,
                         # not several; a string `env` would refuse, or an
                         # expansion leaves unreadable, names no command
-                        # here.
+                        # here. A string that supplies no command (only
+                        # whitespace, assignments, or options) leaves the
+                        # word written after the option as the command
+                        # the launcher runs, so the scan continues to it
+                        # as for any other option.
                         words = _split_string_words(text or "")
                         supplied = (
                             _split_string_command(words)
                             if words is not None
                             else None
                         )
-                        break
+                        if supplied is not None or words is None:
+                            break
+                        place += 1
+                        continue
                     # The following word is the string. A string of one
                     # word is read as the command word it names, and the
                     # walk continues from it as from any command word; a
                     # string of more words supplies the command read
                     # after its own assignments and options, and the
                     # rest are that command's arguments inside the
-                    # string.
+                    # string. A string that supplies no command (only
+                    # whitespace, assignments, or options) leaves the
+                    # word written after the string as the command the
+                    # launcher runs, so the scan continues to it as for
+                    # any other option.
                     place += 1
                     if place < len(literals):
                         operand = literals[place]
                         if operand is not None:
                             words = _split_string_words(operand)
-                            if words is not None and len(words) > 1:
-                                supplied = _split_string_command(words)
+                            if words is not None and len(words) != 1:
+                                supplied = (
+                                    _split_string_command(words)
+                                    if words
+                                    else None
+                                )
+                                if supplied is not None:
+                                    break
+                                place += 1
+                                continue
                     break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):

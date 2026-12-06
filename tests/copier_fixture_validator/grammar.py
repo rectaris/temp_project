@@ -2159,6 +2159,29 @@ class UnacceptedCommandTest(ContractSupportTest):
         # argument, not a command of its own.
         self.assert_accepted(COMPLIANT + '\nenv -S "-u FOO printf" unset\n')
 
+    def test_a_commandless_split_string_leaves_the_following_word_as_the_command(
+        self,
+    ) -> None:
+        # A split string of only whitespace, or only environment
+        # options, supplies no command, so the word written after the
+        # string is the command `env` runs, in the separate and
+        # attached spellings alike: the scan continues to it as for
+        # any other option of the launcher.
+        for addition in (
+            "\nenv -S ' ' unset dest\n",
+            "\nenv -S '-u FOO' unset dest\n",
+            "\nenv --split-string=' ' unset dest\n",
+            "\nenv --split-string='-u FOO' unset dest\n",
+        ):
+            with self.subTest(addition=addition):
+                self.assert_rejected(
+                    COMPLIANT + addition,
+                    RULE_UNACCEPTED_COMMAND,
+                    "writes the command `unset`",
+                )
+        self.assert_accepted(COMPLIANT + "\nenv -S ' ' printf unset\n")
+        self.assert_accepted(COMPLIANT + "\nenv -S '-u FOO' printf unset\n")
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.
