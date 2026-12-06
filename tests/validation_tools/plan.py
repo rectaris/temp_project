@@ -2961,6 +2961,9 @@ class PlanValidationCommandsTest(unittest.TestCase):
             "baseline": [],
             "legacy pairs": legacy_paths,
             "one legacy file alone": legacy_paths[:1],
+            "replanned lineage record for an existing id": [
+                "docs/plan/replanned/2000/01/01-15/281-replanned-record.md"
+            ],
         }
         for case, extra in accepted.items():
             with self.subTest(accepted=case):

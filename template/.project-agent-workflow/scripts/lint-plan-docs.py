@@ -165,7 +165,9 @@ def lint_plan_id_uniqueness() -> None:
     a change would publish, so a duplicate introduced on any branch fails
     before it can be relied on. The only accepted duplicates are the exact
     historical pairs recorded in planlib.LEGACY_PLAN_ID_COLLISION_FILES;
-    completed records are never renumbered to satisfy this lint.
+    completed records are never renumbered to satisfy this lint. Replanned
+    lineage records share their source plan's id by design and are not
+    scanned (see planlib.PLAN_ID_OWNING_DIRS).
     """
 
     for plan_id, paths in planlib.plan_files_by_id().items():

@@ -29,6 +29,13 @@ CHECKED_DIR = ROOT / "docs/plan/checked"
 REPLANNED_DIR = ROOT / "docs/plan/replanned"
 OPEN_PLAN_DIRS = [ACTIVE_DIR, BACKLOG_DIR, SHELVED_DIR]
 PLAN_DIRS = [*OPEN_PLAN_DIRS, CHECKED_DIR, REPLANNED_DIR]
+# Directories whose files are plans in their own right, each owning its
+# identifier. Replanned records are lineage records of a source plan: they
+# deliberately carry the source plan's identifier and basename while the
+# source plan still exists, and the replanned index lint validates them by
+# source, contract, and successors instead. The identifier uniqueness lint
+# therefore covers only these directories.
+PLAN_ID_OWNING_DIRS = [*OPEN_PLAN_DIRS, CHECKED_DIR]
 
 # Historical record of the one plan-id collision that predates the uniqueness
 # lint: in October 2026 two independent lines of work each completed a plan
@@ -2354,16 +2361,18 @@ def plan_files_by_id() -> dict[int, list[str]]:
 
     The mapping keeps duplicates visible, unlike plan_ids(), so callers can
     refuse a tree where one identifier names two different plans. Paths are
-    repository-relative POSIX strings, sorted for stable reporting.
+    repository-relative POSIX strings, sorted for stable reporting. Only
+    PLAN_ID_OWNING_DIRS are scanned: replanned lineage records share their
+    source plan's identifier by design and are excluded.
     """
 
     files: dict[int, list[str]] = {}
-    for directory in PLAN_DIRS:
+    for directory in PLAN_ID_OWNING_DIRS:
         if not directory.exists():
             continue
         pattern = (
             "**/[0-9][0-9][0-9]-*.md"
-            if directory in {CHECKED_DIR, REPLANNED_DIR}
+            if directory == CHECKED_DIR
             else "[0-9][0-9][0-9]-*.md"
         )
         for path in directory.glob(pattern):
