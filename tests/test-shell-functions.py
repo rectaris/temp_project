@@ -354,6 +354,19 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
         self.assertEqual(self.names("env -S '-S' printf select\n"), ())
         self.assert_rejected("env -S '-S' select dest\n", "`select` loop")
 
+    def test_an_escaped_quote_inside_single_quotes_does_not_close_the_string(
+        self,
+    ) -> None:
+        # Inside single quotes `env` still reads `\'` and `\\` as the
+        # character they escape, so `'FOO\' select BAR'` is one word
+        # holding a quote — the operand of `-u` — and the string
+        # supplies `printf`; the word written after the option is that
+        # command's argument, not a loop of its own.
+        self.assertEqual(
+            self.names("env -S \"-u 'FOO\\' select BAR' printf\" select\n"),
+            (),
+        )
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

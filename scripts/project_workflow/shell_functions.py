@@ -332,9 +332,11 @@ def _split_string_words(text: str) -> list[str] | None:
     """Split one `env -S` string into the words `env` itself reads.
 
     `env` splits the string with rules of its own, not the shell's and
-    not plain whitespace. Single quotes group literally, with no escape
-    read inside them. Double quotes group, with escapes still read
-    inside them. An unquoted backslash reads the escape that follows
+    not plain whitespace. Single quotes group literally; the only
+    escapes read inside them are `\\'` and `\\\\`, which read as the
+    character they escape there as elsewhere. Double quotes group,
+    with escapes still read inside them. An unquoted backslash reads
+    the escape that follows
     it, and `\\c` ends the string where it stands. An unquoted `#` at
     the start of a word comments out the rest of the string. An
     unquoted `\\_` is an argument separator, as a plain space is,
@@ -356,6 +358,20 @@ def _split_string_words(text: str) -> list[str] | None:
         if quote is not None:
             if current is None:
                 current = []
+            if (
+                quote == "'"
+                and char == "\\"
+                and index + 1 < len(text)
+                and text[index + 1] in ("'", "\\")
+            ):
+                # Single quotes disable the escape sequences except
+                # `\'` and `\\`, which read as the character they escape
+                # even there, so an escaped quote does not close the
+                # string: `'FOO\' select BAR'` is one word whose value
+                # holds a quote, not a string that ends at the escape.
+                current.append(text[index + 1])
+                index += 2
+                continue
             if char == quote:
                 quote = None
                 index += 1
