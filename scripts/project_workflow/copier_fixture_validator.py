@@ -1102,6 +1102,40 @@ def _command_positions(records: shell_lexical.LexicalProjection) -> frozenset[in
     return frozenset(offsets)
 
 
+def _pattern_list_reaches_close(
+    records: shell_lexical.LexicalProjection, index: int
+) -> bool:
+    """Report whether the separator after the word at one index joins patterns.
+
+    A pattern separator joins the patterns of one arm, and the arm's
+    patterns are closed by a closing parenthesis. A pipeline operator
+    is followed by a command and then the end of the list, with no
+    closing parenthesis written for it. The records after the
+    separator are read as a pattern list — words joined by separators,
+    with a newline allowed after a separator — and the separator
+    joins patterns only when that reading reaches its close.
+    """
+
+    tokens = records.tokens
+    cursor = index + 1
+    while cursor < len(tokens):
+        if tokens[cursor].kind != OPERATOR or tokens[cursor].text != "|":
+            return False
+        cursor += 1
+        while cursor < len(tokens) and tokens[cursor].kind == NEWLINE:
+            cursor += 1
+        if cursor >= len(tokens) or tokens[cursor].kind != WORD:
+            return False
+        cursor += 1
+        if cursor < len(tokens) and tokens[cursor].kind == OPERATOR:
+            if tokens[cursor].text == ")":
+                return True
+            if tokens[cursor].text == "|":
+                continue
+        return False
+    return False
+
+
 def _case_pattern_offsets(
     records: shell_lexical.LexicalProjection,
 ) -> frozenset[int]:
@@ -1118,8 +1152,10 @@ def _case_pattern_offsets(
     (an empty `case` writes no pattern before its `esac`), and a `case`
     written in an arm body opens a nested reading. An `esac` written where
     a pattern would stand is the closing word unless the next record is
-    the closing parenthesis or a pattern separator, which are the records
-    that make it a pattern instead. A
+    the closing parenthesis or a separator joining a pattern list that
+    reaches its closing parenthesis, which are the records that make it a
+    pattern instead; a separator whose list reaches no close is a
+    pipeline operator, and the `esac` before it closes the case. A
     word written as a pattern is never read as one of the keywords that
     steer the scan, and a keyword steers the scan only where a command may
     start, which is the same discipline the compound extents are read with.
@@ -1147,13 +1183,20 @@ def _case_pattern_offsets(
                 or not (
                     index + 1 < len(records.tokens)
                     and records.tokens[index + 1].kind == OPERATOR
-                    and records.tokens[index + 1].text in (")", "|")
+                    and (
+                        records.tokens[index + 1].text == ")"
+                        or (
+                            records.tokens[index + 1].text == "|"
+                            and _pattern_list_reaches_close(records, index)
+                        )
+                    )
                 )
             ):
                 # An `esac` in command position closes the case, and so
                 # does one written in place of every arm: no pattern
                 # follows it, because a pattern is closed by `)` or joined
-                # by `|`. Either way the words after it are commands again.
+                # by a separator whose list reaches its close. Either way
+                # the words after it are commands again.
                 stack.pop()
                 continue
             patterns.append(token.start.offset)
@@ -6620,6 +6663,17 @@ def _command_word_reading(
                     )
                     if resume is not None:
                         place = resume
+                    elif (
+                        supplied is not None
+                        and len(words) == 1
+                        and supplied == words[0]
+                    ):
+                        # The string is one word and supplies that word
+                        # itself, so the command is written at the
+                        # string word's own place: keep the place, for
+                        # the readings that go by places alone, as well
+                        # as the supplied name.
+                        place = place + 1
                     break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):

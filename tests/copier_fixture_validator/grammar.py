@@ -1780,6 +1780,16 @@ class SourcedLibraryTest(ContractSupportTest):
             '\nrun_copier() {\n  copier "$@"\n}\n'
         )
 
+    def test_a_copier_wrapper_that_runs_copier_through_a_split_string_is_accepted(
+        self,
+    ) -> None:
+        # `env -S copier` runs the command the split string supplies,
+        # so a wrapper written that way dispatches Copier like one
+        # written plainly.
+        self.assert_wrapper_accepted(
+            '\nrun_copier() {\n  env -S copier "$@"\n}\n'
+        )
+
     def test_a_copier_wrapper_that_runs_a_copier_path_is_accepted(self) -> None:
         self.assert_wrapper_accepted(
             "copier_bin=$(command -v copier)\n"
@@ -2390,6 +2400,19 @@ class UnacceptedCommandTest(ContractSupportTest):
         # after it is an invocation, not a pattern the case hides.
         self.assert_rejected(
             COMPLIANT + "\ncase thing in esac\nunset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+
+    def test_a_pipeline_after_an_empty_cases_esac_is_not_a_pattern_separator(
+        self,
+    ) -> None:
+        # The `|` after an `esac` that closes an empty case starts a
+        # pipeline, not a pattern list: no closing parenthesis follows
+        # it, so the case is closed and a command written after the
+        # pipeline is an invocation, not a pattern the case hides.
+        self.assert_rejected(
+            COMPLIANT + "\ncase thing in esac | cat\nunset dest\n",
             RULE_UNACCEPTED_COMMAND,
             "writes the command `unset`",
         )

@@ -419,6 +419,15 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
             "`select` loop",
         )
 
+    def test_an_expansion_in_an_option_name_leaves_the_scan_unknown(self) -> None:
+        # An expansion standing in an option's name leaves which
+        # option it is unknown, so the string settles no command and
+        # the word written after the option is not read as one:
+        # `env -S '-${OPT} printf' select` may run `printf` through an
+        # option this reader cannot name.
+        self.assertEqual(self.names("env -S '-${OPT} printf' select\n"), ())
+        self.assertEqual(self.names("env -S '--${OPT} printf' select\n"), ())
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

@@ -575,7 +575,11 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
         if word.startswith("--"):
             name, separator, attached = word.partition("=")
             if _EXPANSION_MARK in name:
-                return None, None
+                # The option's name is an expansion, so which option
+                # this is cannot be known; the scan is unknown, not
+                # commandless, so command position does not reopen
+                # for the words written after the string.
+                return None, "unknown"
             resolved = _long_option_name(
                 name,
                 frozenset({"--unset", "--chdir", "--split-string"}),
@@ -618,8 +622,11 @@ def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
                     # read, so which option this word is cannot be
                     # known; an expansion after an operand or split
                     # letter is never reached, as that letter's own
-                    # reading consumes the rest of the word first.
-                    return None, None
+                    # reading consumes the rest of the word first. The
+                    # scan is unknown, not commandless, so command
+                    # position does not reopen for the words written
+                    # after the string.
+                    return None, "unknown"
                 if letter in ("u", "C"):
                     skip_next = position == len(letters) - 1
                     break
