@@ -2229,6 +2229,18 @@ class UnacceptedCommandTest(ContractSupportTest):
         # option is that command's argument.
         self.assert_accepted(COMPLIANT + "\nenv -S '-u FOO\rprintf' unset\n")
 
+    def test_a_quoted_one_word_split_string_supplies_the_word_itself(self) -> None:
+        # A separate split string of one quoted word supplies the word
+        # as `env` reads it, without its quotes, so the quoted spelling
+        # names the same command as the unquoted one:
+        # `env -S "'unset'" dest` writes the command `unset`.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S \"'unset'\" dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_accepted(COMPLIANT + "\nenv -S \"'printf'\" unset\n")
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.

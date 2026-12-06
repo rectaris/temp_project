@@ -6500,8 +6500,12 @@ def _command_word_reading(
                         place = resume
                         continue
                     # The following word is the string. A string of one
-                    # word is read as the command word it names, and the
-                    # walk continues from it as from any command word; a
+                    # word supplies that word as `env` reads it, so a
+                    # quoted spelling supplies the word itself, not the
+                    # quoted text the fixture writes; a word naming a
+                    # launcher instead continues the walk from the
+                    # string word, as from any command word, so a
+                    # further option of that launcher is read too. A
                     # string of more words supplies the command read
                     # after its own assignments and options, and the
                     # rest are that command's arguments inside the
@@ -6521,7 +6525,9 @@ def _command_word_reading(
                         if operand is not None:
                             words = _split_string_words(operand)
                             if words is not None and len(words) == 1:
-                                _, pending = _split_string_scan(words)
+                                supplied_word, pending = _split_string_scan(
+                                    words
+                                )
                                 if pending == "operand":
                                     place += 2
                                     continue
@@ -6535,6 +6541,13 @@ def _command_word_reading(
                                         break
                                     place = resume
                                     continue
+                                if (
+                                    supplied_word is not None
+                                    and _basename(supplied_word)
+                                    not in LAUNCHER_WORDS
+                                ):
+                                    supplied = supplied_word
+                                    break
                             elif words is not None:
                                 supplied, pending = _split_string_scan(words)
                                 if supplied is not None:
