@@ -73,7 +73,7 @@ if __package__:
     # restating the rule, exactly as the checked execution graph does, so the
     # modules can never disagree about which word carries an assignment.
     from .shell_functions import _assignment_prefix
-    from .shell_functions import _split_string_command
+    from .shell_functions import _split_string_scan
     from .shell_functions import _split_string_words
     from .shell_functions import RESERVED_WORDS
     from .shell_lexical import NEWLINE, OPERATOR, Position, ShellLexicalError, Token, WORD
@@ -101,7 +101,7 @@ else:  # pragma: no cover - exercised by the documented direct CLI contract
     from project_workflow import shell_execution, shell_functions, shell_lexical
     from project_workflow.shell_functions import ShellFunctionError
     from project_workflow.shell_functions import _assignment_prefix
-    from project_workflow.shell_functions import _split_string_command
+    from project_workflow.shell_functions import _split_string_scan
     from project_workflow.shell_functions import _split_string_words
     from project_workflow.shell_functions import RESERVED_WORDS
     from project_workflow.shell_lexical import (
@@ -6439,16 +6439,18 @@ def _command_word_reading(
                         # whitespace, assignments, or options) leaves the
                         # word written after the option as the command
                         # the launcher runs, so the scan continues to it
-                        # as for any other option.
+                        # as for any other option; a scan that ends still
+                        # owing an operand takes the word after the
+                        # option as that operand first.
                         words = _split_string_words(text or "")
-                        supplied = (
-                            _split_string_command(words)
+                        supplied, pending = (
+                            _split_string_scan(words)
                             if words is not None
-                            else None
+                            else (None, None)
                         )
                         if supplied is not None or words is None:
                             break
-                        place += 1
+                        place += 2 if pending == "operand" else 1
                         continue
                     # The following word is the string. A string of one
                     # word is read as the command word it names, and the
@@ -6460,22 +6462,27 @@ def _command_word_reading(
                     # whitespace, assignments, or options) leaves the
                     # word written after the string as the command the
                     # launcher runs, so the scan continues to it as for
-                    # any other option.
+                    # any other option; a scan that ends still owing an
+                    # operand, whether the string is that option alone
+                    # or ends with it, takes the word after the string
+                    # as that operand first.
                     place += 1
                     if place < len(literals):
                         operand = literals[place]
                         if operand is not None:
                             words = _split_string_words(operand)
-                            if words is not None and len(words) != 1:
-                                supplied = (
-                                    _split_string_command(words)
-                                    if words
-                                    else None
-                                )
+                            if words is not None and len(words) == 1:
+                                _, pending = _split_string_scan(words)
+                                if pending == "operand":
+                                    place += 2
+                                    continue
+                            elif words is not None:
+                                supplied, pending = _split_string_scan(words)
                                 if supplied is not None:
                                     break
-                                place += 1
-                                continue
+                                if pending != "string":
+                                    place += 2 if pending == "operand" else 1
+                                    continue
                     break
                 place += 1
                 if _launcher_option_takes_operand(launcher, written):

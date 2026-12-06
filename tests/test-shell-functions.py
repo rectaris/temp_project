@@ -330,6 +330,30 @@ class AcceptedDeclarationTest(FunctionTableSupportTest):
         self.assertEqual(self.names("env -S 'printf \\#foo' select\n"), ())
         self.assertEqual(self.names("env -S 'printf a\\#b' select\n"), ())
 
+    def test_a_split_string_ending_on_an_option_takes_its_operand_from_the_following_words(
+        self,
+    ) -> None:
+        # A split string that ends with an option still owing its
+        # operand takes that operand from the words written after the
+        # string, as `env` takes it from its remaining arguments:
+        # `env -S '-u' select printf` removes `select` from the
+        # environment and runs `printf`, in the separate and attached
+        # spellings alike. The word after the operand is the command,
+        # and a loop written there is still a loop.
+        self.assertEqual(self.names("env -S '-u' select printf\n"), ())
+        self.assertEqual(self.names('env "-S-u" select printf\n'), ())
+        self.assert_rejected(
+            "env -S '-u' printf select dest in one; do :; done\n",
+            "`select` loop",
+        )
+
+    def test_a_nested_split_string_at_the_end_of_a_split_string(self) -> None:
+        # A split string that ends with a nested split-string option
+        # takes its string from the words written after it, and that
+        # string supplies the command the prefix runs.
+        self.assertEqual(self.names("env -S '-S' printf select\n"), ())
+        self.assert_rejected("env -S '-S' select dest\n", "`select` loop")
+
     def test_a_numbered_redirection_launches_no_lookup_by_itself(self) -> None:
         # The descriptor and its redirection are consumed, but the word
         # after them keeps its own role: a `select` written there without

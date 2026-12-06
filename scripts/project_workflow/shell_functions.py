@@ -424,42 +424,64 @@ def _split_string_words(text: str) -> list[str] | None:
     return words
 
 
-def _split_string_command(words: list[str]) -> str | None:
-    """Return the command a split string supplies, or None when it supplies none.
+def _split_string_scan(words: list[str]) -> tuple[str | None, str | None]:
+    """Scan the words of a split string for the command it supplies.
 
-    The string's words are read as `env` reads the arguments its split
-    produces: assignments and options come first, an option that takes
-    an operand takes the following word with it, `--` ends the options,
-    and the first word after them is the command the prefix runs. A
-    split string of only options and assignments supplies no command, so
-    the word written after the option is the command instead. A nested
-    split-string option supplies its own string's command.
+    The words are read as `env` reads the arguments its split produces:
+    assignments and options come first, an option that takes an operand
+    takes the following word with it, `--` ends the options, and the
+    first word after them is the command the prefix runs. A nested
+    split-string option splices its own string's words into the scan,
+    as `env` splices them into its arguments. The first element of the
+    result is that command, or ``None`` when the scan names none. The
+    second element is ``None`` when the scan is complete, ``"operand"``
+    when its last option still awaits the word it takes, and
+    ``"string"`` when a nested split-string option ends the scan still
+    awaiting its string; `env` takes both from the arguments written
+    after the string, so a scan that ends owing either is not finished.
     """
 
+    stream = list(words)
     index = 0
-    while index < len(words):
-        word = words[index]
+    while index < len(stream):
+        word = stream[index]
         if word == "--":
-            return words[index + 1] if index + 1 < len(words) else None
+            if index + 1 < len(stream):
+                return stream[index + 1], None
+            return None, None
         if ASSIGNMENT_PATTERN.match(word) is not None:
             index += 1
             continue
         if word.startswith("--"):
             name, separator, attached = word.partition("=")
             if name in ("--unset", "--chdir"):
-                index += 1 if separator else 2
-                continue
+                if separator:
+                    index += 1
+                    continue
+                if index + 1 < len(stream):
+                    index += 2
+                    continue
+                return None, "operand"
             if name == "--split-string":
                 if separator:
-                    return _split_string_supplied(attached)
-                if index + 1 < len(words):
-                    return _split_string_supplied(words[index + 1])
-                return None
+                    nested = _split_string_words(attached)
+                    if nested is None:
+                        return None, None
+                    stream[index : index + 1] = nested
+                    continue
+                if index + 1 < len(stream):
+                    nested = _split_string_words(stream[index + 1])
+                    if nested is None:
+                        return None, None
+                    stream[index : index + 2] = nested
+                    continue
+                return None, "string"
             index += 1
             continue
         if word.startswith("-") and len(word) > 1:
             letters = word[1:]
             skip_next = False
+            spliced = False
             for position, letter in enumerate(letters):
                 if letter in ("u", "C"):
                     skip_next = position == len(letters) - 1
@@ -467,30 +489,42 @@ def _split_string_command(words: list[str]) -> str | None:
                 if letter == "S":
                     attached = letters[position + 1 :]
                     if attached:
-                        return _split_string_supplied(attached)
-                    if index + 1 < len(words):
-                        return _split_string_supplied(words[index + 1])
-                    return None
-            index += 2 if skip_next else 1
+                        nested = _split_string_words(attached)
+                        if nested is None:
+                            return None, None
+                        stream[index : index + 1] = nested
+                        spliced = True
+                        break
+                    if index + 1 < len(stream):
+                        nested = _split_string_words(stream[index + 1])
+                        if nested is None:
+                            return None, None
+                        stream[index : index + 2] = nested
+                        spliced = True
+                        break
+                    return None, "string"
+            if spliced:
+                continue
+            if skip_next:
+                if index + 1 < len(stream):
+                    index += 2
+                    continue
+                return None, "operand"
+            index += 1
             continue
-        return word
-    return None
+        return word, None
+    return None, None
 
 
-def _split_string_supplied(text: str) -> str | None:
-    """Return the command one split string supplies, splitting it as `env` does.
+def _split_string_command(words: list[str]) -> str | None:
+    """Return the command a split string supplies, or None when it supplies none.
 
-    The string is split with `_split_string_words` before its command
-    is read, so a quoted or escaped piece of an option's operand is
-    never mistaken for that command. A string `env` would refuse, or
-    one an expansion leaves unreadable, supplies no command this
-    reader can name.
+    The words are scanned as `_split_string_scan` scans them; a scan
+    that ends still owing an operand or a nested string names no
+    command inside the string itself.
     """
 
-    words = _split_string_words(text)
-    if words is None:
-        return None
-    return _split_string_command(words)
+    return _split_string_scan(words)[0]
 
 
 class _Walker:
@@ -783,6 +817,45 @@ class _Walker:
         self.index = cursor + 1
         self.expect_command = False
 
+    def read_split_string(self, text: str, token: Token) -> bool:
+        """Read one split string an `env` option carries, as `env` reads it.
+
+        The string's own scan settles the command it supplies, and a
+        rejected word supplied as that command is rejected here. A scan
+        that ends still owing an operand, or the string of a nested
+        split-string option, takes that word from the words written
+        after the option, as `env` takes it from its remaining
+        arguments, and the reading continues behind it: behind an
+        operand the scan of the prefix resumes, and a nested string is
+        read as this one was. The result reports whether the string
+        settled the command the prefix runs.
+        """
+
+        while True:
+            words = _split_string_words(text)
+            if words is None:
+                return False
+            supplied, pending = _split_string_scan(words)
+            if supplied is not None:
+                if supplied in REJECTED_COMMAND_WORDS:
+                    raise self.fail(
+                        f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
+                        token,
+                    )
+                self.expect_command = False
+                return True
+            if pending is None:
+                return False
+            following = self.take_prefix_word()
+            if following is None:
+                return False
+            if pending == "operand":
+                return False
+            text = following.literal_value
+            if text is None:
+                return False
+            token = following
+
     def skip_prefix_arguments(self, prefix: str) -> None:
         """Keep command position across a transparent prefix such as `command`.
 
@@ -822,20 +895,13 @@ class _Walker:
                     # of their own: `env -Sprintf select` prints `select`,
                     # it opens no `select` loop. A rejected word supplied
                     # as that command is still rejected, as it is written
-                    # separately.
-                    supplied = _split_string_supplied(attached)
-                    if supplied is not None:
-                        if supplied in REJECTED_COMMAND_WORDS:
-                            raise self.fail(
-                                f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
-                                candidate,
-                            )
-                        self.expect_command = False
+                    # separately. A string that supplies no command (only
+                    # whitespace, options, or assignments) leaves the word
+                    # written after the option as the command the prefix
+                    # runs, and the scan continues to it as for any other
+                    # option.
+                    if self.read_split_string(attached, candidate):
                         return
-                    # A string that supplies no command (only whitespace,
-                    # options, or assignments) leaves the word written
-                    # after the option as the command the prefix runs, and
-                    # the scan continues to it as for any other option.
                 elif _split_string_is_separate(prefix, value):
                     # The string is the following word, and it is read as
                     # its own words rather than discarded as one more
@@ -851,14 +917,7 @@ class _Walker:
                     supplied_text = operand.literal_value
                     if supplied_text is None:
                         return
-                    supplied = _split_string_supplied(supplied_text)
-                    if supplied is not None:
-                        if supplied in REJECTED_COMMAND_WORDS:
-                            raise self.fail(
-                                f"unsupported {REJECTED_COMMAND_WORDS[supplied]}",
-                                operand,
-                            )
-                        self.expect_command = False
+                    if self.read_split_string(supplied_text, operand):
                         return
             if value.startswith("-") and _prefix_option_takes_operand(prefix, value):
                 self.consume_prefix_operand()

@@ -2182,6 +2182,28 @@ class UnacceptedCommandTest(ContractSupportTest):
         self.assert_accepted(COMPLIANT + "\nenv -S ' ' printf unset\n")
         self.assert_accepted(COMPLIANT + "\nenv -S '-u FOO' printf unset\n")
 
+    def test_a_split_string_ending_on_an_option_takes_its_operand_from_the_following_words(
+        self,
+    ) -> None:
+        # A split string that ends with an option still owing its
+        # operand takes that operand from the words written after the
+        # string, as `env` takes it from its remaining arguments, so
+        # the command is the word after the operand:
+        # `env -S '-u' printf unset dest` removes `printf` from the
+        # environment and runs `unset`, in the separate and attached
+        # spellings alike.
+        self.assert_rejected(
+            COMPLIANT + "\nenv -S '-u' printf unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_rejected(
+            COMPLIANT + "\nenv --split-string='-u' printf unset dest\n",
+            RULE_UNACCEPTED_COMMAND,
+            "writes the command `unset`",
+        )
+        self.assert_accepted(COMPLIANT + "\nenv -S '-u' select printf\n")
+
     def test_a_path_qualified_command_behind_a_launcher_is_accepted(self) -> None:
         # A launched word carrying a slash names a file, not the builtin,
         # exactly as the same word written directly does.
