@@ -14019,7 +14019,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def maintenance_nested_transaction(self, *, repair_path, failed_repair, failed_repair_state,
             held_repair, source_ref, publication, prefix, environment, prepare, commit, publish,
-            select, assert_source_held, mode):
+            select, assert_source_held, mode, target_form="full-index"):
         """Actual managed publication and local native protocol; all model semantics remain synthetic."""
         source_checkout = self.repo
         core_scope = failed_repair["current_work"]["classification"]["evidence"]["repair_write_scope"]
@@ -14027,6 +14027,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         scope = [*core_scope, "maintenance-supply.txt"]
         failed_patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", self.source,
                                                 "--", "allowed.txt"], cwd=source_checkout)
+        assessed_options = (["--binary", "--full-index"] if target_form == "full-index"
+                            else ["--no-ext-diff", "--no-textconv", "--binary"])
+        foreign_patch = subprocess.check_output(["git", "diff", *assessed_options, self.source,
+                                                 "--", "allowed.txt"], cwd=source_checkout)
         self.assertEqual(digest(failed_patch), failed_repair["current_work"]["failure"]["target_digest"])
         candidate_ref = self.maintenance_private(self.base / "exact-original-failed-maintenance-source.patch", failed_patch)
         source_ref_data = {"path": str(failed_repair_state), "digest": digest(failed_repair_state.read_bytes())}
@@ -14073,7 +14077,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         (maintenance / "allowed.txt").write_text("maintenance-safe intermediate\n")
         (maintenance / "maintenance-supply.txt").write_text("explicitly approved fixture supply\n")
         subprocess.run(["git", "add", "--intent-to-add", "--", *scope], cwd=maintenance, check=True, capture_output=True)
-        patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", base, "--", *scope], cwd=maintenance)
+        patch = subprocess.check_output(["git", "diff", *assessed_options, base, "--", *scope], cwd=maintenance)
         target = digest(patch)
         prior = self.maintenance_prior_capture(maintenance, base, scope, target, plan)
         # Read fixture declarations, not a Root controller substituted for the installed actor.
@@ -14093,7 +14097,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         focused = validation("maintenance-original-focused", focused_commands)
         authoritative = validation("maintenance-original-authoritative", authoritative_commands)
         product_commit = commit(maintenance, "Commit only the actual scoped accepted-maintenance fixture product")
-        self.assertEqual(subprocess.check_output(["git", "diff", "--binary", "--full-index", base, product_commit,
+        self.assertEqual(subprocess.check_output(["git", "diff", *assessed_options, base, product_commit,
                                                  "--", *scope], cwd=maintenance), patch)
         completed = (maintenance / plan).read_text().replace("- [ ] ", "- [x] ")
         completed = completed.replace("status: deferred\n", "status: in_progress\n", 1)
@@ -14171,6 +14175,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         Path(unsafe_owner["path"]).chmod(0o644)
         for label, mutate in (
             ("wrong-target", lambda item: item["product"].update(target_digest=digest("another target"))),
+            ("foreign-product-target", lambda item: item["product"].update(target_digest=digest(foreign_patch))),
             ("unapproved-path", lambda item: item["product"]["scope"].append("unapproved.txt")),
             ("missing-ancillary", lambda item: item.update(ancillary_approvals=[])),
             ("foreign-source", lambda item: item["source_state"].update(path=str(self.base / "foreign-source.json"))),
@@ -17278,7 +17283,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
     def exercise_versioned_repair_metadata_composition(
-            self, *, generated=False, nested_repair=False, readopt_accepted_history=False, maintenance_mode=None):
+            self, *, generated=False, nested_repair=False, readopt_accepted_history=False, maintenance_mode=None,
+            maintenance_target_form="full-index"):
         """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
         global STATE_MODULE
         original_api = STATE_MODULE
@@ -17535,7 +17541,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 if not self.maintenance_nested_transaction(repair_path=repair_path, failed_repair=failed_repair,
                         failed_repair_state=failed_repair_state, held_repair=held_repair, source_ref=source_ref,
                         publication=publication, prefix=prefix, environment=environment, prepare=prepare, commit=commit,
-                        publish=publish, select=select, assert_source_held=assert_source_held, mode=maintenance_mode):
+                        publish=publish, select=select, assert_source_held=assert_source_held, mode=maintenance_mode,
+                        target_form=maintenance_target_form):
                     return
             else:
                 subrepair_path = "docs/plan/active/005-subrepair.md"
@@ -17964,6 +17971,80 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def test_accepted_maintenance_rejects_reused_global_reviewer_session(self):
         self.exercise_versioned_repair_metadata_composition(
             generated=INSTALLED_SCRIPTS is not None, maintenance_mode="reuse-session")
+
+    def test_accepted_maintenance_originals_accept_abbreviated_assessment_target(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
+            maintenance_target_form="abbreviated")
+
+    def load_repair_validation_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "repair_validation.py",
+                      STATE_SCRIPT.parent / "repair_validation.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("repair_validation_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_maintenance_patch_forms_change_only_genuine_index_lines(self):
+        helper = self.load_repair_validation_module()
+        genuine_old, genuine_new = "a" * 40, "b" * 40
+        added_old, added_new = "c" * 40, "d" * 40
+        context_old, context_new = "e" * 40, "f" * 40
+        plain_old, plain_new = "0" * 40, "9" * 40
+        patch = (
+            b"diff --git a/one.txt b/one.txt\n"
+            + b"index " + genuine_old.encode() + b".." + genuine_new.encode() + b" 100644\n"
+            + b"--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-old\n"
+            + b"+index " + added_old.encode() + b".." + added_new.encode() + b" 100644\n"
+            + b" index " + context_old.encode() + b".." + context_new.encode() + b" 100644\n"
+            + b"diff --git a/two.txt b/two.txt\n"
+            + b"index " + plain_old.encode() + b".." + plain_new.encode() + b"\n"
+            + b"--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-x\n+y\n")
+        forms = helper.maintenance_patch_forms(patch)
+        self.assertEqual(forms[0], patch)
+        self.assertEqual(len(set(forms)), len(forms))
+        expected_abbreviated = (
+            patch.replace(genuine_old.encode(), genuine_old[:8].encode())
+                 .replace(genuine_new.encode(), genuine_new[:8].encode())
+                 .replace(plain_old.encode(), plain_old[:8].encode())
+                 .replace(plain_new.encode(), plain_new[:8].encode()))
+        self.assertIn(expected_abbreviated, forms)
+        for form in forms:
+            self.assertIn(b"+index " + added_old.encode() + b".." + added_new.encode() + b" 100644\n", form)
+            self.assertIn(b" index " + context_old.encode() + b".." + context_new.encode() + b" 100644\n", form)
+
+    def test_maintenance_patch_forms_accept_assessed_form_and_reject_other_product(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
+            (repo / "one.txt").write_text("before\n")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            (repo / "one.txt").write_text("after\n")
+            subprocess.run(["git", "commit", "-qam", "product"], cwd=repo, check=True)
+            product = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            scope = ["one.txt"]
+            full = api.git_output(repo, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+                                  base, product, "--", *scope)
+            assessed = api.git_output(repo, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                                      base, product, "--", *scope)
+            accepted = {api.digest(form) for form in helper.maintenance_patch_forms(full)}
+            self.assertIn(api.digest(assessed), accepted)
+            self.assertIn(api.digest(full), accepted)
+            (repo / "one.txt").write_text("different\n")
+            subprocess.run(["git", "commit", "-qam", "other product"], cwd=repo, check=True)
+            other = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            other_assessed = api.git_output(repo, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                                            base, other, "--", *scope)
+            self.assertNotIn(api.digest(other_assessed), accepted)
 
     def test_versioned_repair_rebind_maintenance_pin_composition(self):
         self.exercise_versioned_repair_metadata_composition(generated=INSTALLED_SCRIPTS is not None)
