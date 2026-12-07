@@ -411,6 +411,30 @@ def maintenance_publication(
         raise api.StateError("maintenance implementation worktree is still registered")
 
 
+PATCH_INDEX_LINE = re.compile(rb"(?m)^index ([0-9a-f]{40})\.\.([0-9a-f]{40})( [0-9]+)?$")
+
+
+def maintenance_patch_forms(patch: bytes) -> list[bytes]:
+    """Return one product patch under every uniform index-line abbreviation.
+
+    An independently assessed target digest may cover a patch whose index
+    lines abbreviate blob IDs, as git emitted by default when the assessment
+    was made, while this controller regenerates the patch with --full-index.
+    The abbreviation changes only those IDs, never the bound diff content, so
+    each assessed form is derived from the full IDs themselves: later growth
+    of the object database cannot change the derived bytes. Only one uniform
+    abbreviation length per form is derived; a patch assessed with mixed
+    lengths matches no derived form and is refused.
+    """
+    forms = [patch]
+    for length in range(7, 40):
+        forms.append(PATCH_INDEX_LINE.sub(
+            lambda match: b"index " + match.group(1)[:length] + b".." + match.group(2)[:length]
+            + (match.group(3) or b""),
+            patch))
+    return forms
+
+
 def maintenance_originals(api: ModuleType, reference: Any, source: dict[str, Any]) -> dict[str, Any]:
     """Check actual source/product/capture originals before any new review effect."""
     raw = maintenance_original(api, reference, "accepted maintenance originals")
@@ -464,7 +488,8 @@ def maintenance_originals(api: ModuleType, reference: Any, source: dict[str, Any
         raise api.StateError("maintenance commit contains an undeclared or missing product path")
     patch = api.git_output(root, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
                            product["base_commit"], product["product_commit"], "--", *scope)
-    if not patch or len(patch) > api.CANDIDATE_MANIFEST_MAX_BYTES or api.digest(patch) != product["target_digest"]:
+    if (not patch or len(patch) > api.CANDIDATE_MANIFEST_MAX_BYTES
+            or product["target_digest"] not in {api.digest(form) for form in maintenance_patch_forms(patch)}):
         raise api.StateError("maintenance commit is not its exact independently assessed product")
     for path in scope:
         if maintenance_git_file(api, product["product_commit"], path) != maintenance_git_file(api, product["published_commit"], path):
