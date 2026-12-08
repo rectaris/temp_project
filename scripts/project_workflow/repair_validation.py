@@ -33,6 +33,10 @@ EVIDENCE_KEYS = {
 MAINTENANCE_SMALL_RECORD_MAX_BYTES = 256 * 1024
 MAINTENANCE_SUPERSESSION_CLASSIFICATIONS = (
     "evidence_exceeds_acceptance_bound", "reviewer_stated_no_verdict")
+MAINTENANCE_POLICY_PATH = "docs/agent/delegation-policy.json"
+# The publication-history proof scans one file's first-parent history; the
+# bound keeps that scan finite even in a long-lived repository.
+MAINTENANCE_PUBLICATION_HISTORY_MAX_COMMITS = 512
 
 
 def maintenance_original(api: ModuleType, reference: Any, label: str, *, maximum: int | None = None) -> bytes:
@@ -613,6 +617,53 @@ def maintenance_packet(api: ModuleType, source: dict[str, Any], checked: dict[st
     }
 
 
+def maintenance_published_adoption_values(api: ModuleType) -> list[str]:
+    """Adoption values the delegation policy actually published, oldest first.
+
+    Scans the policy file's first-parent history from the current head and
+    collects the controller_adoption_commit values that history actually
+    carried. A publication whose policy carried no adoption value publishes
+    none, and publications unreachable from the current head's first-parent
+    history do not count.
+    """
+    root = api.repository_root()
+    raw = api.git_output(root, "log", "--first-parent", "--format=%H", "--", MAINTENANCE_POLICY_PATH)
+    commits = raw.decode("utf-8").split()
+    if len(commits) > MAINTENANCE_PUBLICATION_HISTORY_MAX_COMMITS:
+        raise api.StateError("maintenance adoption publication history exceeds its scan bound")
+    values: list[str] = []
+    for commit in reversed(commits):
+        published = api.cloud_json(api.git_output(root, "show", f"{commit}:{MAINTENANCE_POLICY_PATH}"))
+        if not isinstance(published, dict):
+            raise api.StateError("maintenance adoption publication history carries no exact policy")
+        pin = published.get("controller_adoption_commit")
+        if isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{40}", pin) \
+                and (not values or values[-1] != pin):
+            values.append(pin)
+    return values
+
+
+def maintenance_prove_recorded_pin(api: ModuleType, recorded_pin: Any, current_pin: Any) -> None:
+    """Prove one retained packet's recorded adoption pin before trusting it.
+
+    The recorded pin must be an exact commit, an ancestor of the current
+    adoption pin, and one of the values the policy's publication history
+    actually published, in a published sequence that is ancestor-monotonic.
+    Only after this proof may a recomputation substitute the recorded pin for
+    the current one; every other recomputed input stays in the current
+    context and must agree exactly.
+    """
+    if not isinstance(recorded_pin, str) or not re.fullmatch(r"[0-9a-f]{40}", recorded_pin) \
+            or not isinstance(current_pin, str) or not re.fullmatch(r"[0-9a-f]{40}", current_pin):
+        raise api.StateError("maintenance packet records no exact adoption pin")
+    api.require_predecessor_ancestry(recorded_pin, current_pin)
+    values = maintenance_published_adoption_values(api)
+    if recorded_pin not in values:
+        raise api.StateError("maintenance recorded adoption pin was never a published adoption value")
+    for earlier, later in zip(values, values[1:]):
+        api.require_predecessor_ancestry(earlier, later)
+
+
 def maintenance_failure_identity(api: ModuleType, source: dict[str, Any]) -> dict[str, str]:
     work = source["current_work"]
     return {"source_genesis_digest": source["genesis_digest"],
@@ -667,6 +718,7 @@ def maintenance_supersession_record(api: ModuleType, source: dict[str, Any]) -> 
     record = api.cloud_exact(api.cloud_json(raw), {
         "schema_version", "record_type", "source_genesis_digest", "failure_digest", "classification_digest",
         "superseded_claim", "classification", "classification_basis", "owner_instruction", "generation",
+        "predecessor_adopted_control_commit", "successor_adopted_control_commit",
     }, "maintenance claim supersession")
     identity = maintenance_failure_identity(api, source)
     superseded = record["superseded_claim"]
@@ -682,6 +734,9 @@ def maintenance_supersession_record(api: ModuleType, source: dict[str, Any]) -> 
             or not isinstance(record["classification_basis"], dict)):
         raise api.StateError("maintenance claim supersession does not bind its exact stopped failure")
     api.require_digest(superseded["digest"], "maintenance superseded claim digest")
+    for key in ("predecessor_adopted_control_commit", "successor_adopted_control_commit"):
+        if not isinstance(record[key], str) or not re.fullmatch(r"[0-9a-f]{40}", record[key]):
+            raise api.StateError("maintenance claim supersession does not bind exact adoption pins")
     maintenance_supersession_instruction(api, record["owner_instruction"], source)
     return path, raw, record
 
@@ -694,21 +749,36 @@ def maintenance_predecessor_claim(api: ModuleType, predecessor_raw: bytes) -> di
 
 
 def maintenance_packet_matches_predecessor(api: ModuleType, predecessor: dict[str, Any],
-                                           packet: Any, registry: dict[str, Any]) -> None:
+                                           packet: Any, registry: dict[str, Any],
+                                           record: dict[str, Any]) -> None:
     """Require a superseding review to stay bound to the predecessor's packet.
 
     The reviewer-registry prefix may legitimately advance between the two
     dispatches, so it is validated as a prefix of the current registry and
-    otherwise excluded; every other packet field, including the maintenance
+    otherwise excluded. The adoption pin may also advance, but only along the
+    supersession record's binding: the predecessor packet must carry the
+    record's predecessor pin, the superseding packet must carry the record's
+    successor pin, and the predecessor pin must be an ancestor of the
+    successor pin. Every other packet field, including the maintenance
     product, must be identical.
     """
     predecessor_packet = predecessor.get("packet")
     if not isinstance(predecessor_packet, dict) or "reviewer_registry" not in predecessor_packet \
-            or not isinstance(packet, dict):
+            or "adopted_control_commit" not in predecessor_packet or not isinstance(packet, dict):
         raise api.StateError("maintenance predecessor claim has no original packet")
     api.validate_reviewer_registry_reference(predecessor_packet["reviewer_registry"], registry, exact=False)
+    predecessor_pin = record["predecessor_adopted_control_commit"]
+    successor_pin = record["successor_adopted_control_commit"]
+    if predecessor_packet["adopted_control_commit"] != predecessor_pin:
+        raise api.StateError(
+            "maintenance supersession record does not bind its predecessor packet's adoption pin")
+    if packet.get("adopted_control_commit") != successor_pin:
+        raise api.StateError(
+            "maintenance superseding review is not bound to the supersession record's successor adoption pin")
+    api.require_predecessor_ancestry(predecessor_pin, successor_pin)
     expected = dict(packet)
     expected["reviewer_registry"] = predecessor_packet["reviewer_registry"]
+    expected["adopted_control_commit"] = predecessor_packet["adopted_control_commit"]
     if predecessor_packet != expected:
         raise api.StateError("maintenance superseding review is not bound to the original maintenance packet")
 
@@ -794,10 +864,17 @@ def maintenance_claim_generation(api: ModuleType, source: dict[str, Any],
         raise api.StateError("maintenance second-generation claim is not at its canonical path")
     predecessor = maintenance_predecessor_claim(api, predecessor_raw)
     maintenance_predecessor_evidence_recheck(api, predecessor, record)
+    predecessor_packet = predecessor.get("packet")
+    if not isinstance(predecessor_packet, dict) \
+            or record["predecessor_adopted_control_commit"] != predecessor_packet.get("adopted_control_commit"):
+        raise api.StateError(
+            "maintenance supersession record does not bind its predecessor packet's adoption pin")
+    api.require_predecessor_ancestry(record["predecessor_adopted_control_commit"],
+                                     record["successor_adopted_control_commit"])
     if registry is not None:
         if claim.get("originals") != predecessor.get("originals"):
             raise api.StateError("maintenance second-generation claim changed its original maintenance originals")
-        maintenance_packet_matches_predecessor(api, predecessor, claim.get("packet"), registry)
+        maintenance_packet_matches_predecessor(api, predecessor, claim.get("packet"), registry, record)
     return 2
 
 
@@ -847,7 +924,8 @@ def maintenance_dispatch(api: ModuleType, args: Any) -> None:
             maintenance_claim_path(api, source), api.NECESSITY_EVENT_MAX_BYTES))
         if predecessor.get("originals") != reference:
             raise api.StateError("maintenance superseding dispatch changed its original maintenance originals")
-        maintenance_packet_matches_predecessor(api, predecessor, packet, registry)
+        _record_path, _record_raw, record = maintenance_supersession_record(api, source)
+        maintenance_packet_matches_predecessor(api, predecessor, packet, registry, record)
     packet_digest = api.canonical_digest(packet)
     request = maintenance_request(api, reference, source, checked, packet)
     if native.packet_from_request(api, request.decode()) != packet:
@@ -1093,6 +1171,13 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
         raise api.StateError("maintenance native claim has no original reviewer prefix")
     api.validate_reviewer_registry_reference(packet["reviewer_registry"], registry, exact=False)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
+    # The retained packet is verified under its own generation's recorded
+    # adoption pin: prove that pin first, then substitute it for the current
+    # pin in the recomputation. The current pin never rewrites the retained
+    # packet, and no other recomputed input leaves the current context.
+    maintenance_prove_recorded_pin(api, packet.get("adopted_control_commit"),
+                                   expected_packet["adopted_control_commit"])
+    expected_packet["adopted_control_commit"] = packet["adopted_control_commit"]
     prior = checked["prior_assessment"]["process"]
     generation = maintenance_claim_generation(api, source, claim, claim_path, registry)
     if (type(claim["schema_version"]) is not int or claim["schema_version"] != 1
@@ -1260,6 +1345,10 @@ def maintenance_accept(api: ModuleType, args: Any) -> None:
         expected_packet = maintenance_packet(api, fresh_source, fresh_checked, fresh_policy, fresh_registry)
         api.validate_reviewer_registry_reference(claim["packet"]["reviewer_registry"], fresh_registry, exact=False)
         expected_packet["reviewer_registry"] = claim["packet"]["reviewer_registry"]
+        # Same substitution as the evidence verification above, whose proof
+        # covered this exact claim: the retained packet is compared under its
+        # own recorded adoption pin, never restated under a later one.
+        expected_packet["adopted_control_commit"] = claim["packet"]["adopted_control_commit"]
         if (expected_packet != claim["packet"]
                 or api.review_route_manifest_digest(evidence["manifest"]) != evidence["manifest_digest"]
                 or reader.read_owned(evidence["process_path"], limit=64 * 1024) != evidence["process_raw"]
@@ -1809,7 +1898,7 @@ def maintenance_supersede_claim(api: ModuleType, args: Any) -> None:
     mechanical kinds; the owner's explicit instruction is bound by digest.
     """
     reference = {"path": args.maintenance_originals, "digest": args.maintenance_originals_digest}
-    source, _checked, _policy, registry = maintenance_context(api, reference)
+    source, _checked, policy, registry = maintenance_context(api, reference)
     reader, _native, _processes = maintenance_native_modules(api)
     first = maintenance_claim_path(api, source)
     if not first.exists() or first.is_symlink():
@@ -1858,11 +1947,23 @@ def maintenance_supersede_claim(api: ModuleType, args: Any) -> None:
         # only a maintenance-specific one.
         raise api.StateError("maintenance reviewer session is already admitted; its claim cannot be superseded")
     classification, basis = maintenance_supersession_classification(api, directory)
+    # Bind the adoption-pin transition in every case, advanced or not, so the
+    # advancement check has exactly one route: the predecessor pin is the one
+    # the classification replay just verified in the superseded packet, and
+    # the successor pin is the adoption pin in force at this moment.
+    packet = claim.get("packet")
+    predecessor_pin = packet.get("adopted_control_commit") if isinstance(packet, dict) else None
+    successor_pin = policy["value"]["controller_adoption_commit"]
+    if not isinstance(predecessor_pin, str) or not re.fullmatch(r"[0-9a-f]{40}", predecessor_pin) \
+            or not isinstance(successor_pin, str) or not re.fullmatch(r"[0-9a-f]{40}", successor_pin):
+        raise api.StateError("maintenance claim supersession cannot bind its exact adoption pins")
     record = {"schema_version": 1, "record_type": "accepted_maintenance_claim_supersession",
               **maintenance_failure_identity(api, source),
               "superseded_claim": {"path": str(first), "digest": api.digest(claim_raw)},
               "classification": classification, "classification_basis": basis,
               "owner_instruction": {"path": args.owner_instruction, "digest": args.owner_instruction_digest},
+              "predecessor_adopted_control_commit": predecessor_pin,
+              "successor_adopted_control_commit": successor_pin,
               "generation": 2}
     with api.with_lock(api.necessity_index(api.repository_root())) as pointer_lock:
         api.fcntl.flock(pointer_lock.fileno(), api.fcntl.LOCK_EX)
