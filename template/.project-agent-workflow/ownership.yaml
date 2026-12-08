@@ -23,6 +23,7 @@ copier_managed:
   - .github/codex/prompts/ci-autofix.md
   - .github/hooks/plan-lifecycle.json
   - .github/pull_request_template.md
+  - .github/ISSUE_TEMPLATE/work.md
   - .github/workflows/project-agent-workflow.yml
   - .github/workflows/codex-ci-autofix.yml
   - .githooks/pre-commit
