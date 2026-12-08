@@ -18434,6 +18434,103 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     api, evidence_directory(no_verdict, b"{}"))
                 self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
 
+    def test_maintenance_supersession_size_ground_verifies_transcript_identities(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        def evidence_directory(transcript_session):
+            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+            self.addCleanup(shutil.rmtree, manifest_dir, True)
+            hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
+                "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
+                "inherited_turns": 0}}) + "\n").encode()
+            (manifest_dir / "hooks.jsonl").write_bytes(hooks)
+            transcript = (json.dumps({"record_type": "review_packet_start", "metadata": {
+                "session_id": transcript_session,
+                "review_packet_digest": "sha256:fixture-packet",
+                "inherited_turns": 0}}) + "\n").encode()
+            (manifest_dir / "transcript.jsonl").write_bytes(transcript)
+            manifest = manifest_dir / "manifest.json"
+            manifest.write_text(json.dumps({
+                "hook_event_log": "hooks.jsonl", "transcript_log": "transcript.jsonl",
+                "resource_observations": {
+                    "root_session_identity": {"status": "observed",
+                                              "digest": api.digest("fixture-session")},
+                    "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
+                    "evidence_digests": {"codex_hooks": api.digest(hooks),
+                                         "external_transcript": api.digest(transcript)}}}))
+            manifest.chmod(0o600)
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json"):
+                (directory / name).write_bytes(b"{}")
+            stdout_raw = stream("Understood. What would you like me to work on in temp_project?")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            (directory / "stderr.txt").write_bytes(b"{}")
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
+            (directory / "process.json").write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        # The transcript bound to the manifest carries another session's
+        # identity while the hook log and the captured output identify the
+        # run's own session: acceptance derives identities from every bound
+        # source and refuses the conflict, so the size ground must refuse too
+        # instead of re-deriving only the hook log.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, transcript="conflicting"), replay(error):
+                with self.assertRaises(api.StateError) as raised:
+                    helper.maintenance_supersession_classification(
+                        api, evidence_directory("another-session"))
+                self.assertIn("bound resource evidence contains conflicting", str(raised.exception))
+        # A transcript deriving the run's own session leaves the size ground
+        # available.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, transcript="matching"), replay(error):
+                classification, _basis = helper.maintenance_supersession_classification(
+                    api, evidence_directory("fixture-session"))
+                self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
+
     def test_maintenance_predecessor_evidence_recheck_binds_content_digests(self):
         helper = self.load_repair_validation_module()
         api = STATE_MODULE

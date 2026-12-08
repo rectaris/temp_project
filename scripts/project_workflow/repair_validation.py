@@ -1461,6 +1461,102 @@ def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record
             "review packet at inherited turn zero; supersession is unavailable")
 
 
+def maintenance_streamed_session_digests(api: ModuleType, path: Path, source: str) -> tuple[set[str], str]:
+    """Session identities and content digest of one bound resource source, streamed.
+
+    Acceptance derives session identities from every record of a bound
+    source, but reads the source through the bounded resource reader, which
+    is the read a size refusal preempts. Derive the same identities here
+    while hashing the exact bytes, imposing no acceptance read bound: every
+    record's session fields contribute, as in the controller's derivation.
+    """
+    hasher = hashlib.sha256()
+    derived: set[str] = set()
+    try:
+        stream = path.open("rb")
+    except OSError as error:
+        raise api.StateError(
+            "maintenance failed run's bound resource evidence is unavailable; "
+            "supersession is unavailable") from error
+    with stream:
+        for raw_line in stream:
+            hasher.update(raw_line)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError as error:
+                raise api.StateError(
+                    "maintenance failed run's bound resource evidence is invalid; "
+                    "supersession is unavailable") from error
+            if not isinstance(record, dict):
+                raise api.StateError(
+                    "maintenance failed run's bound resource evidence is invalid; "
+                    "supersession is unavailable")
+            if source == "codex_hooks":
+                payload = record.get("payload")
+                candidates = [payload.get("session_id")] if isinstance(payload, dict) else []
+            else:
+                metadata = record.get("metadata")
+                candidates = ([metadata.get("session_id"), metadata.get("root_session_id")]
+                              if isinstance(metadata, dict) else [])
+            for candidate in candidates:
+                if isinstance(candidate, str) and candidate:
+                    derived.add(api.digest(candidate))
+    return derived, "sha256:" + hasher.hexdigest()
+
+
+def maintenance_bound_session_identities(api: ModuleType, manifest: Path, record: Any,
+                                         session: str) -> None:
+    """Verify every bound resource source derives the run's one session identity.
+
+    Acceptance derives the root-session identity from all bound resource
+    sources and refuses conflicting identities, but that derivation reads
+    each source through the bounded resource reader. The first-packet check
+    re-derives only the hook log, so a transcript carrying another session's
+    identity is never re-derived on the size path. Stream each declared
+    source instead: a source whose bytes its manifest digest does not bind,
+    or that derives any identity besides the run's own, is a non-mechanical
+    failure and bars the size ground.
+    """
+    observations = record.get("resource_observations") if isinstance(record, dict) else None
+    digests = observations.get("evidence_digests") if isinstance(observations, dict) else None
+    if not isinstance(digests, dict):
+        raise api.StateError(
+            "maintenance failed run's bound resource evidence is unavailable; "
+            "supersession is unavailable")
+    run_dir = manifest.resolve().parent
+    derived_all: set[str] = set()
+    for source, field in api.RESOURCE_EVIDENCE_SOURCES.items():
+        expected = digests.get(source)
+        if expected is None:
+            continue
+        declared = record.get(field) if isinstance(record, dict) else None
+        if not isinstance(declared, str) or not isinstance(expected, str):
+            raise api.StateError(
+                "maintenance failed run's bound resource evidence is unavailable; "
+                "supersession is unavailable")
+        path = run_dir / declared
+        try:
+            path.resolve().relative_to(run_dir)
+        except ValueError as error:
+            raise api.StateError(
+                "maintenance failed run's bound resource evidence is unavailable; "
+                "supersession is unavailable") from error
+        api.reject_symlink_ancestors(path, include_target=True)
+        derived, actual = maintenance_streamed_session_digests(api, path, source)
+        if actual != expected:
+            raise api.StateError(
+                "maintenance failed run's bound resource evidence changed after its dispatch; "
+                "supersession is unavailable")
+        derived_all.update(derived)
+    if derived_all != {session}:
+        raise api.StateError(
+            "maintenance failed run's bound resource evidence contains conflicting "
+            "session identities; supersession is unavailable")
+
+
 def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
                                               stdout_raw: bytes) -> None:
     """Verify the session and first-packet checks a size refusal preempts.
@@ -1474,7 +1570,9 @@ def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
     without that resource read, and each must hold before the size ground may
     be granted: a run that reused the prior session, or whose first-packet
     evidence cannot be verified, failed acceptance on a non-mechanical ground
-    as well.
+    as well. The identity derivation from every bound resource source is
+    likewise rechecked here, streamed, because the bounded read behind it is
+    the very read the size refusal preempts.
     """
     try:
         process = api.cloud_json(api.necessity_private_read(
@@ -1511,6 +1609,7 @@ def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
                 "supersession is unavailable")
         maintenance_first_packet_observation(
             api, manifest, record, session, claim["packet_digest"], inheritance)
+        maintenance_bound_session_identities(api, manifest, record, session)
     except api.StateError:
         raise
     except (KeyError, TypeError, ValueError) as error:
