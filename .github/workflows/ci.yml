@@ -21,6 +21,21 @@ name: CI
 #   tests/test-git-retirement.py and tests/test-orca-coordinator.py are
 #   registered in the formal list and run under plan validation, not per
 #   pull request.
+# - Stage-1 speedup (classification): a classify job maps the changed
+#   paths to categories A-F (see scripts/ci-classify.py) and each
+#   non-baseline job runs only when its category requires it. The ci-gate
+#   job aggregates every job result: a required job must succeed, a
+#   skipped job must not have been required, and any failure or
+#   cancellation fails the gate. Unclassified or undeterminable changes
+#   run the full set. Pushes to main run only the baseline jobs when the
+#   merge commit's tree equals the tree of the pull request head it
+#   merged AND a completed, successful, non-fork CI run for that head
+#   commit is on record (fork runs skip the heavy jobs, so they do not
+#   prove full coverage); tree equality alone does not prove the head was verified,
+#   so merges whose pull request CI failed, was cancelled, or had not
+#   finished run the full set. The nightly schedule run
+#   and tag pushes always run the full set, so every job is exercised
+#   at least daily.
 # - Tests that need cgroup delegation are skipped with a reason on
 #   GitHub-hosted runners (see the first CI rebuild change); the heavy jobs
 #   below also do not run at all for pull requests from forks.
@@ -32,6 +47,10 @@ on:
       - main
     tags:
       - "v*"
+  schedule:
+    # Nightly full run (03:17 JST): the standing full-verification
+    # record for changes whose pull request ran a reduced job set.
+    - cron: "17 18 * * *"
   workflow_dispatch:
 
 permissions:
@@ -46,6 +65,96 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    # Reading past workflow runs (to verify a merged pull request head
+    # actually passed CI) needs actions: read on top of the top-level
+    # contents: read.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      classification: ${{ steps.classify.outputs.classification }}
+      full: ${{ steps.classify.outputs.full }}
+      run_tools: ${{ steps.classify.outputs.run_tools }}
+      run_plan: ${{ steps.classify.outputs.run_plan }}
+      run_sandboxed: ${{ steps.classify.outputs.run_sandboxed }}
+      run_copier: ${{ steps.classify.outputs.run_copier }}
+      run_minimum: ${{ steps.classify.outputs.run_minimum }}
+      run_fixture_validator: ${{ steps.classify.outputs.run_fixture_validator }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Self-test the classifier and the gate
+        run: |
+          python3 scripts/ci-classify.py --self-test
+          python3 scripts/ci-gate.py --self-test
+
+      - name: Classify the change
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-status "$PR_BASE_SHA...$PR_HEAD_SHA" \
+              | awk -F '\t' '{ for (i = 2; i <= NF; i++) print $i }' \
+              > "$RUNNER_TEMP/changed-files.txt"
+            python3 scripts/ci-classify.py classify \
+              --files "$RUNNER_TEMP/changed-files.txt" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = push ] && [ "$REF_TYPE" = branch ] && [ "$REF_NAME" = main ] \
+            && [ "$(git cat-file -p HEAD | awk '/^parent / { c++ } END { print c + 0 }')" -ge 2 ] \
+            && git log -1 --format=%s | grep -q '^Merge pull request #' \
+            && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ] \
+            && HEAD2_SHA="$(git rev-parse 'HEAD^2')" \
+            && gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD2_SHA&per_page=100" \
+              > "$RUNNER_TEMP/ci-runs.json" \
+            && python3 scripts/ci-classify.py verify-light \
+              --runs "$RUNNER_TEMP/ci-runs.json" --head-sha "$HEAD2_SHA" \
+              | grep -q '^light=true$'; then
+            # The merged tree is exactly the tree the pull request head
+            # carried, and a completed, successful CI run for that head
+            # commit is on record: only the baseline jobs need to run
+            # again. If the evidence lookup fails or shows no such run
+            # (CI failed, was cancelled, or had not finished when the
+            # pull request was merged), this branch is not taken and
+            # the full set runs below.
+            {
+              echo "classification=LIGHT"
+              echo "full=false"
+              echo "run_tools=false"
+              echo "run_plan=false"
+              echo "run_sandboxed=false"
+              echo "run_copier=false"
+              echo "run_minimum=false"
+              echo "run_fixture_validator=false"
+            } >> "$GITHUB_OUTPUT"
+          else
+            # Schedule, tags, manual runs, direct pushes, non-merge
+            # pushes, and merges whose tree differs from the pull
+            # request head (or cannot be shown to match) run the
+            # full set.
+            {
+              echo "classification=FULL"
+              echo "full=true"
+              echo "run_tools=true"
+              echo "run_plan=true"
+              echo "run_sandboxed=true"
+              echo "run_copier=true"
+              echo "run_minimum=true"
+              echo "run_fixture_validator=true"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
   validate-static:
     runs-on: ubuntu-latest
     steps:
@@ -104,6 +213,8 @@ jobs:
           REQUIRE_ACTIONLINT=1 scripts/lint-github-actions.sh .
 
   validate-tests-template:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_tools == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -164,6 +275,8 @@ jobs:
         run: python3 tests/test-referent-contract.py
 
   validate-tests-harness:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_tools == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -212,6 +325,8 @@ jobs:
         run: python3 tests/test-agent-eval.py
 
   validate-tests-feedback:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_tools == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -259,6 +374,8 @@ jobs:
           REQUIRE_COPIER: "1"
 
   validate-tests-tools:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_tools == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -412,7 +529,8 @@ jobs:
 
   copier-update:
     # Heavy job: does not run for pull requests from forks.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: classify
+    if: (needs.classify.outputs.full == 'true' || needs.classify.outputs.run_copier == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -496,6 +614,8 @@ jobs:
         run: python3 tests/test-shell-functions.py
 
   copier-fixture-validator:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_fixture_validator == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -510,6 +630,8 @@ jobs:
         run: python3 tests/test-copier-fixture-validator.py
 
   plan-restructure:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_plan == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -525,7 +647,8 @@ jobs:
 
   plan-execution-state:
     # Heavy job: does not run for pull requests from forks.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: classify
+    if: (needs.classify.outputs.full == 'true' || needs.classify.outputs.run_plan == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -591,7 +714,8 @@ jobs:
 
   sandboxed-plan-worker:
     # Contains the isolation tests: does not run for pull requests from forks.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: classify
+    if: (needs.classify.outputs.full == 'true' || needs.classify.outputs.run_sandboxed == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -632,6 +756,8 @@ jobs:
         run: python3 tests/test-sandboxed-plan-worker.py
 
   minimum-compatibility:
+    needs: classify
+    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_minimum == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -657,3 +783,49 @@ jobs:
         run: tests/copier-minimum.sh
         env:
           REQUIRE_MINIMUM_COMPAT: "1"
+
+  ci-gate:
+    # Always runs and aggregates every job above: a required job must
+    # have succeeded, a skipped job must not have been required, and
+    # any failure or cancellation fails the gate. This is the job to
+    # watch (and, in a later stage, the only job to make required).
+    if: always()
+    needs:
+      - classify
+      - validate-static
+      - validate-tests-template
+      - validate-tests-harness
+      - validate-tests-feedback
+      - validate-tests-tools
+      - validate-smoke
+      - copier-update
+      - shell-and-fixture
+      - copier-fixture-validator
+      - plan-restructure
+      - plan-execution-state
+      - sandboxed-plan-worker
+      - minimum-compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Aggregate job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -eu
+          printf '%s' "$NEEDS_JSON" > "$RUNNER_TEMP/needs.json"
+          python3 scripts/ci-gate.py evaluate \
+            --needs "$RUNNER_TEMP/needs.json" \
+            --classify-result "$CLASSIFY_RESULT" \
+            --full "${{ needs.classify.outputs.full }}" \
+            --run-tools "${{ needs.classify.outputs.run_tools }}" \
+            --run-plan "${{ needs.classify.outputs.run_plan }}" \
+            --run-sandboxed "${{ needs.classify.outputs.run_sandboxed }}" \
+            --run-copier "${{ needs.classify.outputs.run_copier }}" \
+            --run-minimum "${{ needs.classify.outputs.run_minimum }}" \
+            --run-fixture-validator "${{ needs.classify.outputs.run_fixture_validator }}" \
+            --fork "$IS_FORK"

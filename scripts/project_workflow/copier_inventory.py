@@ -57,6 +57,8 @@ SOURCE_REQUIRED = [
     "docs/agent/git-retirement.yaml",
     "scripts/AGENTS.md",
     "scripts/agent-log-event.py",
+    "scripts/ci-classify.py",
+    "scripts/ci-gate.py",
     "scripts/check-agent-log-manifest.py",
     "scripts/check-codex-toml.py",
     "scripts/check-yaml.py",

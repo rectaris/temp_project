@@ -656,6 +656,14 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         self.assertNotIn('npm run test', workflow)
         self.assertIn("fetch-depth: 0", workflow)
 
+    def assert_only_classify_needs(self, job_text: str) -> None:
+        # Stage-1 CI job selection gates these jobs on the lightweight
+        # classify job only. Depending on any other job would serialize
+        # the suites this test keeps running in parallel from the start,
+        # so classify is the one permitted dependency, in its exact form.
+        self.assertEqual(job_text.count("    needs:"), 1)
+        self.assertIn("    needs: classify\n", job_text)
+
     def test_large_python_suites_run_as_independent_root_ci_jobs(self) -> None:
         jobs = self.root_workflow_jobs()
         dedicated = {
@@ -668,7 +676,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                 self.assertIn(f"        run: {command}\n", jobs[job])
                 self.assertIn("    runs-on: ubuntu-latest\n", jobs[job])
                 self.assertIn("        uses: actions/checkout@v4\n", jobs[job])
-                self.assertNotIn("    needs:", jobs[job])
+                self.assert_only_classify_needs(jobs[job])
                 self.assertNotIn(command, jobs["validate-static"])
         self.assertIn("bubblewrap", jobs["sandboxed-plan-worker"])
         # The plan-execution-state suite runs as one matrix job split into
@@ -677,7 +685,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         shard_job = jobs["plan-execution-state"]
         self.assertIn("    runs-on: ubuntu-latest\n", shard_job)
         self.assertIn("        uses: actions/checkout@v4\n", shard_job)
-        self.assertNotIn("    needs:", shard_job)
+        self.assert_only_classify_needs(shard_job)
         self.assertIn("        shard: [0, 1, 2, 3]\n", shard_job)
         self.assertIn("tests/test-plan-execution-state.py", shard_job)
         self.assertIn('SHARD_COUNT: "4"', shard_job)
@@ -689,7 +697,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         update_job = jobs["copier-update"]
         self.assertIn("    runs-on: ubuntu-latest\n", update_job)
         self.assertIn("        uses: actions/checkout@v4\n", update_job)
-        self.assertNotIn("    needs:", update_job)
+        self.assert_only_classify_needs(update_job)
         self.assertIn("COPIER_UPDATE_SECTIONS", update_job)
         self.assertIn("tests/copier-update-shard.sh", update_job)
         self.assertNotIn("tests/copier-update.sh", jobs["validate-smoke"])
