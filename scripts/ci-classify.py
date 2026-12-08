@@ -16,10 +16,25 @@ and any full-run category all select the full job set. Multiple
 categories combine as a union of their required jobs. For category D the
 validate-tests-* correspondence is not narrowed per file: every
 validate-tests-* job runs, and Copier-related script or test changes
-additionally require the copier-update job.
+additionally require the copier-update job. Changes to the
+minimum-compatibility test or its direct inputs additionally require
+the minimum-compatibility job.
+
+This program and ci-gate.py live in scripts/ (the root AGENTS.md keeps
+deterministic checks in scripts/ or tests/, and scripts/lint-python.py
+covers that scope), but they are CI machinery, so categorize() still
+classifies them as category E.
+
+The verify-light mode decides whether a main merge commit may use the
+light job set: it prints light=true only when the workflow-runs payload
+contains a completed, successful CI run for the exact pull request
+head commit. Tree equality alone is not evidence that verification
+succeeded, so missing or unsuccessful evidence prints light=false and
+the caller falls back to the full set.
 
 Usage:
     ci-classify.py classify --files changed-files.txt
+    ci-classify.py verify-light --runs workflow-runs.json --head-sha <sha>
     ci-classify.py --self-test
 
 The classify mode prints ``key=value`` lines suitable for appending to
@@ -27,6 +42,7 @@ $GITHUB_OUTPUT.
 """
 
 import argparse
+import json
 import sys
 
 FULL_CATEGORIES = {"C", "E", "F"}
@@ -61,6 +77,10 @@ def categorize(path):
         return "C"
     if p.startswith(".github/"):
         return "E"
+    if p in ("scripts/ci-classify.py", "scripts/ci-gate.py"):
+        # CI machinery itself, kept in scripts/ for the repository's
+        # deterministic-check layout and Python lint coverage.
+        return "E"
     if (
         p.startswith(".codex/")
         or p.startswith(".agents/")
@@ -85,16 +105,57 @@ def is_copier_related(path):
     return "copier" in name
 
 
+# The minimum-compatibility test (tests/copier-minimum.sh) and the
+# inputs it executes directly. Its only CI execution is the
+# minimum-compatibility job, so a change to any of these must select
+# that job even when the change is not a full run.
+MINIMUM_RELATED_PATHS = {
+    "tests/copier-minimum.sh",
+    "tests/fixtures/docs.answers.yml",
+    "scripts/check-copier-template.py",
+}
+
+
+def is_minimum_related(path):
+    p = path.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p in MINIMUM_RELATED_PATHS
+
+
+def light_eligible(payload, head_sha):
+    """Return True only for a completed successful CI run on head_sha.
+
+    ``payload`` is the decoded JSON of the GitHub workflow-runs list
+    API for this repository's CI workflow.
+    """
+    if not isinstance(payload, dict) or not head_sha:
+        return False
+    runs = payload.get("workflow_runs")
+    if not isinstance(runs, list):
+        return False
+    return any(
+        isinstance(run, dict)
+        and run.get("head_sha") == head_sha
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        for run in runs
+    )
+
+
 def classify(paths):
     """Return the output dict for a list of changed paths."""
     categories = set()
     copier_related = False
+    minimum_related = False
     for path in paths:
         if not path.strip():
             continue
         categories.add(categorize(path))
         if categorize(path) == "D" and is_copier_related(path):
             copier_related = True
+        if categorize(path) == "D" and is_minimum_related(path):
+            minimum_related = True
     full = bool(categories & FULL_CATEGORIES) or not categories
     is_d = "D" in categories
     is_b = "B" in categories
@@ -105,7 +166,7 @@ def classify(paths):
         "run_plan": full or is_d or is_b,
         "run_sandboxed": full or is_d,
         "run_copier": full or copier_related,
-        "run_minimum": full,
+        "run_minimum": full or minimum_related,
         "run_fixture_validator": full or is_d,
     }
     return result
@@ -146,6 +207,15 @@ def self_test():
         (["scripts/some-tool.py"], "D", False, True, True),
         # A Copier-related test change -> D plus copier-update.
         (["tests/test-copier-adoption.py"], "D", False, True, True),
+        # The minimum-compatibility test itself -> D, and its own job.
+        (["tests/copier-minimum.sh"], "D", False, True, True),
+        # A direct input of the minimum-compatibility test -> D.
+        (["tests/fixtures/docs.answers.yml"], "D", False, True, True),
+        (["scripts/check-copier-template.py"], "D", False, True, True),
+        # The CI classifier/gate themselves -> E (full), even though
+        # they live in scripts/.
+        (["scripts/ci-classify.py"], "E", True, True, True),
+        (["scripts/ci-gate.py"], "E", True, True, True),
         # CI configuration itself -> full.
         ([".github/workflows/ci.yml"], "E", True, True, True),
         # A template change -> full.
@@ -176,11 +246,78 @@ def self_test():
             problems.append("plain script change must not require copier-update")
         if paths == ["tests/test-copier-adoption.py"] and not got["run_copier"]:
             problems.append("copier-related test change must require copier-update")
+        if paths == ["tests/copier-minimum.sh"] and not got["run_minimum"]:
+            problems.append(
+                "minimum-compatibility test change must require minimum-compatibility"
+            )
+        if paths == ["tests/fixtures/docs.answers.yml"] and not got["run_minimum"]:
+            problems.append(
+                "minimum-compatibility fixture change must require minimum-compatibility"
+            )
+        if paths == ["scripts/check-copier-template.py"] and not got["run_minimum"]:
+            problems.append(
+                "minimum-compatibility input change must require minimum-compatibility"
+            )
+        if paths == ["scripts/some-tool.py"] and got["run_minimum"]:
+            problems.append("plain script change must not require minimum-compatibility")
         if problems:
             failures += 1
             print(f"FAIL {paths}: {'; '.join(problems)}")
         else:
             print(f"ok   {paths} -> {got['classification']}")
+    light_cases = [
+        # A completed successful run for the exact head commit.
+        (
+            {"workflow_runs": [
+                {"head_sha": "abc", "status": "completed", "conclusion": "success"}
+            ]},
+            "abc",
+            True,
+        ),
+        # Only a failed run -> no light run.
+        (
+            {"workflow_runs": [
+                {"head_sha": "abc", "status": "completed", "conclusion": "failure"}
+            ]},
+            "abc",
+            False,
+        ),
+        # Only a cancelled run -> no light run.
+        (
+            {"workflow_runs": [
+                {"head_sha": "abc", "status": "completed", "conclusion": "cancelled"}
+            ]},
+            "abc",
+            False,
+        ),
+        # A run still in progress -> no light run yet.
+        (
+            {"workflow_runs": [
+                {"head_sha": "abc", "status": "in_progress", "conclusion": None}
+            ]},
+            "abc",
+            False,
+        ),
+        # Success for a different commit -> no light run.
+        (
+            {"workflow_runs": [
+                {"head_sha": "def", "status": "completed", "conclusion": "success"}
+            ]},
+            "abc",
+            False,
+        ),
+        # No runs at all -> no light run.
+        ({"workflow_runs": []}, "abc", False),
+        # A malformed payload -> no light run.
+        ({"unexpected": True}, "abc", False),
+    ]
+    for payload, head_sha, want in light_cases:
+        got_light = light_eligible(payload, head_sha)
+        if got_light != want:
+            failures += 1
+            print(f"FAIL light {payload} @{head_sha}: light={got_light} want {want}")
+        else:
+            print(f"ok   light @{head_sha} -> {got_light}")
     if failures:
         print(f"self-test: {failures} failure(s)")
         return 1
@@ -194,9 +331,20 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command")
     classify_parser = sub.add_parser("classify")
     classify_parser.add_argument("--files", required=True)
+    light_parser = sub.add_parser("verify-light")
+    light_parser.add_argument("--runs", required=True)
+    light_parser.add_argument("--head-sha", required=True)
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.command == "verify-light":
+        try:
+            with open(args.runs, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            payload = None
+        print(f"light={'true' if light_eligible(payload, args.head_sha) else 'false'}")
+        return 0
     if args.command == "classify":
         try:
             with open(args.files, encoding="utf-8") as handle:
