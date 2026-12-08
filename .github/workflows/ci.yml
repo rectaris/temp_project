@@ -16,7 +16,11 @@ name: CI
 #   (tests/copier-update.sh) is a CI-only addition run as the copier-update
 #   matrix job: tests/copier-update-shard.sh extracts the fixture's scenario
 #   sections so the shards run in parallel, while the fixture itself stays a
-#   single straight-line script.
+#   single straight-line script. Stage-2 speedup: the former root-fresh
+#   section (the longest job, about 38-62 minutes) is split into seven
+#   sub-sections grouped into the root-fresh-a/b/c shards, balanced by
+#   measured section time; the sub-sections partition the former section
+#   exactly, so no scenario case is dropped.
 # - Formal-list suites CI does not run per pull request:
 #   tests/test-git-retirement.py and tests/test-orca-coordinator.py are
 #   registered in the formal list and run under plan validation, not per
@@ -538,8 +542,12 @@ jobs:
         include:
           - shard: boundaries
             sections: "01-update-boundaries"
-          - shard: root-fresh
-            sections: "02-root-fresh"
+          - shard: root-fresh-a
+            sections: "02-root-serial,02-fresh-cases"
+          - shard: root-fresh-b
+            sections: "02-fresh-serial,02-root-cases,02-opencode"
+          - shard: root-fresh-c
+            sections: "02-root-timeout,02-fresh-timeout"
           - shard: transition
             sections: "06-future-preservation,07-v145-transition"
     name: copier-update (${{ matrix.shard }})
