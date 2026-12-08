@@ -686,8 +686,36 @@ def maintenance_supersession_record(api: ModuleType, source: dict[str, Any]) -> 
     return path, raw, record
 
 
+def maintenance_predecessor_claim(api: ModuleType, predecessor_raw: bytes) -> dict[str, Any]:
+    predecessor = api.cloud_json(predecessor_raw)
+    if not isinstance(predecessor, dict) or predecessor.get("record_type") != "accepted_maintenance_native_claim":
+        raise api.StateError("maintenance predecessor claim is not an exact maintenance native claim")
+    return predecessor
+
+
+def maintenance_packet_matches_predecessor(api: ModuleType, predecessor: dict[str, Any],
+                                           packet: Any, registry: dict[str, Any]) -> None:
+    """Require a superseding review to stay bound to the predecessor's packet.
+
+    The reviewer-registry prefix may legitimately advance between the two
+    dispatches, so it is validated as a prefix of the current registry and
+    otherwise excluded; every other packet field, including the maintenance
+    product, must be identical.
+    """
+    predecessor_packet = predecessor.get("packet")
+    if not isinstance(predecessor_packet, dict) or "reviewer_registry" not in predecessor_packet \
+            or not isinstance(packet, dict):
+        raise api.StateError("maintenance predecessor claim has no original packet")
+    api.validate_reviewer_registry_reference(predecessor_packet["reviewer_registry"], registry, exact=False)
+    expected = dict(packet)
+    expected["reviewer_registry"] = predecessor_packet["reviewer_registry"]
+    if predecessor_packet != expected:
+        raise api.StateError("maintenance superseding review is not bound to the original maintenance packet")
+
+
 def maintenance_claim_generation(api: ModuleType, source: dict[str, Any],
-                                 claim: dict[str, Any], claim_path: Path) -> int:
+                                 claim: dict[str, Any], claim_path: Path,
+                                 registry: dict[str, Any] | None = None) -> int:
     """Verify one claim's generation binding and return its generation number."""
     first = maintenance_claim_path(api, source)
     if claim.get("generation") is None:
@@ -709,6 +737,11 @@ def maintenance_claim_generation(api: ModuleType, source: dict[str, Any],
         raise api.StateError("maintenance second-generation claim does not bind its exact supersession record")
     if claim_path != maintenance_generation_claim_path(api, source, predecessor_digest, supersession_digest):
         raise api.StateError("maintenance second-generation claim is not at its canonical path")
+    if registry is not None:
+        predecessor = maintenance_predecessor_claim(api, predecessor_raw)
+        if claim.get("originals") != predecessor.get("originals"):
+            raise api.StateError("maintenance second-generation claim changed its original maintenance originals")
+        maintenance_packet_matches_predecessor(api, predecessor, claim.get("packet"), registry)
     return 2
 
 
@@ -747,6 +780,12 @@ def maintenance_dispatch(api: ModuleType, args: Any) -> None:
     if destination.exists() or destination.is_symlink():
         raise api.StateError("maintenance native evidence destination is already occupied")
     packet = maintenance_packet(api, source, checked, policy, registry)
+    if generation == 2:
+        predecessor = maintenance_predecessor_claim(api, api.necessity_private_read(
+            maintenance_claim_path(api, source), api.NECESSITY_EVENT_MAX_BYTES))
+        if predecessor.get("originals") != reference:
+            raise api.StateError("maintenance superseding dispatch changed its original maintenance originals")
+        maintenance_packet_matches_predecessor(api, predecessor, packet, registry)
     packet_digest = api.canonical_digest(packet)
     request = maintenance_request(api, reference, source, checked, packet)
     if native.packet_from_request(api, request.decode()) != packet:
@@ -945,7 +984,7 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
     api.validate_reviewer_registry_reference(packet["reviewer_registry"], registry, exact=False)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
     prior = checked["prior_assessment"]["process"]
-    maintenance_claim_generation(api, source, claim, claim_path)
+    maintenance_claim_generation(api, source, claim, claim_path, registry)
     if (type(claim["schema_version"]) is not int or claim["schema_version"] != 1
             or claim["record_type"] != "accepted_maintenance_native_claim"
             or api.canonical_digest(claim) != process["claim_digest"]
@@ -1162,6 +1201,33 @@ def maintenance_evidence_sizes(api: ModuleType, directory: Path) -> dict[str, An
     return {"evidence_files": sizes}
 
 
+def maintenance_resource_size_exceeded(error: BaseException) -> bool:
+    return re.fullmatch(r"resource .+ evidence exceeds size limit", str(error)) is not None
+
+
+def maintenance_manifest_evidence_sizes(api: ModuleType, directory: Path) -> dict[str, Any]:
+    """Actual manifest-bound resource evidence sizes against their acceptance bound."""
+    process = api.cloud_json(api.necessity_private_read(directory / "process.json", 64 * 1024))
+    manifest_value = process.get("manifest_path") if isinstance(process, dict) else None
+    if not isinstance(manifest_value, str):
+        return {}
+    manifest_path = Path(manifest_value)
+    manifest = api.read_bounded_json(manifest_path, "resource manifest", outside_repository=False)
+    if not isinstance(manifest, dict):
+        return {}
+    sizes = {}
+    for source, field in api.RESOURCE_EVIDENCE_SOURCES.items():
+        declared = manifest.get(field)
+        if not isinstance(declared, str):
+            continue
+        path = manifest_path.parent / declared
+        api.reject_symlink_ancestors(path, include_target=True)
+        sizes["manifest:" + source] = {
+            "bytes": path.stat(follow_symlinks=False).st_size,
+            "bound": api.RESOURCE_EVIDENCE_MAX_BYTES}
+    return sizes
+
+
 def maintenance_supersession_classification(api: ModuleType, directory: Path) -> tuple[str, dict[str, Any]]:
     """Classify one failed acceptance by replaying its evidence verification.
 
@@ -1174,6 +1240,14 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
     try:
         maintenance_native_evidence(api, directory)
     except api.StateError as error:
+        if maintenance_resource_size_exceeded(error):
+            # Manifest-bound resource evidence (for example the reviewer
+            # transcript) is read through the controller's resource check, not
+            # the owned sidecar reader, so its size refusal arrives as a
+            # StateError naming the source rather than as a ValueError.
+            basis = maintenance_evidence_sizes(api, directory)
+            basis["evidence_files"].update(maintenance_manifest_evidence_sizes(api, directory))
+            return "evidence_exceeds_acceptance_bound", basis
         if str(error) != "maintenance reviewer stated no verdict":
             raise api.StateError(
                 "maintenance acceptance failure is not a mechanical supersession ground") from error
@@ -1227,7 +1301,21 @@ def maintenance_supersede_claim(api: ModuleType, args: Any) -> None:
     manifest_value = process.get("manifest_path") if isinstance(process, dict) else None
     if not isinstance(manifest_value, str):
         raise api.StateError("maintenance supersession cannot verify its failed run's reviewer session")
-    session_identity = api.resource_observations_from_manifest(Path(manifest_value))["root_session_identity"]
+    try:
+        session_identity = api.resource_observations_from_manifest(Path(manifest_value))["root_session_identity"]
+    except api.StateError as error:
+        if not maintenance_resource_size_exceeded(error):
+            raise
+        # The manifest-bound evidence cannot be replayed when it exceeds its
+        # size bound, so fall back to the session identity the manifest itself
+        # records; the registry admission check below still applies to it, and
+        # the classification replay establishes the size failure itself.
+        manifest = api.read_bounded_json(Path(manifest_value), "resource manifest", outside_repository=False)
+        observations = manifest.get("resource_observations") if isinstance(manifest, dict) else None
+        session_identity = observations.get("root_session_identity") if isinstance(observations, dict) else None
+        if not isinstance(session_identity, dict):
+            raise api.StateError(
+                "maintenance supersession cannot verify its failed run's reviewer session") from error
     admitted = (registry["reviewers"].get(session_identity.get("digest"))
                 if session_identity.get("status") == "observed" else None)
     if session_identity.get("status") != "observed":
