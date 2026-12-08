@@ -18280,19 +18280,54 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         size_error = api.StateError("resource external_transcript evidence exceeds size limit")
         bound_error = ValueError("authority input exceeds its byte bound")
         unresolved = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
+        no_findings = stream("REVIEW-VERDICT: none\nClear.")
         for error in (size_error, bound_error):
-            with self.subTest(error=error), replay(error):
-                with self.assertRaises(api.StateError) as raised:
-                    helper.maintenance_supersession_classification(api, evidence_directory(unresolved))
-                self.assertIn("stated a verdict; supersession is unavailable", str(raised.exception))
+            for stated in (unresolved, no_findings):
+                with self.subTest(error=error, stdout=stated[:40]), replay(error):
+                    with self.assertRaises(api.StateError) as raised:
+                        helper.maintenance_supersession_classification(api, evidence_directory(stated))
+                    self.assertIn("stated a verdict; supersession is unavailable", str(raised.exception))
         for error in (size_error, bound_error):
-            for stdout_raw in (stream("REVIEW-VERDICT: none\nClear."),
-                               stream("Understood. What would you like me to work on in temp_project?")):
+            for stdout_raw in (stream("Understood. What would you like me to work on in temp_project?"),):
                 with self.subTest(error=error, stdout=stdout_raw[:40]), replay(error):
                     classification, basis = helper.maintenance_supersession_classification(
                         api, evidence_directory(stdout_raw))
                     self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
                     self.assertIn("stdout.jsonl", basis["evidence_files"])
+
+    def test_maintenance_predecessor_evidence_recheck_binds_content_digests(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            (directory / name).write_bytes(b"{}")
+        stdout_raw = b'{"type":"thread.started","thread_id":"fixture-session"}\n'
+        (directory / "stdout.jsonl").write_bytes(stdout_raw)
+        # stderr exceeds its acceptance bound, which is the size ground the
+        # record rests on; its content is bound by digest, not only by size.
+        stderr_raw = b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10)
+        (directory / "stderr.txt").write_bytes(stderr_raw)
+        process = directory / "process.json"
+        process.write_text(json.dumps({"claim_path": str(directory / "claim.json")}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        basis = helper.maintenance_evidence_sizes(api, directory)
+        record = {"classification": "evidence_exceeds_acceptance_bound",
+                  "classification_basis": basis}
+        predecessor = {"evidence_directory": str(directory)}
+        with mock.patch.object(helper, "maintenance_native_modules", lambda _api: (None, None, None)):
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # A same-length replacement of the captured output changes its
+            # digest, so the recheck refuses even though every size matches.
+            (directory / "stdout.jsonl").write_bytes(stdout_raw.replace(b"fixture", b"Fixture"))
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            # The same holds for the oversized evidence file itself.
+            (directory / "stderr.txt").write_bytes(b"E" + stderr_raw[1:])
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 
     def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
         helper = self.load_repair_validation_module()
@@ -18355,11 +18390,14 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
         size_error = api.StateError("resource external_transcript evidence exceeds size limit")
         bound_error = ValueError("authority input exceeds its byte bound")
-        clear = "REVIEW-VERDICT: none\nClear."
+        # The captured output states no verdict, so the verdict check does not
+        # bar the size ground and each scenario reaches the eligibility check.
+        clear = "Review in progress; no verdict stated."
         scenarios = (
             # The failed run reused the prior noncanonical assessment's session:
             # the captured thread is that session and the manifest identity
-            # records it, so the size ground must refuse despite the clear verdict.
+            # records it, so the size ground must refuse despite the run
+            # stating no verdict.
             (stream(clear, thread="prior-session"), api.digest("prior-session"),
              "prior-session", "reused the prior noncanonical session"),
             # The manifest records a session the captured thread does not bind.

@@ -748,7 +748,8 @@ def maintenance_predecessor_evidence_recheck(api: ModuleType, predecessor: dict[
         for name, entry in recorded.items():
             now = current.get(name)
             if (not isinstance(entry, dict) or now is None
-                    or now["bytes"] != entry.get("bytes") or now["bound"] != entry.get("bound")):
+                    or now["bytes"] != entry.get("bytes") or now["bound"] != entry.get("bound")
+                    or now["digest"] != entry.get("digest")):
                 raise api.StateError(
                     "maintenance superseded run's evidence changed after its supersession")
             oversized = oversized or entry["bytes"] > entry["bound"]
@@ -1285,8 +1286,22 @@ def maintenance_accept(api: ModuleType, args: Any) -> None:
         "maintenance_execution_genesis_created": False}, sort_keys=True))
 
 
+def maintenance_evidence_digest(path: Path) -> str:
+    """Content digest of one evidence file, streamed so oversized files bind too.
+
+    The bounded readers refuse oversized evidence, which is exactly the
+    evidence a size-based supersession rests on; hashing the file in chunks
+    binds its bytes without imposing any acceptance read bound on the check.
+    """
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return "sha256:" + hasher.hexdigest()
+
+
 def maintenance_evidence_sizes(api: ModuleType, directory: Path) -> dict[str, Any]:
-    """Actual evidence sizes against their per-kind acceptance bounds, as a basis record."""
+    """Actual evidence sizes and content digests against their per-kind acceptance bounds, as a basis record."""
     bounds = {"request.txt": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
               "selection.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
               "authorization.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
@@ -1297,7 +1312,8 @@ def maintenance_evidence_sizes(api: ModuleType, directory: Path) -> dict[str, An
     for name, bound in bounds.items():
         path = directory / name
         api.reject_symlink_ancestors(path, include_target=True)
-        sizes[name] = {"bytes": path.stat(follow_symlinks=False).st_size, "bound": bound}
+        sizes[name] = {"bytes": path.stat(follow_symlinks=False).st_size, "bound": bound,
+                       "digest": maintenance_evidence_digest(path)}
     return {"evidence_files": sizes}
 
 
@@ -1324,7 +1340,8 @@ def maintenance_manifest_evidence_sizes(api: ModuleType, directory: Path) -> dic
         api.reject_symlink_ancestors(path, include_target=True)
         sizes["manifest:" + source] = {
             "bytes": path.stat(follow_symlinks=False).st_size,
-            "bound": api.RESOURCE_EVIDENCE_MAX_BYTES}
+            "bound": api.RESOURCE_EVIDENCE_MAX_BYTES,
+            "digest": maintenance_evidence_digest(path)}
     return sizes
 
 
@@ -1333,30 +1350,13 @@ def maintenance_stdout_bars_size_supersession(api: ModuleType, stdout_raw: bytes
 
     A stated verdict is never a supersession ground, so the size classification
     first inspects the digest-bound captured reviewer messages: any message
-    stating a verdict with unresolved findings, a verdict line outside the
-    fixed grammar, or a final message carrying more than one verdict line bars
-    the size ground, because acceptance would refuse on that verdict once the
-    evidence could be read. A stated no-findings verdict and a run that stated
-    no verdict do not bar it: apart from the size failure, acceptance would
-    not refuse on their verdict.
+    stating a verdict bars the size ground, including a no-findings verdict
+    (``REVIEW-VERDICT: none`` parses to an empty findings tuple, but the
+    verdict was still stated) and a verdict line outside the fixed grammar.
+    Only a run that stated no verdict at all leaves the size ground available.
     """
     messages = maintenance_reviewer_messages(api, stdout_raw)
-    for message in messages:
-        if not maintenance_message_states_verdict(api, message):
-            continue
-        first = next(line for line in message.splitlines() if line.strip())
-        try:
-            verdict = api.parse_review_verdict_line(first)
-        except api.StateError:
-            return True
-        if verdict:
-            return True
-    if messages:
-        lines = [line for line in messages[-1].splitlines() if line.strip()]
-        if (lines and lines[0].startswith(api.REVIEW_VERDICT_PREFIX)
-                and any(line.lstrip().startswith(api.REVIEW_VERDICT_PREFIX) for line in lines[1:])):
-            return True
-    return False
+    return any(maintenance_message_states_verdict(api, message) for message in messages)
 
 
 def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record: Any,
