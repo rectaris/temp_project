@@ -1,7 +1,7 @@
 # CI 短縮 第2段階: root-fresh を実測で均等な3シャードへ分割する
 
 - Issue: [#99](https://github.com/rectaris/temp_project/issues/99)
-- プルリクエスト: [#96](https://github.com/rectaris/temp_project/pull/96)（第2段階の実施）
+- プルリクエスト: [#96](https://github.com/rectaris/temp_project/pull/96)（第2段階の実施）、[#100](https://github.com/rectaris/temp_project/pull/100)（この記録の追加）
 - 完了日: 2026-12-08
 - 結果: 完了
 - 記録の種別: 後付け
