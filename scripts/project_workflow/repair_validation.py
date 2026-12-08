@@ -1397,8 +1397,10 @@ def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record
     preempts, so it cannot run on the size path. The same facts are checkable
     from the manifest record itself plus the one bound evidence file that
     carries the observation: the recorded tool-call metric, and the hook event
-    log read through its digest-bound bounded reader. Exactly one packet-start
-    observation must bind this session, this packet and inherited turn zero.
+    log streamed line by line under its manifest digest, because the hook log
+    itself may be the oversized evidence the size refusal rests on. Exactly
+    one packet-start observation must bind this session, this packet and
+    inherited turn zero.
     """
     observations = record.get("resource_observations") if isinstance(record, dict) else None
     metrics = observations.get("metrics") if isinstance(observations, dict) else None
@@ -1409,48 +1411,63 @@ def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record
             "maintenance failed run's first-packet evidence is unavailable; "
             "supersession is unavailable")
     declared = record.get(api.RESOURCE_EVIDENCE_SOURCES["codex_hooks"]) if isinstance(record, dict) else None
-    if not isinstance(declared, str):
+    if not isinstance(declared, str) or not isinstance(inheritance, str):
         raise api.StateError(
             "maintenance failed run's first-packet evidence is unavailable; "
             "supersession is unavailable")
-    evidence = api.read_bound_resource_evidence(
-        manifest.resolve().parent, declared, "codex_hooks", inheritance)
+    run_dir = manifest.resolve().parent
+    path = run_dir / declared
     try:
-        lines = evidence.decode("utf-8").splitlines()
+        path.resolve().relative_to(run_dir)
     except ValueError as error:
         raise api.StateError(
-            "maintenance failed run's first-packet evidence is invalid; "
+            "maintenance failed run's first-packet evidence is unavailable; "
             "supersession is unavailable") from error
+    api.reject_symlink_ancestors(path, include_target=True)
+    hasher = hashlib.sha256()
     observed = 0
     matched = False
     hook_session_digests: set[str] = set()
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError as error:
-            raise api.StateError(
-                "maintenance failed run's first-packet evidence is invalid; "
-                "supersession is unavailable") from error
-        if not isinstance(event, dict):
-            continue
-        payload = event.get("payload")
-        if isinstance(payload, dict):
-            candidate = payload.get("session_id")
-            if isinstance(candidate, str) and candidate:
-                hook_session_digests.add(api.digest(candidate))
-        if event.get("event") != "ReviewPacketStart":
-            continue
-        observed += 1
-        if not isinstance(payload, dict):
-            continue
-        session_id = payload.get("session_id")
-        inherited_turns = payload.get("inherited_turns")
-        if (isinstance(session_id, str) and api.digest(session_id) == session
-                and payload.get("review_packet_digest") == packet_digest
-                and inherited_turns == 0 and not isinstance(inherited_turns, bool)):
-            matched = True
+    try:
+        stream = path.open("rb")
+    except OSError as error:
+        raise api.StateError(
+            "maintenance failed run's first-packet evidence is unavailable; "
+            "supersession is unavailable") from error
+    with stream:
+        for raw_line in stream:
+            hasher.update(raw_line)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError as error:
+                raise api.StateError(
+                    "maintenance failed run's first-packet evidence is invalid; "
+                    "supersession is unavailable") from error
+            if not isinstance(event, dict):
+                continue
+            payload = event.get("payload")
+            if isinstance(payload, dict):
+                candidate = payload.get("session_id")
+                if isinstance(candidate, str) and candidate:
+                    hook_session_digests.add(api.digest(candidate))
+            if event.get("event") != "ReviewPacketStart":
+                continue
+            observed += 1
+            if not isinstance(payload, dict):
+                continue
+            session_id = payload.get("session_id")
+            inherited_turns = payload.get("inherited_turns")
+            if (isinstance(session_id, str) and api.digest(session_id) == session
+                    and payload.get("review_packet_digest") == packet_digest
+                    and inherited_turns == 0 and not isinstance(inherited_turns, bool)):
+                matched = True
+    if "sha256:" + hasher.hexdigest() != inheritance:
+        raise api.StateError(
+            "maintenance failed run's first-packet evidence does not match its "
+            "manifest digest; supersession is unavailable")
     if len(hook_session_digests) > 1:
         raise api.StateError(
             "maintenance failed run's bound hook evidence contains conflicting "
