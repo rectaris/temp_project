@@ -738,7 +738,13 @@ def maintenance_predecessor_evidence_recheck(api: ModuleType, predecessor: dict[
                     or len(stdout_raw) != basis.get("stdout_bytes")):
                 raise api.StateError(
                     "maintenance superseded run's captured output changed after its supersession")
-            return
+        # Every classification binds the predecessor's complete retained
+        # evidence, not only the one file its ground names: the no-verdict
+        # ground rests on the captured output, but the manifest and the other
+        # evidence files are part of the same chain (the predecessor session
+        # is read back from that manifest at acceptance), so deleting or
+        # changing any of them after supersession must refuse here, before a
+        # superseding dispatch consumes the one permitted generation.
         recorded = basis.get("evidence_files")
         if not isinstance(recorded, dict) or not recorded:
             raise api.StateError("maintenance supersession record has no evidence size basis")
@@ -753,7 +759,7 @@ def maintenance_predecessor_evidence_recheck(api: ModuleType, predecessor: dict[
                 raise api.StateError(
                     "maintenance superseded run's evidence changed after its supersession")
             oversized = oversized or entry["bytes"] > entry["bound"]
-        if not oversized:
+        if classification != "reviewer_stated_no_verdict" and not oversized:
             raise api.StateError("maintenance supersession record states no oversized evidence")
     except api.StateError:
         raise
@@ -1542,9 +1548,15 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
         if any(maintenance_message_states_verdict(api, message) for message in messages):
             raise api.StateError(
                 "maintenance reviewer stated a verdict; supersession is unavailable") from error
-        return "reviewer_stated_no_verdict", {
-            "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
-            "reviewer_messages": len(messages)}
+        # Bind the complete retained evidence, as the size ground does: the
+        # recheck compares every recorded entry, so a predecessor manifest or
+        # stderr deleted after supersession refuses before dispatch instead
+        # of surfacing only as an acceptance failure of the successor.
+        basis = {"stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                 "reviewer_messages": len(messages)}
+        basis.update(maintenance_evidence_sizes(api, directory))
+        basis["evidence_files"].update(maintenance_manifest_evidence_sizes(api, directory))
+        return "reviewer_stated_no_verdict", basis
     except ValueError as error:
         # The owned reader is loaded as a separate published module instance, so
         # its byte-bound refusal is matched by its exact message, not its class.
@@ -1566,7 +1578,9 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
             raise api.StateError(
                 "maintenance reviewer stated a verdict; supersession is unavailable") from error
         maintenance_size_supersession_eligibility(api, directory, stdout_raw)
-        return "evidence_exceeds_acceptance_bound", maintenance_evidence_sizes(api, directory)
+        basis = maintenance_evidence_sizes(api, directory)
+        basis["evidence_files"].update(maintenance_manifest_evidence_sizes(api, directory))
+        return "evidence_exceeds_acceptance_bound", basis
     raise api.StateError("maintenance evidence verifies; run acceptance instead of superseding its claim")
 
 

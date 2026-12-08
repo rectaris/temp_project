@@ -18382,6 +18382,91 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 
+    def test_maintenance_predecessor_evidence_recheck_binds_all_evidence_for_no_verdict(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        reader = self.load_parent_authority_module()
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-recheck-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            (directory / name).write_bytes(b"{}")
+        stdout_raw = b'{"type":"thread.started","thread_id":"fixture-session"}\n'
+        (directory / "stdout.jsonl").write_bytes(stdout_raw)
+        (directory / "stderr.txt").write_bytes(b"fixture stderr\n")
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({"resource_observations": {
+            "root_session_identity": {"status": "observed",
+                                      "digest": api.digest("fixture-session")}}}))
+        manifest.chmod(0o600)
+        process = directory / "process.json"
+        process.write_text(json.dumps({
+            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        # The basis the no-verdict classification records: the captured output
+        # plus the complete retained evidence, manifest included.
+        basis = {"stdout_digest": api.digest(stdout_raw),
+                 "stdout_bytes": len(stdout_raw), "reviewer_messages": 1}
+        basis.update(helper.maintenance_evidence_sizes(api, directory))
+        basis["evidence_files"].update(helper.maintenance_manifest_evidence_sizes(api, directory))
+        self.assertIn("manifest:manifest", basis["evidence_files"])
+        self.assertIn("stderr.txt", basis["evidence_files"])
+        record = {"classification": "reviewer_stated_no_verdict",
+                  "classification_basis": basis}
+        predecessor = {"evidence_directory": str(directory)}
+        with mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # Deleting the predecessor manifest after supersession refuses:
+            # acceptance reads the predecessor session back from it, so a
+            # missing manifest must stop the superseding dispatch, not only
+            # fail the successor's acceptance after the generation is spent.
+            manifest.unlink()
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+    def test_maintenance_supersession_classification_no_verdict_binds_all_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        reader = self.load_parent_authority_module()
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-classification-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-classification-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        for name in ("request.txt", "selection.json", "authorization.json",
+                     "started.json", "stderr.txt"):
+            (directory / name).write_bytes(b"{}")
+        stdout_raw = ("\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "fixture-session"}),
+            json.dumps({"type": "item.completed", "item": {
+                "type": "agent_message", "text": "Understood. No verdict stated."}})]) + "\n").encode()
+        (directory / "stdout.jsonl").write_bytes(stdout_raw)
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({"resource_observations": {
+            "root_session_identity": {"status": "observed",
+                                      "digest": api.digest("fixture-session")}}}))
+        manifest.chmod(0o600)
+        process = directory / "process.json"
+        process.write_text(json.dumps({
+            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+
+        def fake_evidence(_api, _directory):
+            raise api.StateError("maintenance reviewer stated no verdict")
+
+        with mock.patch.object(helper, "maintenance_native_evidence", fake_evidence), \
+                mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
+            classification, basis = helper.maintenance_supersession_classification(api, directory)
+        self.assertEqual(classification, "reviewer_stated_no_verdict")
+        self.assertEqual(basis["stdout_digest"], api.digest(stdout_raw))
+        # The recorded basis is the complete retained evidence, so the
+        # recheck can bind the manifest and stderr as well as the output.
+        self.assertIn("manifest:manifest", basis["evidence_files"])
+        self.assertIn("stderr.txt", basis["evidence_files"])
+        self.assertIn("stdout.jsonl", basis["evidence_files"])
+
     def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
         helper = self.load_repair_validation_module()
         api = STATE_MODULE
@@ -18503,20 +18588,29 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
         with mock.patch.object(
                 helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
-            # The no-verdict basis binds the captured output by digest and size:
-            # unchanged output passes, changed or deleted output refuses.
+            # The no-verdict basis binds the captured output by digest and size
+            # and the complete retained evidence besides: unchanged evidence
+            # passes, changed or deleted output refuses.
             stdout_raw = b"{}\n"
             directory = evidence_directory(stdout_raw)
             predecessor = {"evidence_directory": str(directory)}
+            no_verdict_basis = {"stdout_digest": api.digest(stdout_raw),
+                                "stdout_bytes": len(stdout_raw),
+                                "reviewer_messages": 1}
+            no_verdict_basis.update(helper.maintenance_evidence_sizes(api, directory))
             record = {"classification": "reviewer_stated_no_verdict",
-                      "classification_basis": {"stdout_digest": api.digest(stdout_raw),
-                                               "stdout_bytes": len(stdout_raw),
-                                               "reviewer_messages": 1}}
+                      "classification_basis": no_verdict_basis}
             helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
             (directory / "stdout.jsonl").write_bytes(b"{\"changed\": true}\n")
             with self.assertRaises(api.StateError) as raised:
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
             self.assertIn("changed after its supersession", str(raised.exception))
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            # Deleting another retained evidence file (stderr) refuses too:
+            # the no-verdict recheck is not limited to the captured output.
+            (directory / "stderr.txt").unlink()
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
             (directory / "stdout.jsonl").unlink()
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
