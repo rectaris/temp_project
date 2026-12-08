@@ -18171,6 +18171,57 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertTrue(helper.maintenance_message_states_verdict(api, messages[0]))
         self.assertFalse(helper.maintenance_message_states_verdict(api, messages[1]))
 
+    def test_maintenance_supersession_size_ground_checks_stated_verdict(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text("{}")
+
+        def evidence_directory(stdout_raw):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json",
+                         "started.json", "stderr.txt"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            process = directory / "process.json"
+            process.write_text(json.dumps({"manifest_path": str(manifest)}))
+            process.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            return mock.patch.object(helper, "maintenance_native_evidence", fake_evidence)
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        unresolved = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
+        for error in (size_error, bound_error):
+            with self.subTest(error=error), replay(error):
+                with self.assertRaises(api.StateError) as raised:
+                    helper.maintenance_supersession_classification(api, evidence_directory(unresolved))
+                self.assertIn("stated a verdict; supersession is unavailable", str(raised.exception))
+        for error in (size_error, bound_error):
+            for stdout_raw in (stream("REVIEW-VERDICT: none\nClear."),
+                               stream("Understood. What would you like me to work on in temp_project?")):
+                with self.subTest(error=error, stdout=stdout_raw[:40]), replay(error):
+                    classification, basis = helper.maintenance_supersession_classification(
+                        api, evidence_directory(stdout_raw))
+                    self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
+                    self.assertIn("stdout.jsonl", basis["evidence_files"])
+
     def load_repair_validation_module(self):
         candidates = (STATE_SCRIPT.parent / "project_workflow" / "repair_validation.py",
                       STATE_SCRIPT.parent / "repair_validation.py")

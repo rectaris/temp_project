@@ -1228,13 +1228,44 @@ def maintenance_manifest_evidence_sizes(api: ModuleType, directory: Path) -> dic
     return sizes
 
 
+def maintenance_stdout_bars_size_supersession(api: ModuleType, stdout_raw: bytes) -> bool:
+    """Whether the captured stream states a verdict barring size supersession.
+
+    A stated verdict is never a supersession ground, so the size classification
+    first inspects the digest-bound captured reviewer messages: any message
+    stating a verdict with unresolved findings, a verdict line outside the
+    fixed grammar, or a final message carrying more than one verdict line bars
+    the size ground, because acceptance would refuse on that verdict once the
+    evidence could be read. A stated no-findings verdict and a run that stated
+    no verdict do not bar it: apart from the size failure, acceptance would
+    not refuse on their verdict.
+    """
+    messages = maintenance_reviewer_messages(api, stdout_raw)
+    for message in messages:
+        if not maintenance_message_states_verdict(api, message):
+            continue
+        first = next(line for line in message.splitlines() if line.strip())
+        try:
+            verdict = api.parse_review_verdict_line(first)
+        except api.StateError:
+            return True
+        if verdict:
+            return True
+    if messages:
+        lines = [line for line in messages[-1].splitlines() if line.strip()]
+        if (lines and lines[0].startswith(api.REVIEW_VERDICT_PREFIX)
+                and any(line.lstrip().startswith(api.REVIEW_VERDICT_PREFIX) for line in lines[1:])):
+            return True
+    return False
+
+
 def maintenance_supersession_classification(api: ModuleType, directory: Path) -> tuple[str, dict[str, Any]]:
     """Classify one failed acceptance by replaying its evidence verification.
 
     Only two mechanical outcomes are supersession grounds: the evidence exceeds
     an acceptance read bound, or the reviewer stated no verdict. A stated
-    verdict, including one leaving findings unresolved, and every other
-    verification failure refuse here instead of being classified.
+    verdict with unresolved findings, and every other verification failure,
+    refuse here instead of being classified.
     """
     reader, _native, _processes = maintenance_native_modules(api)
     try:
@@ -1244,7 +1275,14 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
             # Manifest-bound resource evidence (for example the reviewer
             # transcript) is read through the controller's resource check, not
             # the owned sidecar reader, so its size refusal arrives as a
-            # StateError naming the source rather than as a ValueError.
+            # StateError naming the source rather than as a ValueError. The
+            # replay reaches that refusal before extracting the verdict from
+            # the captured output, so inspect the digest-bound output first:
+            # a verdict it states may bar the size ground.
+            stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
+            if maintenance_stdout_bars_size_supersession(api, stdout_raw):
+                raise api.StateError(
+                    "maintenance reviewer stated a verdict; supersession is unavailable") from error
             basis = maintenance_evidence_sizes(api, directory)
             basis["evidence_files"].update(maintenance_manifest_evidence_sizes(api, directory))
             return "evidence_exceeds_acceptance_bound", basis
@@ -1265,6 +1303,20 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
         if str(error) != "authority input exceeds its byte bound":
             raise api.StateError(
                 "maintenance acceptance failure is not a mechanical supersession ground") from error
+        # The size ground requires the captured output's verdict situation to
+        # be confirmable within its own bound. A completed dispatch never
+        # records output beyond that bound, so output that cannot be read
+        # back within it cannot ground supersession either.
+        try:
+            stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
+        except ValueError as stdout_error:
+            if str(stdout_error) != "authority input exceeds its byte bound":
+                raise
+            raise api.StateError(
+                "maintenance captured output exceeds its acceptance bound; supersession is unavailable") from error
+        if maintenance_stdout_bars_size_supersession(api, stdout_raw):
+            raise api.StateError(
+                "maintenance reviewer stated a verdict; supersession is unavailable") from error
         return "evidence_exceeds_acceptance_bound", maintenance_evidence_sizes(api, directory)
     raise api.StateError("maintenance evidence verifies; run acceptance instead of superseding its claim")
 
