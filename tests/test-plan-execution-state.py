@@ -18215,6 +18215,13 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual(len(messages), 2)
         self.assertTrue(helper.maintenance_message_states_verdict(api, messages[0]))
         self.assertFalse(helper.maintenance_message_states_verdict(api, messages[1]))
+        # A verdict line after introductory text is still a stated verdict for
+        # supersession purposes, even though acceptance's first-line grammar
+        # refuses that same message.
+        self.assertTrue(helper.maintenance_message_states_verdict(
+            api, "Introductory note.\nREVIEW-VERDICT: High\nA finding."))
+        self.assertFalse(helper.maintenance_message_states_verdict(
+            api, "Introductory note.\nNo verdict line follows."))
 
     def test_maintenance_supersession_size_ground_checks_stated_verdict(self):
         helper = self.load_repair_validation_module()
@@ -18326,6 +18333,52 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             (directory / "stdout.jsonl").write_bytes(stdout_raw)
             # The same holds for the oversized evidence file itself.
             (directory / "stderr.txt").write_bytes(b"E" + stderr_raw[1:])
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+    def test_maintenance_predecessor_evidence_recheck_binds_predecessor_manifest(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-recheck-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            (directory / name).write_bytes(b"{}")
+        (directory / "stdout.jsonl").write_bytes(
+            b'{"type":"thread.started","thread_id":"fixture-session"}\n')
+        # stderr exceeds its acceptance bound, which is the size ground the
+        # record rests on.
+        (directory / "stderr.txt").write_bytes(b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10))
+        manifest = manifest_dir / "manifest.json"
+
+        def write_manifest(session_digest):
+            manifest.write_text(json.dumps({"resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": session_digest}}}))
+            manifest.chmod(0o600)
+
+        write_manifest(api.digest("fixture-session"))
+        process = directory / "process.json"
+        process.write_text(json.dumps({
+            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        basis = helper.maintenance_evidence_sizes(api, directory)
+        basis["evidence_files"].update(helper.maintenance_manifest_evidence_sizes(api, directory))
+        # The manifest itself is part of the basis, not only the resource
+        # files it declares (this manifest declares none).
+        self.assertIn("manifest:manifest", basis["evidence_files"])
+        record = {"classification": "evidence_exceeds_acceptance_bound",
+                  "classification_basis": basis}
+        predecessor = {"evidence_directory": str(directory)}
+        with mock.patch.object(helper, "maintenance_native_modules", lambda _api: (None, None, None)):
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # Changing only the manifest's recorded root session identity
+            # (same byte length, different digest) invalidates the record:
+            # that identity is the fallback predecessor session, so leaving
+            # the manifest unbound would let a successor evade the reuse
+            # check against the failed generation's actual session.
+            write_manifest(api.digest("altered-session"))
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 

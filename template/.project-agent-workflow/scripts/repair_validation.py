@@ -981,8 +981,13 @@ def maintenance_reviewer_messages(api: ModuleType, stdout_raw: bytes) -> list[st
 
 
 def maintenance_message_states_verdict(api: ModuleType, text: str) -> bool:
-    lines = [line for line in text.splitlines() if line.strip()]
-    return bool(lines) and lines[0].startswith(api.REVIEW_VERDICT_PREFIX)
+    # A verdict stated anywhere in the message bars supersession, even after
+    # introductory text: acceptance keeps its own first-line grammar, but this
+    # check answers only whether a verdict was stated at all, so scanning just
+    # the first nonempty line would let an explicit later verdict line pass
+    # as unstated and authorize another native request.
+    return any(line.lstrip().startswith(api.REVIEW_VERDICT_PREFIX)
+               for line in text.splitlines())
 
 
 def maintenance_review_verdict(api: ModuleType, stdout_raw: bytes) -> tuple[str, ...]:
@@ -1331,7 +1336,17 @@ def maintenance_manifest_evidence_sizes(api: ModuleType, directory: Path) -> dic
     manifest = api.read_bounded_json(manifest_path, "resource manifest", outside_repository=False)
     if not isinstance(manifest, dict):
         return {}
-    sizes = {}
+    # The manifest itself is evidence: its recorded root session identity is
+    # the fallback maintenance_predecessor_session reads when the bound
+    # transcript is oversized, so the manifest's own bytes must be bound by
+    # digest here, not only the resource files it declares. Otherwise changing
+    # only the manifest's session identity after supersession would pass the
+    # recheck and change the reported predecessor session.
+    api.reject_symlink_ancestors(manifest_path, include_target=True)
+    sizes = {"manifest:manifest": {
+        "bytes": manifest_path.stat(follow_symlinks=False).st_size,
+        "bound": api.MAX_BYTES,
+        "digest": maintenance_evidence_digest(manifest_path)}}
     for source, field in api.RESOURCE_EVIDENCE_SOURCES.items():
         declared = manifest.get(field)
         if not isinstance(declared, str):
