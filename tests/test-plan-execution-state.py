@@ -18437,6 +18437,67 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 
+    def test_maintenance_dispatch_claim_rechecks_predecessor_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        root = Path(tempfile.mkdtemp(prefix="maintenance-dispatch-claim-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        predecessor_raw = b'{"record_type": "accepted_maintenance_native_claim"}'
+        first = root / "claim.json"
+        first.write_bytes(predecessor_raw)
+        record_path = root / "supersession.json"
+        record_path.write_bytes(b"{}")
+        successor = root / "claim-generation-2.json"
+        record = {"superseded_claim": {"digest": api.digest(predecessor_raw)},
+                  "classification": "reviewer_stated_no_verdict",
+                  "classification_basis": {}}
+
+        class FakeApi:
+            StateError = api.StateError
+            NECESSITY_EVENT_MAX_BYTES = api.NECESSITY_EVENT_MAX_BYTES
+            digest = staticmethod(api.digest)
+            cloud_json = staticmethod(api.cloud_json)
+
+            @staticmethod
+            def necessity_private_read(path, limit):
+                return Path(path).read_bytes()
+
+        def recheck_refuses(_api, _predecessor, _record):
+            raise api.StateError(
+                "maintenance superseded run's captured output changed after its supersession")
+
+        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: first), \
+                mock.patch.object(helper, "maintenance_supersession_path", lambda _api, _source: record_path), \
+                mock.patch.object(helper, "maintenance_supersession_record",
+                                  lambda _api, _source: (record_path, b"{}", record)), \
+                mock.patch.object(helper, "maintenance_generation_claim_path",
+                                  lambda _api, _source, _predecessor, _record: successor), \
+                mock.patch.object(helper, "maintenance_predecessor_evidence_recheck", recheck_refuses):
+            # Changed predecessor evidence refuses the successor dispatch
+            # before its claim is occupied or the native process starts.
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_dispatch_claim(FakeApi, {})
+            self.assertIn("changed after its supersession", str(raised.exception))
+            self.assertFalse(successor.exists())
+
+        calls = []
+
+        def recheck_passes(_api, predecessor, checked_record):
+            calls.append((predecessor, checked_record))
+
+        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: first), \
+                mock.patch.object(helper, "maintenance_supersession_path", lambda _api, _source: record_path), \
+                mock.patch.object(helper, "maintenance_supersession_record",
+                                  lambda _api, _source: (record_path, b"{}", record)), \
+                mock.patch.object(helper, "maintenance_generation_claim_path",
+                                  lambda _api, _source, _predecessor, _record: successor), \
+                mock.patch.object(helper, "maintenance_predecessor_evidence_recheck", recheck_passes):
+            claim_path, generation, supersession = helper.maintenance_dispatch_claim(FakeApi, {})
+            self.assertEqual((claim_path, generation), (successor, 2))
+            self.assertEqual(supersession["predecessor_claim_digest"], api.digest(predecessor_raw))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], record)
+
     def test_maintenance_predecessor_session_survives_oversized_evidence(self):
         helper = self.load_repair_validation_module()
         api = STATE_MODULE

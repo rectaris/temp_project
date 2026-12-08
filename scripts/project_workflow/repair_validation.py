@@ -806,6 +806,12 @@ def maintenance_dispatch_claim(api: ModuleType, source: dict[str, Any]) -> tuple
     _path, record_raw, record = maintenance_supersession_record(api, source)
     if record["superseded_claim"]["digest"] != api.digest(predecessor_raw):
         raise api.StateError("maintenance supersession does not bind the occupied first-generation claim")
+    # Recheck the superseded run's retained classification evidence before
+    # authorizing the successor: if that evidence was deleted or changed
+    # after supersession, the ground is already gone, and dispatching would
+    # consume the one superseding request only for acceptance to refuse it.
+    maintenance_predecessor_evidence_recheck(
+        api, maintenance_predecessor_claim(api, predecessor_raw), record)
     successor = maintenance_generation_claim_path(
         api, source, api.digest(predecessor_raw), api.digest(record_raw))
     if successor.exists() or successor.is_symlink():
