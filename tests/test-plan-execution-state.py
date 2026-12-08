@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import chdir
+from contextlib import ExitStack, chdir
 import ast
 import hashlib
 import fcntl
@@ -18203,7 +18203,16 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def replay(error):
             def fake_evidence(_api, _directory):
                 raise error
-            return mock.patch.object(helper, "maintenance_native_evidence", fake_evidence)
+            # The classification branching is the unit under test; the evidence
+            # replay and the published-module loading are covered end to end by
+            # the supersession flows, and the loading resolves modules through
+            # the adopted controller commit, which a bare checkout may not have.
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            return stack
 
         size_error = api.StateError("resource external_transcript evidence exceeds size limit")
         bound_error = ValueError("authority input exceeds its byte bound")
@@ -18227,6 +18236,17 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                       STATE_SCRIPT.parent / "repair_validation.py")
         path = next(candidate for candidate in candidates if candidate.is_file())
         spec = importlib.util.spec_from_file_location("repair_validation_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def load_parent_authority_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "parent_authority.py",
+                      STATE_SCRIPT.parent / "parent_authority.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("parent_authority_fixture", path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         with mock.patch.object(sys, "dont_write_bytecode", True):
