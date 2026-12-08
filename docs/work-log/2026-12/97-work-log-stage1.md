@@ -1,7 +1,7 @@
 # work-log 移行 段階1: Issue テンプレートと完了記録の置き場所の導入
 
 - Issue: [#97](https://github.com/rectaris/temp_project/issues/97)
-- プルリクエスト: [#95](https://github.com/rectaris/temp_project/pull/95)（段階1の実施。この記録自体を追加するプルリクエストは、この記録の索引行とプルリクエスト本文に記載する）
+- プルリクエスト: [#95](https://github.com/rectaris/temp_project/pull/95)（段階1の実施）、[#98](https://github.com/rectaris/temp_project/pull/98)（この記録の追加）
 - 完了日: 2026-12-08
 - 結果: 完了
 
