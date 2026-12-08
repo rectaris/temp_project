@@ -37,6 +37,14 @@ NECESSITY_RECORD_TYPES = {
 MAX_BYTES = 65_536
 EXECUTION_STATE_MAX_BYTES = 131_072
 CANDIDATE_MANIFEST_MAX_BYTES = 1024 * 1024
+# One shared set of per-kind bounds for native review evidence. The capture
+# side records a run as completed only within these bounds, and every
+# acceptance read of the same evidence kind uses the same bound. The
+# candidate-manifest bound above exists only for small structured records
+# and must not be reused for session-proportional evidence.
+NATIVE_STDOUT_MAX_BYTES = 16 * 1024 * 1024
+NATIVE_STDERR_MAX_BYTES = 4 * 1024 * 1024
+RESOURCE_EVIDENCE_MAX_BYTES = NATIVE_STDOUT_MAX_BYTES
 MAX_EVENTS = 64
 MAX_MIGRATION_COMPATIBILITY_EVENTS = 3
 INDEPENDENT_REVIEW_LIMIT = 2
@@ -2240,10 +2248,10 @@ def read_bound_resource_evidence(
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise StateError(f"resource {source} evidence must be a regular file")
-        data = os.read(descriptor, CANDIDATE_MANIFEST_MAX_BYTES + 1)
+        data = os.read(descriptor, RESOURCE_EVIDENCE_MAX_BYTES + 1)
     finally:
         os.close(descriptor)
-    if len(data) > CANDIDATE_MANIFEST_MAX_BYTES:
+    if len(data) > RESOURCE_EVIDENCE_MAX_BYTES:
         raise StateError(f"resource {source} evidence exceeds size limit")
     if digest(data) != expected_digest:
         raise StateError(
@@ -11741,7 +11749,8 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
         necessity_current_work(args)
         return True
-    if args.command in {"maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept"}:
+    if args.command in {"maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept",
+                        "maintenance-review-supersede-claim"}:
         sys.dont_write_bytecode = True
         os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
         sys.pycache_prefix = os.devnull
@@ -11753,6 +11762,8 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
             helper.maintenance_dispatch(sys.modules[__name__], args)
         elif args.command == "maintenance-review-accept":
             helper.maintenance_accept(sys.modules[__name__], args)
+        elif args.command == "maintenance-review-supersede-claim":
+            helper.maintenance_supersede_claim(sys.modules[__name__], args)
         else:
             reference = {"path": args.maintenance_originals, "digest": args.maintenance_originals_digest}
             source, _checked, _policy, _registry = helper.maintenance_context(sys.modules[__name__], reference)
@@ -12551,12 +12562,13 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--maintenance-correspondence")
     prepare.add_argument("--maintenance-correspondence-digest")
     prepare.set_defaults(handler=prepare_parent_direct_execution)
-    for name in ("maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept"):
+    for name in ("maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept",
+                 "maintenance-review-supersede-claim"):
         maintenance = sub.add_parser(name)
         if name != "maintenance-review-accept":
             maintenance.add_argument("--maintenance-originals", required=True)
             maintenance.add_argument("--maintenance-originals-digest", required=True)
-        if name != "maintenance-originals-check":
+        if name in {"maintenance-review-dispatch", "maintenance-review-accept"}:
             maintenance.add_argument("--evidence-directory", required=True)
         if name == "maintenance-review-dispatch":
             maintenance.add_argument("--native-run-id", required=True)
@@ -12565,6 +12577,9 @@ def parser() -> argparse.ArgumentParser:
             maintenance.add_argument("--native-account-home")
             maintenance.add_argument("--provider-configured", action="store_true")
             maintenance.add_argument("--task-authorized", action="store_true")
+        if name == "maintenance-review-supersede-claim":
+            maintenance.add_argument("--owner-instruction", required=True)
+            maintenance.add_argument("--owner-instruction-digest", required=True)
         maintenance.set_defaults(handler=necessity_unsupported_operation)
     current_work = sub.add_parser("current-work")
     current_work.add_argument("--state")
