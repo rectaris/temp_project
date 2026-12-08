@@ -3,7 +3,9 @@
 This repository root is a template development repository.
 This specification governs how the repository's own development work is recorded: an Issue before the work, a pull request during and after the work, and a completion record inside the repository when the work ends.
 
-It replaces new numbered plans as the record of the repository's own development work.
+It is the prospective replacement for new numbered plans as the record of the repository's own development work.
+The replacement takes effect for root development only when the root policy migration (stage 3 of the approved migration plan) amends `AGENTS.md` and `docs/agent/SPEC_PLAN_WORKFLOW.md` accordingly.
+Until that migration, this specification does not override the numbered-plan requirements in `AGENTS.md` and `docs/agent/SPEC_PLAN_WORKFLOW.md`: where the two conflict, the existing plan workflow governs, and the Issue, pull request, and completion-record practices in this specification are trialled alongside the current requirements (stage 2).
 It does not change the plan workflow that the template ships to generated projects, and it does not change the lifecycle of existing plan files.
 Existing checked plans stay readable as the historical record, and an active plan whose acceptance procedure is already in progress keeps its existing procedure until that procedure ends.
 
