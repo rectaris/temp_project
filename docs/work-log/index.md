@@ -6,3 +6,4 @@
 | Issue | 記録 | プルリクエスト | 完了日 | 結果 |
 | --- | --- | --- | --- | --- |
 | [#97](https://github.com/rectaris/temp_project/issues/97) | [97-work-log-stage1.md](2026-12/97-work-log-stage1.md) | [#95](https://github.com/rectaris/temp_project/pull/95), [#98](https://github.com/rectaris/temp_project/pull/98) | 2026-12-08 | 完了 |
+| [#99](https://github.com/rectaris/temp_project/issues/99) | [99-ci-speedup-stage2.md](2026-12/99-ci-speedup-stage2.md) | [#96](https://github.com/rectaris/temp_project/pull/96), [#100](https://github.com/rectaris/temp_project/pull/100) | 2026-12-08 | 完了 |
