@@ -5,6 +5,4 @@
 
 | Issue | 記録 | プルリクエスト | 完了日 | 結果 |
 | --- | --- | --- | --- | --- |
-
-まだ記録はありません。
-最初の記録が入った時点で、この2行を消して、一覧の行に置き換えてください。
+| [#97](https://github.com/rectaris/temp_project/issues/97) | [97-work-log-stage1.md](2026-12/97-work-log-stage1.md) | [#95](https://github.com/rectaris/temp_project/pull/95) | 2026-12-08 | 完了 |
