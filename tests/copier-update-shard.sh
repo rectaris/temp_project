@@ -14,12 +14,27 @@
 # comma-separated list of section names, or "all" (the default) for
 # every section. Arguments are passed through to the fixture (for
 # example --require-copier).
+#
+# Stage-2 CI speedup: the former 02-root-fresh section (about 38-62
+# minutes, the longest CI job) is split into seven sub-sections along
+# the fixture's own case boundaries, and the CI matrix groups them into
+# three shards balanced by measured time (run 47988044977: the two
+# serial-publication blocks took about 22 minutes each, the two
+# parent-timeout blocks about 7 minutes each, and every other block
+# under 3 minutes). No case is dropped: the sub-sections partition the
+# former section's line range exactly, and the generated CI test checks
+# that the matrix shards partition this runner's section list exactly.
+# Two sub-sections (02-fresh-serial, 02-fresh-timeout) act on the fresh
+# copy the fixture creates at the start of 02-fresh-cases; when either
+# runs without 02-fresh-cases, the runner repeats that creation range
+# (prefix_of) inside the sub-section, in the sub-section's own scratch
+# directory, so the bytes it acts on are the fixture's own.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 fixture="$root/tests/copier-update.sh"
 
-sections="01-update-boundaries 02-root-fresh 06-future-preservation 07-v145-transition"
+sections="01-update-boundaries 02-root-cases 02-root-serial 02-root-timeout 02-fresh-cases 02-fresh-serial 02-fresh-timeout 02-opencode 06-future-preservation 07-v145-transition"
 selected=${COPIER_UPDATE_SECTIONS:-all}
 
 # Line ranges of the fixture (1-based, inclusive). The prologue (1-192)
@@ -33,7 +48,13 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 range_of() {
   case "$1" in
     01-update-boundaries) echo "193 563" ;;
-    02-root-fresh) echo "1615 1763" ;;
+    02-root-cases) echo "1615 1626" ;;
+    02-root-serial) echo "1627 1628" ;;
+    02-root-timeout) echo "1629 1645" ;;
+    02-fresh-cases) echo "1646 1665" ;;
+    02-fresh-serial) echo "1666 1667" ;;
+    02-fresh-timeout) echo "1668 1684" ;;
+    02-opencode) echo "1685 1761" ;;
     06-future-preservation) echo "1764 2244" ;;
     07-v145-transition) echo "2245 2491" ;;
   esac
@@ -42,9 +63,26 @@ range_of() {
 anchor_of() {
   case "$1" in
     01-update-boundaries) echo 'validator="$root/scripts/validate-copier-update.py"' ;;
-    02-root-fresh) echo '# The declared update witness also exercises a genuinely fresh copy, not only' ;;
+    02-root-cases) echo '# The declared update witness also exercises a genuinely fresh copy, not only' ;;
+    02-root-serial) echo 'run_serial_publication_case "$root"' ;;
+    02-root-timeout) echo 'PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \' ;;
+    02-fresh-cases) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
+    02-fresh-serial) echo 'run_serial_publication_case "$fresh_refresh_out"' ;;
+    02-fresh-timeout) echo 'PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \' ;;
+    02-opencode) echo 'assert_capability_distribution() {' ;;
     06-future-preservation) echo 'future_source="$update_source"' ;;
     07-v145-transition) echo '# The synthetic v1.4.4 boundary is this template without the installed' ;;
+  esac
+}
+
+# Ranges that must precede a section's own range because the section
+# acts on state an earlier section created. The fresh-copy creation
+# (1646-1649) opens 02-fresh-cases; the two fresh sub-sections that can
+# run without it repeat it, in their own scratch directory.
+prefix_of() {
+  case "$1" in
+    02-fresh-serial|02-fresh-timeout) echo "1646 1649" ;;
+    *) echo "" ;;
   esac
 }
 
@@ -88,20 +126,33 @@ extract() {
   sed -n "$1,$2p" "$fixture"
 }
 
+emit_section() {
+  # $1 = section name
+  range=$(range_of "$1")
+  first=${range% *}
+  last=${range#* }
+  check_anchor "$first" "$(anchor_of "$1")"
+  echo "echo \"copier-update section $1 started at \$(date +%s)\" >&2"
+  prefix=$(prefix_of "$1")
+  if [ -n "$prefix" ]; then
+    check_anchor 1646 "$(anchor_of 02-fresh-cases)"
+    extract ${prefix% *} ${prefix#* }
+  fi
+  extract "$first" "$last"
+  echo "echo \"copier-update section $1 finished at \$(date +%s)\" >&2"
+}
+
 slice=$(mktemp "$root/tests/.copier-update-shard.XXXXXX")
 trap 'rm -f "$slice"' EXIT HUP INT TERM
 
 {
   extract 1 192
   if section_selected 01-update-boundaries; then
-    check_anchor 193 "$(anchor_of 01-update-boundaries)"
-    echo "echo \"copier-update section 01-update-boundaries started at \$(date +%s)\" >&2"
-    extract 193 563
-    echo "echo \"copier-update section 01-update-boundaries finished at \$(date +%s)\" >&2"
+    emit_section 01-update-boundaries
   fi
   needs_helpers=0
-  for name in 02-root-fresh 06-future-preservation 07-v145-transition; do
-    if section_selected "$name"; then
+  for name in $sections; do
+    if [ "$name" != "01-update-boundaries" ] && section_selected "$name"; then
       needs_helpers=1
     fi
   done
@@ -109,15 +160,9 @@ trap 'rm -f "$slice"' EXIT HUP INT TERM
     check_anchor 564 'run_pr_refresh_case() {'
     extract 564 1614
   fi
-  for name in 02-root-fresh 06-future-preservation 07-v145-transition; do
+  for name in 02-root-cases 02-root-serial 02-root-timeout 02-fresh-cases 02-fresh-serial 02-fresh-timeout 02-opencode 06-future-preservation 07-v145-transition; do
     if section_selected "$name"; then
-      range=$(range_of "$name")
-      first=${range% *}
-      last=${range#* }
-      check_anchor "$first" "$(anchor_of "$name")"
-      echo "echo \"copier-update section $name started at \$(date +%s)\" >&2"
-      extract "$first" "$last"
-      echo "echo \"copier-update section $name finished at \$(date +%s)\" >&2"
+      emit_section "$name"
     fi
   done
 } >"$slice"
