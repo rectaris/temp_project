@@ -1,7 +1,7 @@
 # Issue #91 段階3: 保守照合の受理上限・判定の取り出し先・claim 引き継ぎの実装
 
 - Issue: [#91](https://github.com/rectaris/temp_project/issues/91)
-- プルリクエスト: [#94](https://github.com/rectaris/temp_project/pull/94)（段階3の実施）
+- プルリクエスト: [#94](https://github.com/rectaris/temp_project/pull/94)（段階3の実施）、[#102](https://github.com/rectaris/temp_project/pull/102)（この記録の追加）
 - 完了日: 2026-12-09
 - 結果: 完了（段階3のみ。Issue #91 は段階4・5が残るため閉じない）
 - 記録の種別: 通常（574 系のため記録だけを並行実施）
