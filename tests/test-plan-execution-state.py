@@ -14103,6 +14103,36 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         assert_source_held()
         return second
 
+    def maintenance_supersession_same_session_flow(self, *, failed_repair, originals, destination, claim,
+                                                   actual_claim, binary, protected, assert_source_held):
+        """A superseding dispatch that reuses the failed session is refused at acceptance."""
+        refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn("stated no verdict", refusal.stderr)
+        instruction = self.maintenance_supersession_instruction(failed_repair)
+        superseded = json.loads(self.cli("maintenance-review-supersede-claim",
+            "--maintenance-originals", originals["path"], "--maintenance-originals-digest", originals["digest"],
+            "--owner-instruction", instruction["path"], "--owner-instruction-digest", instruction["digest"]).stdout)
+        self.assertEqual(superseded["generation"], 2)
+        self.maintenance_runtime_config.write_text(json.dumps(
+            {"scenario": "normal", "session": "supersede-reused-reviewer-session"}))
+        second = self.base / "actual-fresh-maintenance-native-second"
+        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance-second",
+            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+            "--native-account-home", self.maintenance_account, "--evidence-directory", second,
+            "--provider-configured", "--task-authorized"]
+        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        refused = self.cli("maintenance-review-accept", "--evidence-directory", second, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("reused the failed generation's reviewer session", refused.stderr)
+        self.assertFalse((second / "correspondence.json").exists())
+        self.assertFalse((second / "retained-runtime").exists())
+        self.assertEqual(claim.read_bytes(), actual_claim)
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        assert_source_held()
+
     def maintenance_nested_transaction(self, *, repair_path, failed_repair, failed_repair_state,
             held_repair, source_ref, publication, prefix, environment, prepare, commit, publish,
             select, assert_source_held, mode, target_form="full-index",
@@ -14284,6 +14314,9 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             config["scenario"] = "no-verdict"
         elif mode == "supersede-verdict":
             config["scenario"] = "verdict-high"
+        elif mode == "supersede-same-session":
+            config["scenario"] = "no-verdict"
+            config["session"] = "supersede-reused-reviewer-session"
         if maintenance_padding:
             config["padding_bytes"] = maintenance_padding
         if maintenance_transcript_final is not None:
@@ -14321,6 +14354,12 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             self.assertEqual({path: path.read_bytes() for path in protected}, protected)
             assert_source_held()
             return False
+        if mode == "supersede-same-session":
+            self.maintenance_supersession_same_session_flow(
+                failed_repair=failed_repair, originals=originals, destination=destination,
+                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                assert_source_held=assert_source_held)
+            return False
         if mode == "supersede":
             destination = self.maintenance_supersession_flow(
                 failed_repair=failed_repair, originals=originals, destination=destination,
@@ -14344,6 +14383,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         with chdir(publication):
             registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
         correspondence = json.loads(Path(accepted["path"]).read_bytes())
+        self.assertEqual(correspondence["core"]["observed_counts"],
+                         {"review_requests": 2 if mode == "supersede" else 1, "formal_reviews": 1})
         entry = registry["reviewers"][correspondence["core"]["reviewer_session_digest"]]
         self.assertEqual(entry["record_type"], "accepted_maintenance_review_admission")
         self.assertNotIn("execution_genesis_digest", entry)
@@ -18110,6 +18151,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def test_accepted_maintenance_supersession_refuses_stated_verdict(self):
         self.exercise_versioned_repair_metadata_composition(
             generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-verdict")
+
+    def test_accepted_maintenance_supersession_refuses_reused_reviewer_session(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-same-session")
 
     def load_native_review_execution_module(self):
         candidates = (STATE_SCRIPT.parent / "project_workflow" / "native_review_execution.py",

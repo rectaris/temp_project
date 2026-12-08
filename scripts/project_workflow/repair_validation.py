@@ -950,6 +950,32 @@ def maintenance_review_verdict(api: ModuleType, stdout_raw: bytes) -> tuple[str,
     return verdict
 
 
+def maintenance_predecessor_session(api: ModuleType, source: dict[str, Any]) -> str:
+    """The reviewer session the failed first generation actually reported.
+
+    A superseding dispatch must be a fresh native run with a new unique
+    reviewer session; the failed generation's session was never admitted to
+    the reviewer registry, so registry uniqueness cannot detect its reuse.
+    The predecessor's session is therefore derived from its own preserved
+    evidence, through the same manifest observation as the successor's.
+    """
+    predecessor_raw = api.necessity_private_read(
+        maintenance_claim_path(api, source), api.NECESSITY_EVENT_MAX_BYTES)
+    predecessor = maintenance_predecessor_claim(api, predecessor_raw)
+    directory = predecessor.get("evidence_directory")
+    run_id = predecessor.get("native_run_id")
+    if not isinstance(directory, str) or not isinstance(run_id, str):
+        raise api.StateError("maintenance predecessor claim lacks its evidence directory or native run identity")
+    process = api.cloud_json(api.necessity_private_read(Path(directory) / "process.json", 64 * 1024))
+    manifest = api.repository_root() / ".agent-logs" / run_id / "manifest.json"
+    if not isinstance(process, dict) or process.get("manifest_path") != str(manifest):
+        raise api.StateError("maintenance predecessor runtime manifest is missing or belongs to another run")
+    identity = api.resource_observations_from_manifest(manifest)["root_session_identity"]
+    if identity.get("status") != "observed" or not isinstance(identity.get("digest"), str):
+        raise api.StateError("maintenance predecessor native session evidence is unavailable")
+    return identity["digest"]
+
+
 def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, Any]:
     process_path = api.necessity_private_destination(str(directory / "process.json"), "maintenance native process")
     process_raw = api.necessity_private_read(process_path, 64 * 1024)
@@ -984,7 +1010,7 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
     api.validate_reviewer_registry_reference(packet["reviewer_registry"], registry, exact=False)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
     prior = checked["prior_assessment"]["process"]
-    maintenance_claim_generation(api, source, claim, claim_path, registry)
+    generation = maintenance_claim_generation(api, source, claim, claim_path, registry)
     if (type(claim["schema_version"]) is not int or claim["schema_version"] != 1
             or claim["record_type"] != "accepted_maintenance_native_claim"
             or api.canonical_digest(claim) != process["claim_digest"]
@@ -1050,6 +1076,8 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
     if (len(threads) != 1 or not isinstance(threads[0], str) or not threads[0]
             or api.digest(threads[0]) != session or session == checked["prior_assessment"]["session_digest"]):
         raise api.StateError("maintenance actual new session differs from its process or reused the old noncanonical review")
+    if generation == 2 and session == maintenance_predecessor_session(api, source):
+        raise api.StateError("maintenance superseding review reused the failed generation's reviewer session")
     api.review_turn_zero_from_manifest(manifest, session, claim["packet_digest"], inheritance)
     if maintenance_review_verdict(api, original_files["stdout.jsonl"]):
         raise api.StateError("maintenance independent correspondence findings remain unresolved")
@@ -1061,7 +1089,7 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
             "claim": claim, "claim_path": claim_path, "claim_raw": claim_raw,
             "process_path": process_path, "process_raw": process_raw, "manifest": manifest,
             "manifest_digest": manifest_digest, "observations": observations,
-            "session": session, "inheritance": inheritance}
+            "session": session, "inheritance": inheritance, "generation": generation}
 
 
 def maintenance_runtime_snapshot(
@@ -1139,7 +1167,7 @@ def maintenance_accept(api: ModuleType, args: Any) -> None:
         "manifest_digest": evidence["manifest_digest"], "runtime_snapshot": snapshot,
         "reviewer_session_digest": evidence["session"], "packet_digest": claim["packet_digest"],
         "inheritance_evidence_digest": evidence["inheritance"], "resource_observations": evidence["observations"],
-        "observed_counts": {"review_requests": 1, "formal_reviews": 1},
+        "observed_counts": {"review_requests": evidence["generation"], "formal_reviews": 1},
         "named_profile_execution": "not_observed", "provider_resolved_model": "not_observed",
     }
     with api.with_lock(api.necessity_index(api.repository_root())) as pointer_lock:
@@ -1413,7 +1441,9 @@ def maintenance_reference(
     if (core["source_genesis_digest"] != source["genesis_digest"]
             or core["original_failure_digest"] != source["current_work"]["failure"]["event_digest"]
             or core["named_profile_execution"] != "not_observed" or core["provider_resolved_model"] != "not_observed"
-            or core["observed_counts"] != {"review_requests": 1, "formal_reviews": 1}
+            or not isinstance(core["observed_counts"], dict)
+            or set(core["observed_counts"]) != {"review_requests", "formal_reviews"}
+            or core["observed_counts"]["formal_reviews"] != 1
             or any(type(value) is not int for value in core["observed_counts"].values())):
         raise api.StateError("maintenance correspondence changed its exact failed source or observed/unknown history")
     checked = maintenance_originals(api, core["originals"], source)
@@ -1436,7 +1466,9 @@ def maintenance_reference(
     api.validate_reviewer_registry_reference(packet.get("reviewer_registry"), registry, exact=False)
     expected_packet = maintenance_packet(api, source, checked, policy, registry)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
-    maintenance_claim_generation(api, source, claim, Path(core["claim"]["path"]))
+    generation = maintenance_claim_generation(api, source, claim, Path(core["claim"]["path"]))
+    if core["observed_counts"] != {"review_requests": generation, "formal_reviews": 1}:
+        raise api.StateError("maintenance correspondence does not carry every observed generation's review request")
     if (claim.get("record_type") != "accepted_maintenance_native_claim" or claim.get("schema_version") != 1
             or claim.get("originals") != core["originals"] or packet != expected_packet
             or claim.get("packet_digest") != core["packet_digest"] or core["packet_digest"] != api.canonical_digest(packet)
