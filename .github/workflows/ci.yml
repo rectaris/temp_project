@@ -29,8 +29,9 @@ name: CI
 #   cancellation fails the gate. Unclassified or undeterminable changes
 #   run the full set. Pushes to main run only the baseline jobs when the
 #   merge commit's tree equals the tree of the pull request head it
-#   merged AND a completed, successful CI run for that head commit is
-#   on record; tree equality alone does not prove the head was verified,
+#   merged AND a completed, successful, non-fork CI run for that head
+#   commit is on record (fork runs skip the heavy jobs, so they do not
+#   prove full coverage); tree equality alone does not prove the head was verified,
 #   so merges whose pull request CI failed, was cancelled, or had not
 #   finished run the full set. The nightly schedule run
 #   and tag pushes always run the full set, so every job is exercised

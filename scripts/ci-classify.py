@@ -28,9 +28,13 @@ classifies them as category E.
 The verify-light mode decides whether a main merge commit may use the
 light job set: it prints light=true only when the workflow-runs payload
 contains a completed, successful CI run for the exact pull request
-head commit. Tree equality alone is not evidence that verification
-succeeded, so missing or unsuccessful evidence prints light=false and
-the caller falls back to the full set.
+head commit whose head repository is this repository itself. A run for
+a fork pull request does not qualify: the fork guards skip the heavy
+jobs (copier-update, plan-execution-state, sandboxed-plan-worker) on
+such runs, so accepting it would skip those jobs on main as well and
+leave them unexecuted until the nightly run. Tree equality alone is
+not evidence that verification succeeded, so missing or unsuccessful
+evidence prints light=false and the caller falls back to the full set.
 
 Usage:
     ci-classify.py classify --files changed-files.txt
@@ -123,24 +127,42 @@ def is_minimum_related(path):
     return p in MINIMUM_RELATED_PATHS
 
 
+def _repo_full_name(run, key):
+    repo = run.get(key)
+    if isinstance(repo, dict):
+        name = repo.get("full_name")
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
 def light_eligible(payload, head_sha):
     """Return True only for a completed successful CI run on head_sha.
 
     ``payload`` is the decoded JSON of the GitHub workflow-runs list
-    API for this repository's CI workflow.
+    API for this repository's CI workflow. The qualifying run must be
+    a non-fork run: its head repository must be present and equal to
+    its base repository, because fork pull request runs skip the
+    fork-exempt heavy jobs and therefore do not prove full coverage.
+    A run without repository evidence does not qualify.
     """
     if not isinstance(payload, dict) or not head_sha:
         return False
     runs = payload.get("workflow_runs")
     if not isinstance(runs, list):
         return False
-    return any(
-        isinstance(run, dict)
-        and run.get("head_sha") == head_sha
-        and run.get("status") == "completed"
-        and run.get("conclusion") == "success"
-        for run in runs
-    )
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        if run.get("head_sha") != head_sha:
+            continue
+        if run.get("status") != "completed" or run.get("conclusion") != "success":
+            continue
+        base_name = _repo_full_name(run, "repository")
+        head_name = _repo_full_name(run, "head_repository")
+        if base_name is not None and base_name == head_name:
+            return True
+    return False
 
 
 def classify(paths):
@@ -266,13 +288,42 @@ def self_test():
         else:
             print(f"ok   {paths} -> {got['classification']}")
     light_cases = [
-        # A completed successful run for the exact head commit.
+        # A completed successful non-fork run for the exact head commit.
+        (
+            {"workflow_runs": [
+                {
+                    "head_sha": "abc",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "repository": {"full_name": "rectaris/temp_project"},
+                    "head_repository": {"full_name": "rectaris/temp_project"},
+                }
+            ]},
+            "abc",
+            True,
+        ),
+        # A completed successful fork run -> no light run: the fork
+        # guards skipped the heavy jobs, so coverage is incomplete.
+        (
+            {"workflow_runs": [
+                {
+                    "head_sha": "abc",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "repository": {"full_name": "rectaris/temp_project"},
+                    "head_repository": {"full_name": "someone/temp_project"},
+                }
+            ]},
+            "abc",
+            False,
+        ),
+        # A successful run without repository evidence -> no light run.
         (
             {"workflow_runs": [
                 {"head_sha": "abc", "status": "completed", "conclusion": "success"}
             ]},
             "abc",
-            True,
+            False,
         ),
         # Only a failed run -> no light run.
         (
