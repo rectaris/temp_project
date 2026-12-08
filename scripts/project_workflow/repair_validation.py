@@ -1520,20 +1520,22 @@ def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
 
 
 def maintenance_captured_output(api: ModuleType, directory: Path) -> bytes:
-    """The failed run's captured stdout, verified against its process record.
+    """The failed run's captured stdout, verified against its dispatch records.
 
     Both size branches of the classification inspect the captured output's
     verdict situation after the evidence replay has already stopped on a size
-    refusal, and that refusal can preempt the replay's own comparison of the
-    captured output against the process record: the owned reader reads the
-    retained files in order, so an oversized stderr raises before the
-    recorded digests are reached. Reading a verdict from output the process
-    record does not vouch for would let an altered stream (for example one
-    whose stated verdict was removed) ground a supersession, so verify both
-    captured streams against the process record's digests and byte counts
-    before any verdict inspection. The stderr check streams its digest,
-    because the enlarged stderr that triggers the size refusal cannot be
-    read back within its acceptance bound.
+    refusal, and that refusal can preempt the replay's own authentication of
+    the retained evidence: the owned reader reads the retained files in
+    order, so the first oversized file raises before any recorded digest is
+    compared. Reading a verdict from evidence the dispatch records do not
+    vouch for would let altered evidence ground a supersession (output whose
+    stated verdict was removed, or a fixed record enlarged past its bound,
+    which no dispatch could have produced), so verify every dispatch-bound
+    retained file before any verdict inspection: the captured streams
+    against the process record, the fixed records against the claim the
+    process record binds, and the start record's fields against both.
+    Streamed digests are used wherever the file being verified may itself be
+    the oversized one that triggered the size refusal.
     """
     reader, _native, _processes = maintenance_native_modules(api)
     try:
@@ -1542,14 +1544,20 @@ def maintenance_captured_output(api: ModuleType, directory: Path) -> bytes:
                                               "maintenance native process"), 64 * 1024))
         recorded = {key: process[key + "_digest"] for key in ("stdout", "stderr")}
         counts = {key: process[key + "_bytes"] for key in ("stdout", "stderr")}
+        claim_path = api.necessity_private_destination(process["claim_path"], "maintenance native claim")
+        claim = api.cloud_json(api.necessity_private_read(claim_path, api.NECESSITY_EVENT_MAX_BYTES))
     except (api.StateError, KeyError, TypeError, ValueError) as error:
         raise api.StateError(
-            "maintenance failed run's process record cannot verify its captured output; "
+            "maintenance failed run's dispatch records cannot verify its retained evidence; "
             "supersession is unavailable") from error
     if (any(type(count) is not int or count < 0 for count in counts.values())
-            or any(not isinstance(value, str) for value in recorded.values())):
+            or any(not isinstance(value, str) for value in recorded.values())
+            or not isinstance(claim, dict)
+            or not isinstance(process["claim_digest"], str)
+            or api.canonical_digest(claim) != process["claim_digest"]
+            or claim.get("evidence_directory") != str(directory)):
         raise api.StateError(
-            "maintenance failed run's process record cannot verify its captured output; "
+            "maintenance failed run's dispatch records cannot verify its retained evidence; "
             "supersession is unavailable")
     try:
         stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
@@ -1568,6 +1576,43 @@ def maintenance_captured_output(api: ModuleType, directory: Path) -> bytes:
             or maintenance_evidence_digest(stderr_path) != recorded["stderr"]):
         raise api.StateError(
             "maintenance captured output changed after its dispatch; supersession is unavailable")
+    for name, field in (("request.txt", "request_digest"),
+                        ("selection.json", "selection_digest"),
+                        ("authorization.json", "authorization_digest")):
+        path = directory / name
+        api.reject_symlink_ancestors(path, include_target=True)
+        if not isinstance(claim.get(field), str) or maintenance_evidence_digest(path) != claim[field]:
+            raise api.StateError(
+                "maintenance retained evidence changed after its dispatch; supersession is unavailable")
+    # The start record carries no digest in the claim, so verify its fields
+    # against the two records that bind it, as acceptance does.
+    try:
+        started = api.cloud_exact(api.cloud_json(reader.read_owned(
+            directory / "started.json", limit=MAINTENANCE_SMALL_RECORD_MAX_BYTES)), {
+            "schema_version", "claim_digest", "runtime_digest", "pid", "pgid", "started_unix_ns",
+        }, "maintenance actual native start")
+        started_matches = (
+            type(started["schema_version"]) is int and started["schema_version"] == 1
+            and started["claim_digest"] == process["claim_digest"]
+            and started["runtime_digest"] == api.canonical_digest(claim["runtime"])
+            and type(started["pid"]) is int and started["pid"] > 0
+            and type(started["pgid"]) is int and started["pgid"] == started["pid"]
+            and all(type(value) is int for value in (
+                process["started_unix_ns"], started["started_unix_ns"], process["finished_unix_ns"]))
+            and 0 < process["started_unix_ns"] <= started["started_unix_ns"] <= process["finished_unix_ns"])
+    except ValueError as error:
+        if str(error) != "authority input exceeds its byte bound":
+            raise
+        raise api.StateError(
+            "maintenance retained evidence changed after its dispatch; "
+            "supersession is unavailable") from error
+    except (api.StateError, KeyError, TypeError) as error:
+        raise api.StateError(
+            "maintenance retained evidence changed after its dispatch; "
+            "supersession is unavailable") from error
+    if not started_matches:
+        raise api.StateError(
+            "maintenance retained evidence changed after its dispatch; supersession is unavailable")
     return stdout_raw
 
 

@@ -18251,17 +18251,27 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def evidence_directory(stdout_raw):
             directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
             self.addCleanup(shutil.rmtree, directory, True)
-            for name in ("request.txt", "selection.json", "authorization.json",
-                         "started.json", "stderr.txt"):
+            for name in ("request.txt", "selection.json", "authorization.json", "stderr.txt"):
                 (directory / name).write_bytes(b"{}")
             (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps({
+            runtime = {"fixture": "runtime"}
+            claim_record = {
                 "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet"}))
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
             process = directory / "process.json"
             process.write_text(json.dumps({
                 "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
                 "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
                 "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
             for path in directory.iterdir():
@@ -18330,22 +18340,36 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 "evidence_digests": {"codex_hooks": api.digest(hooks)}}}))
         manifest.chmod(0o600)
 
-        def evidence_directory(stdout_raw, stderr_raw, *, recorded_stdout=None, recorded_stderr=None):
+        def evidence_directory(stdout_raw, stderr_raw, *, recorded_stdout=None, recorded_stderr=None,
+                               request_raw=b"{}", recorded_request=None):
             directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
             self.addCleanup(shutil.rmtree, directory, True)
-            for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            for name in ("selection.json", "authorization.json"):
                 (directory / name).write_bytes(b"{}")
+            (directory / "request.txt").write_bytes(request_raw)
             (directory / "stdout.jsonl").write_bytes(stdout_raw)
             (directory / "stderr.txt").write_bytes(stderr_raw)
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps({
-                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet"}))
             bound_stdout = stdout_raw if recorded_stdout is None else recorded_stdout
             bound_stderr = stderr_raw if recorded_stderr is None else recorded_stderr
+            bound_request = request_raw if recorded_request is None else recorded_request
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(bound_request), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
             process = directory / "process.json"
             process.write_text(json.dumps({
                 "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
                 "stdout_digest": api.digest(bound_stdout), "stdout_bytes": len(bound_stdout),
                 "stderr_digest": api.digest(bound_stderr), "stderr_bytes": len(bound_stderr)}))
             for path in directory.iterdir():
@@ -18391,6 +18415,18 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                         no_verdict, b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10),
                         recorded_stderr=b"{}"))
             self.assertIn("captured output changed after its dispatch", str(raised.exception))
+        # A fixed record was enlarged after dispatch beyond the small-record
+        # bound, which is likewise the owned-reader size refusal itself: no
+        # dispatch could have produced it (the request builder refuses above
+        # the same bound), and the claim binds the original small request, so
+        # the size ground refuses instead of recording the altered bytes.
+        with self.subTest(altered="request"), replay(bound_error):
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_supersession_classification(
+                    api, evidence_directory(
+                        no_verdict, b"{}", request_raw=b"r" * (256 * 1024 + 10),
+                        recorded_request=b"{}"))
+            self.assertIn("retained evidence changed after its dispatch", str(raised.exception))
         # Intact captured output still grounds the size classification.
         for error in (size_error, bound_error):
             with self.subTest(error=error, altered=None), replay(error):
@@ -18610,17 +18646,27 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     "codex_hooks": api.digest(hooks)}
             manifest.write_text(json.dumps(record))
             manifest.chmod(0o600)
-            for name in ("request.txt", "selection.json", "authorization.json",
-                         "started.json", "stderr.txt"):
+            for name in ("request.txt", "selection.json", "authorization.json", "stderr.txt"):
                 (directory / name).write_bytes(b"{}")
             (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps({
+            runtime = {"fixture": "runtime"}
+            claim_record = {
                 "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet"}))
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
             process = directory / "process.json"
             process.write_text(json.dumps({
                 "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
                 "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
                 "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
             for path in directory.iterdir():
