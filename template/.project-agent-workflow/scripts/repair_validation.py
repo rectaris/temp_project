@@ -713,6 +713,54 @@ def maintenance_packet_matches_predecessor(api: ModuleType, predecessor: dict[st
         raise api.StateError("maintenance superseding review is not bound to the original maintenance packet")
 
 
+def maintenance_predecessor_evidence_recheck(api: ModuleType, predecessor: dict[str, Any],
+                                             record: dict[str, Any]) -> None:
+    """Revalidate the superseded run's retained classification evidence.
+
+    A second-generation claim binds the predecessor claim and the supersession
+    record by digest, but acceptance and replay must also recheck the evidence
+    the record's classification rests on. If the failed run's captured output,
+    or the evidence files whose sizes established the mechanical failure, were
+    deleted or changed after supersession, the ground is gone and the chain
+    refuses here instead of accepting on a stale basis.
+    """
+    classification = record["classification"]
+    basis = record["classification_basis"]
+    directory_value = predecessor.get("evidence_directory")
+    if not isinstance(directory_value, str) or not isinstance(basis, dict):
+        raise api.StateError("maintenance predecessor claim has no retained evidence directory")
+    directory = api.necessity_private_destination(directory_value, "maintenance native evidence")
+    reader, _native, _processes = maintenance_native_modules(api)
+    try:
+        if classification == "reviewer_stated_no_verdict":
+            stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
+            if (api.digest(stdout_raw) != basis.get("stdout_digest")
+                    or len(stdout_raw) != basis.get("stdout_bytes")):
+                raise api.StateError(
+                    "maintenance superseded run's captured output changed after its supersession")
+            return
+        recorded = basis.get("evidence_files")
+        if not isinstance(recorded, dict) or not recorded:
+            raise api.StateError("maintenance supersession record has no evidence size basis")
+        current = maintenance_evidence_sizes(api, directory)["evidence_files"]
+        current.update(maintenance_manifest_evidence_sizes(api, directory))
+        oversized = False
+        for name, entry in recorded.items():
+            now = current.get(name)
+            if (not isinstance(entry, dict) or now is None
+                    or now["bytes"] != entry.get("bytes") or now["bound"] != entry.get("bound")):
+                raise api.StateError(
+                    "maintenance superseded run's evidence changed after its supersession")
+            oversized = oversized or entry["bytes"] > entry["bound"]
+        if not oversized:
+            raise api.StateError("maintenance supersession record states no oversized evidence")
+    except api.StateError:
+        raise
+    except (OSError, ValueError) as error:
+        raise api.StateError(
+            "maintenance superseded run's evidence changed after its supersession") from error
+
+
 def maintenance_claim_generation(api: ModuleType, source: dict[str, Any],
                                  claim: dict[str, Any], claim_path: Path,
                                  registry: dict[str, Any] | None = None) -> int:
@@ -737,8 +785,9 @@ def maintenance_claim_generation(api: ModuleType, source: dict[str, Any],
         raise api.StateError("maintenance second-generation claim does not bind its exact supersession record")
     if claim_path != maintenance_generation_claim_path(api, source, predecessor_digest, supersession_digest):
         raise api.StateError("maintenance second-generation claim is not at its canonical path")
+    predecessor = maintenance_predecessor_claim(api, predecessor_raw)
+    maintenance_predecessor_evidence_recheck(api, predecessor, record)
     if registry is not None:
-        predecessor = maintenance_predecessor_claim(api, predecessor_raw)
         if claim.get("originals") != predecessor.get("originals"):
             raise api.StateError("maintenance second-generation claim changed its original maintenance originals")
         maintenance_packet_matches_predecessor(api, predecessor, claim.get("packet"), registry)
@@ -1304,6 +1353,69 @@ def maintenance_stdout_bars_size_supersession(api: ModuleType, stdout_raw: bytes
     return False
 
 
+def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record: Any,
+                                         session: str, packet_digest: str,
+                                         inheritance: Any) -> None:
+    """Verify the first-packet (turn-zero) observation without the resource read.
+
+    The controller's turn-zero verification first replays the whole
+    manifest-bound resource evidence, which is exactly the read a size refusal
+    preempts, so it cannot run on the size path. The same facts are checkable
+    from the manifest record itself plus the one bound evidence file that
+    carries the observation: the recorded tool-call metric, and the hook event
+    log read through its digest-bound bounded reader. Exactly one packet-start
+    observation must bind this session, this packet and inherited turn zero.
+    """
+    observations = record.get("resource_observations") if isinstance(record, dict) else None
+    metrics = observations.get("metrics") if isinstance(observations, dict) else None
+    tool_calls = metrics.get("tool_call_count") if isinstance(metrics, dict) else None
+    if (not isinstance(tool_calls, dict) or tool_calls.get("status") != "observed"
+            or type(tool_calls.get("value")) is not int or tool_calls["value"] < 1):
+        raise api.StateError(
+            "maintenance failed run's first-packet evidence is unavailable; "
+            "supersession is unavailable")
+    declared = record.get(api.RESOURCE_EVIDENCE_SOURCES["codex_hooks"]) if isinstance(record, dict) else None
+    if not isinstance(declared, str):
+        raise api.StateError(
+            "maintenance failed run's first-packet evidence is unavailable; "
+            "supersession is unavailable")
+    evidence = api.read_bound_resource_evidence(
+        manifest.resolve().parent, declared, "codex_hooks", inheritance)
+    try:
+        lines = evidence.decode("utf-8").splitlines()
+    except ValueError as error:
+        raise api.StateError(
+            "maintenance failed run's first-packet evidence is invalid; "
+            "supersession is unavailable") from error
+    observed = 0
+    matched = False
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError as error:
+            raise api.StateError(
+                "maintenance failed run's first-packet evidence is invalid; "
+                "supersession is unavailable") from error
+        if not isinstance(event, dict) or event.get("event") != "ReviewPacketStart":
+            continue
+        observed += 1
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        session_id = payload.get("session_id")
+        inherited_turns = payload.get("inherited_turns")
+        if (isinstance(session_id, str) and api.digest(session_id) == session
+                and payload.get("review_packet_digest") == packet_digest
+                and inherited_turns == 0 and not isinstance(inherited_turns, bool)):
+            matched = True
+    if observed != 1 or not matched:
+        raise api.StateError(
+            "maintenance failed run's first-packet evidence does not observe this "
+            "review packet at inherited turn zero; supersession is unavailable")
+
+
 def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
                                               stdout_raw: bytes) -> None:
     """Verify the session and first-packet checks a size refusal preempts.
@@ -1352,7 +1464,8 @@ def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
             raise api.StateError(
                 "maintenance failed review reused the prior noncanonical session; "
                 "supersession is unavailable")
-        api.review_turn_zero_from_manifest(manifest, session, claim["packet_digest"], inheritance)
+        maintenance_first_packet_observation(
+            api, manifest, record, session, claim["packet_digest"], inheritance)
     except api.StateError:
         raise
     except (KeyError, TypeError, ValueError) as error:
