@@ -18229,7 +18229,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
         self.addCleanup(shutil.rmtree, manifest_dir, True)
         manifest = manifest_dir / "manifest.json"
-        manifest.write_text("{}")
+        manifest.write_text(json.dumps({"resource_observations": {
+            "root_session_identity": {"status": "observed", "digest": api.digest("fixture-session")},
+            "evidence_digests": {"codex_hooks": "sha256:fixture-hooks"}}}))
+        manifest.chmod(0o600)
 
         def evidence_directory(stdout_raw):
             directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
@@ -18238,11 +18241,15 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                          "started.json", "stderr.txt"):
                 (directory / name).write_bytes(b"{}")
             (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps({
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet"}))
+            process = directory / "process.json"
+            process.write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest)}))
             for path in directory.iterdir():
                 path.chmod(0o600)
-            process = directory / "process.json"
-            process.write_text(json.dumps({"manifest_path": str(manifest)}))
-            process.chmod(0o600)
             return directory
 
         def replay(error):
@@ -18257,6 +18264,12 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
             stack.enter_context(mock.patch.object(
                 helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            stack.enter_context(mock.patch.object(
+                api, "review_turn_zero_from_manifest", lambda *_args: None))
             return stack
 
         size_error = api.StateError("resource external_transcript evidence exceeds size limit")
@@ -18275,6 +18288,82 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                         api, evidence_directory(stdout_raw))
                     self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
                     self.assertIn("stdout.jsonl", basis["evidence_files"])
+
+    def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts, thread="fixture-session"):
+            lines = [json.dumps({"type": "thread.started", "thread_id": thread})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        def evidence_directory(stdout_raw, *, identity_digest, hooks):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+            self.addCleanup(shutil.rmtree, manifest_dir, True)
+            manifest = manifest_dir / "manifest.json"
+            manifest.write_text(json.dumps({"resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": identity_digest},
+                "evidence_digests": {"codex_hooks": hooks}}}))
+            manifest.chmod(0o600)
+            for name in ("request.txt", "selection.json", "authorization.json",
+                         "started.json", "stderr.txt"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps({
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet"}))
+            process = directory / "process.json"
+            process.write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest)}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            stack.enter_context(mock.patch.object(
+                api, "review_turn_zero_from_manifest", lambda *_args: None))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        clear = "REVIEW-VERDICT: none\nClear."
+        scenarios = (
+            # The failed run reused the prior noncanonical assessment's session:
+            # the captured thread is that session and the manifest identity
+            # records it, so the size ground must refuse despite the clear verdict.
+            (stream(clear, thread="prior-session"), api.digest("prior-session"),
+             "sha256:fixture-hooks", "reused the prior noncanonical session"),
+            # The manifest records a session the captured thread does not bind.
+            (stream(clear), api.digest("unbound-session"),
+             "sha256:fixture-hooks", "differs from its captured thread"),
+            # The first-packet (hook inheritance) evidence is missing.
+            (stream(clear), api.digest("fixture-session"),
+             None, "session or first-packet evidence is unavailable"),
+        )
+        for error in (size_error, bound_error):
+            for stdout_raw, identity_digest, hooks, message in scenarios:
+                with self.subTest(error=error, message=message), replay(error):
+                    with self.assertRaises(api.StateError) as raised:
+                        helper.maintenance_supersession_classification(
+                            api, evidence_directory(
+                                stdout_raw, identity_digest=identity_digest, hooks=hooks))
+                    self.assertIn(message, str(raised.exception))
 
     def test_maintenance_predecessor_session_survives_oversized_evidence(self):
         helper = self.load_repair_validation_module()

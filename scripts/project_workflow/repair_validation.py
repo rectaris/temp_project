@@ -1304,6 +1304,63 @@ def maintenance_stdout_bars_size_supersession(api: ModuleType, stdout_raw: bytes
     return False
 
 
+def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
+                                              stdout_raw: bytes) -> None:
+    """Verify the session and first-packet checks a size refusal preempts.
+
+    Acceptance reads the manifest-bound resource evidence before it compares
+    the run's session against the prior noncanonical assessment and verifies
+    the turn-zero evidence, so a size refusal there does not by itself
+    establish that the failure was only mechanical. The session identity the
+    manifest itself records, the thread binding in the captured output, the
+    prior-session comparison and the turn-zero verification are all checkable
+    without that resource read, and each must hold before the size ground may
+    be granted: a run that reused the prior session, or whose first-packet
+    evidence cannot be verified, failed acceptance on a non-mechanical ground
+    as well.
+    """
+    try:
+        process = api.cloud_json(api.necessity_private_read(
+            api.necessity_private_destination(str(directory / "process.json"),
+                                              "maintenance native process"), 64 * 1024))
+        claim = api.cloud_json(api.necessity_private_read(
+            api.necessity_private_destination(process["claim_path"],
+                                              "maintenance native claim"),
+            api.NECESSITY_EVENT_MAX_BYTES))
+        _source, checked, _policy, _registry = maintenance_context(api, claim["originals"])
+        manifest = Path(process["manifest_path"])
+        record = api.read_bounded_json(manifest, "resource manifest", outside_repository=False)
+        observations = record.get("resource_observations") if isinstance(record, dict) else None
+        identity = observations.get("root_session_identity") if isinstance(observations, dict) else None
+        digests = observations.get("evidence_digests") if isinstance(observations, dict) else None
+        inheritance = digests.get("codex_hooks") if isinstance(digests, dict) else None
+        if (not isinstance(identity, dict) or identity.get("status") != "observed"
+                or not isinstance(identity.get("digest"), str) or inheritance is None):
+            raise api.StateError(
+                "maintenance failed run's session or first-packet evidence is unavailable; "
+                "supersession is unavailable")
+        session = identity["digest"]
+        threads = [event.get("thread_id") for line in stdout_raw.splitlines() if line.strip()
+                   for event in [maintenance_stream_event(api, line)]
+                   if isinstance(event, dict) and event.get("type") == "thread.started"]
+        if (len(threads) != 1 or not isinstance(threads[0], str) or not threads[0]
+                or api.digest(threads[0]) != session):
+            raise api.StateError(
+                "maintenance failed run's session differs from its captured thread; "
+                "supersession is unavailable")
+        if session == checked["prior_assessment"]["session_digest"]:
+            raise api.StateError(
+                "maintenance failed review reused the prior noncanonical session; "
+                "supersession is unavailable")
+        api.review_turn_zero_from_manifest(manifest, session, claim["packet_digest"], inheritance)
+    except api.StateError:
+        raise
+    except (KeyError, TypeError, ValueError) as error:
+        raise api.StateError(
+            "maintenance failed run's session eligibility cannot be verified; "
+            "supersession is unavailable") from error
+
+
 def maintenance_supersession_classification(api: ModuleType, directory: Path) -> tuple[str, dict[str, Any]]:
     """Classify one failed acceptance by replaying its evidence verification.
 
@@ -1328,6 +1385,7 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
             if maintenance_stdout_bars_size_supersession(api, stdout_raw):
                 raise api.StateError(
                     "maintenance reviewer stated a verdict; supersession is unavailable") from error
+            maintenance_size_supersession_eligibility(api, directory, stdout_raw)
             basis = maintenance_evidence_sizes(api, directory)
             basis["evidence_files"].update(maintenance_manifest_evidence_sizes(api, directory))
             return "evidence_exceeds_acceptance_bound", basis
@@ -1362,6 +1420,7 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
         if maintenance_stdout_bars_size_supersession(api, stdout_raw):
             raise api.StateError(
                 "maintenance reviewer stated a verdict; supersession is unavailable") from error
+        maintenance_size_supersession_eligibility(api, directory, stdout_raw)
         return "evidence_exceeds_acceptance_bound", maintenance_evidence_sizes(api, directory)
     raise api.StateError("maintenance evidence verifies; run acceptance instead of superseding its claim")
 
