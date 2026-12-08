@@ -13893,6 +13893,11 @@ import uuid
 payload = sys.stdin.read()
 configuration = json.loads(Path(CONFIGURATION).read_text())
 session = configuration.get("session") or str(uuid.uuid4())
+final_text = configuration.get("stdout_final_message") or {
+    "no-verdict": "Understood. What would you like me to work on in temp_project?",
+    "verdict-high": "REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.",
+}.get(configuration["scenario"], "REVIEW-VERDICT: none\nOffline local fixture only.")
+transcript_text = configuration.get("transcript_final_message") or "REVIEW-VERDICT: none\nOffline local fixture only."
 print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
 lines = payload.splitlines()
 if len(lines) > 1 and lines[-2].startswith("ReviewPacket: "):
@@ -13917,9 +13922,15 @@ if len(lines) > 1 and lines[-2].startswith("ReviewPacket: "):
     fixture = module.PlanExecutionStateTest()
     fixture.repo = Path.cwd()
     fixture.resource_manifest(run_id, session=session, review_packet_digest=lines[-2].split(": ", 1)[1],
-                              final_message="REVIEW-VERDICT: none\nOffline local fixture only.", hook_events=observed)
+                              final_message=transcript_text, hook_events=observed)
+padding = int(configuration.get("padding_bytes") or 0)
+while padding > 0:
+    chunk = min(padding, 100000)
+    print(json.dumps({"type": "item.completed", "item": {"type": "command_execution",
+          "aggregated_output": "x" * chunk}}), flush=True)
+    padding -= chunk
 print(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
-      "text": "REVIEW-VERDICT: none\nOffline local fixture only."}}), flush=True)
+      "text": final_text}}), flush=True)
 '''
         execution = execution.replace("CONFIGURATION", repr(str(self.maintenance_runtime_config))).replace("HOOK", repr(hook_relative))
         execution = execution.replace("TEST_FILE", repr(str(Path(__file__))))
@@ -14017,9 +14028,85 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         process = directory / "process.json"
         return {"input": input_ref, "process": {"path": str(process), "digest": digest(process.read_bytes())}}
 
+    def maintenance_supersession_instruction(self, failed_repair, *, failure_digest=None, label=None):
+        work = failed_repair["current_work"]
+        return self.maintenance_json(label or "maintenance-supersession-owner-instruction", {
+            "schema_version": 1, "record_type": "accepted_maintenance_supersession_instruction",
+            "instruction": "Supersede the mechanically failed maintenance review claim once.",
+            "source_genesis_digest": failed_repair["genesis_digest"],
+            "failure_digest": failure_digest or work["failure"]["event_digest"],
+            "classification_digest": work["classification"]["event_digest"]})
+
+    def maintenance_supersession_path_for(self, claim, failed_repair):
+        work = failed_repair["current_work"]
+        identity = {"source_genesis_digest": failed_repair["genesis_digest"],
+                    "failure_digest": work["failure"]["event_digest"],
+                    "classification_digest": work["classification"]["event_digest"]}
+        return claim.parent / ("maintenance-native-supersession-" + canonical_digest(identity)[7:] + ".json")
+
+    def maintenance_supersession_flow(self, *, failed_repair, originals, destination, claim, actual_claim,
+                                      binary, protected, assert_source_held):
+        """A no-verdict dispatch is superseded once and recovered by a fresh dispatch."""
+        refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn("stated no verdict", refusal.stderr)
+        self.assertFalse((destination / "correspondence.json").exists())
+        self.assertFalse((destination / "retained-runtime").exists())
+        supersession_path = self.maintenance_supersession_path_for(claim, failed_repair)
+        self.assertFalse(supersession_path.exists())
+        wrong = self.maintenance_supersession_instruction(
+            failed_repair, failure_digest=digest("another stopped failure"),
+            label="maintenance-supersession-wrong-instruction")
+        refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--owner-instruction", wrong["path"],
+            "--owner-instruction-digest", wrong["digest"], check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(supersession_path.exists())
+        instruction = self.maintenance_supersession_instruction(failed_repair)
+        superseded = json.loads(self.cli("maintenance-review-supersede-claim",
+            "--maintenance-originals", originals["path"], "--maintenance-originals-digest", originals["digest"],
+            "--owner-instruction", instruction["path"], "--owner-instruction-digest", instruction["digest"]).stdout)
+        self.assertEqual(superseded["classification"], "reviewer_stated_no_verdict")
+        self.assertEqual(superseded["generation"], 2)
+        self.assertEqual(Path(superseded["supersession"]["path"]), supersession_path)
+        record = json.loads(supersession_path.read_bytes())
+        self.assertEqual(record["superseded_claim"]["digest"], digest(actual_claim))
+        self.assertEqual(record["owner_instruction"], instruction)
+        self.assertEqual(claim.read_bytes(), actual_claim)
+        repeated = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+            "--owner-instruction-digest", instruction["digest"], check=False)
+        self.assertNotEqual(repeated.returncode, 0)
+        self.maintenance_runtime_config.write_text(json.dumps({"scenario": "normal", "session": None}))
+        second = self.base / "actual-fresh-maintenance-native-second"
+        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance-second",
+            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+            "--native-account-home", self.maintenance_account, "--evidence-directory", second,
+            "--provider-configured", "--task-authorized"]
+        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        identity = {"source_genesis_digest": failed_repair["genesis_digest"],
+                    "failure_digest": failed_repair["current_work"]["failure"]["event_digest"],
+                    "classification_digest": failed_repair["current_work"]["classification"]["event_digest"],
+                    "predecessor_claim_digest": digest(actual_claim),
+                    "supersession_record_digest": superseded["supersession"]["digest"]}
+        successor_claim = claim.parent / ("maintenance-native-" + canonical_digest(identity)[7:] + ".json")
+        self.assertTrue(successor_claim.is_file())
+        self.assertEqual(claim.read_bytes(), actual_claim)
+        redirected = self.base / "must-not-dispatch-a-third-maintenance-generation"
+        retry = list(arguments); retry[retry.index("--evidence-directory") + 1] = redirected
+        retry[retry.index("--native-run-id") + 1] = "offline-fresh-maintenance-third"
+        self.assertNotEqual(self.cli(*retry, env=self.maintenance_native_environment(), check=False).returncode, 0)
+        self.assertFalse(redirected.exists())
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        assert_source_held()
+        return second
+
     def maintenance_nested_transaction(self, *, repair_path, failed_repair, failed_repair_state,
             held_repair, source_ref, publication, prefix, environment, prepare, commit, publish,
-            select, assert_source_held, mode, target_form="full-index"):
+            select, assert_source_held, mode, target_form="full-index",
+            maintenance_padding=0, maintenance_transcript_final=None):
         """Actual managed publication and local native protocol; all model semantics remain synthetic."""
         source_checkout = self.repo
         core_scope = failed_repair["current_work"]["classification"]["evidence"]["repair_write_scope"]
@@ -14193,6 +14280,14 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             self.assertFalse(claim.exists())
             self.assertEqual({path: path.read_bytes() for path in protected}, protected)
         config = {"scenario": mode, "session": "nested-repair-independent-diagnosis" if mode == "reuse-session" else None}
+        if mode == "supersede":
+            config["scenario"] = "no-verdict"
+        elif mode == "supersede-verdict":
+            config["scenario"] = "verdict-high"
+        if maintenance_padding:
+            config["padding_bytes"] = maintenance_padding
+        if maintenance_transcript_final is not None:
+            config["transcript_final_message"] = maintenance_transcript_final
         self.maintenance_runtime_config.write_text(json.dumps(config))
         binary = Path(shutil.which("bash", path=os.defpath)).resolve()
         destination = self.base / "actual-fresh-maintenance-native"
@@ -14211,7 +14306,27 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual(dispatched.returncode, 0, dispatched.stderr + "\n" + json.dumps(diagnostics, sort_keys=True))
         self.assertTrue(claim.is_file())
         actual_claim = claim.read_bytes()
-        if mode != "normal":
+        if mode == "supersede-verdict":
+            refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+            self.assertNotEqual(refusal.returncode, 0)
+            self.assertIn("findings remain unresolved", refusal.stderr)
+            self.assertFalse((destination / "correspondence.json").exists())
+            instruction = self.maintenance_supersession_instruction(failed_repair)
+            refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+                "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+                "--owner-instruction-digest", instruction["digest"], check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
+            self.assertEqual(claim.read_bytes(), actual_claim)
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+            assert_source_held()
+            return False
+        if mode == "supersede":
+            destination = self.maintenance_supersession_flow(
+                failed_repair=failed_repair, originals=originals, destination=destination,
+                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                assert_source_held=assert_source_held)
+        elif mode != "normal":
             refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
             self.assertNotEqual(refusal.returncode, 0)
             self.assertFalse((destination / "correspondence.json").exists())
@@ -17284,7 +17399,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def exercise_versioned_repair_metadata_composition(
             self, *, generated=False, nested_repair=False, readopt_accepted_history=False, maintenance_mode=None,
-            maintenance_target_form="full-index"):
+            maintenance_target_form="full-index", maintenance_padding=0, maintenance_transcript_final=None):
         """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
         global STATE_MODULE
         original_api = STATE_MODULE
@@ -17542,7 +17657,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                         failed_repair_state=failed_repair_state, held_repair=held_repair, source_ref=source_ref,
                         publication=publication, prefix=prefix, environment=environment, prepare=prepare, commit=commit,
                         publish=publish, select=select, assert_source_held=assert_source_held, mode=maintenance_mode,
-                        target_form=maintenance_target_form):
+                        target_form=maintenance_target_form, maintenance_padding=maintenance_padding,
+                        maintenance_transcript_final=maintenance_transcript_final):
                     return
             else:
                 subrepair_path = "docs/plan/active/005-subrepair.md"
@@ -17976,6 +18092,84 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.exercise_versioned_repair_metadata_composition(
             generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
             maintenance_target_form="abbreviated")
+
+    def test_accepted_maintenance_accepts_stdout_above_one_mib(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
+            maintenance_padding=1_300_000)
+
+    def test_accepted_maintenance_verdict_comes_from_captured_stdout_not_transcript(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
+            maintenance_transcript_final="REVIEW-VERDICT: High\nThe transcript copy alone would refuse this acceptance.")
+
+    def test_accepted_maintenance_supersession_recovers_no_verdict_dispatch(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede")
+
+    def test_accepted_maintenance_supersession_refuses_stated_verdict(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-verdict")
+
+    def load_native_review_execution_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "native_review_execution.py",
+                      STATE_SCRIPT.parent / "native_review_execution.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("native_review_execution_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_native_capture_and_acceptance_bounds_agree(self):
+        api = STATE_MODULE
+        native = self.load_native_review_execution_module()
+        self.assertEqual(native.STDOUT_MAX_BYTES, api.NATIVE_STDOUT_MAX_BYTES)
+        self.assertEqual(native.STDERR_MAX_BYTES, api.NATIVE_STDERR_MAX_BYTES)
+        self.assertEqual(api.RESOURCE_EVIDENCE_MAX_BYTES, api.NATIVE_STDOUT_MAX_BYTES)
+        self.assertEqual(api.NATIVE_STDOUT_MAX_BYTES, 16 * 1024 * 1024)
+        self.assertEqual(api.NATIVE_STDERR_MAX_BYTES, 4 * 1024 * 1024)
+        self.assertGreater(api.NATIVE_STDOUT_MAX_BYTES, api.CANDIDATE_MANIFEST_MAX_BYTES)
+
+    def test_maintenance_review_verdict_comes_from_final_captured_message(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        self.assertEqual(
+            helper.maintenance_review_verdict(api, stream(
+                "REVIEW-VERDICT: High\nAn earlier finding.", "REVIEW-VERDICT: none\nClear.")),
+            ())
+        self.assertEqual(
+            helper.maintenance_review_verdict(api, stream("REVIEW-VERDICT: Medium,Low\nFindings.")),
+            ("Medium", "Low"))
+        large_line = json.dumps({"type": "item.completed", "item": {
+            "type": "command_execution", "aggregated_output": "x" * 100_000}})
+        self.assertGreater(len(large_line), 65_536)
+        padded = ("\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "fixture-session"}), large_line,
+            json.dumps({"type": "item.completed",
+                        "item": {"type": "agent_message", "text": "REVIEW-VERDICT: none\nClear."}}),
+        ]) + "\n").encode()
+        self.assertEqual(helper.maintenance_review_verdict(api, padded), ())
+        with self.assertRaises(api.StateError):
+            helper.maintenance_review_verdict(api, stream(
+                "Understood. What would you like me to work on in temp_project?"))
+        with self.assertRaises(api.StateError):
+            helper.maintenance_review_verdict(api, stream("REVIEW-VERDICT: none\nREVIEW-VERDICT: none"))
+        with self.assertRaises(api.StateError):
+            helper.maintenance_review_verdict(api, stream())
+        messages = helper.maintenance_reviewer_messages(api, stream(
+            "REVIEW-VERDICT: none\nClear.", "A later note without a verdict."))
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(helper.maintenance_message_states_verdict(api, messages[0]))
+        self.assertFalse(helper.maintenance_message_states_verdict(api, messages[1]))
 
     def load_repair_validation_module(self):
         candidates = (STATE_SCRIPT.parent / "project_workflow" / "repair_validation.py",

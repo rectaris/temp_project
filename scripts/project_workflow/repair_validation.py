@@ -26,6 +26,13 @@ EVIDENCE_KEYS = {
     "corrected_validation", "focused_validation", "reviewer_registry", "source_checkout",
     "source_custody_digest", "source_index_digest", "candidate_patch_digest",
 }
+# The small fixed maintenance records (request, selection, authorization and
+# started) share this one small dedicated bound. Session-proportional evidence
+# uses the controller's shared native bounds, never the candidate-manifest
+# bound, which exists only for small structured records.
+MAINTENANCE_SMALL_RECORD_MAX_BYTES = 256 * 1024
+MAINTENANCE_SUPERSESSION_CLASSIFICATIONS = (
+    "evidence_exceeds_acceptance_bound", "reviewer_stated_no_verdict")
 
 
 def maintenance_original(api: ModuleType, reference: Any, label: str, *, maximum: int | None = None) -> bytes:
@@ -606,13 +613,123 @@ def maintenance_packet(api: ModuleType, source: dict[str, Any], checked: dict[st
     }
 
 
+def maintenance_failure_identity(api: ModuleType, source: dict[str, Any]) -> dict[str, str]:
+    work = source["current_work"]
+    return {"source_genesis_digest": source["genesis_digest"],
+            "failure_digest": work["failure"]["event_digest"],
+            "classification_digest": work["classification"]["event_digest"]}
+
+
 def maintenance_claim_path(api: ModuleType, source: dict[str, Any]) -> Path:
     # The key excludes run/directory/product/control choices: none may reset an
     # occupied effect for this exact stopped failure.
-    identity = {"source_genesis_digest": source["genesis_digest"],
-                "failure_digest": source["current_work"]["failure"]["event_digest"],
-                "classification_digest": source["current_work"]["classification"]["event_digest"]}
+    identity = maintenance_failure_identity(api, source)
     return paths(api, source)[0].parent / ("maintenance-native-" + api.canonical_digest(identity)[7:] + ".json")
+
+
+def maintenance_supersession_path(api: ModuleType, source: dict[str, Any]) -> Path:
+    identity = maintenance_failure_identity(api, source)
+    return paths(api, source)[0].parent / (
+        "maintenance-native-supersession-" + api.canonical_digest(identity)[7:] + ".json")
+
+
+def maintenance_generation_claim_path(api: ModuleType, source: dict[str, Any],
+                                      predecessor_claim_digest: str, supersession_record_digest: str) -> Path:
+    # A second-generation claim binds the exact claim and supersession record
+    # it succeeds, so the generation chain stays auditable end to end.
+    identity = maintenance_failure_identity(api, source)
+    identity.update({"predecessor_claim_digest": predecessor_claim_digest,
+                     "supersession_record_digest": supersession_record_digest})
+    return paths(api, source)[0].parent / ("maintenance-native-" + api.canonical_digest(identity)[7:] + ".json")
+
+
+def maintenance_supersession_instruction(api: ModuleType, reference: Any,
+                                         source: dict[str, Any]) -> dict[str, Any]:
+    """Verify the one owner instruction bound to a claim supersession."""
+    raw = maintenance_original(api, reference, "maintenance supersession owner instruction")
+    record = api.cloud_exact(api.cloud_json(raw), {
+        "schema_version", "record_type", "instruction",
+        "source_genesis_digest", "failure_digest", "classification_digest",
+    }, "maintenance supersession owner instruction")
+    identity = maintenance_failure_identity(api, source)
+    if (type(record["schema_version"]) is not int or record["schema_version"] != 1
+            or record["record_type"] != "accepted_maintenance_supersession_instruction"
+            or any(record[key] != value for key, value in identity.items())):
+        raise api.StateError("maintenance supersession owner instruction belongs to another stopped failure")
+    api.cloud_text(record["instruction"], "maintenance supersession owner instruction", 400)
+    return record
+
+
+def maintenance_supersession_record(api: ModuleType, source: dict[str, Any]) -> tuple[Path, bytes, dict[str, Any]]:
+    """Read and verify the one supersession record for this stopped failure."""
+    path = maintenance_supersession_path(api, source)
+    raw = api.necessity_private_read(path, api.NECESSITY_EVENT_MAX_BYTES)
+    record = api.cloud_exact(api.cloud_json(raw), {
+        "schema_version", "record_type", "source_genesis_digest", "failure_digest", "classification_digest",
+        "superseded_claim", "classification", "classification_basis", "owner_instruction", "generation",
+    }, "maintenance claim supersession")
+    identity = maintenance_failure_identity(api, source)
+    superseded = record["superseded_claim"]
+    if isinstance(superseded, dict):
+        superseded = api.cloud_exact(superseded, {"path", "digest"}, "maintenance superseded claim")
+    if (type(record["schema_version"]) is not int or record["schema_version"] != 1
+            or record["record_type"] != "accepted_maintenance_claim_supersession"
+            or type(record["generation"]) is not int or record["generation"] != 2
+            or any(record[key] != value for key, value in identity.items())
+            or not isinstance(superseded, dict)
+            or superseded["path"] != str(maintenance_claim_path(api, source))
+            or record["classification"] not in MAINTENANCE_SUPERSESSION_CLASSIFICATIONS
+            or not isinstance(record["classification_basis"], dict)):
+        raise api.StateError("maintenance claim supersession does not bind its exact stopped failure")
+    api.require_digest(superseded["digest"], "maintenance superseded claim digest")
+    maintenance_supersession_instruction(api, record["owner_instruction"], source)
+    return path, raw, record
+
+
+def maintenance_claim_generation(api: ModuleType, source: dict[str, Any],
+                                 claim: dict[str, Any], claim_path: Path) -> int:
+    """Verify one claim's generation binding and return its generation number."""
+    first = maintenance_claim_path(api, source)
+    if claim.get("generation") is None:
+        if claim_path != first:
+            raise api.StateError("maintenance native claim is not at its canonical first-generation path")
+        return 1
+    if type(claim["generation"]) is not int or claim["generation"] != 2:
+        raise api.StateError("maintenance native claim generation is unavailable")
+    predecessor_digest = api.require_digest(
+        claim.get("predecessor_claim_digest"), "maintenance predecessor claim digest")
+    supersession_digest = api.require_digest(
+        claim.get("supersession_record_digest"), "maintenance supersession record digest")
+    predecessor_raw = api.necessity_private_read(first, api.NECESSITY_EVENT_MAX_BYTES)
+    if api.digest(predecessor_raw) != predecessor_digest:
+        raise api.StateError("maintenance second-generation claim does not bind its exact predecessor claim")
+    _record_path, record_raw, record = maintenance_supersession_record(api, source)
+    if (api.digest(record_raw) != supersession_digest
+            or record["superseded_claim"]["digest"] != predecessor_digest):
+        raise api.StateError("maintenance second-generation claim does not bind its exact supersession record")
+    if claim_path != maintenance_generation_claim_path(api, source, predecessor_digest, supersession_digest):
+        raise api.StateError("maintenance second-generation claim is not at its canonical path")
+    return 2
+
+
+def maintenance_dispatch_claim(api: ModuleType, source: dict[str, Any]) -> tuple[Path, int, dict[str, str] | None]:
+    """Select the one claim path a fresh dispatch may occupy for this stopped failure."""
+    first = maintenance_claim_path(api, source)
+    if not first.exists() and not first.is_symlink():
+        return first, 1, None
+    record_path = maintenance_supersession_path(api, source)
+    if not record_path.exists() and not record_path.is_symlink():
+        raise api.StateError("maintenance native effect is already claimed; no retry, new directory or resend is authorized")
+    predecessor_raw = api.necessity_private_read(first, api.NECESSITY_EVENT_MAX_BYTES)
+    _path, record_raw, record = maintenance_supersession_record(api, source)
+    if record["superseded_claim"]["digest"] != api.digest(predecessor_raw):
+        raise api.StateError("maintenance supersession does not bind the occupied first-generation claim")
+    successor = maintenance_generation_claim_path(
+        api, source, api.digest(predecessor_raw), api.digest(record_raw))
+    if successor.exists() or successor.is_symlink():
+        raise api.StateError("maintenance native effect is already claimed; no retry, new directory or resend is authorized")
+    return successor, 2, {"predecessor_claim_digest": api.digest(predecessor_raw),
+                          "supersession_record_digest": api.digest(record_raw)}
 
 
 def maintenance_dispatch(api: ModuleType, args: Any) -> None:
@@ -623,9 +740,7 @@ def maintenance_dispatch(api: ModuleType, args: Any) -> None:
     reader, native, processes = maintenance_native_modules(api)
     if not native.NATIVE_RUN.fullmatch(args.native_run_id):
         raise api.StateError("maintenance native run id is not an exact existing hook identifier")
-    claim_path = maintenance_claim_path(api, source)
-    if claim_path.exists() or claim_path.is_symlink():
-        raise api.StateError("maintenance native effect is already claimed; no retry, new directory or resend is authorized")
+    claim_path, generation, supersession = maintenance_dispatch_claim(api, source)
     root = api.repository_root()
     destination = Path(args.evidence_directory)
     reader.external_destination(root, destination)
@@ -667,6 +782,10 @@ def maintenance_dispatch(api: ModuleType, args: Any) -> None:
                  "profile": profile, "profile_digest": profile_digest,
                  "authorization_target": target, "authorization_digest": api.digest(authorization.stdout),
                  "selection_digest": api.digest(selection.stdout)}
+        if generation == 2 and supersession is not None:
+            claim.update({"generation": 2,
+                          "predecessor_claim_digest": supersession["predecessor_claim_digest"],
+                          "supersession_record_digest": supersession["supersession_record_digest"]})
         with api.with_lock(api.necessity_index(root)) as pointer_lock:
             api.fcntl.flock(pointer_lock.fileno(), api.fcntl.LOCK_EX)
             fresh_source, fresh_checked, fresh_policy, fresh_registry = maintenance_context(api, reference)
@@ -693,7 +812,8 @@ def maintenance_dispatch(api: ModuleType, args: Any) -> None:
         process.update(native._run_native(reader, [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
             "--model", profile["model"], "-c", "model_reasoning_effort=" + json.dumps(profile["model_reasoning_effort"]),
             "--json", "--cd", str(root), "-"], runtime_fd=runtime_fd, runtime=runtime, directory=destination,
-            claim_digest=claim_digest, env=environment, payload=request, cwd=root))
+            claim_digest=claim_digest, env=environment, payload=request, cwd=root,
+            stdout_limit=api.NATIVE_STDOUT_MAX_BYTES, stderr_limit=api.NATIVE_STDERR_MAX_BYTES))
         process["finished_unix_ns"] = api.time.time_ns()
         manifest = run_directory / "manifest.json"
         if manifest.is_file() and not manifest.is_symlink():
@@ -728,6 +848,69 @@ def maintenance_request(api: ModuleType, reference: dict[str, Any], source: dict
     return request
 
 
+def maintenance_stream_event(api: ModuleType, line: bytes) -> Any:
+    """Parse one captured native event line without the small-record size cap.
+
+    The captured stream is digest-bound by the process record, and one event
+    line may legitimately carry a large tool output, so the bounded reader
+    for small records cannot be applied to it. Duplicate keys still refuse.
+    """
+    def pairs(entries: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, item in entries:
+            if key in result:
+                raise api.StateError("maintenance native event repeats a decoded key")
+            result[key] = item
+        return result
+
+    try:
+        return json.loads(line.decode("utf-8", "strict"), object_pairs_hook=pairs)
+    except (UnicodeError, ValueError) as error:
+        raise api.StateError("maintenance native event is invalid JSON") from error
+
+
+def maintenance_reviewer_messages(api: ModuleType, stdout_raw: bytes) -> list[str]:
+    """Reviewer-authored messages in the parent-captured native event stream, in order."""
+    messages = []
+    for line in stdout_raw.splitlines():
+        if not line.strip():
+            continue
+        event = maintenance_stream_event(api, line)
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item")
+        if (event.get("type") == "item.completed" and isinstance(item, dict)
+                and item.get("type") == "agent_message" and isinstance(item.get("text"), str)):
+            messages.append(item["text"])
+    return messages
+
+
+def maintenance_message_states_verdict(api: ModuleType, text: str) -> bool:
+    lines = [line for line in text.splitlines() if line.strip()]
+    return bool(lines) and lines[0].startswith(api.REVIEW_VERDICT_PREFIX)
+
+
+def maintenance_review_verdict(api: ModuleType, stdout_raw: bytes) -> tuple[str, ...]:
+    """The verdict the reviewer's final captured message states; absence refuses.
+
+    The verdict source for this correspondence acceptance is the reviewer's own
+    final message in the parent-captured standard-output event stream, whose
+    digest the process record binds. The grammar is the ordinary one: the
+    first non-empty line must be the verdict line, and a second verdict line
+    in the same message refuses.
+    """
+    messages = maintenance_reviewer_messages(api, stdout_raw)
+    if not messages:
+        raise api.StateError("maintenance reviewer stated no verdict")
+    lines = [line for line in messages[-1].splitlines() if line.strip()]
+    if not lines or not lines[0].startswith(api.REVIEW_VERDICT_PREFIX):
+        raise api.StateError("maintenance reviewer stated no verdict")
+    verdict = api.parse_review_verdict_line(lines[0])
+    if any(line.lstrip().startswith(api.REVIEW_VERDICT_PREFIX) for line in lines[1:]):
+        raise api.StateError("maintenance reviewer final message contains more than one verdict line")
+    return verdict
+
+
 def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, Any]:
     process_path = api.necessity_private_destination(str(directory / "process.json"), "maintenance native process")
     process_raw = api.necessity_private_read(process_path, 64 * 1024)
@@ -745,11 +928,15 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
         raise api.StateError("maintenance native process was not actually observed successfully completed")
     claim_path = api.necessity_private_destination(process["claim_path"], "maintenance native claim")
     claim_raw = api.necessity_private_read(claim_path, api.NECESSITY_EVENT_MAX_BYTES)
-    claim = api.cloud_exact(api.cloud_json(claim_raw), {
+    claim_fields = {
         "schema_version", "record_type", "originals", "packet", "packet_digest", "native_run_id",
         "evidence_directory", "request_digest", "runtime", "profile", "profile_digest",
         "authorization_target", "authorization_digest", "selection_digest",
-    }, "maintenance native claim")
+    }
+    claim_object = api.cloud_json(claim_raw)
+    if isinstance(claim_object, dict) and "generation" in claim_object:
+        claim_fields |= {"generation", "predecessor_claim_digest", "supersession_record_digest"}
+    claim = api.cloud_exact(claim_object, claim_fields, "maintenance native claim")
     source, checked, policy, registry = maintenance_context(api, claim["originals"])
     expected_packet = maintenance_packet(api, source, checked, policy, registry)
     packet = claim["packet"]
@@ -758,9 +945,9 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
     api.validate_reviewer_registry_reference(packet["reviewer_registry"], registry, exact=False)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
     prior = checked["prior_assessment"]["process"]
+    maintenance_claim_generation(api, source, claim, claim_path)
     if (type(claim["schema_version"]) is not int or claim["schema_version"] != 1
             or claim["record_type"] != "accepted_maintenance_native_claim"
-            or claim_path != maintenance_claim_path(api, source)
             or api.canonical_digest(claim) != process["claim_digest"]
             or packet != expected_packet or claim["packet_digest"] != api.canonical_digest(packet)
             or claim["evidence_directory"] != str(directory)
@@ -772,8 +959,13 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
     if not native.NATIVE_RUN.fullmatch(claim["native_run_id"]):
         raise api.StateError("maintenance native run identity changed")
     original_files = {}
-    for name in ("request.txt", "selection.json", "authorization.json", "started.json", "stdout.jsonl", "stderr.txt"):
-        original_files[name] = reader.read_owned(directory / name, limit=api.CANDIDATE_MANIFEST_MAX_BYTES)
+    for name, bound in (("request.txt", MAINTENANCE_SMALL_RECORD_MAX_BYTES),
+                        ("selection.json", MAINTENANCE_SMALL_RECORD_MAX_BYTES),
+                        ("authorization.json", MAINTENANCE_SMALL_RECORD_MAX_BYTES),
+                        ("started.json", MAINTENANCE_SMALL_RECORD_MAX_BYTES),
+                        ("stdout.jsonl", api.NATIVE_STDOUT_MAX_BYTES),
+                        ("stderr.txt", api.NATIVE_STDERR_MAX_BYTES)):
+        original_files[name] = reader.read_owned(directory / name, limit=bound)
     expected_request = maintenance_request(api, claim["originals"], source, checked, packet)
     profile, runtime = claim["profile"], claim["runtime"]
     target = (f"codex-native:{profile['model']}:{profile['model_reasoning_effort']}:{claim['native_run_id']}:packet:"
@@ -815,12 +1007,12 @@ def maintenance_native_evidence(api: ModuleType, directory: Path) -> dict[str, A
         raise api.StateError("maintenance actual native session or first-packet runtime evidence is unavailable")
     session = identity["digest"]
     threads = [event.get("thread_id") for line in original_files["stdout.jsonl"].splitlines() if line.strip()
-               for event in [api.cloud_json(line)] if isinstance(event, dict) and event.get("type") == "thread.started"]
+               for event in [maintenance_stream_event(api, line)] if isinstance(event, dict) and event.get("type") == "thread.started"]
     if (len(threads) != 1 or not isinstance(threads[0], str) or not threads[0]
             or api.digest(threads[0]) != session or session == checked["prior_assessment"]["session_digest"]):
         raise api.StateError("maintenance actual new session differs from its process or reused the old noncanonical review")
     api.review_turn_zero_from_manifest(manifest, session, claim["packet_digest"], inheritance)
-    if api.review_verdict_from_manifest(manifest, session):
+    if maintenance_review_verdict(api, original_files["stdout.jsonl"]):
         raise api.StateError("maintenance independent correspondence findings remain unresolved")
     if (api.review_route_manifest_digest(manifest) != manifest_digest
             or reader.read_owned(process_path, limit=64 * 1024) != process_raw
@@ -846,12 +1038,12 @@ def maintenance_runtime_snapshot(
     def prepare(name: str, raw: bytes) -> dict[str, str]:
         path = destination / name
         if path.exists() or path.is_symlink():
-            if reader.read_owned(path, limit=api.CANDIDATE_MANIFEST_MAX_BYTES) != raw:
+            if reader.read_owned(path, limit=api.RESOURCE_EVIDENCE_MAX_BYTES) != raw:
                 raise api.StateError("retained maintenance runtime already belongs to another exact observation")
         files[name] = raw
         return {"path": str(path), "digest": api.digest(raw)}
     manifest_path = evidence["manifest"]
-    manifest_raw = reader.read_owned(manifest_path, limit=api.CANDIDATE_MANIFEST_MAX_BYTES)
+    manifest_raw = reader.read_owned(manifest_path, limit=api.RESOURCE_EVIDENCE_MAX_BYTES)
     manifest = api.cloud_json(manifest_raw)
     if not isinstance(manifest, dict) or manifest.get("resource_observations") != evidence["observations"]:
         raise api.StateError("maintenance runtime manifest changed its validated observations")
@@ -864,7 +1056,7 @@ def maintenance_runtime_snapshot(
         if not isinstance(declared, str):
             raise api.StateError("maintenance runtime omitted its bound original evidence source")
         raw = api.read_bound_resource_evidence(manifest_path.parent, declared, source, expected)
-        if reader.read_owned(manifest_path.parent / declared, limit=api.CANDIDATE_MANIFEST_MAX_BYTES) != raw:
+        if reader.read_owned(manifest_path.parent / declared, limit=api.RESOURCE_EVIDENCE_MAX_BYTES) != raw:
             raise api.StateError("maintenance original runtime source changed during retention")
         sources[source] = {"original_path": str(manifest_path.parent / declared),
                            "retained": prepare("source-" + source + ".jsonl", raw)}
@@ -885,7 +1077,7 @@ def maintenance_retain_runtime(api: ModuleType, directory: Path, files: dict[str
     for name, raw in files.items():
         path = destination / name
         if path.exists() or path.is_symlink():
-            if reader.read_owned(path, limit=api.CANDIDATE_MANIFEST_MAX_BYTES) != raw:
+            if reader.read_owned(path, limit=api.RESOURCE_EVIDENCE_MAX_BYTES) != raw:
                 raise api.StateError("retained maintenance runtime already belongs to another exact observation")
         else:
             reader.write_new(path, raw)
@@ -954,6 +1146,115 @@ def maintenance_accept(api: ModuleType, args: Any) -> None:
         "maintenance_execution_genesis_created": False}, sort_keys=True))
 
 
+def maintenance_evidence_sizes(api: ModuleType, directory: Path) -> dict[str, Any]:
+    """Actual evidence sizes against their per-kind acceptance bounds, as a basis record."""
+    bounds = {"request.txt": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
+              "selection.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
+              "authorization.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
+              "started.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
+              "stdout.jsonl": api.NATIVE_STDOUT_MAX_BYTES,
+              "stderr.txt": api.NATIVE_STDERR_MAX_BYTES}
+    sizes = {}
+    for name, bound in bounds.items():
+        path = directory / name
+        api.reject_symlink_ancestors(path, include_target=True)
+        sizes[name] = {"bytes": path.stat(follow_symlinks=False).st_size, "bound": bound}
+    return {"evidence_files": sizes}
+
+
+def maintenance_supersession_classification(api: ModuleType, directory: Path) -> tuple[str, dict[str, Any]]:
+    """Classify one failed acceptance by replaying its evidence verification.
+
+    Only two mechanical outcomes are supersession grounds: the evidence exceeds
+    an acceptance read bound, or the reviewer stated no verdict. A stated
+    verdict, including one leaving findings unresolved, and every other
+    verification failure refuse here instead of being classified.
+    """
+    reader, _native, _processes = maintenance_native_modules(api)
+    try:
+        maintenance_native_evidence(api, directory)
+    except api.StateError as error:
+        if str(error) != "maintenance reviewer stated no verdict":
+            raise api.StateError(
+                "maintenance acceptance failure is not a mechanical supersession ground") from error
+        stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
+        messages = maintenance_reviewer_messages(api, stdout_raw)
+        if any(maintenance_message_states_verdict(api, message) for message in messages):
+            raise api.StateError(
+                "maintenance reviewer stated a verdict; supersession is unavailable") from error
+        return "reviewer_stated_no_verdict", {
+            "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+            "reviewer_messages": len(messages)}
+    except ValueError as error:
+        # The owned reader is loaded as a separate published module instance, so
+        # its byte-bound refusal is matched by its exact message, not its class.
+        if str(error) != "authority input exceeds its byte bound":
+            raise api.StateError(
+                "maintenance acceptance failure is not a mechanical supersession ground") from error
+        return "evidence_exceeds_acceptance_bound", maintenance_evidence_sizes(api, directory)
+    raise api.StateError("maintenance evidence verifies; run acceptance instead of superseding its claim")
+
+
+def maintenance_supersede_claim(api: ModuleType, args: Any) -> None:
+    """Advance an occupied claim by one generation for one mechanical failure.
+
+    The original claim and the failed run's evidence are preserved unchanged.
+    The procedure itself verifies, from actual evidence, that acceptance was
+    never established and that the acceptance failure is one of the two
+    mechanical kinds; the owner's explicit instruction is bound by digest.
+    """
+    reference = {"path": args.maintenance_originals, "digest": args.maintenance_originals_digest}
+    source, _checked, _policy, registry = maintenance_context(api, reference)
+    reader, _native, _processes = maintenance_native_modules(api)
+    first = maintenance_claim_path(api, source)
+    if not first.exists() or first.is_symlink():
+        raise api.StateError("maintenance claim supersession requires its occupied first-generation claim")
+    record_path = maintenance_supersession_path(api, source)
+    if record_path.exists() or record_path.is_symlink():
+        raise api.StateError("maintenance claim was already superseded; supersession is available at most once")
+    claim_raw = api.necessity_private_read(first, api.NECESSITY_EVENT_MAX_BYTES)
+    claim = api.cloud_json(claim_raw)
+    if (not isinstance(claim, dict) or claim.get("record_type") != "accepted_maintenance_native_claim"
+            or claim.get("originals") != reference or "generation" in claim):
+        raise api.StateError("maintenance claim supersession requires its exact first-generation claim")
+    maintenance_supersession_instruction(api,
+        {"path": args.owner_instruction, "digest": args.owner_instruction_digest}, source)
+    directory = api.necessity_private_destination(claim["evidence_directory"], "maintenance native evidence")
+    correspondence = directory / "correspondence.json"
+    if correspondence.exists() or correspondence.is_symlink():
+        raise api.StateError("maintenance correspondence is already accepted; its claim cannot be superseded")
+    process = api.cloud_json(api.necessity_private_read(directory / "process.json", 64 * 1024))
+    manifest_value = process.get("manifest_path") if isinstance(process, dict) else None
+    if not isinstance(manifest_value, str):
+        raise api.StateError("maintenance supersession cannot verify its failed run's reviewer session")
+    session_identity = api.resource_observations_from_manifest(Path(manifest_value))["root_session_identity"]
+    admitted = (registry["reviewers"].get(session_identity.get("digest"))
+                if session_identity.get("status") == "observed" else None)
+    if session_identity.get("status") != "observed":
+        raise api.StateError("maintenance supersession cannot verify its failed run's reviewer session")
+    if admitted is not None and admitted.get("record_type") == "accepted_maintenance_review_admission":
+        raise api.StateError("maintenance reviewer session is already admitted; its claim cannot be superseded")
+    classification, basis = maintenance_supersession_classification(api, directory)
+    record = {"schema_version": 1, "record_type": "accepted_maintenance_claim_supersession",
+              **maintenance_failure_identity(api, source),
+              "superseded_claim": {"path": str(first), "digest": api.digest(claim_raw)},
+              "classification": classification, "classification_basis": basis,
+              "owner_instruction": {"path": args.owner_instruction, "digest": args.owner_instruction_digest},
+              "generation": 2}
+    with api.with_lock(api.necessity_index(api.repository_root())) as pointer_lock:
+        api.fcntl.flock(pointer_lock.fileno(), api.fcntl.LOCK_EX)
+        if (record_path.exists() or record_path.is_symlink()
+                or api.necessity_private_read(first, api.NECESSITY_EVENT_MAX_BYTES) != claim_raw):
+            raise api.StateError("maintenance claim changed before its supersession was recorded")
+        reader.owned_directory(record_path.parent)
+        reader.write_new(record_path, reader.canonical(record))
+        reader.sync_directory(record_path.parent)
+    raw = reader.read_owned(record_path, limit=api.NECESSITY_EVENT_MAX_BYTES)
+    print(json.dumps({"supersession": {"path": str(record_path), "digest": api.digest(raw)},
+        "generation": 2, "classification": classification,
+        "correspondence_accepted": False, "source_resumed": False}, sort_keys=True))
+
+
 def maintenance_reference(
     api: ModuleType, reference: Any, source: dict[str, Any], policy: dict[str, Any],
 ) -> dict[str, Any]:
@@ -995,8 +1296,8 @@ def maintenance_reference(
     api.validate_reviewer_registry_reference(packet.get("reviewer_registry"), registry, exact=False)
     expected_packet = maintenance_packet(api, source, checked, policy, registry)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
+    maintenance_claim_generation(api, source, claim, Path(core["claim"]["path"]))
     if (claim.get("record_type") != "accepted_maintenance_native_claim" or claim.get("schema_version") != 1
-            or core["claim"]["path"] != str(maintenance_claim_path(api, source))
             or claim.get("originals") != core["originals"] or packet != expected_packet
             or claim.get("packet_digest") != core["packet_digest"] or core["packet_digest"] != api.canonical_digest(packet)
             or claim.get("runtime") != checked["prior_assessment"]["process"]["runtime"]
@@ -1012,11 +1313,11 @@ def maintenance_reference(
     if (api.digest(request) != claim.get("request_digest")
             or request != maintenance_request(api, core["originals"], source, checked, packet)):
         raise api.StateError("maintenance accepted request no longer contains its exact reviewed originals")
-    for filename, expected in (("selection.json", claim.get("selection_digest")),
-                               ("authorization.json", claim.get("authorization_digest")),
-                               ("stdout.jsonl", process.get("stdout_digest")),
-                               ("stderr.txt", process.get("stderr_digest"))):
-        if api.digest(api.necessity_private_read(directory / filename, api.CANDIDATE_MANIFEST_MAX_BYTES)) != expected:
+    for filename, expected, bound in (("selection.json", claim.get("selection_digest"), MAINTENANCE_SMALL_RECORD_MAX_BYTES),
+                               ("authorization.json", claim.get("authorization_digest"), MAINTENANCE_SMALL_RECORD_MAX_BYTES),
+                               ("stdout.jsonl", process.get("stdout_digest"), api.NATIVE_STDOUT_MAX_BYTES),
+                               ("stderr.txt", process.get("stderr_digest"), api.NATIVE_STDERR_MAX_BYTES)):
+        if api.digest(api.necessity_private_read(directory / filename, bound)) != expected:
             raise api.StateError("maintenance accepted original native sidecar changed")
     started = api.cloud_json(api.necessity_private_read(directory / "started.json", 64 * 1024))
     if (not isinstance(started, dict) or started.get("claim_digest") != process.get("claim_digest")
@@ -1030,7 +1331,8 @@ def maintenance_reference(
         raise api.StateError("maintenance accepted runtime observations changed their actual first-session evidence")
     snapshot = api.cloud_exact(core["runtime_snapshot"], {"original_manifest_path", "manifest", "sources"},
                                "maintenance exact retained runtime")
-    manifest = api.cloud_json(maintenance_original(api, snapshot["manifest"], "maintenance retained manifest"))
+    manifest = api.cloud_json(maintenance_original(api, snapshot["manifest"], "maintenance retained manifest",
+                                                   maximum=api.RESOURCE_EVIDENCE_MAX_BYTES))
     if (not isinstance(manifest, dict) or manifest.get("resource_observations") != observations
             or snapshot["original_manifest_path"] != process.get("manifest_path")
             or not isinstance(snapshot["sources"], dict)):
@@ -1040,7 +1342,8 @@ def maintenance_reference(
         raise api.StateError("maintenance lost or invented an original runtime evidence source")
     for name in expected_sources:
         item = api.cloud_exact(snapshot["sources"][name], {"original_path", "retained"}, "maintenance retained runtime source")
-        original = maintenance_original(api, item["retained"], "maintenance retained " + name)
+        original = maintenance_original(api, item["retained"], "maintenance retained " + name,
+                                        maximum=api.RESOURCE_EVIDENCE_MAX_BYTES)
         field = api.RESOURCE_EVIDENCE_SOURCES.get(name)
         declared = manifest.get(field) if field is not None else None
         if (not isinstance(declared, str) or Path(declared).is_absolute() or ".." in Path(declared).parts

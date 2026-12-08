@@ -21,6 +21,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 MAX_PROCESS_RECORD_BYTES = 64 * 1024
+# The one native capture bound per output kind. A capture that reaches either
+# bound ends as an output limit, never as a completed run, and acceptance of
+# the same evidence uses the controller's identical per-kind bounds.
+STDOUT_MAX_BYTES = 16 * 1024 * 1024
+STDERR_MAX_BYTES = 4 * 1024 * 1024
 NATIVE_RUN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,118}[A-Za-z0-9])?")
 
 
@@ -295,8 +300,8 @@ def _claim_dispatch(reader: Any, controller: Any, state: dict[str, Any], record:
 
 def _run_native(reader: Any, argv: list[str], *, runtime_fd: int, runtime: dict[str, Any],
                 directory: Path, claim_digest: str, env: dict[str, str], payload: bytes, cwd: Path,
-                timeout_seconds: float = 3600, stdout_limit: int = 16 * 1024 * 1024,
-                stderr_limit: int = 4 * 1024 * 1024) -> dict[str, Any]:
+                timeout_seconds: float = 3600, stdout_limit: int = STDOUT_MAX_BYTES,
+                stderr_limit: int = STDERR_MAX_BYTES) -> dict[str, Any]:
     process = None
     reaped = False
     reason = None
