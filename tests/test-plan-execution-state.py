@@ -18261,7 +18261,9 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 "packet_digest": "sha256:fixture-packet"}))
             process = directory / "process.json"
             process.write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest)}))
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
             for path in directory.iterdir():
                 path.chmod(0o600)
             return directory
@@ -18302,6 +18304,99 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
                     self.assertIn("stdout.jsonl", basis["evidence_files"])
                     self.assertIn("process.json", basis["evidence_files"])
+
+    def test_maintenance_supersession_size_ground_verifies_captured_output(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
+            "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
+            "inherited_turns": 0}}) + "\n").encode()
+        (manifest_dir / "hooks.jsonl").write_bytes(hooks)
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({
+            "hook_event_log": "hooks.jsonl",
+            "resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": api.digest("fixture-session")},
+                "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
+                "evidence_digests": {"codex_hooks": api.digest(hooks)}}}))
+        manifest.chmod(0o600)
+
+        def evidence_directory(stdout_raw, stderr_raw, *, recorded_stdout=None, recorded_stderr=None):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            (directory / "stderr.txt").write_bytes(stderr_raw)
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps({
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet"}))
+            bound_stdout = stdout_raw if recorded_stdout is None else recorded_stdout
+            bound_stderr = stderr_raw if recorded_stderr is None else recorded_stderr
+            process = directory / "process.json"
+            process.write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "stdout_digest": api.digest(bound_stdout), "stdout_bytes": len(bound_stdout),
+                "stderr_digest": api.digest(bound_stderr), "stderr_bytes": len(bound_stderr)}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        stated = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
+        no_verdict = stream("Understood. What would you like me to work on in temp_project?")
+        # The captured stdout was altered after dispatch: the file no longer
+        # states the verdict the process record's digest binds (the original
+        # stream stated High). The size refusal the replay stopped on must not
+        # let the altered stream ground a supersession.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, altered="stdout"), replay(error):
+                with self.assertRaises(api.StateError) as raised:
+                    helper.maintenance_supersession_classification(
+                        api, evidence_directory(no_verdict, b"{}", recorded_stdout=stated))
+                self.assertIn("captured output changed after its dispatch", str(raised.exception))
+        # The captured stderr was enlarged after dispatch beyond its
+        # acceptance bound, which is the owned-reader size refusal itself:
+        # the process record binds the original small stderr, so the size
+        # ground refuses instead of resting on the enlarged bytes.
+        with self.subTest(altered="stderr"), replay(bound_error):
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_supersession_classification(
+                    api, evidence_directory(
+                        no_verdict, b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10),
+                        recorded_stderr=b"{}"))
+            self.assertIn("captured output changed after its dispatch", str(raised.exception))
+        # Intact captured output still grounds the size classification.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, altered=None), replay(error):
+                classification, _basis = helper.maintenance_supersession_classification(
+                    api, evidence_directory(no_verdict, b"{}"))
+                self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
 
     def test_maintenance_predecessor_evidence_recheck_binds_content_digests(self):
         helper = self.load_repair_validation_module()
@@ -18525,7 +18620,9 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 "packet_digest": "sha256:fixture-packet"}))
             process = directory / "process.json"
             process.write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest)}))
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
             for path in directory.iterdir():
                 path.chmod(0o600)
             return directory

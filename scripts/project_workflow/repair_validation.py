@@ -1519,6 +1519,58 @@ def maintenance_size_supersession_eligibility(api: ModuleType, directory: Path,
             "supersession is unavailable") from error
 
 
+def maintenance_captured_output(api: ModuleType, directory: Path) -> bytes:
+    """The failed run's captured stdout, verified against its process record.
+
+    Both size branches of the classification inspect the captured output's
+    verdict situation after the evidence replay has already stopped on a size
+    refusal, and that refusal can preempt the replay's own comparison of the
+    captured output against the process record: the owned reader reads the
+    retained files in order, so an oversized stderr raises before the
+    recorded digests are reached. Reading a verdict from output the process
+    record does not vouch for would let an altered stream (for example one
+    whose stated verdict was removed) ground a supersession, so verify both
+    captured streams against the process record's digests and byte counts
+    before any verdict inspection. The stderr check streams its digest,
+    because the enlarged stderr that triggers the size refusal cannot be
+    read back within its acceptance bound.
+    """
+    reader, _native, _processes = maintenance_native_modules(api)
+    try:
+        process = api.cloud_json(api.necessity_private_read(
+            api.necessity_private_destination(str(directory / "process.json"),
+                                              "maintenance native process"), 64 * 1024))
+        recorded = {key: process[key + "_digest"] for key in ("stdout", "stderr")}
+        counts = {key: process[key + "_bytes"] for key in ("stdout", "stderr")}
+    except (api.StateError, KeyError, TypeError, ValueError) as error:
+        raise api.StateError(
+            "maintenance failed run's process record cannot verify its captured output; "
+            "supersession is unavailable") from error
+    if (any(type(count) is not int or count < 0 for count in counts.values())
+            or any(not isinstance(value, str) for value in recorded.values())):
+        raise api.StateError(
+            "maintenance failed run's process record cannot verify its captured output; "
+            "supersession is unavailable")
+    try:
+        stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
+    except ValueError as error:
+        if str(error) != "authority input exceeds its byte bound":
+            raise
+        raise api.StateError(
+            "maintenance captured output exceeds its acceptance bound; "
+            "supersession is unavailable") from error
+    if len(stdout_raw) != counts["stdout"] or api.digest(stdout_raw) != recorded["stdout"]:
+        raise api.StateError(
+            "maintenance captured output changed after its dispatch; supersession is unavailable")
+    stderr_path = directory / "stderr.txt"
+    api.reject_symlink_ancestors(stderr_path, include_target=True)
+    if (stderr_path.stat(follow_symlinks=False).st_size != counts["stderr"]
+            or maintenance_evidence_digest(stderr_path) != recorded["stderr"]):
+        raise api.StateError(
+            "maintenance captured output changed after its dispatch; supersession is unavailable")
+    return stdout_raw
+
+
 def maintenance_supersession_classification(api: ModuleType, directory: Path) -> tuple[str, dict[str, Any]]:
     """Classify one failed acceptance by replaying its evidence verification.
 
@@ -1537,9 +1589,10 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
             # the owned sidecar reader, so its size refusal arrives as a
             # StateError naming the source rather than as a ValueError. The
             # replay reaches that refusal before extracting the verdict from
-            # the captured output, so inspect the digest-bound output first:
-            # a verdict it states may bar the size ground.
-            stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
+            # the captured output, so inspect the captured output first,
+            # verified against its process record: a verdict it states may
+            # bar the size ground.
+            stdout_raw = maintenance_captured_output(api, directory)
             if maintenance_stdout_bars_size_supersession(api, stdout_raw):
                 raise api.StateError(
                     "maintenance reviewer stated a verdict; supersession is unavailable") from error
@@ -1571,16 +1624,11 @@ def maintenance_supersession_classification(api: ModuleType, directory: Path) ->
             raise api.StateError(
                 "maintenance acceptance failure is not a mechanical supersession ground") from error
         # The size ground requires the captured output's verdict situation to
-        # be confirmable within its own bound. A completed dispatch never
-        # records output beyond that bound, so output that cannot be read
-        # back within it cannot ground supersession either.
-        try:
-            stdout_raw = reader.read_owned(directory / "stdout.jsonl", limit=api.NATIVE_STDOUT_MAX_BYTES)
-        except ValueError as stdout_error:
-            if str(stdout_error) != "authority input exceeds its byte bound":
-                raise
-            raise api.StateError(
-                "maintenance captured output exceeds its acceptance bound; supersession is unavailable") from error
+        # be confirmable within its own bound, from output the process record
+        # vouches for. A completed dispatch never records output beyond that
+        # bound, so output that cannot be read back within it cannot ground
+        # supersession either.
+        stdout_raw = maintenance_captured_output(api, directory)
         if maintenance_stdout_bars_size_supersession(api, stdout_raw):
             raise api.StateError(
                 "maintenance reviewer stated a verdict; supersession is unavailable") from error
