@@ -18276,6 +18276,46 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
                     self.assertIn("stdout.jsonl", basis["evidence_files"])
 
+    def test_maintenance_predecessor_session_survives_oversized_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        root = Path(tempfile.mkdtemp(prefix="maintenance-predecessor-root-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        run_id = "offline-predecessor"
+        manifest = root / ".agent-logs" / run_id / "manifest.json"
+        expected = api.digest("predecessor-session")
+        manifest_record = {"resource_observations": {
+            "root_session_identity": {"status": "observed", "digest": expected}}}
+
+        class FakeApi:
+            StateError = api.StateError
+            NECESSITY_EVENT_MAX_BYTES = api.NECESSITY_EVENT_MAX_BYTES
+
+            @staticmethod
+            def necessity_private_read(path, limit):
+                return b"{}"
+
+            @staticmethod
+            def cloud_json(raw):
+                return {"manifest_path": str(manifest)}
+
+            @staticmethod
+            def repository_root():
+                return root
+
+            @staticmethod
+            def resource_observations_from_manifest(path):
+                raise api.StateError("resource external_transcript evidence exceeds size limit")
+
+            @staticmethod
+            def read_bounded_json(path, label, outside_repository=False):
+                return manifest_record
+
+        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: root / "claim.json"), \
+                mock.patch.object(helper, "maintenance_predecessor_claim", lambda _api, _raw: {
+                    "evidence_directory": str(root), "native_run_id": run_id}):
+            self.assertEqual(helper.maintenance_predecessor_session(FakeApi, {}), expected)
+
     def load_repair_validation_module(self):
         candidates = (STATE_SCRIPT.parent / "project_workflow" / "repair_validation.py",
                       STATE_SCRIPT.parent / "repair_validation.py")

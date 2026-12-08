@@ -970,7 +970,24 @@ def maintenance_predecessor_session(api: ModuleType, source: dict[str, Any]) -> 
     manifest = api.repository_root() / ".agent-logs" / run_id / "manifest.json"
     if not isinstance(process, dict) or process.get("manifest_path") != str(manifest):
         raise api.StateError("maintenance predecessor runtime manifest is missing or belongs to another run")
-    identity = api.resource_observations_from_manifest(manifest)["root_session_identity"]
+    try:
+        identity = api.resource_observations_from_manifest(manifest)["root_session_identity"]
+    except api.StateError as error:
+        if not maintenance_resource_size_exceeded(error):
+            raise
+        # The predecessor's manifest-bound evidence may itself exceed its size
+        # bound: that excess is one of the two mechanical supersession grounds,
+        # so it must not refuse the successor's acceptance as well. Fall back
+        # to the session identity the manifest itself records, as claim
+        # supersession already does; the status and digest checks below still
+        # verify it, and the successor's own thread binding still proves the
+        # successor did not reuse it.
+        manifest_record = api.read_bounded_json(manifest, "resource manifest", outside_repository=False)
+        observations = manifest_record.get("resource_observations") if isinstance(manifest_record, dict) else None
+        identity = observations.get("root_session_identity") if isinstance(observations, dict) else None
+        if not isinstance(identity, dict):
+            raise api.StateError(
+                "maintenance predecessor native session evidence is unavailable") from error
     if identity.get("status") != "observed" or not isinstance(identity.get("digest"), str):
         raise api.StateError("maintenance predecessor native session evidence is unavailable")
     return identity["digest"]
@@ -1400,7 +1417,11 @@ def maintenance_supersede_claim(api: ModuleType, args: Any) -> None:
                 if session_identity.get("status") == "observed" else None)
     if session_identity.get("status") != "observed":
         raise api.StateError("maintenance supersession cannot verify its failed run's reviewer session")
-    if admitted is not None and admitted.get("record_type") == "accepted_maintenance_review_admission":
+    if admitted is not None:
+        # Supersession requires the failed session not to be registered as
+        # admitted at all: an ordinary reviewer_session_admission (or any
+        # other registry record) for the same session is admission too, not
+        # only a maintenance-specific one.
         raise api.StateError("maintenance reviewer session is already admitted; its claim cannot be superseded")
     classification, basis = maintenance_supersession_classification(api, directory)
     record = {"schema_version": 1, "record_type": "accepted_maintenance_claim_supersession",
