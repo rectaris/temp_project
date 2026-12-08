@@ -3,9 +3,9 @@
 This repository root is a template development repository.
 This specification governs how the repository's own development work is recorded: an Issue before the work, a pull request during and after the work, and a completion record inside the repository when the work ends.
 
-It is the prospective replacement for new numbered plans as the record of the repository's own development work.
-The replacement takes effect for root development only when the root policy migration (stage 3 of the approved migration plan) amends `AGENTS.md` and `docs/agent/SPEC_PLAN_WORKFLOW.md` accordingly.
-Until that migration, this specification does not override the numbered-plan requirements in `AGENTS.md` and `docs/agent/SPEC_PLAN_WORKFLOW.md`: where the two conflict, the existing plan workflow governs, and the Issue, pull request, and completion-record practices in this specification are trialled alongside the current requirements (stage 2).
+It replaces new numbered plans as the record of the repository's own development work.
+The replacement took effect for root development at stage 3 of the approved migration plan, when `AGENTS.md` and `docs/agent/SPEC_PLAN_WORKFLOW.md` were amended accordingly (2026-12-09).
+Before that migration, the Issue, pull request, and completion-record practices in this specification were trialled alongside the numbered-plan requirements (stages 1 and 2).
 It does not change the plan workflow that the template ships to generated projects, and it does not change the lifecycle of existing plan files.
 Existing checked plans stay readable as the historical record, and an active plan whose acceptance procedure is already in progress keeps its existing procedure until that procedure ends.
 
@@ -23,12 +23,26 @@ When a pull request body and a completion record disagree, the completion record
 
 ## The Issue Is The Entrance
 
-- Create one Issue per work item before implementation starts, using `.github/ISSUE_TEMPLATE/work.md`.
-- The Issue number is the work item's identifier.
+- Create one Issue per theme or work item before implementation starts, using `.github/ISSUE_TEMPLATE/theme.md` for a theme Issue or `.github/ISSUE_TEMPLATE/work.md` for a work-item Issue.
+- The Issue number is the theme's or work item's identifier.
 - The Issue declares: purpose and background, acceptance conditions written so that each one can be judged met or unmet, work that is in scope and work that is explicitly out of scope, affected areas and risks, and links to related Issues, pull requests, and decision records.
 - State lives in the Issue: open means in progress or waiting, closed means finished.
 - When a work item stops, record the reason and the condition for resuming it as an Issue comment before stopping.
 - When acceptance conditions or scope change, update the Issue first and record the change as a comment; only then change the implementation.
+
+### Issue Granularity
+
+Work is held at one of two granularities:
+
+- Theme Issue: one Issue for a theme that spans several pull requests (a feature, a problem area, or a staged repair). The Issue carries a checklist of stages, and each pull request for the theme links to it. Use the theme template (`.github/ISSUE_TEMPLATE/theme.md`).
+- Work-item Issue: one Issue for a work item that finishes in one pull request, but whose purpose and acceptance conditions are worth fixing before implementation starts. Use the work template (`.github/ISSUE_TEMPLATE/work.md`).
+
+Choose the theme granularity when the work is expected to take two or more pull requests.
+Choose the work-item granularity when the acceptance conditions need to be fixed before implementation starts.
+Anything smaller follows the small-work exception below.
+
+Checklist state lives only on the hosting service and is not part of a clone.
+The completion record is what preserves that state inside the repository, at the points defined under The Completion Record.
 
 ### Small-Work Exception
 
@@ -38,7 +52,9 @@ Counting one exact mirrored pair as one Tier 0 file follows the same rule as in 
 
 ## The Pull Request Is The Implementation Record
 
-- Every pull request follows the existing seven-section pull request template and links its Issue (`Closes #<number>` for the pull request that finishes the work item, or a plain reference for a partial one).
+- Every pull request follows the existing seven-section pull request template and links its Issue.
+- Write the closing reference (`Closes #<number>`) on its own line, without code formatting. A closing reference written inside prose or inside code formatting does not close the Issue.
+- A pull request that belongs to a theme Issue links the Issue but never carries a closing reference. Only the pull request that satisfies the theme's completion conditions closes the theme Issue.
 - No section stays empty; a section that does not apply states `none` with the reason.
 - One Issue may have several pull requests.
   The Issue closes only with the pull request that satisfies every acceptance condition.
@@ -46,11 +62,13 @@ Counting one exact mirrored pair as one Tier 0 file follows the same rule as in 
 
 ## The Completion Record
 
-- One completion record per Issue, regardless of how many pull requests the work item had.
-- Path: `docs/work-log/YYYY-MM/<issue-number>-<slug>.md`, where `YYYY-MM` is the month the work item finished.
+- One completion record per work item, regardless of how many pull requests the work item had.
+- For a theme Issue, write one record per finished large stage and a final record when the Issue closes. A stage record names the stage in its slug, so the records of one theme stay distinguishable.
+- Path: `docs/work-log/YYYY-MM/<issue-number>-<slug>.md`, where `YYYY-MM` is the month the work item, or the stage of a theme, finished.
 - Start from `docs/work-log/TEMPLATE.md`.
-  The record names the Issue and every pull request with links, the completion date, the result (`completed` or `cancelled`), any decision made during the work with its reason, a one-to-five-line summary of the change, the validation that was run with its commands and results plus a link to CI, the affected areas and how to revert, and any remaining work as links to follow-up Issues.
-- The record is part of the work item's final pull request, so a merged pull request guarantees the record exists in the repository.
+  The record names the Issue and every pull request with links, the completion date, the result (`completed` or `cancelled`), the record type (`normal` or `retrospective`), any decision made during the work with its reason, a one-to-five-line summary of the change, the validation that was run with its commands and results plus a link to CI, the affected areas and how to revert, and any remaining work as links to follow-up Issues.
+- The record is part of the work item's final pull request, so a merged pull request guarantees the record exists in the repository. A stage record of a theme is part of the pull request that finishes that stage, or of a small documentation pull request made for the record.
+- The record names its own pull request, whose number does not exist when the record is first written. After creating the pull request, add a second commit to the same pull request that fills in the pull request number in the record and in `docs/work-log/index.md`.
 - Add one row for the record to `docs/work-log/index.md` in the same change.
 - CI raw logs stay on the hosting service and are not preserved; the record therefore always carries the commands that were run and a summary of their results, not only a link.
 

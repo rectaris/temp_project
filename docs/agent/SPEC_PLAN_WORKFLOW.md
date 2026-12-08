@@ -2,6 +2,13 @@
 
 This repository root is a template development repository. It is not a Copier-generated project, so root plan files intentionally use a lighter structure than generated-project plan lifecycle files.
 
+## Root Development Recording
+
+- New root development work in this repository is not recorded as a numbered plan. Record it as an Issue, a pull request, and a completion record under `docs/work-log/`, following `docs/agent/SPEC_WORK_LOG.md`.
+- This section governs the repository root only. The plan workflow in the rest of this specification keeps governing existing plan files (active, backlog, checked, replanned, and shelved) and the plan workflow shipped to generated projects.
+- Existing active plans keep their lifecycle until they finish, stop, or are converted to an Issue. An active plan converted to an Issue at the stage-3 migration is frozen: its state and remaining work are tracked in the corresponding Issue, and no new execution starts from the plan file.
+- Tier classification (Implementation Tiers) still applies to root development work for the small-work exception in `docs/agent/SPEC_WORK_LOG.md` and for review depth; it no longer creates a plan artifact for root work.
+
 ## Files
 
 - `docs/plan/plan.md`: short active-work index.
