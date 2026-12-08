@@ -54,7 +54,7 @@ Counting one exact mirrored pair as one Tier 0 file follows the same rule as in 
 
 - Every pull request follows the existing seven-section pull request template and links its Issue.
 - Write the closing reference (`Closes #<number>`) on its own line, without code formatting. A closing reference written inside prose or inside code formatting does not close the Issue.
-- A pull request that belongs to a theme Issue links the Issue but never carries a closing reference. Only the pull request that satisfies the theme's completion conditions closes the theme Issue.
+- A pull request that belongs to a theme Issue links the Issue but carries no closing reference, except the one pull request that satisfies the theme's completion conditions: that pull request carries the closing reference and closes the theme Issue.
 - No section stays empty; a section that does not apply states `none` with the reason.
 - One Issue may have several pull requests.
   The Issue closes only with the pull request that satisfies every acceptance condition.
