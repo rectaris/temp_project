@@ -1395,6 +1395,7 @@ def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record
             "supersession is unavailable") from error
     observed = 0
     matched = False
+    hook_session_digests: set[str] = set()
     for line in lines:
         if not line.strip():
             continue
@@ -1404,10 +1405,16 @@ def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record
             raise api.StateError(
                 "maintenance failed run's first-packet evidence is invalid; "
                 "supersession is unavailable") from error
-        if not isinstance(event, dict) or event.get("event") != "ReviewPacketStart":
+        if not isinstance(event, dict):
+            continue
+        payload = event.get("payload")
+        if isinstance(payload, dict):
+            candidate = payload.get("session_id")
+            if isinstance(candidate, str) and candidate:
+                hook_session_digests.add(api.digest(candidate))
+        if event.get("event") != "ReviewPacketStart":
             continue
         observed += 1
-        payload = event.get("payload")
         if not isinstance(payload, dict):
             continue
         session_id = payload.get("session_id")
@@ -1416,6 +1423,10 @@ def maintenance_first_packet_observation(api: ModuleType, manifest: Path, record
                 and payload.get("review_packet_digest") == packet_digest
                 and inherited_turns == 0 and not isinstance(inherited_turns, bool)):
             matched = True
+    if len(hook_session_digests) > 1:
+        raise api.StateError(
+            "maintenance failed run's bound hook evidence contains conflicting "
+            "session identities; supersession is unavailable")
     if observed != 1 or not matched:
         raise api.StateError(
             "maintenance failed run's first-packet evidence does not observe this "

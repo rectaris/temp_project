@@ -18339,7 +18339,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                                      "item": {"type": "agent_message", "text": text}}) for text in texts)
             return ("\n".join(lines) + "\n").encode()
 
-        def evidence_directory(stdout_raw, *, identity_digest, hooks_session):
+        def evidence_directory(stdout_raw, *, identity_digest, hooks_session, extra_hooks=()):
             directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
             self.addCleanup(shutil.rmtree, directory, True)
             manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
@@ -18352,7 +18352,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
                     "session_id": hooks_session,
                     "review_packet_digest": "sha256:fixture-packet",
-                    "inherited_turns": 0}}) + "\n").encode()
+                    "inherited_turns": 0}}) + "\n"
+                    + "".join(json.dumps(entry) + "\n" for entry in extra_hooks)).encode()
                 (manifest_dir / "hooks.jsonl").write_bytes(hooks)
                 record["hook_event_log"] = "hooks.jsonl"
                 record["resource_observations"]["evidence_digests"] = {
@@ -18399,27 +18400,35 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # records it, so the size ground must refuse despite the run
             # stating no verdict.
             (stream(clear, thread="prior-session"), api.digest("prior-session"),
-             "prior-session", "reused the prior noncanonical session"),
+             "prior-session", (), "reused the prior noncanonical session"),
             # The manifest records a session the captured thread does not bind.
             (stream(clear), api.digest("unbound-session"),
-             "fixture-session", "differs from its captured thread"),
+             "fixture-session", (), "differs from its captured thread"),
             # The first-packet (hook inheritance) evidence is missing.
             (stream(clear), api.digest("fixture-session"),
-             None, "session or first-packet evidence is unavailable"),
+             None, (), "session or first-packet evidence is unavailable"),
             # The hook log's one packet-start observation binds another session,
             # so the first-packet check refuses even though the manifest identity
             # and the captured thread agree with each other.
             (stream(clear), api.digest("fixture-session"),
-             "another-session", "does not observe this review packet at inherited turn zero"),
+             "another-session", (), "does not observe this review packet at inherited turn zero"),
+            # The packet-start observation matches, but another bound hook event
+            # (a SessionStart) carries a different session: the ordinary identity
+            # check rejects conflicting root-session identities in the same hook
+            # evidence, so the size ground must refuse as well.
+            (stream(clear), api.digest("fixture-session"),
+             "fixture-session",
+             ({"event": "SessionStart", "payload": {"session_id": "another-session"}},),
+             "bound hook evidence contains conflicting session identities"),
         )
         for error in (size_error, bound_error):
-            for stdout_raw, identity_digest, hooks_session, message in scenarios:
+            for stdout_raw, identity_digest, hooks_session, extra_hooks, message in scenarios:
                 with self.subTest(error=error, message=message), replay(error):
                     with self.assertRaises(api.StateError) as raised:
                         helper.maintenance_supersession_classification(
                             api, evidence_directory(
                                 stdout_raw, identity_digest=identity_digest,
-                                hooks_session=hooks_session))
+                                hooks_session=hooks_session, extra_hooks=extra_hooks))
                     self.assertIn(message, str(raised.exception))
 
     def test_maintenance_predecessor_evidence_recheck_detects_changed_evidence(self):
