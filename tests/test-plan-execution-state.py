@@ -18301,6 +18301,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                         api, evidence_directory(stdout_raw))
                     self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
                     self.assertIn("stdout.jsonl", basis["evidence_files"])
+                    self.assertIn("process.json", basis["evidence_files"])
 
     def test_maintenance_predecessor_evidence_recheck_binds_content_digests(self):
         helper = self.load_repair_validation_module()
@@ -18381,6 +18382,20 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             write_manifest(api.digest("altered-session"))
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # The process record itself is bound too: restoring the manifest
+            # and repointing process.json at a byte-identical copy of it
+            # still changes the record that directs the evidence reads, so
+            # the recheck refuses instead of authorizing a successor whose
+            # acceptance would reject the altered path.
+            write_manifest(api.digest("fixture-session"))
+            manifest_copy = manifest_dir / "manifest-copy.json"
+            manifest_copy.write_bytes(manifest.read_bytes())
+            manifest_copy.chmod(0o600)
+            process.write_text(json.dumps({
+                "claim_path": str(directory / "claim.json"),
+                "manifest_path": str(manifest_copy)}))
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 
     def test_maintenance_predecessor_evidence_recheck_binds_all_evidence_for_no_verdict(self):
         helper = self.load_repair_validation_module()
@@ -18413,6 +18428,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         basis["evidence_files"].update(helper.maintenance_manifest_evidence_sizes(api, directory))
         self.assertIn("manifest:manifest", basis["evidence_files"])
         self.assertIn("stderr.txt", basis["evidence_files"])
+        self.assertIn("process.json", basis["evidence_files"])
         record = {"classification": "reviewer_stated_no_verdict",
                   "classification_basis": basis}
         predecessor = {"evidence_directory": str(directory)}
@@ -18466,6 +18482,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertIn("manifest:manifest", basis["evidence_files"])
         self.assertIn("stderr.txt", basis["evidence_files"])
         self.assertIn("stdout.jsonl", basis["evidence_files"])
+        self.assertIn("process.json", basis["evidence_files"])
 
     def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
         helper = self.load_repair_validation_module()

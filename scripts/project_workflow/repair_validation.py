@@ -1313,10 +1313,17 @@ def maintenance_evidence_digest(path: Path) -> str:
 
 def maintenance_evidence_sizes(api: ModuleType, directory: Path) -> dict[str, Any]:
     """Actual evidence sizes and content digests against their per-kind acceptance bounds, as a basis record."""
+    # process.json is itself evidence: it records the manifest_path every
+    # other evidence read follows, so leaving its content unbound would let
+    # a post-supersession edit redirect manifest_path to a byte-identical
+    # manifest copy and still pass the recheck, while acceptance later
+    # refuses the altered path. Its bound is the 64 KiB read limit every
+    # process-record read uses.
     bounds = {"request.txt": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
               "selection.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
               "authorization.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
               "started.json": MAINTENANCE_SMALL_RECORD_MAX_BYTES,
+              "process.json": 64 * 1024,
               "stdout.jsonl": api.NATIVE_STDOUT_MAX_BYTES,
               "stderr.txt": api.NATIVE_STDERR_MAX_BYTES}
     sizes = {}
