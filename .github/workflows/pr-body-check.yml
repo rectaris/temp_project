@@ -1,0 +1,67 @@
+name: pr-body-check
+
+# Advisory check for the pull request body format.
+#
+# This workflow is intentionally not a required check: a failure never
+# blocks a merge. It only makes two format problems visible:
+#   (a) the body has no link to the theme or work-item Issue and does not
+#       state the small-work exception (see docs/agent/SPEC_WORK_LOG.md);
+#   (b) one of the seven section headings of the pull request template
+#       is missing.
+# Whether it becomes a required check is decided at the stage-4 review of
+# the work-log migration, from the false-positive record until then.
+# It is independent of ci.yml on purpose: it is not part of the classify
+# or ci-gate jobs.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-body-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pull request body
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          body = os.environ.get("PR_BODY") or ""
+          problems = []
+
+          has_issue_link = re.search(r"#\d+", body) or re.search(r"issues/\d+", body)
+          has_exception = (
+              re.search(r"Issue\s*を?\s*(作らなかった|作っていない|なし)", body)
+              or re.search(r"no issue", body, re.IGNORECASE)
+          )
+          if not has_issue_link and not has_exception:
+              problems.append(
+                  "元の Issue へのリンクがなく、小さい作業の例外の記載もありません。"
+              )
+
+          for heading in (
+              "概要",
+              "課題",
+              "対処法と、設計からの変更",
+              "スコープ",
+              "検証",
+              "影響と、マージ後の作業",
+              "備考",
+          ):
+              if not re.search(r"^##\s+" + re.escape(heading) + r"\s*$", body, re.MULTILINE):
+                  problems.append("見出し「## " + heading + "」がありません。")
+
+          if problems:
+              print("PR 本文チェック（助言）: 次の点を確認してください。")
+              for problem in problems:
+                  print(" - " + problem)
+              sys.exit(1)
+          print("PR 本文チェック（助言）: 形式はそろっています。")
+          PY
