@@ -6,7 +6,8 @@
 
 番号付き計画は、移行前の記録です。
 新しい作業は、Issue + プルリクエスト + 完了記録（`docs/work-log/`）で進めます。
-進め方は `.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md` に、移行の手順は `.project-agent-workflow/docs/agent/WORK_LOG_MIGRATION.md` にあります。
+進め方は `.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md` にあります。
+移行の手順は、テンプレートに同梱される移行手順書にあります。
 このディレクトリの計画ファイルは、移行前に作られた計画の履歴として残します。
 既存の計画の進め方は、従来どおりこのディレクトリと計画の運用ルールに従います。
 
