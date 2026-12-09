@@ -21091,6 +21091,10 @@ except (controller.StateError, OSError):
                          "--operation", "execution", check=False)
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("retired execution is terminal", check.stderr)
+        with chdir(self.repo):
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "retired execution is terminal"):
+                STATE_MODULE.necessity_context(state, runnable=True)
+            STATE_MODULE.necessity_context(state)
         self.admit_retirement_successor("retirement-successor")
         successor = self.snapshot()
         transition = successor["prior_execution"]["transition"]

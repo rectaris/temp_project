@@ -9993,6 +9993,8 @@ def necessity_context(state: dict[str, Any], *, target: bool = False, historical
     plan = root / state["plan_path"]
     reject_symlink_ancestors(plan, include_target=True)
     if runnable:
+        if "retirement" in state:
+            raise StateError("retired execution is terminal; only its admitted successor may run")
         if not plan.is_file():
             raise StateError("prospective product authority requires its active runnable plan")
         current = necessity_reconstruction_module().parse_manifest(plan.read_text(encoding="utf-8"))
