@@ -2,6 +2,12 @@
 
 ## 未リリース
 
+- 配布先プロジェクトでも、開発作業の記録を Issue + プルリクエスト + 完了記録で行うための部品をテンプレートへ追加し、標準の進め方を切り替えた（配布先への Issue + PR 管理の展開の段階A・B）。
+  テンプレートに、進め方の仕様（`.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md`）、完了記録の置き場所とひな形（`docs/work-log/TEMPLATE.md` と索引 `docs/work-log/index.md`）、プルリクエスト本文の形式を確認するワークフロー（`.github/workflows/pr-body-check.yml` と確認スクリプト `.project-agent-workflow/scripts/check-pr-body.py`）を追加し、Copier の所有インベントリへ登録した。プルリクエスト本文チェックは必須チェックにはしていない。失敗してもマージは止まらず、結果が見えるだけである。
+  Issue テンプレート（作業用・テーマ用）とプルリクエスト テンプレートは既に配布済みで、テーマ用テンプレートの転記先の案内を、生成先の完了記録（docs/work-log/）へそろえた。
+  テンプレート側の進め方の仕様（`.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`、`.project-agent-workflow/docs/agent/SPEC_DEVELOPMENT_FLOW.md`、生成される AGENTS.md の案内、計画文書の人間向け README）を、Issue + プルリクエスト + 完了記録を標準とする書き方へ改めた。番号付き plan は移行前の記録として扱い、既存の plan ファイルのライフサイクルは変えていない。
+  plan の作成・実行の部品は、まだ削除していない。配布先の移行が済んだ段階で削除する（段階D）。
+
 - 保守照合の claim 引き継ぎについて、段階2で仕様に定めた採用 pin の前進の扱いを実装した（Issue #103 の改修の段階3）。
   記録された pin の検証手続きを新設した。形（40桁の16進数）を確認し、現在の pin との祖先関係を確認し、ポリシーの公表履歴（現在の head からの first-parent 履歴）を走査して、その pin が実際に採用値として公表されたことと、公表値の並びが祖先関係として単調であることを証明する。証明できない場合は拒否する。
   証拠の検証では、記録された pin を証明したうえで、再計算する packet の `adopted_control_commit` だけを記録側の値に置き換える。他の入力は現在の文脈のままで完全一致を求め、reviewer registry の prefix 前進がもう1つの置き換えである。この置き換えは世代に対して対称であり、packet を再計算する他の箇所（受理の最終確認と、ソース再開時の対応記録の再演）でも同じ置き換えを行う。
