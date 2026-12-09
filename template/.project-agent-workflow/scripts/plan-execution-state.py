@@ -8881,14 +8881,19 @@ def require_lifecycle_identity(state: dict[str, Any], run_id: str, lifecycle_pat
 
 
 def recorded_lifecycle_path(state: dict[str, Any]) -> Path | None:
-    """Return the admission-recorded lifecycle path after full verification.
+    """Return the admission-recorded lifecycle path when it verifies.
 
     The recorded string is recovery information only: it is trusted solely
     after the canonical destination checks pass and the lifecycle identity
     digest recomputed from the run identifier and the resolved string equals
-    the digest bound in the ledger. A retained old-form record has no field
-    and returns None; a present field that fails any check refuses as a
-    corrupted record rather than falling back to another path.
+    the digest currently bound in the ledger. A retained old-form record
+    has no field and returns None. A field that is malformed or unsafe
+    refuses as a corrupted record. A well-formed field whose digest no
+    longer matches the current binding returns None instead: the finite
+    cloud-addition continuation legitimately rebinds the lifecycle identity
+    to a new path while keeping the source ledger's genesis record, so a
+    stale genesis record is not corruption, and resolution falls back to
+    the supplied path under the handlers' own digest verification.
     """
     value = state.get("candidate_lifecycle_path")
     if value is None:
@@ -8903,19 +8908,19 @@ def recorded_lifecycle_path(state: dict[str, Any]) -> Path | None:
     if lifecycle_identity_digest(state["run_id"], path) != execution_value(
         state, "candidate_lifecycle_identity_digest"
     ):
-        raise StateError(
-            "recorded lifecycle path does not verify against the bound lifecycle identity"
-        )
+        return None
     return path
 
 
 def resolve_lifecycle_path(state: dict[str, Any], supplied: str | None) -> Path | None:
     """Resolve one lifecycle-bound operation's effective lifecycle path.
 
-    A supplied path must equal the recorded path when one exists. An omitted
-    path resolves to the recorded path when one exists and verifies; for a
-    retained old-form record an omission resolves to None and the caller
-    applies the historical refusal for its command.
+    A supplied path must equal the recorded path when one exists and
+    verifies against the current binding. An omitted path resolves to the
+    recorded path when one exists and verifies; for a retained old-form
+    record, or a genesis record left stale by a legitimate lifecycle
+    rebinding, an omission resolves to None and the caller applies the
+    historical refusal for its command.
     """
     recorded = recorded_lifecycle_path(state)
     if supplied is not None:
