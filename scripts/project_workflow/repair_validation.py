@@ -2022,6 +2022,13 @@ def maintenance_reference(
     api.validate_reviewer_registry_reference(packet.get("reviewer_registry"), registry, exact=False)
     expected_packet = maintenance_packet(api, source, checked, policy, registry)
     expected_packet["reviewer_registry"] = packet["reviewer_registry"]
+    # The correspondence replay is a recomputation over the retained packet
+    # too: prove the recorded pin in this context and substitute it, exactly
+    # as evidence verification and acceptance do, so an adoption that
+    # advanced after the accepted dispatch cannot strand the resumption.
+    maintenance_prove_recorded_pin(api, packet.get("adopted_control_commit"),
+                                   expected_packet["adopted_control_commit"])
+    expected_packet["adopted_control_commit"] = packet["adopted_control_commit"]
     generation = maintenance_claim_generation(api, source, claim, Path(core["claim"]["path"]))
     if core["observed_counts"] != {"review_requests": generation, "formal_reviews": 1}:
         raise api.StateError("maintenance correspondence does not carry every observed generation's review request")
