@@ -21089,7 +21089,8 @@ except (controller.StateError, OSError):
         self.assertIn("retired execution is terminal", refused.stderr)
         check = self.cli("check", self.state, "--run-id", self.run_id,
                          "--operation", "execution", check=False)
-        self.assertNotIn("retired execution is terminal", check.stderr)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("retired execution is terminal", check.stderr)
         self.admit_retirement_successor("retirement-successor")
         successor = self.snapshot()
         transition = successor["prior_execution"]["transition"]
@@ -21150,6 +21151,22 @@ except (controller.StateError, OSError):
         self.admit_retirement_successor("unknown-path-successor")
         self.assertEqual(self.snapshot()["prior_execution"]["transition"]["kind"],
                          "retired_fresh_successor")
+
+    def test_retirement_successor_refuses_protected_plan_drift(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        plan_bytes = self.f.plan.read_bytes()
+        changed = plan_bytes.replace(b"acceptance:\n", b"acceptance:\n  - Replace an original requirement without owner authority.\n", 1)
+        self.assertNotEqual(changed, plan_bytes)
+        self.f.plan.write_bytes(changed)
+        subprocess.run(["git", "add", "--", "docs/plan/active/001-test.md"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change protected plan contents after retirement"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("plan-drift-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("protected plan contents", refused.stderr)
+        self.assertFalse((self.base / "plan-drift-successor.json").exists())
 
     def test_retirement_pin_advancement_and_stale_pin_refusal(self):
         self.fresh_timeout_execution()

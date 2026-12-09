@@ -2542,11 +2542,24 @@ def retirement_record(api: ModuleType, retired: dict[str, Any]) -> dict[str, Any
 
 
 def retirement_correspondence_digest(api: ModuleType, retired: dict[str, Any]) -> str | None:
-    """The correspondence a retired execution inherited, if it carried one."""
+    """The correspondence a retired execution inherited, if it carried one.
+
+    The binding enters through an accepted-maintenance genesis or is
+    propagated unchanged through a retirement successor's genesis; both
+    shapes resolve to the same digest so the once-per-correspondence rule
+    cannot be bypassed by retiring a successor.
+    """
     link = retired.get("prior_execution")
     transition = link.get("transition") if isinstance(link, dict) else None
-    if isinstance(transition, dict) and transition.get("kind") == "accepted_maintenance_resume":
+    if not isinstance(transition, dict):
+        return None
+    if transition.get("kind") == "accepted_maintenance_resume":
         return api.canonical_digest(transition["correspondence"])
+    if transition.get("kind") == api.RETIREMENT_TRANSITION_KIND:
+        value = transition.get("correspondence_digest")
+        if value is not None:
+            api.require_digest(value, "inherited correspondence")
+        return value
     return None
 
 
@@ -2577,6 +2590,21 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
     if (child["plan_path"] != retired["plan_path"]
             or child["primary_invariant_digest"] != retired["primary_invariant_digest"]):
         raise api.StateError("retirement successor changed the retired execution's plan or invariant")
+    original = maintenance_git_file(api, retired["source_head"], retired["plan_path"])[1]
+    resumed = maintenance_git_file(api, child["source_head"], child["plan_path"])[1]
+    module = api.necessity_reconstruction_module()
+    before, after = module.parse_manifest(original.decode()), module.parse_manifest(resumed.decode())
+    if (api.digest(original) != retired["plan_digest"] or api.digest(resumed) != child["plan_digest"]
+            or module.scalar(after, "status") != "in_progress"
+            or any(before.get(field) != after.get(field) for field in set(before) | set(after)
+                   if field not in {"status", "completion_deferred_reason"})):
+        raise api.StateError(
+            "retirement successor changed the retired execution's protected plan contents")
+    try:
+        module.validate_lifecycle_body_transition(original.decode(), resumed.decode(),
+                                                  "retirement successor")
+    except module.RestructureError as exc:
+        raise api.StateError(str(exc)) from exc
     published_policy(api, retired["execution_policy"], child["execution_policy"])
     current_pin = evidence["current_pin"]
     child_pin = child["execution_policy"]["value"]["controller_adoption_commit"]

@@ -10158,6 +10158,28 @@ def necessity_projection(value: Any) -> dict[str, Any]:
     return value
 
 
+def necessity_inherited_correspondence_digest(state: dict[str, Any]) -> str | None:
+    """The correspondence digest a fresh execution inherited, if it carried one.
+
+    The binding enters through an accepted-maintenance genesis or is
+    propagated unchanged through a retirement successor's genesis; both
+    shapes resolve to the same digest so the once-per-correspondence rule
+    cannot be bypassed by retiring a successor.
+    """
+    link = state.get("prior_execution")
+    transition = link.get("transition") if isinstance(link, dict) else None
+    if not isinstance(transition, dict):
+        return None
+    if transition.get("kind") == "accepted_maintenance_resume":
+        return canonical_digest(transition["correspondence"])
+    if transition.get("kind") == RETIREMENT_TRANSITION_KIND:
+        value = transition.get("correspondence_digest")
+        if value is not None:
+            require_digest(value, "inherited correspondence")
+        return value
+    return None
+
+
 def necessity_retirement_eligibility(state: dict[str, Any]) -> dict[str, int]:
     """Recompute the admitted unstarted shape from the folded ledger itself.
 
@@ -10207,9 +10229,7 @@ def necessity_fold_retirement(state: dict[str, Any], event: dict[str, Any]) -> N
             or evidence["retired_event_chain_digest"] != event["previous_event_digest"]):
         raise StateError("retirement does not bind the exact retired genesis and event-chain leaf")
     transition = prior["transition"]
-    correspondence = (transition.get("correspondence")
-                      if transition.get("kind") == "accepted_maintenance_resume" else None)
-    expected_correspondence = canonical_digest(correspondence) if correspondence is not None else None
+    expected_correspondence = necessity_inherited_correspondence_digest(state)
     predecessor = evidence["predecessor"]
     if (predecessor["genesis_digest"] != prior["genesis_digest"]
             or predecessor["transition_kind"] != transition.get("kind")
@@ -11596,6 +11616,12 @@ def necessity_operation(args: argparse.Namespace, state: dict[str, Any]) -> None
         raise StateError("prospective lifecycle-bound operation requires its lifecycle path")
     if "retirement" in state and args.command not in {"check", "recover-state", "review-route-packet"}:
         raise StateError("retired execution is terminal; record operations refuse")
+    if ("retirement" in state and args.command == "check"
+            and getattr(args, "operation", "execution") in {"execution", "completion", "archive"}):
+        # The recorded state value stays "active" by design, so an
+        # authorizing gate must recognize the retirement itself; only
+        # read-only historical checks remain available.
+        raise StateError("retired execution is terminal; execution authorization refuses")
     invariants = getattr(args, "invariant_digest", None)
     if invariants is not None and invariants != [state["primary_invariant_digest"]]:
         raise StateError("prospective operation changes the affected invariant boundary")
@@ -11958,8 +11984,6 @@ def necessity_retire_unstarted_fresh(args: argparse.Namespace, state: dict[str, 
     else:
         lifecycle_evidence = {"state": "unknown", "existence": "unverified", "contents": "unverified"}
     transition = state["prior_execution"]["transition"]
-    correspondence = (transition.get("correspondence")
-                      if transition.get("kind") == "accepted_maintenance_resume" else None)
     evidence = {
         "owner_instruction": reference,
         "retired_genesis_digest": state["genesis_digest"],
@@ -11970,8 +11994,7 @@ def necessity_retire_unstarted_fresh(args: argparse.Namespace, state: dict[str, 
                         "event_kind_counts": kind_counts},
         "predecessor": {"genesis_digest": state["prior_execution"]["genesis_digest"],
                         "transition_kind": transition.get("kind"),
-                        "correspondence_digest": canonical_digest(correspondence)
-                            if correspondence is not None else None},
+                        "correspondence_digest": necessity_inherited_correspondence_digest(state)},
         "recorded_pin": state["execution_policy"]["value"]["controller_adoption_commit"],
         "current_pin": policy["value"]["controller_adoption_commit"],
         "lifecycle_path": lifecycle_evidence,
