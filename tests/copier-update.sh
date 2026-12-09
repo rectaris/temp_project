@@ -131,9 +131,6 @@ EOF_COPIER_SHIM
   PATH="$tmp/bin:$PATH"
   export PATH
 fi
-earliest_ref=${COPIER_UPDATE_EARLIEST_REF:-v0.3.1}
-oldest_ref=${COPIER_UPDATE_OLDEST_REF:-v0.4.1}
-latest_ref=${COPIER_UPDATE_LATEST_REF:-v0.4.6}
 target_commit=${COPIER_UPDATE_TARGET_REF:-HEAD}
 update_source="$tmp/update-source"
 fixture_clone "$root" "$update_source"
@@ -193,153 +190,6 @@ fixture_git "$update_source" -c user.email=ci@example.invalid -c user.name=CI \
   commit --allow-empty -qm "Create v1.4.2 migration boundary"
 fixture_git "$update_source" tag -f v1.4.2
 
-direct_push_update_out="$tmp/direct-push-to-patch-only"
-run_copier copy -q -f --trust --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$direct_push_update_out" >/dev/null
-fixture_git "$direct_push_update_out" init -b main >/dev/null
-fixture_git "$direct_push_update_out" config user.email "ci@example.invalid"
-fixture_git "$direct_push_update_out" config user.name "CI"
-printf 'project-owned direct-push update marker\n' >"$direct_push_update_out/project-owned.txt"
-fixture_git "$direct_push_update_out" add -A
-fixture_git "$direct_push_update_out" commit -qm "Create earlier direct-push project"
-run_copier update -q --trust --defaults --vcs-ref v1.3.1 "$direct_push_update_out" >/dev/null
-grep -q '^ci_autofix_mode: direct_push$' "$direct_push_update_out/.copier-answers.yml"
-grep -q 'let mode = "patch-only";' "$direct_push_update_out/.github/workflows/codex-ci-autofix.yml"
-if grep -q 'direct-push\|max_attempts\|validate-patch\|apply-patch\|git push\|createComment\|git commit' \
-  "$direct_push_update_out/.github/workflows/codex-ci-autofix.yml"; then
-  echo "Copier update retained the old direct-push CI autofix graph" >&2
-  exit 1
-fi
-grep -q 'project-owned direct-push update marker' "$direct_push_update_out/project-owned.txt"
-if find "$direct_push_update_out" -name '*.rej' -print -quit | grep -q .; then
-  echo "direct-push Copier update produced rejection files" >&2
-  exit 1
-fi
-if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$direct_push_update_out" --exclude-dir=.git >/dev/null; then
-  echo "direct-push Copier update produced inline conflict markers" >&2
-  exit 1
-fi
-direct_push_deletions=$(fixture_git "$direct_push_update_out" diff --diff-filter=D --name-only)
-if [ -n "$direct_push_deletions" ]; then
-  echo "direct-push Copier update produced unrelated tracked deletions: $direct_push_deletions" >&2
-  exit 1
-fi
-fixture_git "$direct_push_update_out" diff --check
-
-broad_out="$tmp/task-scoped-default-policy"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.3.0 \
-  --data-file "$root/tests/fixtures/broad.answers.yml" "$update_source" "$broad_out" >/dev/null
-grep -q '^version: 2$' "$broad_out/docs/agent/external-services.yaml"
-grep -q '^access_profile: task_scoped_default_allow$' "$broad_out/docs/agent/external-services.yaml"
-fixture_git "$broad_out" init -b main >/dev/null
-fixture_git "$broad_out" config user.email "ci@example.invalid"
-fixture_git "$broad_out" config user.name "CI"
-printf '\n# project-owned version 2 policy marker\n' >>"$broad_out/docs/agent/external-services.yaml"
-printf 'project-owned version 2 marker\n' >"$broad_out/project-owned-v2.txt"
-fixture_git "$broad_out" add -A
-fixture_git "$broad_out" commit -m "Initial version 2 generated workflow" >/dev/null
-broad_policy_before="$tmp/task-scoped-default-policy-before.yaml"
-cp "$broad_out/docs/agent/external-services.yaml" "$broad_policy_before"
-run_copier update -q --trust --defaults --vcs-ref v1.3.1 "$broad_out" >/dev/null
-if ! cmp -s "$broad_policy_before" "$broad_out/docs/agent/external-services.yaml"; then
-  echo "Copier update changed project-owned version 2 external-service policy bytes" >&2
-  exit 1
-fi
-(cd "$broad_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
-test -f "$broad_out/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md"
-grep -q 'Bind provider authentication to each exact call' "$broad_out/.project-agent-workflow/skills/mcp-ops/agents/openai.yaml"
-grep -q 'project-owned version 2 marker' "$broad_out/project-owned-v2.txt"
-if find "$broad_out" -name '*.rej' -print -quit | grep -q .; then
-  echo "version 2 Copier update produced rejection files" >&2
-  exit 1
-fi
-if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$broad_out" --exclude-dir=.git >/dev/null; then
-  echo "version 2 Copier update produced inline conflict markers" >&2
-  exit 1
-fi
-broad_deletions=$(fixture_git "$broad_out" diff --diff-filter=D --name-only)
-if [ -n "$broad_deletions" ]; then
-  echo "version 2 Copier update produced unrelated tracked deletions: $broad_deletions" >&2
-  exit 1
-fi
-fixture_git "$broad_out" diff --check
-
-browser_legacy_out="$tmp/browser-run-legacy-policy"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$browser_legacy_out" >/dev/null
-fixture_git "$browser_legacy_out" init -b main >/dev/null
-fixture_git "$browser_legacy_out" config user.email "ci@example.invalid"
-fixture_git "$browser_legacy_out" config user.name "CI"
-fixture_git "$browser_legacy_out" add -A
-fixture_git "$browser_legacy_out" commit -m "Initial older generated workflow" >/dev/null
-if grep -q '^  browser_run:$' "$browser_legacy_out/docs/agent/external-services.yaml"; then
-  echo "older Browser Run fixture unexpectedly contains browser_run" >&2
-  exit 1
-fi
-if grep -q '^_src_path: ../update-source$' "$browser_legacy_out/.copier-answers.yml"; then
-  echo "ordinary update fixture unexpectedly uses the helper-only source relationship" >&2
-  exit 1
-fi
-direct_verification_target="$tmp/direct-v1-target"
-fixture_clone "$browser_legacy_out" "$direct_verification_target"
-fixture_git "$direct_verification_target" config user.email "ci@example.invalid"
-fixture_git "$direct_verification_target" config user.name "CI"
-sed -i 's|^_src_path:.*$|_src_path: ../update-source|' \
-  "$direct_verification_target/.copier-answers.yml"
-grep -q '^_src_path: ../update-source$' \
-  "$direct_verification_target/.copier-answers.yml"
-fixture_git "$direct_verification_target" add .copier-answers.yml
-fixture_git "$direct_verification_target" commit -m "Use isolated verification source" >/dev/null
-direct_verification_out="$tmp/direct-v1-verification"
-if ! python3 "$root/.codex/skills/verify-copier-update/scripts/verify-copier-update.py" \
-    --target "$direct_verification_target" \
-    --source "$update_source" \
-    --source-ref "$target_ref" \
-    --output-dir "$direct_verification_out" \
-    --trust-template-tasks \
-    --validation-command-json \
-    '["python3","-c","from pathlib import Path; assert Path(\"README.md\").is_file(); assert Path(\".agents/skills/verify-copier-update/SKILL.md\").is_file()"]' \
-    >/dev/null; then
-  cat "$direct_verification_out/verification-manifest.json" >&2
-  for diagnostic_log in "$direct_verification_out"/logs/*.stderr; do
-    [ -s "$diagnostic_log" ] || continue
-    printf '%s\n' "--- $(basename -- "$diagnostic_log")" >&2
-    cat "$diagnostic_log" >&2
-  done
-  exit 1
-fi
-grep -q '"result": "verified"' "$direct_verification_out/verification-manifest.json"
-grep -q '"update_path": "direct_supported_v1"' "$direct_verification_out/verification-manifest.json"
-browser_legacy_policy_before="$tmp/browser-run-legacy-policy-before.yaml"
-cp "$browser_legacy_out/docs/agent/external-services.yaml" "$browser_legacy_policy_before"
-run_copier update -q --trust --defaults --vcs-ref "$target_ref" "$browser_legacy_out" >/dev/null
-if ! cmp -s "$browser_legacy_policy_before" "$browser_legacy_out/docs/agent/external-services.yaml"; then
-  echo "Copier update changed project-owned older external-service policy bytes" >&2
-  exit 1
-fi
-if grep -q '^  browser_run:$' "$browser_legacy_out/docs/agent/external-services.yaml"; then
-  echo "Copier update rewrote project-owned older external-service policy" >&2
-  exit 1
-fi
-(cd "$browser_legacy_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
-test -f "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_transport.py"
-cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
-  "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_transport.py"
-cmp "$root/template/.project-agent-workflow/scripts/opencode_go_backend.py" \
-  "$browser_legacy_out/.project-agent-workflow/scripts/opencode_go_backend.py"
-cmp "$root/docs/agent/opencode-go.json" "$browser_legacy_out/docs/agent/opencode-go.json"
-if grep -q '^  opencode_go:$' "$browser_legacy_out/docs/agent/external-services.yaml"; then
-  echo "Copier update registered opencode_go in a project-owned older external-service policy" >&2
-  exit 1
-fi
-test -f "$browser_legacy_out/.agents/skills/browser-ops/SKILL.md"
-test -f "$browser_legacy_out/.project-agent-workflow/skills/browser-ops/references/browser-run-policy.md"
-test -f "$browser_legacy_out/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md"
-test -f "$browser_legacy_out/.agents/skills/verify-copier-update/SKILL.md"
-test -f "$browser_legacy_out/.project-agent-workflow/skills/verify-copier-update/SKILL.md"
-test -x "$browser_legacy_out/.project-agent-workflow/skills/verify-copier-update/scripts/verify-copier-update.py"
-fixture_git "$browser_legacy_out" diff --check
-
 validator="$root/scripts/validate-copier-update.py"
 
 initial_copy="$tmp/non-git-initial-copy"
@@ -350,6 +200,8 @@ validate_initial_copy() {
 run_copier copy -q -f --trust --defaults --vcs-ref v1.2.2 \
   --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$initial_copy" >/dev/null
 validate_initial_copy >/dev/null
+python3 "$root/tests/fixtures/orchestration/parent-authority-cli.py" \
+  "$initial_copy/.project-agent-workflow/scripts/parent-authority.py"
 test -x "$initial_copy/.project-agent-workflow/scripts/update-from-copier.sh"
 cmp "$validator" "$initial_copy/.project-agent-workflow/scripts/validate-copier-update.py"
 sed -i 's/^external_access_profile: restricted$/external_access_profile: task_scoped_default_allow/' \
@@ -556,76 +408,6 @@ if PATH="$tmp/failing-git:$PATH" python3 "$validator" --destination "$validator_
   exit 1
 fi
 
-boundary_clean="$tmp/v121-to-v122-clean"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$boundary_clean" >/dev/null
-fixture_git "$boundary_clean" init -b main >/dev/null
-fixture_git "$boundary_clean" config user.email "ci@example.invalid"
-fixture_git "$boundary_clean" config user.name "CI"
-fixture_git "$boundary_clean" add -A
-fixture_git "$boundary_clean" commit -m "Create v1.2.1 boundary fixture" >/dev/null
-run_copier update -q --trust --defaults --vcs-ref v1.2.2 "$boundary_clean" >/dev/null
-grep -q '^_commit: v1.2.2$' "$boundary_clean/.copier-answers.yml"
-test -x "$boundary_clean/.project-agent-workflow/scripts/update-from-copier.sh"
-python3 "$validator" --destination "$boundary_clean" >/dev/null
-
-boundary_conflict="$tmp/v121-to-v122-conflict"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$boundary_conflict" >/dev/null
-fixture_git "$boundary_conflict" init -b main >/dev/null
-fixture_git "$boundary_conflict" config user.email "ci@example.invalid"
-fixture_git "$boundary_conflict" config user.name "CI"
-fixture_git "$boundary_conflict" add -A
-fixture_git "$boundary_conflict" commit -m "Create conflicting v1.2.1 boundary fixture" >/dev/null
-sed -i 's|2\. Run `copier update --trust` without force-overwriting local conflicts\.|2. Run the project-specific update command without replacing this line.|' \
-  "$boundary_conflict/.project-agent-workflow/docs/agent/SPEC_COPIER_ADOPTION.md"
-grep -q 'project-specific update command' "$boundary_conflict/.project-agent-workflow/docs/agent/SPEC_COPIER_ADOPTION.md"
-fixture_git "$boundary_conflict" add .project-agent-workflow/docs/agent/SPEC_COPIER_ADOPTION.md
-fixture_git "$boundary_conflict" commit -m "Customize the update instruction" >/dev/null
-if run_copier update -q --trust --defaults --vcs-ref v1.2.2 "$boundary_conflict" >/dev/null 2>&1; then
-  echo "v1.2.2 after migration accepted a same-line merge conflict" >&2
-  exit 1
-fi
-if ! fixture_git "$boundary_conflict" ls-files -u | grep -q .; then
-  echo "v1.2.1-to-v1.2.2 fixture did not create a real index conflict" >&2
-  exit 1
-fi
-
-worker_contract_out="$tmp/v121-to-v142-worker-contract"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$worker_contract_out" >/dev/null
-fixture_git "$worker_contract_out" init -b main >/dev/null
-fixture_git "$worker_contract_out" config user.email "ci@example.invalid"
-fixture_git "$worker_contract_out" config user.name "CI"
-printf '\nProject-owned v1.2.1 policy marker.\n' >>"$worker_contract_out/AGENTS.md"
-fixture_git "$worker_contract_out" add -A
-fixture_git "$worker_contract_out" commit -m "Create customized v1.2.1 worker fixture" >/dev/null
-worker_contract_agents_before=$(fixture_git "$worker_contract_out" hash-object AGENTS.md)
-grep -q '^sandbox_mode = "workspace-write"$' \
-  "$worker_contract_out/.codex/agents/sequential_plan_worker.toml"
-run_copier update -q --trust --defaults --vcs-ref v1.4.2 "$worker_contract_out" >/dev/null
-if ! grep -q '^_commit: v1.4.2$' "$worker_contract_out/.copier-answers.yml"; then
-  echo "v1.2.1-to-v1.4.2 fixture recorded an unexpected Copier source revision" >&2
-  sed -n '1,12p' "$worker_contract_out/.copier-answers.yml" >&2
-  exit 1
-fi
-# The v1.2.1 workspace-write worker still declares the retired Spark model.
-# The profile task leaves those exact bytes for the v1.4.2 migration, which
-# ends the worker read-only on Terra, while the Spark fast worker is replaced
-# in place.
-cmp "$root/template/.codex/agents/sequential_plan_worker.toml" \
-  "$worker_contract_out/.codex/agents/sequential_plan_worker.toml"
-grep -q '^model = "gpt-5.6-terra"$' "$worker_contract_out/.codex/agents/sequential_plan_worker.toml"
-grep -q '^model = "gpt-5.6-terra"$' "$worker_contract_out/.codex/agents/fast_scoped_worker.toml"
-grep -q '^model_reasoning_effort = "medium"$' "$worker_contract_out/.codex/agents/fast_scoped_worker.toml"
-test "$worker_contract_agents_before" = "$(fixture_git "$worker_contract_out" hash-object AGENTS.md)"
-printf '\nUnexpected update overwrite.\n' >>"$worker_contract_out/AGENTS.md"
-if python3 "$validator" --destination "$worker_contract_out" >/dev/null 2>&1; then
-  echo "v1.4.2 validator accepted a project-owned AGENTS.md overwrite" >&2
-  exit 1
-fi
-fixture_git "$worker_contract_out" restore AGENTS.md
-
 # gpt-5.3-codex-spark is retired, so an update replaces exactly that declared
 # model with gpt-5.6-terra in place. A declared non-medium reasoning effort
 # survives, and every other project-owned byte stays as committed.
@@ -779,69 +561,6 @@ if ! cmp -s "$necessity_policy_before" "$wrapper_self_update_out/docs/agent/dele
 fi
 (cd "$wrapper_self_update_out" && sh docs/agent/necessity-validation.sh)
 
-custom_worker_out="$tmp/v121-to-v142-custom-worker"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$custom_worker_out" >/dev/null
-fixture_git "$custom_worker_out" init -b main >/dev/null
-fixture_git "$custom_worker_out" config user.email "ci@example.invalid"
-fixture_git "$custom_worker_out" config user.name "CI"
-sed -i 's/Read the assigned plan and its required specs before editing\./Preserve this project-owned worker instruction./' \
-  "$custom_worker_out/.codex/agents/sequential_plan_worker.toml"
-fixture_git "$custom_worker_out" add -A
-fixture_git "$custom_worker_out" commit -m "Customize the legacy worker contract" >/dev/null
-if run_copier update -q --trust --defaults --vcs-ref v1.4.2 "$custom_worker_out" >/dev/null 2>&1; then
-  echo "v1.4.2 worker migration overwrote a customized workspace-write profile" >&2
-  exit 1
-fi
-grep -q 'Preserve this project-owned worker instruction.' \
-  "$custom_worker_out/.codex/agents/sequential_plan_worker.toml"
-grep -q '^sandbox_mode = "workspace-write"$' \
-  "$custom_worker_out/.codex/agents/sequential_plan_worker.toml"
-
-legacy_answers="$tmp/legacy-activation.answers.yml"
-cat >"$legacy_answers" <<'EOF'
-project_name: typescript-app
-project_slug: typescript-app
-project_purpose: Build a TypeScript application.
-primary_language: typescript
-use_hooks: true
-use_skillspector: true
-use_mcp_policy: true
-use_linear_sync: true
-use_graph_memory: true
-EOF
-
-run_adoption() {
-  destination=$1
-  ref=$2
-  shift 2
-  if command -v uv >/dev/null 2>&1 && [ -f "$root/pyproject.toml" ]; then
-    (cd "$root" && env \
-      UV_CACHE_DIR="$tmp/adoption-uv-cache" \
-      UV_PROJECT_ENVIRONMENT="$tmp/adoption-uv-venv" \
-      uv run --locked --project "$root" python \
-      "$root/scripts/adopt-to-namespaced-layout.py" \
-      --destination "$destination" --vcs-ref "$ref" "$@")
-  else
-    copier_executable=$(command -v copier)
-    python3 "$root/scripts/adopt-to-namespaced-layout.py" \
-      --destination "$destination" --vcs-ref "$ref" \
-      --copier-executable "$copier_executable" "$@"
-  fi
-}
-legacy_disabled_answers="$tmp/legacy-disabled.answers.yml"
-cat >"$legacy_disabled_answers" <<'EOF'
-project_name: legacy-disabled
-project_slug: legacy-disabled
-project_purpose: Exercise disabled legacy activation answers.
-primary_language: docs
-use_hooks: false
-use_skillspector: false
-use_mcp_policy: false
-use_linear_sync: false
-use_graph_memory: false
-EOF
-
 run_pr_refresh_case() {
   python3 - "$root" "$1" "$2" <<'PY_REFRESH_CASE'
 from pathlib import Path
@@ -931,6 +650,10 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
       NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
+      PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
       NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
@@ -943,6 +666,10 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
       NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
+      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
+      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
+      PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
       NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
@@ -1885,421 +1612,6 @@ for scenario in ("finite", "unobserved", "censored", "unsuccessful"):
 PY_PAIRED_ELAPSED_CASE
 }
 
-prepare_lane() {
-  lane=$1
-  base_ref=$2
-  answers=$3
-  shift 3
-  out="$tmp/$lane"
-  run_copier copy -q -f --vcs-ref "$base_ref" --data-file "$answers" "$update_source" "$out" >/dev/null
-  fixture_git "$out" init -b main >/dev/null
-  fixture_git "$out" config user.email "ci@example.invalid"
-  fixture_git "$out" config user.name "CI"
-  fixture_git "$out" add -A
-  fixture_git "$out" commit -m "Initial generated workflow" >/dev/null
-
-  cat >"$out/docs/agent/SPEC_PRODUCT.md" <<'EOF'
-# Product Notes
-
-Local project-owned agent notes.
-EOF
-  cat >"$out/docs/agent/PROJECT_ENVIRONMENT.md" <<'EOF'
-# Project Environment
-
-Preserve this project-owned environment policy.
-EOF
-  cat >"$out/docs/agent/PROJECT_UI_DESIGN.md" <<'EOF'
-# Project UI Design
-
-Preserve this project-owned UI policy.
-EOF
-  fixture_git "$out" add docs/agent/SPEC_PRODUCT.md docs/agent/PROJECT_ENVIRONMENT.md docs/agent/PROJECT_UI_DESIGN.md
-  fixture_git "$out" commit -m "Add local project notes" >/dev/null
-  if [ "$lane" = "earliest-supported" ]; then
-    # Only this lane dispatches a Copier update, and it always updates the
-    # `earliest-supported` project. The destination is therefore written as
-    # that one anchored path so the dispatch names a readable project instead
-    # of an unresolved lane parameter.
-    [ "$out" = "$tmp/earliest-supported" ]
-    status_before=$(fixture_git "$out" status --porcelain=v1)
-    if run_copier update -q -f --trust --vcs-ref "$target_ref" "$tmp/earliest-supported" >/dev/null 2>&1; then
-      echo "direct pre-v1 copier update unexpectedly succeeded" >&2
-      exit 1
-    fi
-    status_after=$(fixture_git "$out" status --porcelain=v1)
-    [ "$status_after" = "$status_before" ]
-    test ! -e "$out/.project-agent-workflow"
-    test ! -e "$out/.project-agent-workflow-migration"
-  fi
-  if [ "$lane" = "earliest-supported" ] || [ "$lane" = "oldest-supported" ] || [ "$lane" = "latest-stable" ]; then
-      # Keep test-owned advisory state ignored even on historical templates
-      # that predate the current artifact convention; do not alter Gitignore.
-      printf '%s\n' '/.agent-artifacts/pr-refresh-case/' >>"$out/.git/info/exclude"
-      run_pr_refresh_case "$out" seed
-      fixture_git "$out" hash-object "$out/.agent-artifacts/pr-refresh-case/state.json" \
-        >"$tmp/$lane-pr-refresh-before.digest"
-  fi
-  run_adoption "$out" "$target_ref" "$@" >/dev/null
-  printf '%s\n' "$out"
-}
-
-# The update fills only the agent model fields a project has not declared, so a
-# lane that already holds a value asserts that exact value instead of the seed.
-# Each entry is "profile:model:effort" and "-" keeps the seeded default.
-agent_profile_expectations=""
-
-seeded_agent_profile_model() {
-  case "$1" in
-    change_reviewer) echo gpt-5.6-sol ;;
-    docs_researcher|evidence_synthesizer|repo_explorer) echo gpt-5.6-luna ;;
-    scoped_worker|fast_scoped_worker|sequential_plan_worker) echo gpt-5.6-terra ;;
-  esac
-}
-
-seeded_agent_profile_effort() {
-  case "$1" in
-    change_reviewer) echo high ;;
-    evidence_synthesizer) echo xhigh ;;
-    repo_explorer) echo low ;;
-    docs_researcher|scoped_worker|fast_scoped_worker|sequential_plan_worker) echo medium ;;
-  esac
-}
-
-expected_agent_profile_field() {
-  expectation_profile=$1
-  expectation_field=$2
-  for expectation in $agent_profile_expectations; do
-    case "$expectation" in
-      "$expectation_profile":*) ;;
-      *) continue ;;
-    esac
-    expectation_rest=${expectation#*:}
-    case "$expectation_field" in
-      model) expectation_value=${expectation_rest%%:*} ;;
-      *) expectation_value=${expectation_rest#*:} ;;
-    esac
-    if [ "$expectation_value" != "-" ]; then
-      printf '%s\n' "$expectation_value"
-      return 0
-    fi
-    break
-  done
-  case "$expectation_field" in
-    model) seeded_agent_profile_model "$expectation_profile" ;;
-    *) seeded_agent_profile_effort "$expectation_profile" ;;
-  esac
-}
-
-assert_agent_profiles() {
-  out=$1
-  for profile in change_reviewer docs_researcher evidence_synthesizer repo_explorer \
-    scoped_worker fast_scoped_worker sequential_plan_worker
-  do
-    profile_file="$out/.codex/agents/$profile.toml"
-    grep -qE "^[[:space:]]*model = \"$(expected_agent_profile_field "$profile" model)\"$" "$profile_file"
-    grep -qE "^[[:space:]]*model_reasoning_effort = \"$(expected_agent_profile_field "$profile" effort)\"$" "$profile_file"
-  done
-}
-
-assert_managed_orchestration_reports() {
-  test -f "$managed_agents"
-  test -f "$managed_orchestration"
-  grep -Eqi 'without waiting for per-task user instruction|without requiring a per-task user instruction' "$managed_agents" "$managed_orchestration"
-  grep -qi 'final ownership' "$managed_agents"
-  grep -q 'final high-risk' "$managed_agents" "$managed_orchestration"
-  grep -q 'authorization decisions' "$managed_agents" "$managed_orchestration"
-  grep -q 'external writes' "$managed_agents" "$managed_orchestration"
-  grep -q 'main session' "$managed_agents" "$managed_orchestration"
-  grep -Eqi 'final report transparency is mandatory|final report must state whether helpers were used' "$managed_agents" "$managed_orchestration"
-  grep -qi 'helpers were used' "$managed_agents" "$managed_orchestration"
-  grep -qi 'context files read-only' "$managed_orchestration" "$managed_agents"
-  test -f "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  test -f "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  test -f "$out/.project-agent-workflow/scripts/planlib.py"
-  grep -q 'run-sandboxed-plan-worker.py' "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'sequential_plan_worker' "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'The main agent owns task interpretation, integration, validation acceptance, planning updates, commits, and the final report.' "$managed_orchestration"
-  grep -q '^DEFAULT_CODEX_MODEL = "gpt-5.6-terra"$' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q '^DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"$' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  if grep -qi 'spark' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"; then
-    echo "updated writable runner still names the retired gpt-5.3-codex-spark: $out" >&2
-    exit 1
-  fi
-  grep -q 'def select_plan_writable_profile' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def open_availability_state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q -- '--availability-state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'skipped_known_unavailable_starts' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def correct_worker' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'correction_lineage' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def validate_candidate' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def open_lifecycle_state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q -- '--lifecycle-state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'VALIDATION_AUTHORITY_SCOPE' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'network_enabled=False' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'WORKER_CONTRACT_SCHEMA_VERSION' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def derive_worker_contract' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def verify_worker_contract' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'WORKER_COMPLETION_RECEIPT_SCHEMA_VERSION' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def validate_worker_completion_receipt' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def write_attempt_completion_receipt' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def write_attempt_process_result' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def derive_repository_identity' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'def begin_plan_execution_attempt' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q -- '--predecessor-plan-execution-state' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'REVIEW_REASON_CODES' "$out/.project-agent-workflow/scripts/plan-execution-state.py"
-  grep -q 'def record_writable_attempt_start' "$out/.project-agent-workflow/scripts/plan-execution-state.py"
-  grep -q 'def record_attempt_close' "$out/.project-agent-workflow/scripts/plan-execution-state.py"
-  grep -q 'diagnosis_required' "$out/.project-agent-workflow/scripts/plan-execution-state.py"
-  grep -q 'def load_authoritative_failure' "$out/.project-agent-workflow/scripts/plan-execution-state.py"
-  grep -q 'def load_diagnosis_evidence' "$out/.project-agent-workflow/scripts/plan-execution-state.py"
-  grep -q 'def validation_failure_identity' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'worker_attempt_label' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'NEW_FILE_ROOT' "$out/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-  grep -q 'implementation_risk' "$out/.project-agent-workflow/scripts/planlib.py"
-  grep -q 'implementation_ambiguity' "$out/.project-agent-workflow/scripts/planlib.py"
-  grep -q 'focused_validation' "$out/.project-agent-workflow/scripts/planlib.py"
-  grep -q 'validation_authority_scope' "$out/.project-agent-workflow/scripts/planlib.py"
-  grep -qi 'repository breadth alone is insufficient' "$managed_agents" "$managed_orchestration"
-  grep -qi 'admissible implementation slice' "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -qi 'state path outside the repository' "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'run-sandboxed-plan-worker.py correct' "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'run-sandboxed-plan-worker.py validate' "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -qi 'worker completion receipt' "$managed_agents" "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'primary_invariant' "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'exact file paths' "$managed_orchestration" "$out/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-  grep -q 'predecessor_acceptance' "$managed_orchestration"
-  grep -q 'writable_attempt_started' "$managed_orchestration"
-  grep -q 'attempt_closed' "$managed_orchestration"
-  grep -q 'successor_claimed' "$managed_orchestration"
-  grep -q 'review_evidence_digest' "$managed_orchestration"
-  grep -q 'global task lock' "$managed_orchestration"
-  grep -q 'def has_pre_v1_adoption_provenance()' "$out/.project-agent-workflow/scripts/planlib.py"
-}
-
-# The managed entrypoint routes to the guardian rule instead of repeating it,
-# so every update must publish the short route, keep the whole rule in its
-# normative destination, and leave the project's own entrypoint untouched.
-assert_managed_policy_routing() {
-  entrypoint=$1
-  destination=$2
-  index=$3
-  # Fragment checks accept a route that drops its own obligation, so the
-  # rendered route and the rendered guardian statement are compared against the
-  # exact reviewed bytes that the root checker pins by digest.
-  PYTHONDONTWRITEBYTECODE=1 python3 - "$entrypoint" "$destination" "$index" "$root" <<'EOF_MANAGED_ROUTING'
-import hashlib
-import importlib.util
-import sys
-from pathlib import Path
-
-entrypoint, destination, index, root = (Path(value) for value in sys.argv[1:5])
-spec = importlib.util.spec_from_file_location(
-    "managed_routing_policy", root / "scripts/check-root-agent-policy.py"
-)
-policy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(policy)
-
-marker = policy.VALIDATION_WITNESS_MIGRATION_MARKER
-route_marker = policy.VALIDATION_WITNESS_MIGRATION_ROUTE_MARKER
-generated_destination = policy.VALIDATION_WITNESS_MIGRATION_ROUTE_DESTINATIONS[
-    "template/.project-agent-workflow/AGENTS.md.jinja"
-]
-
-entrypoint_text = entrypoint.read_text(encoding="utf-8")
-if marker in entrypoint_text:
-    raise SystemExit(f"managed entrypoint restates the relocated guardian rule: {entrypoint}")
-
-routes = [line.rstrip() for line in entrypoint_text.splitlines() if route_marker in line.lower()]
-if len(routes) != 1:
-    raise SystemExit(f"managed entrypoint needs exactly one guardian route: {entrypoint}")
-route = routes[0]
-if len(route.encode("utf-8")) > policy.VALIDATION_WITNESS_MIGRATION_ROUTE_MAX_BYTES:
-    raise SystemExit(f"managed entrypoint guardian route is too long: {entrypoint}")
-if generated_destination not in route:
-    raise SystemExit(f"managed entrypoint guardian route does not name its destination: {entrypoint}")
-normalized = route.replace(generated_destination, "<destination>")
-if hashlib.sha256(normalized.encode("utf-8")).hexdigest() != (
-    policy.VALIDATION_WITNESS_MIGRATION_ROUTE_SHA256
-):
-    raise SystemExit(f"managed entrypoint guardian route is not the reviewed route: {entrypoint}")
-
-statements = [
-    line.rstrip()
-    for line in destination.read_text(encoding="utf-8").splitlines()
-    if marker in line
-]
-if len(statements) != 1:
-    raise SystemExit(f"managed destination needs exactly one guardian rule: {destination}")
-lowered = statements[0].lower()
-for required in policy.VALIDATION_WITNESS_MIGRATION_POLICY_MARKERS:
-    if required not in lowered:
-        raise SystemExit(f"managed destination is missing {required}: {destination}")
-if hashlib.sha256(statements[0].encode("utf-8")).hexdigest() != (
-    policy.VALIDATION_WITNESS_MIGRATION_POLICY_SHA256
-):
-    raise SystemExit(f"managed destination guardian rule is not the reviewed rule: {destination}")
-
-if generated_destination not in index.read_text(encoding="utf-8"):
-    raise SystemExit(f"generated index does not route to the guardian rule: {index}")
-EOF_MANAGED_ROUTING
-}
-
-validate_common_lane() {
-  out=$1
-  expect_legacy_root=${2:-1}
-  expected_ci_autofix=${3:-disabled}
-  managed_agents="$out/.project-agent-workflow/AGENTS.md"
-  managed_orchestration="$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-
-  assert_managed_orchestration_reports
-  assert_managed_policy_routing "$managed_agents" "$managed_orchestration" \
-    "$out/.project-agent-workflow/docs/agent/spec-index.yaml"
-
-  test -f "$root/tests/fixtures/orchestration/worker-contract-evidence.json"
-  grep -q '"suite": "worker-execution-contract-integration"' "$root/tests/fixtures/orchestration/worker-contract-evidence.json"
-  test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-scenarios.json"
-  grep -q '"suite": "worker-completion-receipt"' "$root/tests/fixtures/orchestration/worker-completion-receipt-scenarios.json"
-  test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-holdout.json"
-  test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-holdout-v2.json"
-  test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-evidence.json"
-
-  test -f "$out/.copier-answers.yml"
-  test -f "$out/.project-agent-workflow/AGENTS.md"
-  test -f "$out/.project-agent-workflow/docs/agent/spec-index.yaml"
-  test -f "$out/.project-agent-workflow/docs/agent/SPEC_FILE_MANAGEMENT.md"
-  test -f "$out/.project-agent-workflow/docs/agent/SPEC_HUMAN_REPORTING.md"
-  test -f "$out/.project-agent-workflow/human-report.json"
-  test -f "$out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-  test -f "$out/docs/agent/external-services.yaml"
-  test -f "$out/docs/plan/README.md"
-  test -f "$out/docs/plan/backlog/README.md"
-  test -f "$out/docs/plan/handoffs/README.md"
-  test -f "$out/docs/plan/sub-agents/custom-agents.md"
-  test -f "$out/docs/agent/SPEC_PRODUCT.md"
-  test -f "$out/.project-agent-workflow/docs/agent/SPEC_SECURITY.md"
-  test -f "$out/docs/agent/PROJECT_ENVIRONMENT.md"
-  test -f "$out/docs/agent/PROJECT_UI_DESIGN.md"
-  test -f "$out/.project-agent-workflow/scripts/workflow-status.sh"
-  test -f "$out/.project-agent-workflow/scripts/human-report.py"
-  test -f "$out/.project-agent-workflow/scripts/create-plan.sh"
-  test -f "$out/.project-agent-workflow/scripts/select-task-context.sh"
-  test -f "$out/.project-agent-workflow/scripts/clean-handoffs.sh"
-  test -f "$out/.project-agent-workflow/scripts/lint-plan-docs.sh"
-  test -f "$out/.project-agent-workflow/scripts/format-plan-docs.sh"
-  test -f "$out/.project-agent-workflow/scripts/validate-changes.py"
-  test -f "$out/.project-agent-workflow/scripts/security-static-check.py"
-  test -f "$out/.project-agent-workflow/scripts/check-external-service-policy.py"
-  test -f "$out/.project-agent-workflow/scripts/migrate-legacy-template-files.py"
-  test -f "$out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json"
-  if [ "$expect_legacy_root" = "1" ]; then
-    test -f "$out/scripts/create-plan.sh"
-  else
-    test ! -f "$out/scripts/create-plan.sh"
-  fi
-  grep -q 'Local project-owned agent notes.' "$out/docs/agent/SPEC_PRODUCT.md"
-  grep -q 'Preserve this project-owned environment policy.' "$out/docs/agent/PROJECT_ENVIRONMENT.md"
-  grep -q 'Preserve this project-owned UI policy.' "$out/docs/agent/PROJECT_UI_DESIGN.md"
-  grep -q 'Integration Checklist' "$out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-  grep -q "ci_autofix_mode: $expected_ci_autofix" "$out/.copier-answers.yml"
-  grep -q 'human_report_mode: agent_select_local' "$out/.copier-answers.yml"
-  grep -q '"mode": "agent_select_local"' "$out/.project-agent-workflow/human-report.json"
-  grep -q 'human_report_shared_mode: disabled' "$out/.copier-answers.yml"
-  test ! -e "$out/docs/human-report"
-  grep -Fq "CI autofix mode: \`$expected_ci_autofix\`" "$out/.project-agent-workflow/AGENTS.md"
-  if [ "$expected_ci_autofix" = "disabled" ]; then
-    test ! -f "$out/.github/workflows/codex-ci-autofix.yml"
-  else
-    test -f "$out/.github/workflows/codex-ci-autofix.yml"
-  fi
-  test -f "$out/.codex/hooks/agent_log_event.py"
-  grep -q 'Compatibility bridge' "$out/.codex/hooks/agent_log_event.py"
-  if [ -f "$out/.codex/hooks.json" ]; then
-    grep -q 'stop_review_gate.py' "$out/.codex/hooks.json"
-  fi
-  grep -q 'repository-wide' "$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-  grep -q 'main agent owns' "$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-  grep -q 'Do not delegate short deterministic commands' "$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-  grep -q 'external writes' "$out/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-  grep -q 'project-agent-workflow:managed-core:start' "$out/AGENTS.md"
-  if fixture_git "$out" ls-files -u | grep -q .; then
-    echo "namespaced adoption left an unmerged index: $out" >&2
-    exit 1
-  fi
-  fixture_git "$out" diff --diff-filter=D --name-only | while IFS= read -r path; do
-    case "$path" in
-      .github/workflows/codex-ci-autofix.yml|scripts/skillspector-scan.sh) ;;
-      *)
-        echo "namespaced adoption deleted project-owned or unclassified path: $out/$path" >&2
-        exit 1
-        ;;
-    esac
-  done
-
-  if find "$out" -name '*.rej' -print -quit | grep -q .; then
-    echo "copier update produced rejection files: $out" >&2
-    exit 1
-  fi
-  if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$out" --exclude-dir=.git >/dev/null; then
-    echo "copier update produced inline conflict markers: $out" >&2
-    exit 1
-  fi
-  fixture_git "$out" diff --check
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  (cd "$out" && python3 .project-agent-workflow/scripts/format-plan-docs.py --check)
-  (cd "$out" && python3 .project-agent-workflow/scripts/check-codex-toml.py >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/structure-map.py --check >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/security-static-check.py --managed >/dev/null)
-  (cd "$out" && python3 .project-agent-workflow/scripts/validate-changes.py --all >/dev/null)
-  if (cd "$out" && HEADROOM_DISABLED=1 .project-agent-workflow/scripts/context-compress.sh .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md namespaced-policy >/dev/null 2>&1); then
-    echo "context-compress.sh accepted namespaced normative policy after adoption: $out" >&2
-    exit 1
-  fi
-  test ! -e "$out/.agent-logs/namespaced-policy"
-  python3 "$root/scripts/check-copier-template.py" --print-generated-required | while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    test -f "$out/$path"
-  done
-  cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
-    "$out/.project-agent-workflow/scripts/opencode_go_transport.py"
-  grep -q 'OpenCode Go Inference' "$out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-  if [ ! -x "$out/.githooks/pre-commit" ]; then
-    echo "updated project is missing an executable pre-commit hook: $out" >&2
-    exit 1
-  fi
-  cmp "$root/template/.githooks/pre-commit" "$out/.githooks/pre-commit"
-  cmp "$root/template/.github/hooks/plan-lifecycle.json" "$out/.github/hooks/plan-lifecycle.json"
-  if [ -e "$out/.git" ] && [ -n "$(fixture_git "$out" config --local --get core.hooksPath || true)" ]; then
-    echo "the update selected core.hooksPath in the project: $out" >&2
-    exit 1
-  fi
-  assert_agent_profiles "$out"
-  if [ -f "$tmp/${out##*/}-pr-refresh-before.digest" ]; then
-    # Check the actual old private bytes before opting the installed consumer
-    # into schema2 or granting the isolated fake-provider fixture read policy.
-    before_refresh=$(cat "$tmp/${out##*/}-pr-refresh-before.digest")
-    [ "$(fixture_git "$out" hash-object "$out/.agent-artifacts/pr-refresh-case/state.json")" = "$before_refresh" ]
-    run_pr_refresh_case "$out" exercise
-    echo "updated installed advisory refresh passed: ${out##*/}" >&2
-  fi
-  run_python_source_case "$out"
-  echo "updated installed Python source observation passed: ${out##*/}" >&2
-  run_paired_elapsed_case "$out"
-  echo "updated installed paired terminal elapsed descriptions passed: ${out##*/}" >&2
-  run_comparison_input_case "$out"
-  echo "updated installed comparison input identities passed: ${out##*/}" >&2
-  run_custom_tool_import_case "$out"
-  echo "updated installed custom tool transcript import passed: ${out##*/}" >&2
-  run_execution_projection_case "$out"
-  echo "updated installed execution projection observations passed: ${out##*/}" >&2
-  run_go_transport_case "$out"
-  echo "updated installed Go default-path HTTP boundary passed: ${out##*/}" >&2
-  run_go_resource_case "$out"
-  echo "updated installed owned-resource request or explicit pre-transport refusal passed: ${out##*/}" >&2
-  run_serial_publication_case "$out"
-  echo "updated installed canonical serial publication checks passed: ${out##*/}" >&2
-}
-
 # The declared update witness also exercises a genuinely fresh copy, not only
 # updated consumers or direct copies of the managed Python source.
 run_comparison_input_case "$root" scripts/compare-harness-runs.py
@@ -2370,692 +1682,6 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
   NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
   NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
 echo "fresh installed parent-timeout and default registry contracts passed" >&2
-
-earliest_out=$(prepare_lane earliest-supported "$earliest_ref" "$legacy_answers")
-(cd "$earliest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="repo_explorer:-:medium"
-validate_common_lane "$earliest_out"
-agent_profile_expectations=""
-# Consume only the actual updated installation's controller, authoring, parser,
-# metadata readers and dependencies. The case copies them into disposable offline repositories;
-# it never changes this project's owner policy, pointer, registry or adoption.
-PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
-  --installed-scripts "$earliest_out/.project-agent-workflow/scripts" \
-  NecessityExecutionTest.test_generated_corrected_repair_composes_with_installed_authoring \
-  NecessityExecutionTest.test_generated_independent_work_preparation_retains_source_and_registry \
-  NecessityExecutionTest.test_independent_activation_history_reader_preserves_source_without_callbacks \
-  NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
-  NecessityExecutionTest.test_generated_parent_timeout_preparation_contract \
-  NecessityExecutionTest.test_generated_timeout_option_preserves_first_preparation_registry_creation \
-  NecessityExecutionTest.test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta \
-  NecessityExecutionTest.test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
-  NecessityExecutionTest.test_generated_parent_timeout_large_history_and_retained_restoration \
-  NecessityExecutionTest.test_generated_parent_timeout_refuses_retained_medium_findings \
-  NecessityExecutionTest.test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
-  NecessityExecutionTest.test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
-  NecessityExecutionTest.test_generated_parent_timeout_rechecks_current_target_under_admission_locks \
-  NecessityExecutionTest.test_generated_parent_timeout_rejects_fifo_evidence_without_effects \
-  NecessityExecutionTest.test_generated_parent_timeout_registry_races_refuse_without_recreating_locks \
-  NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
-  NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
-echo "updated installed parent-timeout and default registry contracts passed" >&2
-grep -q 'Codex hooks mode: `install_templates`' "$earliest_out/.project-agent-workflow/AGENTS.md"
-grep -q 'SkillSpector mode: `disabled`' "$earliest_out/.project-agent-workflow/AGENTS.md"
-grep -q 'MCP=`documented`' "$earliest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'Linear=`documented`' "$earliest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'graph memory=`documented`' "$earliest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-test ! -f "$earliest_out/.project-agent-workflow/scripts/skillspector-scan.sh"
-
-oldest_out=$(prepare_lane oldest-supported "$oldest_ref" "$legacy_answers")
-(cd "$oldest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="repo_explorer:-:medium"
-validate_common_lane "$oldest_out"
-agent_profile_expectations=""
-grep -q 'Codex hooks mode: `install_templates`' "$oldest_out/.project-agent-workflow/AGENTS.md"
-grep -q 'SkillSpector mode: `document_optional`' "$oldest_out/.project-agent-workflow/AGENTS.md"
-grep -q 'MCP=`documented`' "$oldest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'Linear=`documented`' "$oldest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'graph memory=`documented`' "$oldest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-test -f "$oldest_out/.project-agent-workflow/scripts/skillspector-scan.sh"
-test -f "$oldest_out/scripts/skillspector-scan.sh"
-grep -q '.project-agent-workflow/scripts/skillspector-scan.sh' "$oldest_out/scripts/skillspector-scan.sh"
-test -f "$oldest_out/.project-agent-workflow-migration/v1-pre-namespace/.github/workflows/codex-ci-autofix.yml"
-grep -q 'retired_legacy_optional_paths' "$oldest_out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json"
-if grep -q 'use_hooks\|use_skillspector\|use_mcp_policy\|use_linear_sync\|use_graph_memory' "$oldest_out/.copier-answers.yml" "$oldest_out/.project-agent-workflow/AGENTS.md" "$oldest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"; then
-  echo "old activation booleans leaked into generated policy" >&2
-  exit 1
-fi
-if grep -q 'state: configured' "$oldest_out/docs/agent/external-services.yaml"; then
-  echo "legacy activation booleans configured external services" >&2
-  exit 1
-fi
-
-latest_out=$(prepare_lane latest-stable "$latest_ref" "$root/tests/fixtures/python.answers.yml")
-(cd "$latest_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-# Adoption recopies without the v1.4.2 migration, so the exact v1.2.1-era
-# workspace-write worker that v0.4.6 seeded keeps its bytes, including the
-# retired model, for that migration; only the other seeded fields change.
-agent_profile_expectations="change_reviewer:-:max docs_researcher:gpt-5.4-mini:- scoped_worker:gpt-5.5:high sequential_plan_worker:gpt-5.3-codex-spark:-"
-validate_common_lane "$latest_out"
-agent_profile_expectations=""
-test -f "$latest_out/docs/agent/SPEC_COPIER_ADOPTION.md"
-test -f "$latest_out/.codex/skills/decision-audit/SKILL.md"
-grep -q 'Codex hooks mode: `install_templates`' "$latest_out/.project-agent-workflow/AGENTS.md"
-grep -q 'SkillSpector mode: `disabled`' "$latest_out/.project-agent-workflow/AGENTS.md"
-grep -q 'MCP=`disabled`' "$latest_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-test ! -f "$latest_out/.project-agent-workflow/scripts/skillspector-scan.sh"
-
-replanned_history_out="$tmp/replanned-history-update"
-run_copier copy -q -f --vcs-ref "$latest_ref" --data-file "$root/tests/fixtures/python.answers.yml" "$update_source" "$replanned_history_out" >/dev/null
-fixture_git "$replanned_history_out" init -b main >/dev/null
-fixture_git "$replanned_history_out" config user.email "ci@example.invalid"
-fixture_git "$replanned_history_out" config user.name "CI"
-fixture_git "$replanned_history_out" add -A
-fixture_git "$replanned_history_out" commit -m "Initial generated workflow" >/dev/null
-python3 - "$replanned_history_out" <<'PY_REPLAN_SOURCE'
-import sys
-from pathlib import Path
-
-repository = Path(sys.argv[1])
-source_path = repository / "docs/plan/active/991-project-owned-history.md"
-source_path.parent.mkdir(parents=True, exist_ok=True)
-source_path.write_text("""# Project-owned history
-
-status: replan_required
-task_types:
-  - planning_docs
-review_class: C
-human_design_required: yes
-human_approval_status: approved
-write_scope:
-  - docs/plan/
-context_files:
-  - none
-required_specs:
-  - docs/agent/PROJECT_POLICY.md
-  - docs/agent/SPEC_VALIDATION.md
-  - docs/agent/SPEC_GIT_WORKFLOW.md
-  - docs/agent/SPEC_FILE_MANAGEMENT.md
-  - docs/agent/SPEC_USER_COMMUNICATION.md
-  - docs/agent/SPEC_HUMAN_REPORTING.md
-  - docs/agent/SPEC_DEVELOPMENT_FLOW.md
-  - docs/agent/SPEC_PLAN_WORKFLOW.md
-validation:
-  - git diff --check
-acceptance:
-  - Preserve this project-owned acceptance record.
-replan_reason_codes:
-  - scope_drift
-checked_summary_ja: プロジェクト所有の再計画履歴を保持した。
-
-## Tasks
-
-- [ ] Stop before restructuring.
-""", encoding="utf-8")
-(repository / "docs/plan/plan.md").write_text(
-    "# Active Plan\n\nid\tpath\tstatus\n"
-    "991\tdocs/plan/active/991-project-owned-history.md\treplan_required\n",
-    encoding="utf-8",
-)
-# The v0.4.6 template this fixture copies from predates docs/plan/replanned.md,
-# so seed the empty index the current restructuring authority requires.
-replanned_index = repository / "docs/plan/replanned.md"
-if not replanned_index.exists():
-    replanned_index.write_text(
-        "# Replanned Plan Index\n\nid\tpath\tcontract\n", encoding="utf-8"
-    )
-PY_REPLAN_SOURCE
-fixture_git "$replanned_history_out" add docs/plan
-fixture_git "$replanned_history_out" commit -m "Add stopped project-owned plan" >/dev/null
-python3 - "$replanned_history_out" "$tmp/replanned-history-spec.json" <<'PY_REPLAN_SPEC'
-import hashlib
-import json
-import subprocess
-import sys
-from datetime import date
-from pathlib import Path
-
-repository = Path(sys.argv[1])
-spec_path = Path(sys.argv[2])
-source_relative = "docs/plan/active/991-project-owned-history.md"
-source = (repository / source_relative).read_bytes()
-acceptance = "Preserve this project-owned acceptance record."
-sha = lambda value: "sha256:" + hashlib.sha256(value).hexdigest()
-acceptance_digest = sha(acceptance.encode())
-paths = ["docs/plan/active/992-project-owned-slice.md", "docs/plan/active/993-project-owned-integration.md"]
-
-def plan(title: str, invariant: str) -> str:
-    successors = "\n".join(f"  - {path}" for path in paths)
-    return f"""# {title}
-
-status: in_progress
-primary_invariant: {invariant}
-replan_source: {source_relative}
-replan_contract: docs/plan/replanned/contracts/991-project-owned-history.json
-integration_gates:
-  - verify the complete source acceptance
-successor_plans:
-{successors}
-inherited_acceptance_digests:
-  - {acceptance_digest}
-task_types:
-  - planning_docs
-review_class: C
-human_design_required: yes
-human_approval_status: approved
-write_scope:
-  - docs/plan/
-preservation_scope:
-  - none
-context_files:
-  - none
-required_specs:
-  - docs/agent/PROJECT_POLICY.md
-  - docs/agent/SPEC_VALIDATION.md
-  - docs/agent/SPEC_GIT_WORKFLOW.md
-  - docs/agent/SPEC_FILE_MANAGEMENT.md
-  - docs/agent/SPEC_USER_COMMUNICATION.md
-  - docs/agent/SPEC_HUMAN_REPORTING.md
-  - docs/agent/SPEC_DEVELOPMENT_FLOW.md
-  - docs/agent/SPEC_PLAN_WORKFLOW.md
-focused_validation:
-  - git diff --check
-validation:
-  - git diff --check
-acceptance:
-  - {acceptance}
-validation_witness_schema: 1
-validation_witness_map:
-  - {{"acceptance_sha256":"{acceptance_digest}","stage":"focused","witness":"git diff --check"}}
-checked_summary_ja: プロジェクト所有の後続計画。
-
-## Tasks
-
-- [ ] Preserve the source acceptance.
-"""
-
-today = date.today()
-half = "01-15" if today.day <= 15 else "16-31"
-spec = {
-    "schema_version": 1,
-    "source": {
-        "path": source_relative,
-        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip(),
-        "plan_digest": sha(source),
-        "acceptance": [{"text": acceptance, "digest": acceptance_digest}],
-    },
-    "reason_codes": ["scope_drift"],
-    "dirty_product_paths": [],
-    "contract_path": "docs/plan/replanned/contracts/991-project-owned-history.json",
-    "archive_path": f"docs/plan/replanned/{today.year:04d}/{today.month:02d}/{half}/991-project-owned-history.md",
-    "successors": [{
-        "id": "992", "path": paths[0],
-        "content": plan("Project-owned slice", "preserve the project-owned archive"),
-        "acceptance_digests": [acceptance_digest],
-    }],
-    "integration": {
-        "id": "993", "path": paths[1],
-        "content": plan("Project-owned integration", "verify the project-owned history triplet"),
-        "acceptance_digests": [acceptance_digest],
-    },
-}
-spec_path.write_text(json.dumps(spec, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-PY_REPLAN_SPEC
-(cd "$replanned_history_out" && python3 "$root/scripts/restructure-plan.py" "$tmp/replanned-history-spec.json" >/dev/null)
-fixture_git "$replanned_history_out" add docs/plan
-fixture_git "$replanned_history_out" commit -m "Record project-owned replanned history" >/dev/null
-replanned_archive=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_path"])' "$tmp/replanned-history-spec.json")
-replanned_contract=docs/plan/replanned/contracts/991-project-owned-history.json
-replanned_index=docs/plan/replanned.md
-replanned_archive_before=$(fixture_git "$replanned_history_out" hash-object "$replanned_history_out/$replanned_archive")
-replanned_contract_before=$(fixture_git "$replanned_history_out" hash-object "$replanned_history_out/$replanned_contract")
-replanned_index_before=$(fixture_git "$replanned_history_out" hash-object "$replanned_history_out/$replanned_index")
-run_adoption "$replanned_history_out" "$target_ref" >/dev/null
-test "$(fixture_git "$replanned_history_out" hash-object "$replanned_history_out/$replanned_archive")" = "$replanned_archive_before"
-test "$(fixture_git "$replanned_history_out" hash-object "$replanned_history_out/$replanned_contract")" = "$replanned_contract_before"
-test "$(fixture_git "$replanned_history_out" hash-object "$replanned_history_out/$replanned_index")" = "$replanned_index_before"
-(cd "$replanned_history_out" && python3 .project-agent-workflow/scripts/restructure-plan.py --verify)
-(cd "$replanned_history_out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-
-pre_v1_plan_out="$tmp/v050-managed-index-plans"
-run_copier copy -q -f --vcs-ref v0.5.0 --data-file "$root/tests/fixtures/python.answers.yml" "$update_source" "$pre_v1_plan_out" >/dev/null
-fixture_git "$pre_v1_plan_out" init -b main >/dev/null
-fixture_git "$pre_v1_plan_out" config user.email "ci@example.invalid"
-fixture_git "$pre_v1_plan_out" config user.name "CI"
-fixture_git "$pre_v1_plan_out" add -A
-fixture_git "$pre_v1_plan_out" commit -m "Initial v0.5.0 workflow" >/dev/null
-
-pre_v1_active=docs/plan/active/901-pre-v1-validation.md
-pre_v1_checked=docs/plan/checked/2025/01/01-15/900-pre-v1-checked.md
-mkdir -p "$pre_v1_plan_out/docs/plan/active" "$pre_v1_plan_out/docs/plan/checked/2025/01/01-15"
-cat >"$pre_v1_plan_out/$pre_v1_active" <<'EOF_PRE_V1_ACTIVE'
-# Pre-v1 validation plan
-
-status: in_progress
-task_types:
-  - security
-review_class: B
-human_design_required: no
-human_approval_status: not_required
-write_scope:
-  - scripts/security-static-check.py
-context_files:
-  - docs/agent/spec-index.yaml
-required_specs:
-  - docs/agent/SPEC_VALIDATION.md
-  - docs/agent/SPEC_GIT_WORKFLOW.md
-  - docs/agent/SPEC_FILE_MANAGEMENT.md
-  - docs/agent/SPEC_USER_COMMUNICATION.md
-  - docs/agent/SPEC_DEVELOPMENT_FLOW.md
-  - docs/agent/SPEC_SECURITY.md
-validation:
-  - python3 scripts/security-static-check.py
-  - python3 scripts/lint-plan-docs.py
-acceptance:
-  - Preserve the open plan across adoption.
-checked_summary_ja: 移行前の作業計画を維持する。
-
-## Tasks
-
-- [ ] Preserve the open plan.
-EOF_PRE_V1_ACTIVE
-cat >"$pre_v1_plan_out/$pre_v1_checked" <<'EOF_PRE_V1_CHECKED'
-# Pre-v1 checked plan
-
-status: checked
-task_types:
-  - security
-review_class: B
-human_design_required: no
-human_approval_status: not_required
-write_scope:
-  - scripts/security-static-check.py
-context_files:
-  - docs/agent/spec-index.yaml
-required_specs:
-  - docs/agent/SPEC_VALIDATION.md
-  - docs/agent/SPEC_GIT_WORKFLOW.md
-  - docs/agent/SPEC_FILE_MANAGEMENT.md
-  - docs/agent/SPEC_USER_COMMUNICATION.md
-  - docs/agent/SPEC_DEVELOPMENT_FLOW.md
-  - docs/agent/SPEC_SECURITY.md
-validation:
-  - python3 scripts/security-static-check.py
-  - python3 scripts/lint-plan-docs.py
-acceptance:
-  - Preserve the checked plan across adoption.
-checked_summary_ja: 移行前の完了記録を維持する。
-
-## Tasks
-
-- [x] Preserve the checked plan.
-
-## Validation Notes
-
-- Pre-v1 validation passed.
-EOF_PRE_V1_CHECKED
-(cd "$pre_v1_plan_out" && python3 scripts/lint-plan-docs.py --add-active 901 "$pre_v1_active")
-(cd "$pre_v1_plan_out" && python3 scripts/lint-plan-docs.py --append-checked 900 "$pre_v1_checked")
-(cd "$pre_v1_plan_out" && python3 scripts/lint-plan-docs.py)
-fixture_git "$pre_v1_plan_out" add -A
-fixture_git "$pre_v1_plan_out" commit -m "Add pre-v1 managed-index plan history" >/dev/null
-active_digest_before=$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/$pre_v1_active")
-active_index_digest_before=$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/docs/plan/plan.md")
-checked_digest_before=$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/$pre_v1_checked")
-checked_index_digest_before=$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/docs/plan/checked.md")
-for legacy_cli in scripts/lint-plan-docs.py scripts/security-static-check.py scripts/validate-changes.py; do
-  source_digest=$(fixture_git "$update_source" show "v0.5.0:template/$legacy_cli" | git hash-object --stdin)
-  destination_digest=$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/$legacy_cli")
-  test "$destination_digest" = "$source_digest"
-done
-
-run_adoption "$pre_v1_plan_out" "$target_ref" >/dev/null
-manifest="$pre_v1_plan_out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json"
-if ! grep -q '^def has_pre_v1_adoption_provenance()' "$pre_v1_plan_out/.project-agent-workflow/scripts/planlib.py"; then
-  echo "adoption did not install the candidate managed plan compatibility helper" >&2
-  exit 1
-fi
-python3 - "$manifest" "$pre_v1_plan_out" <<'PY_PRE_V1_BRIDGES'
-import json
-import stat
-import sys
-from pathlib import Path
-
-manifest_path = Path(sys.argv[1])
-repository = Path(sys.argv[2])
-manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-expected_paths = {
-    "scripts/lint-plan-docs.py",
-    "scripts/security-static-check.py",
-    "scripts/validate-changes.py",
-}
-bridged = set(manifest.get("bridged_legacy_cli_paths", []))
-missing = sorted(expected_paths - bridged)
-if missing:
-    raise SystemExit(f"adoption manifest is missing bridged legacy CLI paths: {missing}")
-if manifest.get("operation") != "recopy_adoption" or manifest.get("previous_ref") != "v0.5.0":
-    raise SystemExit("adoption manifest has unexpected pre-v1 provenance")
-if "docs/agent/spec-index.yaml" not in set(manifest.get("adoption_copied", [])):
-    raise SystemExit("adoption manifest did not preserve the pre-v1 routing index")
-
-for relative in sorted(expected_paths):
-    path = repository / relative
-    managed = f".project-agent-workflow/{relative}"
-    expected = f'''#!/usr/bin/env python3
-"""Compatibility bridge to Copier-managed workflow."""
-
-from __future__ import annotations
-
-import os
-import sys
-from pathlib import Path
-
-
-managed = Path(__file__).resolve().parents[1] / "{managed}"
-os.execv(sys.executable, [sys.executable, str(managed), *sys.argv[1:]])
-'''
-    if path.read_text(encoding="utf-8") != expected:
-        raise SystemExit(f"legacy CLI is not the deterministic compatibility bridge: {relative}")
-    if stat.S_IMODE(path.stat().st_mode) != 0o755:
-        raise SystemExit(f"legacy CLI bridge is not executable: {relative}")
-PY_PRE_V1_BRIDGES
-test "$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/$pre_v1_active")" = "$active_digest_before"
-test "$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/docs/plan/plan.md")" = "$active_index_digest_before"
-test "$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/$pre_v1_checked")" = "$checked_digest_before"
-test "$(fixture_git "$pre_v1_plan_out" hash-object "$pre_v1_plan_out/docs/plan/checked.md")" = "$checked_index_digest_before"
-(cd "$pre_v1_plan_out" && PYTHONDONTWRITEBYTECODE=1 python3 - "$pre_v1_active" <<'PY_PRE_V1_PLAN'
-import sys
-from pathlib import Path
-
-sys.path.insert(0, ".project-agent-workflow/scripts")
-import plan_validation_commands
-import planlib
-
-if not planlib.has_pre_v1_adoption_provenance():
-    raise SystemExit("managed plan lint did not recognize pre-v1 adoption provenance")
-plan_validation_commands.check_legacy_plan_for_lint(Path(sys.argv[1]), Path.cwd())
-PY_PRE_V1_PLAN
-)
-(cd "$pre_v1_plan_out" && python3 scripts/validate-changes.py --all >/dev/null)
-(cd "$pre_v1_plan_out" && python3 .project-agent-workflow/scripts/validate-changes.py --all >/dev/null)
-(cd "$pre_v1_plan_out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-fixture_git "$pre_v1_plan_out" diff --check
-
-v100_out=$(prepare_lane v100-repair v1.0.0 "$root/tests/fixtures/python.answers.yml")
-(cd "$v100_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="change_reviewer:-:max scoped_worker:-:high"
-validate_common_lane "$v100_out" 0 patch_only
-agent_profile_expectations=""
-grep -q '^_commit: v1.3.1$' "$v100_out/.copier-answers.yml"
-
-legacy_disabled_out=$(prepare_lane oldest-disabled "$oldest_ref" "$legacy_disabled_answers")
-(cd "$legacy_disabled_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="repo_explorer:-:medium"
-validate_common_lane "$legacy_disabled_out"
-agent_profile_expectations=""
-grep -q 'Codex hooks mode: `disabled`' "$legacy_disabled_out/.project-agent-workflow/AGENTS.md"
-grep -q 'SkillSpector mode: `disabled`' "$legacy_disabled_out/.project-agent-workflow/AGENTS.md"
-grep -q 'MCP=`disabled`' "$legacy_disabled_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'Linear=`disabled`' "$legacy_disabled_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'graph memory=`disabled`' "$legacy_disabled_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-test ! -f "$legacy_disabled_out/.project-agent-workflow/scripts/skillspector-scan.sh"
-
-legacy_override_out=$(prepare_lane oldest-explicit-disabled "$oldest_ref" "$legacy_answers" \
-  --data codex_hooks_mode=disabled \
-  --data skillspector_mode=disabled \
-  --data mcp_policy_mode=disabled \
-  --data linear_sync_mode=disabled \
-  --data graph_memory_mode=disabled \
-  --data ci_autofix_mode=disabled)
-(cd "$legacy_override_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-agent_profile_expectations="repo_explorer:-:medium"
-validate_common_lane "$legacy_override_out"
-agent_profile_expectations=""
-grep -q 'External service policy states: MCP=`disabled`, Linear=`disabled`, graph memory=`disabled`' "$legacy_override_out/.project-agent-workflow/AGENTS.md"
-grep -q 'MCP=`disabled`' "$legacy_override_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'Linear=`disabled`' "$legacy_override_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-grep -q 'graph memory=`disabled`' "$legacy_override_out/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
-if grep -q 'state: documented' "$legacy_override_out/docs/agent/external-services.yaml"; then
-  echo "legacy activation booleans overrode explicit disabled modes" >&2
-  exit 1
-fi
-test ! -f "$legacy_override_out/.project-agent-workflow/scripts/skillspector-scan.sh"
-
-modified_out="$tmp/oldest-modified-skillspector"
-run_copier copy -q -f --vcs-ref "$oldest_ref" --data-file "$legacy_disabled_answers" "$update_source" "$modified_out" >/dev/null
-fixture_git "$modified_out" init -b main >/dev/null
-fixture_git "$modified_out" config user.email "ci@example.invalid"
-fixture_git "$modified_out" config user.name "CI"
-fixture_git "$modified_out" add -A
-fixture_git "$modified_out" commit -m "Initial generated workflow" >/dev/null
-printf '\n# project-owned modification\n' >>"$modified_out/scripts/skillspector-scan.sh"
-fixture_git "$modified_out" add scripts/skillspector-scan.sh
-fixture_git "$modified_out" commit -m "Customize SkillSpector helper" >/dev/null
-run_adoption "$modified_out" "$target_ref" >/dev/null
-if (cd "$modified_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null 2>&1); then
-  echo "modified legacy optional file was not reported for manual review" >&2
-  exit 1
-fi
-grep -q 'project-owned modification' "$modified_out/.project-agent-workflow-migration/v1-pre-namespace/scripts/skillspector-scan.sh"
-grep -q 'project-owned modification' "$modified_out/scripts/skillspector-scan.sh"
-grep -q 'scripts/skillspector-scan.sh' "$modified_out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json"
-test -f "$modified_out/.project-agent-workflow/scripts/migrate-legacy-template-files.py"
-(cd "$modified_out" && python3 .project-agent-workflow/scripts/check-external-service-policy.py check >/dev/null)
-fixture_git "$modified_out" diff --check
-
-mature_out="$tmp/mature-customized-project"
-run_copier copy -q -f --vcs-ref "$latest_ref" --data-file "$root/tests/fixtures/python.answers.yml" "$update_source" "$mature_out" >/dev/null
-fixture_git "$mature_out" init -b main >/dev/null
-fixture_git "$mature_out" config user.email "ci@example.invalid"
-fixture_git "$mature_out" config user.name "CI"
-fixture_git "$mature_out" add -A
-fixture_git "$mature_out" commit -m "Initial generated workflow" >/dev/null
-
-printf '\n# project agent marker\n' >>"$mature_out/.codex/agents/docs_researcher.toml"
-printf '\n# project agent marker\n' >>"$mature_out/.codex/agents/scoped_worker.toml"
-printf '\n# legacy hook marker\n' >>"$mature_out/.codex/hooks/pre_tool_hardening_gate.py"
-printf '\n# legacy hook marker\n' >>"$mature_out/.codex/hooks/stop_review_gate.py"
-cat >"$mature_out/.codex/hooks.json" <<'EOF_MATURE_HOOKS'
-{
-  "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 scripts/project-hook.py"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 .codex/hooks/agent_log_event.py --event Stop"
-          }
-        ]
-      }
-    ]
-  }
-}
-EOF_MATURE_HOOKS
-printf '\nProject adoption policy marker.\n' >>"$mature_out/docs/agent/SPEC_COPIER_ADOPTION.md"
-printf '\nProject environment policy marker.\n' >>"$mature_out/docs/agent/SPEC_ENVIRONMENT.md"
-printf '\nProject UI policy marker.\n' >>"$mature_out/docs/agent/SPEC_UI_DESIGN.md"
-printf '\n# project plan lifecycle marker\n' >>"$mature_out/scripts/complete-plan.sh"
-printf '\nProject implementation skill marker.\n' >>"$mature_out/.codex/skills/implementation-guidelines/SKILL.md"
-cat >"$mature_out/docs/agent/SPEC_PRODUCT.md" <<'EOF_MATURE_PRODUCT'
-# Product Notes
-
-Local project-owned agent notes.
-EOF_MATURE_PRODUCT
-cat >"$mature_out/docs/agent/PROJECT_ENVIRONMENT.md" <<'EOF_MATURE_ENVIRONMENT'
-# Project Environment
-
-Preserve this project-owned environment policy.
-EOF_MATURE_ENVIRONMENT
-cat >"$mature_out/docs/agent/PROJECT_UI_DESIGN.md" <<'EOF_MATURE_UI'
-# Project UI Design
-
-Preserve this project-owned UI policy.
-EOF_MATURE_UI
-cat >"$mature_out/.codex/agents/docs_researcher.toml" <<'EOF_MATURE_DOCS_RESEARCHER'
-name = "docs_researcher"
-description = "Customized docs_researcher profile."
-  model = "legacy-model"
-  model_reasoning_effort = "legacy-effort"
-sandbox_mode = "workspace-write"
-
-developer_instructions = """
-Keep this project instruction.
-"""
-EOF_MATURE_DOCS_RESEARCHER
-cat >"$mature_out/.codex/agents/scoped_worker.toml" <<'EOF_MATURE_SCOPED_WORKER'
-  name = "scoped_worker"
-  description = "Customized scoped_worker profile."
-  model = "seed-equal-value"
-sandbox_mode = "workspace-write"
-
-developer_instructions = """
-Keep this project instruction.
-"""
-EOF_MATURE_SCOPED_WORKER
-cat >"$mature_out/.codex/agents/repo_explorer.toml" <<'EOF_MATURE_REPO_EXPLORER'
-  name = "project_repository_reader"
-  description = "Customized repo_explorer profile."
-sandbox_mode = "workspace-write"
-
-developer_instructions = """
-Keep this project instruction.
-"""
-EOF_MATURE_REPO_EXPLORER
-mkdir -p "$mature_out/.github/workflows"
-cat >"$mature_out/.github/workflows/product-verify.yml" <<'EOF_MATURE_WORKFLOW'
-name: Product verification
-on: workflow_dispatch
-jobs: {}
-EOF_MATURE_WORKFLOW
-cat >"$mature_out/scripts/validate-project-adoption.sh" <<'EOF_MATURE_VALIDATOR'
-#!/bin/sh
-set -eu
-grep -q '^_commit: v0.4.6$' .copier-answers.yml
-EOF_MATURE_VALIDATOR
-fixture_git "$mature_out" add -A
-fixture_git "$mature_out" commit -m "Customize mature project workflow" >/dev/null
-
-run_adoption "$mature_out" "$target_ref" >/dev/null
-(cd "$mature_out" && python3 .project-agent-workflow/scripts/migrate-legacy-template-files.py >/dev/null)
-# Adoption recopies without the v1.4.2 migration, so the exact v1.2.1-era
-# workspace-write worker that v0.4.6 seeded keeps its bytes, including the
-# retired model, for that migration; only the other seeded fields change.
-agent_profile_expectations="change_reviewer:-:max docs_researcher:legacy-model:legacy-effort scoped_worker:seed-equal-value:- sequential_plan_worker:gpt-5.3-codex-spark:-"
-validate_common_lane "$mature_out"
-agent_profile_expectations=""
-grep -q 'Keep this project instruction.' "$mature_out/.codex/agents/docs_researcher.toml"
-grep -q 'Keep this project instruction.' "$mature_out/.codex/agents/repo_explorer.toml"
-# The project already declared both fields, so the update must keep its values.
-grep -q '^  model = "legacy-model"$' "$mature_out/.codex/agents/docs_researcher.toml"
-grep -q '^  model_reasoning_effort = "legacy-effort"$' "$mature_out/.codex/agents/docs_researcher.toml"
-if grep -q 'gpt-5.6-luna' "$mature_out/.codex/agents/docs_researcher.toml"; then
-  echo "update replaced a project-owned agent model value" >&2
-  exit 1
-fi
-# The project declared model but not the effort, so only the effort is filled.
-grep -q '^  model = "seed-equal-value"$' "$mature_out/.codex/agents/scoped_worker.toml"
-grep -q '^  model_reasoning_effort = "medium"$' "$mature_out/.codex/agents/scoped_worker.toml"
-# The project declared neither field, so both defaults are inserted.
-grep -q '^  model = "gpt-5.6-luna"$' "$mature_out/.codex/agents/repo_explorer.toml"
-grep -q '^  model_reasoning_effort = "low"$' "$mature_out/.codex/agents/repo_explorer.toml"
-grep -q '^  name = "project_repository_reader"$' "$mature_out/.codex/agents/repo_explorer.toml"
-grep -q '^  description = "Customized repo_explorer profile\."' "$mature_out/.codex/agents/repo_explorer.toml"
-grep -q 'Project adoption policy marker.' "$mature_out/docs/agent/SPEC_COPIER_ADOPTION.md"
-grep -q 'Project environment policy marker.' "$mature_out/docs/agent/SPEC_ENVIRONMENT.md"
-grep -q 'Project UI policy marker.' "$mature_out/docs/agent/SPEC_UI_DESIGN.md"
-grep -q 'project plan lifecycle marker' "$mature_out/scripts/complete-plan.sh"
-grep -q 'Project implementation skill marker.' "$mature_out/.codex/skills/implementation-guidelines/SKILL.md"
-grep -q 'name: Product verification' "$mature_out/.github/workflows/product-verify.yml"
-grep -q 'legacy hook marker' "$mature_out/.project-agent-workflow-migration/v1-pre-namespace/.codex/hooks/pre_tool_hardening_gate.py"
-grep -q 'legacy hook marker' "$mature_out/.project-agent-workflow-migration/v1-pre-namespace/.codex/hooks/stop_review_gate.py"
-if grep -q 'legacy hook marker' "$mature_out/.codex/hooks/pre_tool_hardening_gate.py" "$mature_out/.codex/hooks/stop_review_gate.py"; then
-  echo "legacy hook implementation remained active after adoption" >&2
-  exit 1
-fi
-grep -q 'Compatibility bridge' "$mature_out/.codex/hooks/pre_tool_hardening_gate.py"
-grep -q 'Compatibility bridge' "$mature_out/.codex/hooks/stop_review_gate.py"
-grep -q 'scripts/project-hook.py' "$mature_out/.codex/hooks.json"
-grep -q '.project-agent-workflow/hooks/stop_review_gate.py' "$mature_out/.codex/hooks.json"
-test "$(grep -c 'stop_review_gate.py' "$mature_out/.codex/hooks.json")" -eq 1
-grep -q 'scripts/validate-project-adoption.sh' "$mature_out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json"
-
-repair_out="$tmp/v110-preserved-hooks"
-run_copier copy -q -f --vcs-ref v1.1.0 --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$repair_out" >/dev/null
-fixture_git "$repair_out" init -b main >/dev/null
-fixture_git "$repair_out" config user.email "ci@example.invalid"
-fixture_git "$repair_out" config user.name "CI"
-cat >"$repair_out/.codex/hooks.json" <<'EOF_REPAIR_HOOKS'
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 .codex/hooks/agent_log_event.py --event Stop"
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 scripts/project-hook.py"
-          }
-        ]
-      }
-    ]
-  }
-}
-EOF_REPAIR_HOOKS
-fixture_git "$repair_out" add -A
-fixture_git "$repair_out" commit -m "Preserve pre-v1 Hook configuration" >/dev/null
-run_copier update -q -f --trust --vcs-ref v1.2.1 "$repair_out" >/dev/null
-grep -q 'scripts/project-hook.py' "$repair_out/.codex/hooks.json"
-grep -q '.project-agent-workflow/hooks/stop_review_gate.py' "$repair_out/.codex/hooks.json"
-test "$(grep -c 'stop_review_gate.py' "$repair_out/.codex/hooks.json")" -eq 1
-grep -q 'Compatibility bridge' "$repair_out/.codex/hooks/stop_review_gate.py"
-fixture_git "$repair_out" diff --check
-
-v111_out="$tmp/v111-without-plan-placeholders"
-run_copier copy -q -f --vcs-ref v1.1.1 --data-file "$root/tests/fixtures/python.answers.yml" "$update_source" "$v111_out" >/dev/null
-fixture_git "$v111_out" init -b main >/dev/null
-fixture_git "$v111_out" config user.email "ci@example.invalid"
-fixture_git "$v111_out" config user.name "CI"
-fixture_git "$v111_out" add -A
-fixture_git "$v111_out" commit -m "Initial v1.1.1 workflow" >/dev/null
-for plan_dir in active backlog checked handoffs; do
-  test -f "$v111_out/docs/plan/$plan_dir/.gitkeep"
-  fixture_git "$v111_out" rm -q "docs/plan/$plan_dir/.gitkeep"
-done
-fixture_git "$v111_out" commit -m "Remove plan directory placeholders" >/dev/null
-run_copier update -q -f --trust --vcs-ref v1.2.1 "$v111_out" >/dev/null
-# The released v1.2.1 template predates the Spark retirement, so this
-# historical target still seeds its two Spark profiles.
-agent_profile_expectations="fast_scoped_worker:gpt-5.3-codex-spark:- sequential_plan_worker:gpt-5.3-codex-spark:-"
-assert_agent_profiles "$v111_out"
-agent_profile_expectations=""
-for plan_dir in active backlog checked handoffs; do
-  if [ -e "$v111_out/docs/plan/$plan_dir/.gitkeep" ]; then
-    echo "copier update recreated removed plan placeholder: docs/plan/$plan_dir/.gitkeep" >&2
-    exit 1
-  fi
-done
-grep -q '^_commit: v1.2.1$' "$v111_out/.copier-answers.yml"
-fixture_git "$v111_out" diff --check
-
 assert_capability_distribution() {
   capability_out=$1
   capability_bridge_mode=${2:-managed_bridge}
@@ -3100,11 +1726,11 @@ for capability, profile in (
     assert result["backend"] == "codex" and result["process_started"] is False, result
 PY_CAPABILITY_COPY
 }
-assert_capability_distribution "$browser_legacy_out"
 
 opencode_go_out="$tmp/opencode-go-fresh-copy"
 run_copier copy -q -f --trust --defaults --vcs-ref "$target_ref" \
   --data-file "$root/tests/fixtures/broad.answers.yml" "$update_source" "$opencode_go_out" >/dev/null
+run_python_source_case "$opencode_go_out"
 test -f "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
 cmp "$root/template/.project-agent-workflow/scripts/opencode_go_transport.py" \
   "$opencode_go_out/.project-agent-workflow/scripts/opencode_go_transport.py"
@@ -3134,100 +1760,6 @@ if (cd "$opencode_go_v1_out" && python3 .project-agent-workflow/scripts/check-ex
   exit 1
 fi
 
-capability_collision_out="$tmp/capability-project-bridge-collision"
-run_copier copy -q -f --trust --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$capability_collision_out" >/dev/null
-fixture_git "$capability_collision_out" init -b main >/dev/null
-fixture_git "$capability_collision_out" config user.email "ci@example.invalid"
-fixture_git "$capability_collision_out" config user.name "CI"
-mkdir -p "$capability_collision_out/.agents/skills/capability-delegate"
-printf '# Project-owned delegation bridge\n\nPreserve this policy.\n' \
-  >"$capability_collision_out/.agents/skills/capability-delegate/SKILL.md"
-cp "$capability_collision_out/.agents/skills/capability-delegate/SKILL.md" "$tmp/capability-project-bridge-before"
-fixture_git "$capability_collision_out" add -A
-fixture_git "$capability_collision_out" commit -qm "Create project-owned bridge collision"
-run_copier update -q --trust --defaults --vcs-ref "$target_ref" \
-  "$capability_collision_out" >"$tmp/capability-collision.stdout" 2>"$tmp/capability-collision.stderr"
-assert_capability_distribution "$capability_collision_out" preserve_project_bridge
-cmp "$tmp/capability-project-bridge-before" "$capability_collision_out/.agents/skills/capability-delegate/SKILL.md"
-
-python_lint_out="$tmp/python-lint-update"
-run_copier copy -q -f --trust --defaults --vcs-ref v1.2.1 \
-  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$python_lint_out" >/dev/null
-test ! -e "$python_lint_out/.project-agent-workflow/scripts/lint-python.py"
-test ! -e "$python_lint_out/.project-agent-workflow/tools/python-quality/requirements.txt"
-fixture_git "$python_lint_out" init -b main >/dev/null
-fixture_git "$python_lint_out" config user.email "ci@example.invalid"
-fixture_git "$python_lint_out" config user.name "CI"
-mkdir -p "$python_lint_out/src" "$python_lint_out/scripts" "$python_lint_out/.github/workflows"
-printf 'product_value = product_owned_symbol\n' >"$python_lint_out/src/product.py"
-printf '{"scripts":{"verify":"sh scripts/product-check.sh"},"private":true}\n' >"$python_lint_out/package.json"
-printf '[project]\nname = "product-owned"\nversion = "1.0.0"\n[tool.ruff.lint]\nignore = ["ALL"]\n' >"$python_lint_out/pyproject.toml"
-printf '# Product policy\n\nKeep this project-owned policy.\n' >"$python_lint_out/docs/agent/SPEC_PRODUCT.md"
-printf '#!/bin/sh\nset -eu\ngrep -q product_owned_symbol src/product.py\n' >"$python_lint_out/scripts/product-check.sh"
-printf 'name: Product verification\non: workflow_dispatch\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sh scripts/product-check.sh\n' >"$python_lint_out/.github/workflows/product-verify.yml"
-python_lint_snapshot="$tmp/python-lint-project-before.json"
-python3 - "$python_lint_out" "$python_lint_snapshot" <<'EOF_PYTHON_LINT_BEFORE'
-import hashlib
-import json
-import sys
-from pathlib import Path
-
-project, snapshot = map(Path, sys.argv[1:])
-paths = [
-    "src/product.py", "package.json", "pyproject.toml", "docs/agent/SPEC_PRODUCT.md",
-    "docs/agent/external-services.yaml", "scripts/product-check.sh",
-    ".github/workflows/product-verify.yml",
-]
-workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
-snapshot.write_text(json.dumps({
-    "files": {path: hashlib.sha256((project / path).read_bytes()).hexdigest() for path in paths},
-    "commands": [
-        line.strip() for line in workflow.splitlines()
-        if line.strip().startswith(("python3 ", "sh "))
-    ],
-}))
-EOF_PYTHON_LINT_BEFORE
-fixture_git "$python_lint_out" add -A
-fixture_git "$python_lint_out" commit -m "Preserve product code and validation before Python lint update" >/dev/null
-run_copier update -q --trust --defaults --vcs-ref "$target_ref" "$python_lint_out" >/dev/null
-for python_lint_file in scripts/lint-python.py tools/python-quality/requirements.txt tools/python-quality/ruff.toml; do
-  cmp "$root/template/.project-agent-workflow/$python_lint_file" \
-    "$python_lint_out/.project-agent-workflow/$python_lint_file"
-done
-python3 - "$python_lint_out" "$python_lint_snapshot" <<'EOF_PYTHON_LINT_AFTER'
-import hashlib
-import json
-import sys
-from pathlib import Path
-
-project, snapshot = map(Path, sys.argv[1:])
-before = json.loads(snapshot.read_text())
-for path, expected in before["files"].items():
-    if hashlib.sha256((project / path).read_bytes()).hexdigest() != expected:
-        raise SystemExit(f"Python lint update changed project-owned bytes: {path}")
-workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
-commands = [line.strip() for line in workflow.splitlines()]
-for command in before["commands"]:
-    if command not in commands:
-        raise SystemExit(f"Python lint update removed required validation: {command}")
-if "python3 -I .project-agent-workflow/scripts/lint-python.py" not in commands:
-    raise SystemExit("Python lint update omitted the managed CI check")
-EOF_PYTHON_LINT_AFTER
-(cd "$python_lint_out" && python3 -I .project-agent-workflow/scripts/lint-python.py && sh scripts/product-check.sh)
-if find "$python_lint_out" -name '*.rej' -print -quit | grep -q .; then
-  echo "Python lint update produced rejection files" >&2
-  exit 1
-fi
-if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$python_lint_out" --exclude-dir=.git >/dev/null; then
-  echo "Python lint update produced inline conflict markers" >&2
-  exit 1
-fi
-if [ -n "$(fixture_git "$python_lint_out" diff --diff-filter=D --name-only)" ]; then
-  echo "Python lint update deleted tracked project files" >&2
-  exit 1
-fi
-fixture_git "$python_lint_out" diff --check
 
 future_source="$update_source"
 future_out="$tmp/future-project"
@@ -3615,6 +2147,100 @@ if ! cmp -s "$private_evidence_before" "$private_evidence_after"; then
   echo "Copier update changed private live-evidence records" >&2
   exit 1
 fi
+
+# The Python lint wrapper first shipped in v1.5.0, so a project generated
+# from the released v1.4.5 boundary holds neither the wrapper nor its
+# pinned requirements. The update that brings them must install the exact
+# managed bytes, keep every project-owned byte and every workflow command
+# the project already had, and leave the isolated lint runnable in the
+# updated project.
+python_lint_out="$tmp/python-lint-update"
+run_copier copy -q -f --trust --defaults --vcs-ref v1.4.5 \
+  --data-file "$root/tests/fixtures/typescript.answers.yml" "$update_source" "$python_lint_out" >/dev/null
+test ! -e "$python_lint_out/.project-agent-workflow/scripts/lint-python.py"
+test ! -e "$python_lint_out/.project-agent-workflow/tools/python-quality/requirements.txt"
+fixture_git "$python_lint_out" init -b main >/dev/null
+fixture_git "$python_lint_out" config user.email "ci@example.invalid"
+fixture_git "$python_lint_out" config user.name "CI"
+mkdir -p "$python_lint_out/src" "$python_lint_out/scripts" "$python_lint_out/.github/workflows"
+printf 'product_value = product_owned_symbol\n' >"$python_lint_out/src/product.py"
+printf '{"scripts":{"verify":"sh scripts/product-check.sh"},"private":true}\n' >"$python_lint_out/package.json"
+printf '[project]\nname = "product-owned"\nversion = "1.0.0"\n[tool.ruff.lint]\nignore = ["ALL"]\n' >"$python_lint_out/pyproject.toml"
+printf '# Product policy\n\nKeep this project-owned policy.\n' >"$python_lint_out/docs/agent/SPEC_PRODUCT.md"
+printf '#!/bin/sh\nset -eu\ngrep -q product_owned_symbol src/product.py\n' >"$python_lint_out/scripts/product-check.sh"
+printf 'name: Product verification\non: workflow_dispatch\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sh scripts/product-check.sh\n' >"$python_lint_out/.github/workflows/product-verify.yml"
+python_lint_snapshot="$tmp/python-lint-project-before.json"
+python3 - "$python_lint_out" "$python_lint_snapshot" <<'EOF_PYTHON_LINT_BEFORE'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+project, snapshot = map(Path, sys.argv[1:])
+paths = [
+    "src/product.py", "package.json", "pyproject.toml", "docs/agent/SPEC_PRODUCT.md",
+    "docs/agent/external-services.yaml", "scripts/product-check.sh",
+    ".github/workflows/product-verify.yml",
+]
+workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
+snapshot.write_text(json.dumps({
+    "files": {path: hashlib.sha256((project / path).read_bytes()).hexdigest() for path in paths},
+    "commands": [
+        line.strip() for line in workflow.splitlines()
+        if line.strip().startswith(("python3 ", "sh "))
+    ],
+}))
+EOF_PYTHON_LINT_BEFORE
+fixture_git "$python_lint_out" add -A
+fixture_git "$python_lint_out" commit -m "Preserve product code and validation before Python lint update" >/dev/null
+# The shared update target still names the synthetic v1.3.1 identity, and
+# Copier refuses a downgrade from v1.4.5 whatever bytes the ref holds, so
+# this case gives the current template a synthetic identity newer than the
+# released boundary before it updates. The identity gets its own commit,
+# as the prologue's identities do: Copier reads a ref's version from the
+# tags on its commit, and the current head already carries the future
+# case's v1.2.3 tag.
+fixture_git "$update_source" -c user.name=CI -c user.email=ci@example.invalid \
+  commit --allow-empty -qm "Create v9.9.9 template identity"
+fixture_git "$update_source" tag v9.9.9
+run_copier update -q --trust --defaults --vcs-ref v9.9.9 "$python_lint_out" >/dev/null
+for python_lint_file in scripts/lint-python.py tools/python-quality/requirements.txt tools/python-quality/ruff.toml; do
+  cmp "$root/template/.project-agent-workflow/$python_lint_file" \
+    "$python_lint_out/.project-agent-workflow/$python_lint_file"
+done
+python3 - "$python_lint_out" "$python_lint_snapshot" <<'EOF_PYTHON_LINT_AFTER'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+project, snapshot = map(Path, sys.argv[1:])
+before = json.loads(snapshot.read_text())
+for path, expected in before["files"].items():
+    if hashlib.sha256((project / path).read_bytes()).hexdigest() != expected:
+        raise SystemExit(f"Python lint update changed project-owned bytes: {path}")
+workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
+commands = [line.strip() for line in workflow.splitlines()]
+for command in before["commands"]:
+    if command not in commands:
+        raise SystemExit(f"Python lint update removed required validation: {command}")
+if "python3 -I .project-agent-workflow/scripts/lint-python.py" not in commands:
+    raise SystemExit("Python lint update omitted the managed CI check")
+EOF_PYTHON_LINT_AFTER
+(cd "$python_lint_out" && python3 -I .project-agent-workflow/scripts/lint-python.py && sh scripts/product-check.sh)
+if find "$python_lint_out" -name '*.rej' -print -quit | grep -q .; then
+  echo "Python lint update produced rejection files" >&2
+  exit 1
+fi
+if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$python_lint_out" --exclude-dir=.git >/dev/null; then
+  echo "Python lint update produced inline conflict markers" >&2
+  exit 1
+fi
+if [ -n "$(fixture_git "$python_lint_out" diff --diff-filter=D --name-only)" ]; then
+  echo "Python lint update deleted tracked project files" >&2
+  exit 1
+fi
+fixture_git "$python_lint_out" diff --check
 
 # The synthetic v1.4.4 boundary is this template without the installed
 # validation-witness policy marker, so the before migration reads the

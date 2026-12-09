@@ -29,6 +29,42 @@ CHECKED_DIR = ROOT / "docs/plan/checked"
 REPLANNED_DIR = ROOT / "docs/plan/replanned"
 OPEN_PLAN_DIRS = [ACTIVE_DIR, BACKLOG_DIR, SHELVED_DIR]
 PLAN_DIRS = [*OPEN_PLAN_DIRS, CHECKED_DIR, REPLANNED_DIR]
+# Directories whose files are plans in their own right, each owning its
+# identifier. Replanned records are lineage records of a source plan: they
+# deliberately carry the source plan's identifier and basename while the
+# source plan still exists, and the replanned index lint validates them by
+# source, contract, and successors instead. The identifier uniqueness lint
+# therefore covers only these directories.
+PLAN_ID_OWNING_DIRS = [*OPEN_PLAN_DIRS, CHECKED_DIR]
+
+# Historical record of the one plan-id collision that predates the uniqueness
+# lint: in October 2026 two independent lines of work each completed a plan
+# under 411, 412, and 413, and both checked files were kept (the checked index
+# points at the first of each pair). Completed records are never renumbered,
+# so the uniqueness lint accepts exactly these pairs of paths and nothing
+# else: a third file for one of these ids, or either path replaced by a
+# different file, is a new collision and fails. A project whose tree does not
+# contain these exact paths is unaffected.
+LEGACY_PLAN_ID_COLLISION_FILES: dict[int, frozenset[str]] = {
+    411: frozenset(
+        {
+            "docs/plan/checked/2026/10/01-15/411-discover-read-only-capabilities-through-registry.md",
+            "docs/plan/checked/2026/10/16-31/411-publish-advisory-python-scope-diagnostics.md",
+        }
+    ),
+    412: frozenset(
+        {
+            "docs/plan/checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md",
+            "docs/plan/checked/2026/10/16-31/412-correct-public-scope-diagnostic-runtime-boundary.md",
+        }
+    ),
+    413: frozenset(
+        {
+            "docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md",
+            "docs/plan/checked/2026/10/16-31/413-resolve-pr43-public-base-conflicts.md",
+        }
+    ),
+}
 
 REQUIRED_FIELDS = (
     "status",
@@ -66,6 +102,7 @@ SCALAR_KEYS = {
     "implementation_risk",
     "implementation_ambiguity",
     "implementation_tier",
+    "light_tier_1",
     "expected_output",
     "checked_summary_ja",
     "completion_deferred_reason",
@@ -90,6 +127,7 @@ LIST_KEYS = {
     "focused_validation",
     "validation_authority_scope",
     "validation_witness_map",
+    "validation_witness_unassigned",
     "feasibility_evidence",
     "completion_conditions",
     "completion_witness_map",
@@ -728,6 +766,7 @@ def _matching_checked_paths(
 
 def require_predecessors_checked(path: Path) -> None:
     values = parse_manifest(path)
+    require_assigned_verification(values)
     predecessors = validate_predecessor_list(values, str(path))
     checked_rows = read_checked_rows()
     for predecessor in predecessors:
@@ -1736,11 +1775,57 @@ def validate_companion_validation_authority(
     )
 
 
+def require_assigned_verification(values: dict[str, str | list[str]]) -> None:
+    if values.get("validation_witness_unassigned"):
+        raise PlanError("unassigned verification refuses activation, execution and acceptance")
+
+
+def validate_unassigned_verification(values: dict[str, str | list[str]]) -> list[dict[str, str]]:
+    raw = values.get("validation_witness_unassigned", [])
+    if not isinstance(raw, list):
+        raise PlanError("validation_witness_unassigned must be a list")
+    if not raw:
+        return []
+    if manifest_scalar(values, "status") != "backlog":
+        require_assigned_verification(values)
+    acceptance = values.get("acceptance", [])
+    if not isinstance(acceptance, list):
+        raise PlanError("plan acceptance must be a list")
+    digests = [acceptance_digest(item) for item in acceptance]
+    records = []
+    for item in raw:
+        try:
+            record = json.loads(item)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise PlanError("validation_witness_unassigned entry is not valid JSON") from exc
+        if not isinstance(record, dict) or set(record) != {"acceptance_sha256", "reason"}:
+            raise PlanError("validation_witness_unassigned entry has invalid fields")
+        reason = record["reason"]
+        try:
+            reason_bytes = reason.encode("utf-8") if isinstance(reason, str) else b""
+        except UnicodeError as exc:
+            raise PlanError("validation_witness_unassigned reason must be UTF-8 text") from exc
+        if (not isinstance(reason, str) or not reason or reason != reason.strip()
+                or len(reason_bytes) > VALIDATION_WITNESS_REASON_MAX_BYTES
+                or any(ord(char) < 0x20 or char == "\x7f" for char in reason)
+                or reason.splitlines() != [reason]
+                or is_admission_placeholder(reason.replace(".", ""))):
+            raise PlanError("validation_witness_unassigned requires a bounded concrete reason")
+        if record["acceptance_sha256"] not in digests:
+            raise PlanError("validation_witness_unassigned has an unknown acceptance digest")
+        records.append(record)
+    pending = [record["acceptance_sha256"] for record in records]
+    if len(set(pending)) != len(pending) or pending != [item for item in digests if item in pending]:
+        raise PlanError("validation_witness_unassigned must be unique and in source order")
+    return records
+
+
 def validate_validation_witness_map(
     values: dict[str, str | list[str]],
     *,
     plan_path: Path | None = None,
 ) -> list[dict[str, str]]:
+    unassigned = validate_unassigned_verification(values)
     acceptance = values.get("acceptance", [])
     focused = values.get("focused_validation", [])
     authoritative = values.get("validation", [])
@@ -1767,7 +1852,7 @@ def validate_validation_witness_map(
             declared_context, root=plan_repository_root(plan_path)[0]
         )
     if not schema:
-        if raw_map:
+        if raw_map or unassigned:
             raise PlanError("validation_witness_map requires validation_witness_schema: 1")
         if required:
             if plan_path is None:
@@ -1777,7 +1862,7 @@ def validate_validation_witness_map(
     if schema != "1":
         raise PlanError(f"unsupported validation_witness_schema: {schema!r}")
 
-    if not raw_map:
+    if not raw_map and not unassigned:
         if required:
             raise PlanError("in-progress integration plan missing validation_witness_map")
         return []
@@ -1849,7 +1934,9 @@ def validate_validation_witness_map(
         records.append(record)
 
     mapped_digests = [record["acceptance_sha256"] for record in records]
-    if mapped_digests != acceptance_digests:
+    pending_digests = [record["acceptance_sha256"] for record in unassigned]
+    if (mapped_digests != [item for item in acceptance_digests if item not in pending_digests]
+            or set(mapped_digests) & set(pending_digests)):
         raise PlanError(
             "validation_witness_map must cover acceptance items exactly once and in source order"
         )
@@ -1894,6 +1981,65 @@ def product_changing_write_scope(write_scope: list[str]) -> list[str]:
     ]
 
 
+def validate_light_admission_record(
+    values: dict[str, str | list[str]],
+) -> list[dict[str, str]]:
+    """Validate the reduced admission contract of one light Tier 1 plan.
+
+    A light plan declares that its change satisfies every light-boundary
+    condition, and that declaration replaces the admission fields it omits.
+    The reduced set is admitted only while the plan stays inside that
+    declaration: exactly one acceptance item, no integration gates, and none
+    of the omitted fields present. Anything else is the full contract below.
+    """
+
+    tier = manifest_scalar(values, "implementation_tier").strip()
+    if tier and tier != TIER_ONE_VALUE:
+        raise PlanError("a light Tier 1 plan requires implementation_tier: 1")
+    invariant = manifest_scalar(values, "primary_invariant").strip()
+    bounded_admission_text(invariant, "primary_invariant", 400)
+    for field in (
+        "feasibility_evidence",
+        "completion_conditions",
+        "completion_witness_map",
+        "validation_witness_map",
+    ):
+        if values.get(field) not in (None, "", []):
+            raise PlanError(f"a light Tier 1 plan omits {field}")
+    if manifest_scalar(values, "validation_witness_schema").strip():
+        raise PlanError("a light Tier 1 plan omits validation_witness_schema")
+    integration_gates = values.get("integration_gates", [])
+    if not isinstance(integration_gates, list):
+        raise PlanError("plan integration_gates must be a list")
+    if integration_gates:
+        raise PlanError(
+            "a light Tier 1 plan declares no integration gates; integration "
+            "work follows the full admission contract"
+        )
+    acceptance = values.get("acceptance", [])
+    if not isinstance(acceptance, list):
+        raise PlanError("plan acceptance must be a list")
+    if len(acceptance) != 1:
+        raise PlanError(
+            "a light Tier 1 plan requires exactly one acceptance item, not "
+            f"{len(acceptance)}; a plan that needs several acceptance items is Tier 2"
+        )
+    focused = values.get("focused_validation", [])
+    if not isinstance(focused, list) or not focused:
+        raise PlanError("a light Tier 1 plan declares focused_validation commands")
+    for index, command in enumerate(focused, start=1):
+        bounded_admission_text(command, f"focused_validation entry {index}", 400)
+    write_scope = values.get("write_scope", [])
+    if not isinstance(write_scope, list):
+        raise PlanError("plan write_scope must be a list")
+    if not product_changing_write_scope(write_scope):
+        raise PlanError(
+            "plan_purpose: implementation requires a write_scope path outside "
+            "plan-lifecycle records"
+        )
+    return []
+
+
 def validate_admission_record(
     values: dict[str, str | list[str]],
 ) -> list[dict[str, str]]:
@@ -1902,6 +2048,8 @@ def validate_admission_record(
     purpose = manifest_scalar(values, "plan_purpose").strip()
     if purpose not in PLAN_PURPOSE_VALUES:
         raise PlanError("plan_purpose must be implementation")
+    if manifest_scalar(values, "light_tier_1").strip() == "true":
+        return validate_light_admission_record(values)
 
     for key in ("feasibility_evidence", "completion_conditions", "completion_witness_map",
                 "focused_validation", "write_scope"):
@@ -2009,6 +2157,8 @@ def validate_admission_record(
 
 
 def status_text(text: str, status: str) -> str:
+    if status != "backlog":
+        require_assigned_verification(parse_manifest_text(text))
     updated, count = re.subn(r"^status: .*", f"status: {status}", text, count=1, flags=re.MULTILINE)
     if count != 1:
         raise PlanError("plan must contain exactly one leading status field to update")
@@ -2131,6 +2281,8 @@ def check_active_mapping(plan_id: str, path: str, status: str) -> None:
 
 
 def set_active_status(plan_id: str, path: str, old_status: str, new_status: str) -> None:
+    if new_status != "backlog" and (ROOT / path).is_file():
+        require_assigned_verification(parse_manifest(ROOT / path))
     if new_status == "in_progress":
         require_predecessors_checked(ROOT / path)
     with lifecycle_lock():
@@ -2148,6 +2300,7 @@ def complete_transition(plan_id: str, path: str, old_status: str) -> None:
     target = ROOT / path
     if target.parent != ACTIVE_DIR:
         raise PlanError(f"active plan path is outside active directory: {path}")
+    require_assigned_verification(parse_manifest(target))
     with lifecycle_lock():
         check_active_mapping(plan_id, path, old_status)
         original_plan = target.read_text(encoding="utf-8")
@@ -2203,11 +2356,38 @@ def _plan_paths_for_id(plan_id: str) -> list[Path]:
     return paths
 
 
+def plan_files_by_id() -> dict[int, list[str]]:
+    """Map every plan identifier to the distinct plan files carrying it.
+
+    The mapping keeps duplicates visible, unlike plan_ids(), so callers can
+    refuse a tree where one identifier names two different plans. Paths are
+    repository-relative POSIX strings, sorted for stable reporting. Only
+    PLAN_ID_OWNING_DIRS are scanned: replanned lineage records share their
+    source plan's identifier by design and are excluded.
+    """
+
+    files: dict[int, list[str]] = {}
+    for directory in PLAN_ID_OWNING_DIRS:
+        if not directory.exists():
+            continue
+        pattern = (
+            "**/[0-9][0-9][0-9]-*.md"
+            if directory == CHECKED_DIR
+            else "[0-9][0-9][0-9]-*.md"
+        )
+        for path in directory.glob(pattern):
+            files.setdefault(int(path.name[:3]), []).append(
+                path.relative_to(ROOT).as_posix()
+            )
+    return {plan_id: sorted(paths) for plan_id, paths in sorted(files.items())}
+
+
 def check_promotion(plan_id: str, source: str, destination: str) -> None:
     source_path = ROOT / source
     destination_path = ROOT / destination
     if not source_path.is_file():
         raise PlanError(f"missing promotion source: {source}")
+    require_assigned_verification(parse_manifest(source_path))
     if destination_path.exists():
         raise PlanError(f"promotion destination already exists: {destination}")
     collisions = [path for path in _plan_paths_for_id(plan_id) if path != source_path]

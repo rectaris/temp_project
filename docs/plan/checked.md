@@ -431,3 +431,6 @@ id	path
 576	docs/plan/checked/2026/11/16-31/576-recognize-checked-resumed-independent-repairs.md
 577	docs/plan/checked/2026/11/16-31/577-preserve-existing-target-through-serial-startup-refusal.md
 580	docs/plan/checked/2026/11/16-31/580-complete-accepted-history-installation-with-existing-activation.md
+581	docs/plan/checked/2026/11/16-31/581-bound-required-specification-reads-during-group-startup.md
+583	docs/plan/checked/2026/11/16-31/583-make-public-startup-capture-fixture-mask-independent.md
+582	docs/plan/checked/2026/11/16-31/582-bind-accepted-maintenance-to-retained-repair-source.md

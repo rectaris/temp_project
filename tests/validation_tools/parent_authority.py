@@ -1,6 +1,7 @@
 """Accepted-bundle identity, recovery and fixed-import regression tests."""
 
 from __future__ import annotations
+from contextlib import chdir
 
 import os
 import json
@@ -13,6 +14,82 @@ import unittest
 from unittest.mock import patch
 
 from .support import ROOT, load_module
+
+
+GROUP_DRIVER = r'''
+import ctypes, importlib.util, json, os, signal, subprocess, sys, tempfile, time
+from pathlib import Path
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(36, 1, 0, 0, 0):
+    raise OSError(ctypes.get_errno(), "isolated fixture subreaper setup")
+spec = importlib.util.spec_from_file_location("owned_query_fixture", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+mode = sys.argv[2]
+started = []
+original = subprocess.Popen
+def recording(*args, **kwargs):
+    process = original(*args, **kwargs)
+    started.append(process)
+    return process
+subprocess.Popen = recording
+with tempfile.TemporaryDirectory() as name:
+    trace = Path(name) / "descendant"
+    program = """import subprocess,sys
+from pathlib import Path
+options = {'stdin': subprocess.DEVNULL}
+if sys.argv[2] == 'closed':
+    options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p = subprocess.Popen([sys.executable,'-I','-S','-B','-c','import time; time.sleep(30)'], **options)
+Path(sys.argv[1]).write_text(str(p.pid))
+print(p.pid, flush=True)
+"""
+    record = {"deadline_reached": False}
+    descendant = None
+    reaped = False
+    try:
+        try:
+            result = module.capture(
+                [sys.executable, '-I', '-S', '-B', '-c', program, str(trace), mode],
+                cwd=name, env={'PATH': os.defpath, 'LANG': 'C', 'LC_ALL': 'C'}, timeout=2)
+            record['leader_status'] = result.returncode
+        except module.CommandError:
+            record['deadline_reached'] = True
+        record['leader_reaped_before_fixture_cleanup'] = bool(started) and all(
+            process.returncode is not None for process in started)
+        descendant = int(trace.read_text())
+        deadline = time.monotonic() + 1
+        while os.waitid(os.P_PID, descendant, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        state = os.waitid(os.P_PID, descendant, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        record['descendant_running_after_capture'] = state is None
+        if state is None:
+            os.kill(descendant, signal.SIGKILL)
+        waited, status = os.waitpid(descendant, 0)
+        reaped = waited == descendant
+        record['fixture_reaped_descendant'] = reaped
+        record['descendant_exit'] = os.waitstatus_to_exitcode(status)
+    finally:
+        subprocess.Popen = original
+        for process in started:
+            if process.returncode is None:
+                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+            for stream in (process.stdout, process.stderr):
+                stream.close()
+        if descendant is not None and not reaped:
+            os.waitid(os.P_PID, descendant, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            os.kill(descendant, signal.SIGKILL)
+            os.waitpid(descendant, 0)
+    print(json.dumps(record))
+'''
 
 
 class SyntheticPhysicalView:
@@ -133,6 +210,13 @@ class ParentAuthorityTest(unittest.TestCase):
     def verify(self, result: dict, *, repo: Path | None = None) -> dict:
         return self.module.verify_bundle(repo or self.repo, self.bundle, self.commit, "refs/heads/dev", result["manifest_digest"])
 
+    def test_root_generated_modules_and_commands_are_identical(self) -> None:
+        self.assertEqual((ROOT / "scripts/project_workflow/parent_authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent_authority.py").read_bytes())
+        self.assertEqual((ROOT / "scripts/parent-authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent-authority.py").read_bytes())
+        for path in [ROOT / "scripts/parent-authority.py", ROOT / "template/.project-agent-workflow/scripts/parent-authority.py"]:
+            process = subprocess.run(["python3", "-I", "-S", str(path), "--help"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+
     def test_exact_full_tree_and_idempotent_recovery(self) -> None:
         result = self.materialize()
         manifest = self.verify(result)
@@ -140,6 +224,56 @@ class ParentAuthorityTest(unittest.TestCase):
         self.assertFalse(result["member_write_admitted"])
         self.assertEqual(self.materialize(), result)
         self.assertEqual((self.bundle / "tree/policy.txt").read_text(), "fixed policy\n")
+
+    def test_relative_repository_query_selects_the_same_commit(self) -> None:
+        runtime = self.module._local_processes()
+        with chdir(self.base):
+            result = runtime.immutable_git_capture(Path("repo"), "rev-parse", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode().strip(), self.commit)
+
+    def test_unsupported_git_capability_never_falls_back_to_an_unprotected_query(self) -> None:
+        runtime = self.module._local_processes()
+        executable = self.base / "older-git"
+        marker = self.base / "unprotected-query-started"
+        executable.write_text(
+            f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+            "if '--no-lazy-fetch' in sys.argv:\n    sys.exit(129)\n"
+            f"Path({str(marker)!r}).write_text('unprotected')\n")
+        executable.chmod(0o700)
+        with patch.object(runtime.shutil, "which", return_value=str(executable)):
+            with self.assertRaises(runtime.GitCapabilityError):
+                runtime.immutable_git_capture(self.repo, "rev-parse", "--git-dir")
+        self.assertFalse(marker.exists())
+
+    def test_capability_probe_shares_the_original_query_deadline(self) -> None:
+        runtime = self.module._local_processes()
+        executable = self.base / "slow-git"
+        query_finished = self.base / "initial-query-finished"
+        probe_started = self.base / "capability-probe-started"
+        overrun = self.base / "probe-exceeded-original-deadline"
+        executable.write_text(
+            f"#!{sys.executable}\nimport sys,time\nfrom pathlib import Path\n"
+            "if '--version' in sys.argv:\n"
+            f"    Path({str(probe_started)!r}).touch()\n"
+            "    time.sleep(1.5)\n"
+            f"    Path({str(overrun)!r}).touch()\n"
+            "    sys.exit(0)\n"
+            "time.sleep(1)\n"
+            f"Path({str(query_finished)!r}).touch()\n"
+            "sys.exit(129)\n")
+        executable.chmod(0o700)
+        with patch.object(runtime.shutil, "which", return_value=str(executable)):
+            with self.assertRaises(runtime.CommandError):
+                runtime.immutable_git_capture(self.repo, "fixture-refusal", timeout=2)
+        self.assertTrue(query_finished.exists())
+        self.assertTrue(probe_started.exists())
+        self.assertFalse(overrun.exists())
+
+    def test_capable_git_keeps_malformed_query_status(self) -> None:
+        runtime = self.module._local_processes()
+        result = runtime.immutable_git_capture(self.repo, "--offline-fixture-invalid-option")
+        self.assertEqual(result.returncode, 129)
 
     def test_immutable_inventory_ignores_replacements_and_unrelated_worktree_executors(self) -> None:
         original = self.git("rev-parse", f"{self.commit}:policy.txt")
@@ -271,6 +405,77 @@ class ParentAuthorityTest(unittest.TestCase):
         self.verify(result)
         self.assertTrue((self.base / ".bundle.authority-intent.json").exists())
 
+    def test_missing_bound_lock_is_not_recreated_during_recovery(self) -> None:
+        self.materialize()
+        lock_path = self.base / ".bundle.authority-lock"
+        intent_path = self.base / ".bundle.authority-intent.json"
+        manifest = self.bundle / "manifest.json"
+        before = (intent_path.read_bytes(), manifest.read_bytes())
+        with lock_path.open("rb") as held:
+            self.module.fcntl.flock(held.fileno(), self.module.fcntl.LOCK_EX)
+            lock_path.unlink()
+            with self.assertRaises(self.module.AuthorityError):
+                self.materialize()
+            self.assertFalse(lock_path.exists())
+            self.assertEqual((intent_path.read_bytes(), manifest.read_bytes()), before)
+
+    def test_substituted_bound_lock_cannot_split_recovery_exclusion(self) -> None:
+        self.materialize()
+        lock_path = self.base / ".bundle.authority-lock"
+        retained = self.base / "retained-original-lock"
+        intent_path = self.base / ".bundle.authority-intent.json"
+        manifest = self.bundle / "manifest.json"
+        before = (intent_path.read_bytes(), manifest.read_bytes())
+        with lock_path.open("rb") as held:
+            self.module.fcntl.flock(held.fileno(), self.module.fcntl.LOCK_EX)
+            lock_path.rename(retained)
+            self.module.write_new(lock_path, b"")
+            replacement_identity = (lock_path.stat().st_dev, lock_path.stat().st_ino)
+            with self.assertRaises(self.module.AuthorityError):
+                self.materialize()
+            self.assertEqual((lock_path.stat().st_dev, lock_path.stat().st_ino), replacement_identity)
+            self.assertEqual((retained.stat().st_dev, retained.stat().st_ino),
+                             (os.fstat(held.fileno()).st_dev, os.fstat(held.fileno()).st_ino))
+            self.assertEqual((intent_path.read_bytes(), manifest.read_bytes()), before)
+
+    def test_unbound_lock_and_orphaned_next_are_retained_without_new_operation_state(self) -> None:
+        for orphaned_next in (False, True):
+            with self.subTest(orphaned_next=orphaned_next):
+                self.bundle = self.base / ("unbound-" + str(orphaned_next))
+                prefix = "." + self.bundle.name + ".authority"
+                lock_path = self.base / (prefix + "-lock")
+                intent_path = self.base / (prefix + "-intent.json")
+                next_path = intent_path.with_name(intent_path.name + ".next")
+                self.module.write_new(lock_path, b"retained unbound lock")
+                if orphaned_next:
+                    self.module.write_new(next_path, b"retained unknown next record")
+                with lock_path.open("rb") as held:
+                    before = (os.fstat(held.fileno()).st_dev, os.fstat(held.fileno()).st_ino)
+                    with self.assertRaises((self.module.AuthorityError, OSError)):
+                        self.materialize(operation="different-request")
+                    self.assertFalse(intent_path.exists())
+                    self.assertFalse((self.base / (prefix + "-stage")).exists())
+                    self.assertFalse(self.bundle.exists())
+                    self.assertEqual((lock_path.stat().st_dev, lock_path.stat().st_ino), before)
+                    self.assertEqual(lock_path.read_bytes(), b"retained unbound lock")
+                    if orphaned_next:
+                        self.assertEqual(next_path.read_bytes(), b"retained unknown next record")
+
+    def test_bound_intent_with_orphaned_next_cannot_create_a_stage(self) -> None:
+        with patch.object(self.module.Path, "mkdir", side_effect=OSError("stage creation interruption")):
+            with self.assertRaises(OSError):
+                self.materialize()
+        intent_path = self.base / ".bundle.authority-intent.json"
+        next_path = intent_path.with_name(intent_path.name + ".next")
+        before = intent_path.read_bytes()
+        self.module.write_new(next_path, b"retained interrupted intent update")
+        with self.assertRaises((self.module.AuthorityError, OSError)):
+            self.materialize()
+        self.assertFalse((self.base / ".bundle.authority-stage").exists())
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual(intent_path.read_bytes(), before)
+        self.assertEqual(next_path.read_bytes(), b"retained interrupted intent update")
+
     def test_corrupted_staging_is_never_repaired_or_deleted(self) -> None:
         with patch.object(self.module.os, "rename", side_effect=OSError("fixture interruption")):
             with self.assertRaises(OSError):
@@ -282,6 +487,29 @@ class ParentAuthorityTest(unittest.TestCase):
             self.materialize()
         self.assertEqual(retained.read_bytes(), b"retain corrupt evidence")
         self.assertFalse(self.bundle.exists())
+
+    def test_completed_stage_missing_inventory_is_retained_without_repair(self) -> None:
+        for missing in ("blob", "tree"):
+            with self.subTest(missing=missing):
+                self.bundle = self.base / ("completed-" + missing)
+                with patch.object(self.module.os, "rename", side_effect=OSError("fixture interruption")):
+                    with self.assertRaises(OSError):
+                        self.materialize()
+                stage = self.base / ("." + self.bundle.name + ".authority-stage")
+                manifest = stage / "manifest.json"
+                original_manifest = manifest.read_bytes()
+                original_identity = (stage.stat().st_dev, stage.stat().st_ino)
+                absent = stage / "tree/policy.txt" if missing == "blob" else stage / "tree"
+                if missing == "blob":
+                    absent.unlink()
+                else:
+                    self.module.shutil.rmtree(absent)
+                with self.assertRaises(self.module.AuthorityError):
+                    self.materialize()
+                self.assertFalse(absent.exists())
+                self.assertFalse(self.bundle.exists())
+                self.assertEqual(manifest.read_bytes(), original_manifest)
+                self.assertEqual((stage.stat().st_dev, stage.stat().st_ino), original_identity)
 
     def test_fixed_import_contract_ignores_candidate_and_python_environment(self) -> None:
         result = self.materialize()
@@ -412,13 +640,6 @@ class ParentAuthorityTest(unittest.TestCase):
                     with self.assertRaises(self.module.AuthorityError):
                         operation()
         self.verify(result)
-
-    def test_root_generated_modules_and_commands_are_identical(self) -> None:
-        self.assertEqual((ROOT / "scripts/project_workflow/parent_authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent_authority.py").read_bytes())
-        self.assertEqual((ROOT / "scripts/parent-authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent-authority.py").read_bytes())
-        for path in [ROOT / "scripts/parent-authority.py", ROOT / "template/.project-agent-workflow/scripts/parent-authority.py"]:
-            process = subprocess.run(["python3", "-I", "-S", str(path), "--help"], capture_output=True, text=True, timeout=10)
-            self.assertEqual(process.returncode, 0, process.stderr)
 
     def test_nonregular_inputs_refuse_without_waiting_in_all_roles(self) -> None:
         # Each subprocess timeout detects the historical FIFO-open hang.
@@ -1063,3 +1284,33 @@ class ParentAuthorityTest(unittest.TestCase):
                 with self.assertRaises(OSError):
                     self.module.runtime_digest(executable)
             self.assertEqual(self.module.runtime_digest(executable), self.module.digest(b'x'))
+
+    @unittest.skipUnless(sys.platform == "linux", "isolated Linux subreaper fixture")
+    def test_query_success_and_deadline_terminate_owned_descendants(self) -> None:
+        runtime = ROOT / "scripts/project_workflow/process_runtime.py"
+        for mode in ("closed", "inherited"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", "-c", GROUP_DRIVER, str(runtime), mode],
+                    cwd=self.base, env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                record = json.loads(result.stdout)
+                self.assertEqual(record["deadline_reached"], mode == "inherited")
+                if mode == "closed":
+                    self.assertEqual(record["leader_status"], 0)
+                self.assertTrue(record["leader_reaped_before_fixture_cleanup"])
+                self.assertFalse(record["descendant_running_after_capture"])
+                self.assertLess(record["descendant_exit"], 0)
+                self.assertTrue(record["fixture_reaped_descendant"])
+
+    def test_missing_query_custody_refuses_before_child_start(self) -> None:
+        runtime = self.module._local_processes()
+        marker = self.base / "unsupported-query-started"
+        with patch.object(os, "waitid", None, create=True):
+            with self.assertRaises(runtime.CommandError):
+                runtime.capture(
+                    [sys.executable, "-I", "-S", "-B", "-c",
+                     f"from pathlib import Path; Path({str(marker)!r}).write_text('started')"],
+                    cwd=self.base, env=runtime.local_environment())
+        self.assertFalse(marker.exists())

@@ -37,7 +37,8 @@ MAX_OUTPUT_BYTES = 256 * 1024
 REPORT_SCHEMA_VERSION = 1
 
 RESOURCE_OBSERVATION_SCHEMA_VERSION = 1
-CANDIDATE_MANIFEST_SCHEMA_VERSION = 2
+CANDIDATE_MANIFEST_SCHEMA_VERSION = 3
+LEGACY_CANDIDATE_MANIFEST_SCHEMA_VERSION = 2
 CANDIDATE_TELEMETRY_SCHEMA_VERSION = 1
 EXECUTION_STATE_SCHEMA_VERSION = 6
 
@@ -672,7 +673,10 @@ def parse_run_manifest(payload: dict[str, Any], path: str, source_digest: str) -
 
 
 def parse_candidate_manifest(payload: dict[str, Any], path: str, source_digest: str) -> dict[str, Any]:
-    if payload.get("schema_version") != CANDIDATE_MANIFEST_SCHEMA_VERSION:
+    if payload.get("schema_version") not in (
+        CANDIDATE_MANIFEST_SCHEMA_VERSION,
+        LEGACY_CANDIDATE_MANIFEST_SCHEMA_VERSION,
+    ):
         raise SummaryError(
             f"candidate manifest has an unsupported schema version: {payload.get('schema_version')}"
         )

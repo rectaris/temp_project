@@ -45,6 +45,7 @@ from copier_fixture_validator.grammar import (
     CommandShadowingTest,
     NameBindingTest,
     SourcedLibraryTest,
+    UnacceptedCommandTest,
     WordGrammarTest,
 )
 from copier_fixture_validator.placement import (

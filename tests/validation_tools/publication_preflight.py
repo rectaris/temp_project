@@ -438,6 +438,7 @@ class PublicationPreflightTest(unittest.TestCase):
         path = self.base / "synthetic-public-startup.json"
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o644)
             stream.write(raw)
         with self.assertRaises(ValueError):
             self.module._previous(path)

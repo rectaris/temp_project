@@ -1,0 +1,10 @@
+# Work Log Index
+
+作業ごとの完了記録の一覧です。
+記録の置き場所と書き方は、`docs/agent/SPEC_WORK_LOG.md` に定めています。
+
+| Issue | 記録 | プルリクエスト | 完了日 | 結果 |
+| --- | --- | --- | --- | --- |
+| [#97](https://github.com/rectaris/temp_project/issues/97) | [97-work-log-stage1.md](2026-12/97-work-log-stage1.md) | [#95](https://github.com/rectaris/temp_project/pull/95), [#98](https://github.com/rectaris/temp_project/pull/98) | 2026-12-08 | 完了 |
+| [#99](https://github.com/rectaris/temp_project/issues/99) | [99-ci-speedup-stage2.md](2026-12/99-ci-speedup-stage2.md) | [#96](https://github.com/rectaris/temp_project/pull/96), [#100](https://github.com/rectaris/temp_project/pull/100) | 2026-12-08 | 完了 |
+| [#91](https://github.com/rectaris/temp_project/issues/91) | [91-issue91-stage3.md](2026-12/91-issue91-stage3.md) | [#94](https://github.com/rectaris/temp_project/pull/94), [#102](https://github.com/rectaris/temp_project/pull/102) | 2026-12-09 | 完了（段階3のみ） |

@@ -29,6 +29,16 @@ if [ "${1:-}" = "--check-hook-activation" ]; then
   exit 0
 fi
 
+# --static-only runs every check except the test-file block below. CI uses it
+# for the static job and runs each test group as its own job, so one failing
+# group no longer hides the rest. The default full run is unchanged.
+static_only=0
+if [ "${1:-}" = "--static-only" ]; then
+  static_only=1
+  shift
+fi
+[ "$#" -eq 0 ] || { echo "Usage: $0 [--check-hook-activation [DIRECTORY]|--static-only]" >&2; exit 2; }
+
 required_list=${TMPDIR:-/tmp}/project-agent-workflow-required-$$
 python_list=${TMPDIR:-/tmp}/project-agent-workflow-python-$$
 trap 'rm -f "$required_list" "$python_list"' EXIT HUP INT TERM
@@ -73,6 +83,7 @@ policy_python=$(command -v python3)
 python3 "$root/scripts/check-root-agent-policy.py" --self-test
 python3 "$root/scripts/import-codex-transcript.py" --self-test
 python3 "$root/scripts/check-agent-log-manifest.py" --self-test
+if [ "$static_only" -eq 0 ]; then
 python3 "$root/tests/test-hooks.py"
 python3 "$root/tests/test-human-report.py"
 python3 "$root/tests/test-agent-model-profiles.py"
@@ -93,6 +104,7 @@ REQUIRE_COPIER=1 "$root/tests/smoke.sh" --harness-profile-preservation
 python3 "$root/tests/test-validation-tools.py"
 python3 "$root/tests/test-verify-copier-update.py"
 "$root/tests/root-plan-lifecycle.sh"
+fi
 
 check_hook_activation "$root"
 

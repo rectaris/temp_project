@@ -37,6 +37,14 @@ NECESSITY_RECORD_TYPES = {
 MAX_BYTES = 65_536
 EXECUTION_STATE_MAX_BYTES = 131_072
 CANDIDATE_MANIFEST_MAX_BYTES = 1024 * 1024
+# One shared set of per-kind bounds for native review evidence. The capture
+# side records a run as completed only within these bounds, and every
+# acceptance read of the same evidence kind uses the same bound. The
+# candidate-manifest bound above exists only for small structured records
+# and must not be reused for session-proportional evidence.
+NATIVE_STDOUT_MAX_BYTES = 16 * 1024 * 1024
+NATIVE_STDERR_MAX_BYTES = 4 * 1024 * 1024
+RESOURCE_EVIDENCE_MAX_BYTES = NATIVE_STDOUT_MAX_BYTES
 MAX_EVENTS = 64
 MAX_MIGRATION_COMPATIBILITY_EVENTS = 3
 INDEPENDENT_REVIEW_LIMIT = 2
@@ -338,17 +346,17 @@ SESSION_CHECKPOINT_KEYS = {
     "root_session_identity", "resource_observations", "reviewer_registry",
     "checkpoint_digest", "successor_claim",
 }
-LEGACY_SESSION_CHECKPOINT_KEYS = {
-    "schema_version", "plan_path", "plan_digest", "source_head", "run_id",
-    "execution_state", "execution_event_chain_digest", "boundary",
-    "root_session_identity", "resource_observations", "reviewer_session_digests",
-    "checkpoint_digest", "successor_claim",
-}
 REVIEWER_REGISTRY_REFERENCE_KEYS = {
     "registry_id", "path_digest", "event_count", "event_chain_digest",
 }
 REVIEWER_REGISTRY_HEADER_KEYS = {
     "record_type", "schema_version", "registry_id", "path_digest", "genesis_digest",
+}
+MAINTENANCE_REVIEW_REGISTRY_EVENT_KEYS = {
+    "record_type", "schema_version", "sequence", "registry_id",
+    "reviewer_session_digest", "source_genesis_digest",
+    "maintenance_request_digest", "maintenance_receipt_digest",
+    "previous_event_digest", "event_digest",
 }
 REVIEWER_REGISTRY_EVENT_KEYS = {
     "record_type", "schema_version", "sequence", "registry_id",
@@ -2240,10 +2248,10 @@ def read_bound_resource_evidence(
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise StateError(f"resource {source} evidence must be a regular file")
-        data = os.read(descriptor, CANDIDATE_MANIFEST_MAX_BYTES + 1)
+        data = os.read(descriptor, RESOURCE_EVIDENCE_MAX_BYTES + 1)
     finally:
         os.close(descriptor)
-    if len(data) > CANDIDATE_MANIFEST_MAX_BYTES:
+    if len(data) > RESOURCE_EVIDENCE_MAX_BYTES:
         raise StateError(f"resource {source} evidence exceeds size limit")
     if digest(data) != expected_digest:
         raise StateError(
@@ -2684,48 +2692,6 @@ def read_session_checkpoint(path: Path) -> dict[str, Any]:
     if isinstance(parsed, dict) and review_mode(parsed) == "delegated_cloud":
         parsed = cloud_json(data)
     return validate_session_checkpoint(parsed)
-
-
-def validate_legacy_session_checkpoint(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != LEGACY_SESSION_CHECKPOINT_KEYS:
-        raise StateError("legacy session checkpoint has an invalid exact field shape")
-    if value["schema_version"] != 1:
-        raise StateError("legacy session checkpoint has an unsupported schema version")
-    reviewers = value["reviewer_session_digests"]
-    if (
-        not isinstance(reviewers, list)
-        or len(reviewers) > 2
-        or len(reviewers) != len(set(reviewers))
-    ):
-        raise StateError("legacy checkpoint reviewer sessions must be a bounded unique list")
-    for reviewer in reviewers:
-        require_digest(reviewer, "legacy reviewer_session_digest")
-    if checkpoint_payload_digest(value) != value["checkpoint_digest"]:
-        raise StateError("legacy session checkpoint digest mismatch")
-    synthetic = dict(value)
-    synthetic["schema_version"] = SESSION_CHECKPOINT_SCHEMA_VERSION
-    synthetic.pop("reviewer_session_digests")
-    synthetic["reviewer_registry"] = {
-        "registry_id": digest("legacy validation registry"),
-        "path_digest": digest("legacy validation path"),
-        "event_count": 0,
-        "event_chain_digest": digest(b""),
-    }
-    synthetic["checkpoint_digest"] = checkpoint_payload_digest(synthetic)
-    validate_session_checkpoint(synthetic)
-    return value
-
-
-def read_legacy_session_checkpoint(path: Path) -> dict[str, Any]:
-    require_outside_repository(path, "legacy session checkpoint")
-    _, data = open_read(path)
-    if len(data) > MAX_BYTES:
-        raise StateError("legacy session checkpoint exceeds size limit")
-    try:
-        parsed = json.loads(data)
-    except ValueError as exc:
-        raise StateError(f"invalid legacy session checkpoint JSON: {exc}") from exc
-    return validate_legacy_session_checkpoint(parsed)
 
 
 def require_repository_baseline(state: dict[str, Any]) -> None:
@@ -5457,26 +5423,32 @@ def read_reviewer_registry(path: Path, *, require_private: bool = False) -> dict
     events: list[dict[str, Any]] = []
     for sequence, event in enumerate(records[1:], start=1):
         is_cloud = review_mode(event) == "delegated_cloud"
-        if is_cloud:
+        is_maintenance = event.get("record_type") == "accepted_maintenance_review_admission"
+        if is_maintenance:
+            if set(event) != MAINTENANCE_REVIEW_REGISTRY_EVENT_KEYS or type(event["schema_version"]) is not int:
+                raise StateError("maintenance reviewer admission has an invalid exact shape")
+        elif is_cloud:
             cloud_registry_event_valid(event)
         elif set(event) != REVIEWER_REGISTRY_EVENT_KEYS:
             raise StateError("reviewer session registry event has an invalid exact shape")
         if (
-            event["record_type"] != ("cloud_source_admission" if is_cloud else "reviewer_session_admission")
+            event["record_type"] != ("accepted_maintenance_review_admission" if is_maintenance else
+                                     "cloud_source_admission" if is_cloud else "reviewer_session_admission")
             or event["schema_version"] != (2 if is_cloud else REVIEWER_REGISTRY_SCHEMA_VERSION)
             or event["sequence"] != sequence
             or isinstance(event["sequence"], bool)
             or event["registry_id"] != header["registry_id"]
         ):
             raise StateError("reviewer session registry event identity mismatch")
-        for field in (
-            "plan_digest", "execution_genesis_digest",
-            "review_receipt_digest", "previous_event_digest", "event_digest",
-        ):
+        identity_fields = (
+            ("source_genesis_digest", "maintenance_request_digest", "maintenance_receipt_digest")
+            if is_maintenance else ("plan_digest", "execution_genesis_digest", "review_receipt_digest")
+        )
+        for field in (*identity_fields, "previous_event_digest", "event_digest"):
             require_digest(event[field], field)
         if not is_cloud:
             require_digest(event["reviewer_session_digest"], "reviewer_session_digest")
-        if not ID_RE.fullmatch(event["run_id"]) or not ID_RE.fullmatch(event["event_id"]):
+        if not is_maintenance and (not ID_RE.fullmatch(event["run_id"]) or not ID_RE.fullmatch(event["event_id"])):
             raise StateError("reviewer session registry event id is invalid")
         if event["previous_event_digest"] != previous_digest:
             raise StateError("reviewer session registry event chain mismatch")
@@ -5594,7 +5566,8 @@ def admit_reviewer_session(
         }
         prior = registry["reviewers"].get(reviewer_session_digest)
         if prior is not None:
-            if all(prior[key] == value for key, value in admission_identity.items()):
+            if (prior["record_type"] == "reviewer_session_admission"
+                    and all(prior[key] == value for key, value in admission_identity.items())):
                 return prior
             raise StateError("reviewer session cannot be reused across numbered plans")
         event = {
@@ -5619,6 +5592,55 @@ def admit_reviewer_session(
             handle.flush()
             os.fsync(handle.fileno())
         return event
+
+
+def admit_maintenance_reviewer_session(
+    path: Path, *, reviewer_session_digest: str, source_genesis_digest: str,
+    maintenance_request_digest: str, maintenance_receipt_digest: str,
+    predecessor_reference: dict[str, Any],
+) -> dict[str, Any]:
+    """Admit an actual standalone request, never a maintenance execution genesis."""
+    identity = {
+        "reviewer_session_digest": reviewer_session_digest,
+        "source_genesis_digest": source_genesis_digest,
+        "maintenance_request_digest": maintenance_request_digest,
+        "maintenance_receipt_digest": maintenance_receipt_digest,
+    }
+    for field, value in identity.items():
+        require_digest(value, field)
+    with with_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        return _admit_maintenance_reviewer_session_locked(
+            path, identity=identity, predecessor_reference=predecessor_reference)
+
+
+def _admit_maintenance_reviewer_session_locked(
+    path: Path, *, identity: dict[str, str], predecessor_reference: dict[str, Any],
+) -> dict[str, Any]:
+    """Append after the caller validates identity and holds the canonical EX lock."""
+    registry = read_reviewer_registry(path, require_private=True)
+    validate_reviewer_registry_reference(predecessor_reference, registry, exact=False)
+    prior = registry["reviewers"].get(identity["reviewer_session_digest"])
+    if prior is not None:
+        if (prior["record_type"] == "accepted_maintenance_review_admission"
+                and all(prior[key] == value for key, value in identity.items())):
+            return prior
+        raise StateError("reviewer session cannot be reused across admission purposes")
+    event = {
+        "record_type": "accepted_maintenance_review_admission",
+        "schema_version": REVIEWER_REGISTRY_SCHEMA_VERSION,
+        "sequence": len(registry["events"]) + 1,
+        "registry_id": registry["header"]["registry_id"],
+        **identity,
+        "previous_event_digest": registry["event_chain_digest"],
+    }
+    event["event_digest"] = canonical_digest(event)
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "ab") as handle:
+        handle.write(canonical_registry_record(event))
+        handle.flush()
+        os.fsync(handle.fileno())
+    return event
 
 
 def empty_execution_event(
@@ -5947,6 +5969,30 @@ def require_free_preparation_destinations(
             raise StateError(f"{label} destination is already occupied")
 
 
+def reject_unassigned_verification(plan_text: str) -> None:
+    """Refuse execution start while any acceptance item lacks a witness.
+
+    Match the canonical manifest reader's nonempty-list condition without
+    loading another controller. Refuse before any group claim or registry.
+    """
+
+    unassigned = False
+    for raw in plan_text.splitlines():
+        line = raw.rstrip()
+        if line.startswith("## "):
+            break
+        if not line.strip():
+            continue
+        if ":" in line and not line.startswith(" "):
+            key, rest = line.split(":", 1)
+            unassigned = key.strip() == "validation_witness_unassigned"
+            pending = unassigned and bool(rest.strip())
+        else:
+            pending = unassigned and line.lstrip().startswith("- ")
+        if pending:
+            raise StateError("unassigned verification cannot authorize execution start")
+
+
 def require_committed_active_plan(plan_arg: str, source_head: str) -> dict[str, str]:
     """Bind preparation to the exact committed bytes of one active plan.
 
@@ -5989,6 +6035,7 @@ def require_committed_active_plan(plan_arg: str, source_head: str) -> dict[str, 
         plan_text = plan_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise StateError("execution plan must be UTF-8") from exc
+    reject_unassigned_verification(plan_text)
     statuses = re.findall(r"^status: (.+)$", plan_text, flags=re.MULTILINE)
     if statuses[:1] != ["in_progress"]:
         raise StateError("parent-direct preparation requires an in_progress active plan")
@@ -7575,135 +7622,6 @@ def verify_session_checkpoint(args: argparse.Namespace) -> None:
     ]
     if len(issued) != 1:
         raise StateError("session checkpoint is not issued by the execution ledger")
-
-
-def migrate_session_checkpoint(args: argparse.Namespace) -> None:
-    state_path = Path(args.state)
-    registry_path = Path(args.reviewer_registry)
-    legacy = read_legacy_session_checkpoint(Path(args.legacy_checkpoint))
-    if legacy["successor_claim"] is not None:
-        raise StateError("claimed legacy checkpoint cannot be migrated")
-    output = Path(args.output)
-    require_outside_repository(output, "migrated session checkpoint")
-    with with_lock(state_path) as state_lock:
-        fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
-        state = read_state(state_path)
-        if (
-            legacy["plan_path"] != state["plan_path"]
-            or legacy["plan_digest"] != state["plan_digest"]
-            or legacy["run_id"] != state["run_id"]
-        ):
-            raise StateError("legacy checkpoint differs from the execution ledger")
-        legacy_issuance = [
-            event for event in state["events"]
-            if event["event_type"] == "session_checkpoint_emitted"
-            and event["candidate_digest"] == legacy["checkpoint_digest"]
-            and event["previous_event_digest"] == legacy["execution_event_chain_digest"]
-        ]
-        if len(legacy_issuance) != 1:
-            raise StateError("legacy checkpoint lacks one ledger issuance event")
-        if any(
-            event["event_type"] == "session_checkpoint_claimed"
-            and event["candidate_digest"] == legacy["checkpoint_digest"]
-            for event in state["events"]
-        ):
-            raise StateError("claimed legacy checkpoint cannot be migrated")
-        receipt_paths = [Path(path) for path in args.review_receipt]
-        receipts = [
-            validate_review_receipt(
-                read_bounded_json(path, "review receipt", outside_repository=True),
-                state["plan_digest"],
-            )
-            for path in receipt_paths
-        ]
-        receipt_digests = [file_digest(path) for path in receipt_paths]
-        all_review_events = [
-            event for event in state["events"]
-            if event["event_type"] == "parent_review"
-            and event["independent_review_receipt_digest"]
-        ]
-        if (
-            len(all_review_events) != len(receipt_digests)
-            or [event["independent_review_receipt_digest"] for event in all_review_events]
-            != receipt_digests
-        ):
-            raise StateError(
-                "legacy checkpoint migration requires every recorded review receipt in order"
-            )
-        checkpoint_receipt_paths = [
-            Path(path) for path in args.checkpoint_review_receipt
-        ]
-        checkpoint_receipts = [
-            validate_review_receipt(
-                read_bounded_json(path, "checkpoint review receipt", outside_repository=True),
-                state["plan_digest"],
-            )
-            for path in checkpoint_receipt_paths
-        ]
-        checkpoint_receipt_digests = [
-            file_digest(path) for path in checkpoint_receipt_paths
-        ]
-        if any(
-            digest_value not in set(receipt_digests)
-            for digest_value in checkpoint_receipt_digests
-        ):
-            raise StateError("checkpoint review receipts are absent from complete review history")
-        if [
-            receipt["reviewer_session_digest"] for receipt in checkpoint_receipts
-        ] != legacy["reviewer_session_digests"]:
-            raise StateError(
-                "legacy checkpoint reviewer sessions differ from checkpoint receipts"
-            )
-        for receipt, receipt_digest, event in zip(
-            receipts,
-            receipt_digests,
-            all_review_events,
-            strict=True,
-        ):
-            admit_reviewer_session(
-                registry_path,
-                reviewer_session_digest=receipt["reviewer_session_digest"],
-                plan_digest=state["plan_digest"],
-                run_id=state["run_id"],
-                event_id=event["event_id"],
-                execution_genesis_digest=state["genesis_digest"],
-                review_receipt_digest=receipt_digest,
-                predecessor_reference=None,
-            )
-        registry = snapshot_reviewer_registry(registry_path)
-        migrated = {
-            key: value for key, value in legacy.items()
-            if key not in {"schema_version", "reviewer_session_digests", "checkpoint_digest"}
-        }
-        migrated["schema_version"] = SESSION_CHECKPOINT_SCHEMA_VERSION
-        migrated["reviewer_registry"] = reviewer_registry_reference(registry)
-        migrated["checkpoint_digest"] = ""
-        migrated["checkpoint_digest"] = checkpoint_payload_digest(migrated)
-        validate_session_checkpoint(migrated)
-        if output.exists() or output.is_symlink():
-            if read_session_checkpoint(output) != migrated:
-                raise StateError("migrated checkpoint output already exists with other bytes")
-        else:
-            atomic_write(output, migrated)
-        migrations = [
-            event for event in state["events"]
-            if event["event_type"] == "session_checkpoint_migrated"
-        ]
-        if migrations:
-            if (
-                len(migrations) != 1
-                or migrations[0]["candidate_digest"] != migrated["checkpoint_digest"]
-                or migrations[0]["review_target_digest"] != legacy["checkpoint_digest"]
-            ):
-                raise StateError("execution ledger contains another checkpoint migration")
-            return
-        append_checkpoint_event(
-            state,
-            event_type="session_checkpoint_migrated",
-            checkpoint=migrated,
-            migration_source_digest=legacy["checkpoint_digest"],
-        )
-        atomic_write(state_path, state)
 
 
 def claim_session_checkpoint(
@@ -9595,6 +9513,12 @@ def necessity_private_read(path: Path, maximum: int = EXECUTION_STATE_MAX_BYTES)
         data = os.read(descriptor, maximum + 1)
         if len(data) > maximum:
             raise StateError("prospective individual record exceeds its size bound")
+        fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid",
+                  "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+        identity = tuple(getattr(metadata, field) for field in fields)
+        if any(tuple(getattr(observed, field) for field in fields) != identity
+               for observed in (os.fstat(descriptor), path.stat(follow_symlinks=False))):
+            raise StateError("prospective private evidence changed while being observed")
         return data
     finally:
         os.close(descriptor)
@@ -9744,9 +9668,34 @@ def necessity_published_module(path: Path, name: str, *, data_root: Path | None 
     commit = policy["value"]["controller_adoption_commit"] or current_head(root)
     matches = [relative for relative, physical in necessity_control_paths(root)
                if physical.resolve() == path.resolve()]
+    native_dependency = False
+    if not matches:
+        # These unchanged native primitives are selected from adopted Git, not
+        # imported from a candidate checkout or added to ordinary startup gates.
+        base = Path(__file__).resolve().parent
+        prefix = ".project-agent-workflow/scripts/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file() else "scripts/"
+        matches = [
+            prefix + candidate.relative_to(base).as_posix()
+            for filename in ("native_review_execution.py", "parent_authority.py", "process_runtime.py")
+            for candidate in (base / filename, base / "project_workflow" / filename)
+            if candidate.resolve() == path.resolve()
+        ]
+        native_dependency = bool(matches)
     if len(matches) != 1:
         raise StateError("prospective module has no unique published executable binding")
-    raw = git_output(root, "show", f"{commit}:{matches[0]}")
+    if native_dependency:
+        entry = git_output(root, "ls-tree", "-lz", commit, "--", matches[0])
+        metadata, separator, filename = entry.partition(b"\t")
+        fields = metadata.split()
+        if (not separator or filename != matches[0].encode() + b"\0" or len(fields) != 4
+                or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"
+                or not fields[3].isdigit() or not 0 < int(fields[3]) <= 256 * 1024):
+            raise StateError("native dependency is not a bounded adopted regular source blob")
+        raw = git_output(root, "cat-file", "blob", fields[2].decode("ascii"))
+        if len(raw) != int(fields[3]):
+            raise StateError("native dependency differs from its adopted source blob")
+    else:
+        raw = git_output(root, "show", f"{commit}:{matches[0]}")
     module = ModuleType(name)
     module.__file__ = str(path)
     sys.modules[name] = module
@@ -10971,8 +10920,13 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         parent_timeout = isinstance(transition, dict) and transition.get("kind") == "parent_validation_timeout"
         if parent_timeout:
             necessity_parent_timeout_reference(transition, previous, child)
+        maintenance = isinstance(transition, dict) and transition.get("kind") == "accepted_maintenance_resume"
+        if maintenance:
+            observed = necessity_repair_validation().maintenance_transition(sys.modules[__name__], transition, previous, child)
+            for key, value in observed.items():
+                expected[key] += value
         correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
-        if (changed_policy or correction) and not independent and not parent_timeout:
+        if (changed_policy or correction) and not independent and not parent_timeout and not maintenance:
             if changed_policy and previous["state"] == "accepted":
                 if transition is not None and (
                         not isinstance(transition, dict) or transition.get("kind") != "checked_repair_resume"):
@@ -10989,7 +10943,7 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         if transition is not None:
             if not isinstance(transition, dict) or transition.get("kind") not in {
                 "reconstruction", "independent_repair", "checked_repair_resume", "independent_work",
-                "parent_validation_timeout",
+                "parent_validation_timeout", "accepted_maintenance_resume",
             }:
                 raise StateError("retained transition has no concrete admitted operation")
             if transition["kind"] == "reconstruction":
@@ -11136,6 +11090,14 @@ def necessity_checked_repair(
             resumed_sources.add(stopped["genesis_digest"])
             if stopped["genesis_digest"] in originals:
                 originals[genesis] = originals[stopped["genesis_digest"]]
+        elif transition and transition.get("kind") == "accepted_maintenance_resume":
+            stopped = retained.get(transition.get("source_genesis_digest"))
+            if stopped is None or stopped["genesis_digest"] in resumed_sources:
+                raise StateError("retained maintenance resumption has missing, cyclic or forked original proof")
+            necessity_repair_validation().maintenance_transition(sys.modules[__name__], transition, stopped, item)
+            resumed_sources.add(stopped["genesis_digest"])
+            if stopped["genesis_digest"] in originals:
+                originals[genesis] = originals[stopped["genesis_digest"]]
         retained[genesis] = item
     repairs = [(item, originals[item["genesis_digest"]]) for item in ancestors
                if item["state"] == "accepted" and item["genesis_digest"] in originals
@@ -11147,8 +11109,15 @@ def necessity_checked_repair(
 
 def necessity_init(args: argparse.Namespace) -> None:
     timeout_input = getattr(args, "parent_timeout_evidence", None)
-    if timeout_input and getattr(args, "independent_work_evidence", None):
-        raise StateError("parent timeout and independent work are distinct admissions")
+    maintenance_input = getattr(args, "maintenance_correspondence", None)
+    maintenance_digest = getattr(args, "maintenance_correspondence_digest", None)
+    if (maintenance_input is None) != (maintenance_digest is None):
+        raise StateError("maintenance admission requires both its exact correspondence and inspected digest")
+    if maintenance_input is not None:
+        necessity_private_destination(maintenance_input, "accepted maintenance correspondence")
+        require_digest(maintenance_digest, "accepted maintenance correspondence digest")
+    if sum(bool(value) for value in (timeout_input, maintenance_input, getattr(args, "independent_work_evidence", None))) > 1:
+        raise StateError("parent timeout, independent work and accepted maintenance are distinct admissions")
     if (args.implementation_mode != "parent_direct" or getattr(args, "review_mode", "native") != "native"
             or args.group_state or args.group_permit or args.predecessor_state or args.predecessor_checkpoint):
         raise StateError("prospective admission is serial parent-direct; no inherited candidate/group authority")
@@ -11158,7 +11127,7 @@ def necessity_init(args: argparse.Namespace) -> None:
     necessity_verify_control(policy)
     if not args.reviewer_registry:
         raise StateError("prospective execution requires its canonical reviewer registry")
-    if timeout_input:
+    if timeout_input or maintenance_input:
         registry_path = necessity_private_destination(
             str(Path(args.reviewer_registry).absolute()), "parent timeout reviewer registry")
         registry_snapshot = snapshot_reviewer_registry(registry_path, existing_private=True)
@@ -11167,13 +11136,14 @@ def necessity_init(args: argparse.Namespace) -> None:
     registry = reviewer_registry_reference(registry_snapshot)
     path = necessity_private_destination(str(Path(args.state).absolute()), "prospective execution state")
     require_outside_repository(Path(args.lifecycle_state), "prospective lifecycle")
-    if getattr(args, "independent_work_evidence", None):
+    if getattr(args, "independent_work_evidence", None) or maintenance_input:
         lifecycle = necessity_private_destination(str(Path(args.lifecycle_state).absolute()), "independent lifecycle")
         necessity_independent_external_paths(path, lifecycle)
     root = repository_root()
     plan = root / args.plan
     reject_symlink_ancestors(plan, include_target=True)
     text = plan.read_text(encoding="utf-8")
+    reject_unassigned_verification(text)
     manifest = text.split("\n## ", 1)[0]
     invariants = re.findall(r"^primary_invariant: (.+)$", manifest, re.MULTILINE)
     modes = re.findall(r"^implementation_mode: (.+)$", manifest, re.MULTILINE)
@@ -11203,7 +11173,7 @@ def necessity_init(args: argparse.Namespace) -> None:
     index_path = necessity_index(root)
     previous_pointer_bytes = necessity_private_read(index_path) if index_path.exists() else None
     independent_input = getattr(args, "independent_work_evidence", None)
-    if (independent_input or timeout_input) and previous_pointer_bytes is None:
+    if (independent_input or timeout_input or maintenance_input) and previous_pointer_bytes is None:
         raise StateError("retained-source admission requires its existing canonical source")
     if index_path.exists():
         previous = necessity_pointer(root)
@@ -11217,6 +11187,9 @@ def necessity_init(args: argparse.Namespace) -> None:
         if previous_review:
             validate_reviewer_registry_reference(previous_review["evidence"]["registry_reference"], registry_snapshot, exact=False)
         transition = None
+        maintenance_counts = {}
+        if necessity_repair_validation().maintenance_pending(sys.modules[__name__], previous_state) and not maintenance_input:
+            raise StateError("retained maintenance native effect is unsettled; no alternate source admission or reset")
         if previous_state["current_work"]["open_review"] or previous_state["current_work"]["open_correction"] or previous_state["current_work"]["hold"]:
             raise StateError("another prospective operation or actual authority hold remains unsettled")
         if timeout_input and previous_state["state"] != "diagnosis_required":
@@ -11233,6 +11206,22 @@ def necessity_init(args: argparse.Namespace) -> None:
                 "path": str(authorization), "digest": digest(necessity_private_read(authorization))}}
             necessity_parent_timeout_reference(transition, previous_state, state, admission=True)
             necessity_published("docs/plan/plan.md")
+        elif maintenance_input:
+            if previous_state["state"] != "repair_required" or previous_state["plan_path"] != args.plan:
+                raise StateError("accepted maintenance admits only the same independently classified stopped source")
+            helper = necessity_repair_validation()
+            protected = {Path(previous["state_path"]), Path(previous_state["journal"]["path"]),
+                         Path(previous_state["reviewer_registry_path"]), index_path,
+                         helper.maintenance_claim_path(sys.modules[__name__], previous_state)}
+            if any(output == item or output.is_relative_to(item) for output in (path, Path(args.lifecycle_state), journal)
+                   for item in protected):
+                raise StateError("maintenance fresh source destination aliases retained original evidence")
+            transition = {"kind": "accepted_maintenance_resume", "source_genesis_digest": previous_state["genesis_digest"],
+                "failure_digest": previous_state["current_work"]["failure"]["event_digest"],
+                "diagnosis_digest": previous_state["current_work"]["diagnosis"]["event_digest"],
+                "classification_digest": previous_state["current_work"]["classification"]["event_digest"],
+                "correspondence": {"path": maintenance_input, "digest": maintenance_digest}}
+            maintenance_counts = helper.maintenance_transition(sys.modules[__name__], transition, previous_state, state)
         elif resumed:
             if previous_state["state"] != "accepted":
                 raise StateError("ancestor resumption cannot abandon the current unfinished execution")
@@ -11271,6 +11260,8 @@ def necessity_init(args: argparse.Namespace) -> None:
             counters = {key: counters[key] + inherited["cumulative_known"][key] for key in NECESSITY_COUNTERS}
         if transition and transition["kind"] == "reconstruction":
             counters["reconstructions"] += 1
+        for key, value in maintenance_counts.items():
+            counters[key] += value
         state["prior_execution"] = {"state_path": previous["state_path"],
             "genesis_digest": previous_state["genesis_digest"], "event_chain_digest": previous_state["event_chain_digest"],
             "plan": previous_state["plan_path"], "state": previous_state["state"], "cumulative_known": counters,
@@ -11301,6 +11292,14 @@ def necessity_init(args: argparse.Namespace) -> None:
         observed_pointer = necessity_private_read(index_path) if index_path.exists() else None
         if observed_pointer != previous_pointer_bytes:
             raise StateError("prospective current execution changed before admission")
+        if previous_pointer_bytes is not None:
+            helper = necessity_repair_validation()
+            if helper.maintenance_pending(sys.modules[__name__], previous_state) and not maintenance_input:
+                raise StateError("maintenance effect was claimed before this source admission; retain the stopped source")
+            if maintenance_input:
+                retained_source = read_state(Path(state["prior_execution"]["state_path"]))
+                if helper.maintenance_transition(sys.modules[__name__], state["prior_execution"]["transition"], retained_source, state) != maintenance_counts:
+                    raise StateError("maintenance source observations changed under its admission lock")
         if independent_input:
             retained_source = read_state(Path(state["prior_execution"]["state_path"]))
             necessity_independent_reference(state["prior_execution"]["transition"], retained_source, state, admission=True)
@@ -11750,6 +11749,27 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
         necessity_current_work(args)
         return True
+    if args.command in {"maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept",
+                        "maintenance-review-supersede-claim"}:
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        policy = necessity_policy("docs/agent/delegation-policy.json", current_head(repository_root()), adopted=True)
+        necessity_verify_control(policy)
+        helper = necessity_repair_validation()
+        if args.command == "maintenance-review-dispatch":
+            helper.maintenance_dispatch(sys.modules[__name__], args)
+        elif args.command == "maintenance-review-accept":
+            helper.maintenance_accept(sys.modules[__name__], args)
+        elif args.command == "maintenance-review-supersede-claim":
+            helper.maintenance_supersede_claim(sys.modules[__name__], args)
+        else:
+            reference = {"path": args.maintenance_originals, "digest": args.maintenance_originals_digest}
+            source, _checked, _policy, _registry = helper.maintenance_context(sys.modules[__name__], reference)
+            print(json.dumps({"structural_originals_checked": True, "fresh_native_review_required": True,
+                              "source_genesis_digest": source["genesis_digest"], "source_resumed": False}, sort_keys=True))
+        return True
     if args.command in {"init", "prepare-parent-direct"}:
         policy_path = getattr(args, "execution_policy", None)
         default = repository_root() / "docs/agent/delegation-policy.json"
@@ -11786,7 +11806,8 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
                     raise StateError("prospective preparation retains an existing execution")
                 necessity_task_binding(args.plan, "preparing prospective execution")
                 if (getattr(args, "independent_work_evidence", None)
-                        or getattr(args, "parent_timeout_evidence", None)) and not destinations[2].exists():
+                        or getattr(args, "parent_timeout_evidence", None)
+                        or getattr(args, "maintenance_correspondence", None)) and not destinations[2].exists():
                     raise StateError("retained-source preparation must preserve its existing canonical reviewer registry")
                 if not destinations[2].exists():
                     initialize_reviewer_registry(argparse.Namespace(output=str(destinations[2])))
@@ -11806,10 +11827,15 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
                 return True
             necessity_init(args)
             return True
-        if getattr(args, "independent_work_evidence", None) or getattr(args, "parent_timeout_evidence", None):
+        if (getattr(args, "independent_work_evidence", None) or getattr(args, "parent_timeout_evidence", None)
+                or getattr(args, "maintenance_correspondence", None)):
             raise StateError("retained-source admission requires the adopted prospective execution policy")
         return False
-    if args.command in {"continue", "continue-final", "continue-fourth-review", "resolve-owner"}:
+    if args.command in {"continue", "continue-final", "continue-fourth-review", "resolve-owner",
+                        "report-retained-evidence"}:
+        # The retained-evidence report is read-only and schema aware: it
+        # reads schema 6/7 ledgers itself and marks schema 8 states out of
+        # scope, so it must not enter the necessity operation routing.
         return False
     state_path = getattr(args, "state", None)
     if not state_path or not Path(state_path).exists():
@@ -11853,9 +11879,402 @@ def necessity_unsupported_operation(args: argparse.Namespace) -> None:
     raise StateError("prospective operation requires schema8; historical records are not migrated")
 
 
+def report_retained_evidence(args: argparse.Namespace) -> None:
+    """Display retained test_evidence, reviewer_outcome and acceptance_holds.
+
+    Test outcomes in an explicitly supplied report are source declarations,
+    not runtime attestation or formal admission. Only already recorded,
+    attributed review events supply reviewer_outcome. acceptance_holds exposes
+    original stops and missing evidence; it never evaluates or changes a gate.
+    """
+    target = require_digest(args.target_digest, "target digest")
+    if len(args.evidence) > 16:
+        raise StateError("retained reporting accepts at most sixteen evidence files")
+
+    def read_json(path: Path, limit: int) -> tuple[Any, str]:
+        # Nonblocking open prevents a replaced FIFO from hanging this reader.
+        reject_symlink_ancestors(path, include_target=True)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
+                raise StateError("retained input is not a bounded regular file")
+            raw = os.read(fd, limit + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > limit:
+            raise StateError("retained input exceeds its size bound")
+
+        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            value: dict[str, Any] = {}
+            for key, item in pairs:
+                if key in value:
+                    raise StateError("retained input has duplicate JSON keys")
+                value[key] = item
+            return value
+
+        def reject_constant(_value: str) -> Any:
+            raise StateError("retained input has a nonfinite JSON constant")
+
+        def finite_float(value: str) -> float:
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise StateError("retained input has an overflowing JSON number")
+            return parsed
+
+        return json.loads(
+            raw, object_pairs_hook=unique_object, parse_constant=reject_constant,
+            parse_float=finite_float,
+        ), digest(raw)
+
+    try:
+        parsed, state_digest = read_json(Path(args.state), EXECUTION_STATE_MAX_BYTES)
+    except (OSError, UnicodeError, ValueError, RecursionError, StateError) as exc:
+        raise StateError("retained execution state is unavailable or invalid") from exc
+    if isinstance(parsed, dict) and parsed.get("schema_version") == NECESSITY_SCHEMA_VERSION:
+        try:
+            necessity_projection(parsed)
+        except StateError as exc:
+            raise StateError("retained execution state is unavailable or invalid") from exc
+        # Necessity states (schema 8) keep their history in the journal and
+        # its projection, not in the flat event ledger this report reads.
+        # Reporting missing_evidence for them would misstate the record, so
+        # the report marks the state out of scope instead. The declared
+        # schema version alone selects this branch; the report stays
+        # read-only and grants no authority either way.
+        print(json.dumps({
+            "schema_version": 1, "read_only": True, "target_digest": target,
+            "execution_state_digest": state_digest,
+            "execution_state_schema_version": NECESSITY_SCHEMA_VERSION,
+            "scope": "out_of_scope",
+            "scope_reason": "necessity_execution_state_history_is_journal_based",
+            "acceptance_holds": {
+                "missing_evidence": [], "gate_decisions": "not_evaluated",
+                "completion": "not_evaluated",
+            },
+            "report_grants_authority": False,
+        }, indent=2, sort_keys=True))
+        return
+    try:
+        state = validate_state(parsed)
+    except (OSError, UnicodeError, ValueError, RecursionError, StateError) as exc:
+        raise StateError("retained execution state is unavailable or invalid") from exc
+
+    def display_test(path: Path, index: int) -> dict[str, Any]:
+        view: dict[str, Any] = {
+            "input_index": index, "source_digest": None,
+            "binding_status": "unavailable", "evidence_class": "unknown",
+            "reported_result": "not_observed", "exit_statuses": [],
+            "provenance_verification": "declared_only",
+            "formal_admission": "not_established_by_report",
+        }
+        try:
+            report, view["source_digest"] = read_json(path, CANDIDATE_MANIFEST_MAX_BYTES)
+        except (OSError, UnicodeError, ValueError, RecursionError, StateError):
+            view["binding_status"] = "unreadable_or_malformed"
+            return view
+        if not isinstance(report, dict):
+            view["binding_status"] = "malformed"
+            return view
+        view["missing_fields"] = [
+            key for key in (
+                "plan_path", "plan_digest", "source_head", "run_id",
+                "execution_genesis_digest", "environment", "input", "expected_outcome",
+            ) if key not in report or report[key] is None
+        ]
+        kind = report.get("record_type")
+        suite = report.get("suite")
+        if kind == "candidate_preflight_diagnostic":
+            evidence_class = "diagnostic"
+        elif kind is None and isinstance(suite, str) and suite in {"focused", "authoritative"}:
+            evidence_class = "formal_validation_report"
+        elif kind is None and suite is None and "exit" in report and "argv" in report:
+            evidence_class = "captured_test_result"
+        else:
+            # An interim message or caller-supplied reviewer identity is not a
+            # ledger-attributed final verdict, even if it says "passed".
+            is_review = kind in ("review_outcome", "review_receipt") or (
+                "reviewer_session_digest" in report
+            )
+            view["binding_status"] = "unattributed" if is_review else "unsupported_evidence"
+            if is_review:
+                view["evidence_class"] = "unverified_review_input"
+                declared_target = report.get("review_target_digest")
+                view["declared_target_matches"] = (
+                    declared_target == target if isinstance(declared_target, str)
+                    and DIGEST_RE.fullmatch(declared_target) else None
+                )
+            if isinstance(report.get("status"), str) and report["status"] in {
+                "failed", "interim", "completed", "cancelled", "not_observed"
+            }:
+                view["reported_status"] = report["status"]
+            return view
+        view["evidence_class"] = evidence_class
+        required = ("plan_path", "plan_digest", "source_head")
+        if any(key in view["missing_fields"] for key in required):
+            view["binding_status"] = "incomplete"
+            return view
+        bindings = {key: state[key] for key in required}
+        bindings.update({
+            "run_id": state["run_id"], "execution_genesis_digest": state["genesis_digest"],
+            "implementation_mode": state["implementation_mode"],
+        })
+        if any(key in report and report[key] != value for key, value in bindings.items()):
+            view["binding_status"] = "mismatch"
+            return view
+        targets: list[str] = []
+        if "candidate_patch_digest" in report:
+            value = report["candidate_patch_digest"]
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                view["binding_status"] = "malformed"
+                return view
+            targets.append("sha256:" + value)
+        if "admitted_diff_digest" in report:
+            value = report["admitted_diff_digest"]
+            if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
+                view["binding_status"] = "malformed"
+                return view
+            targets.append(value)
+        if not targets:
+            view["binding_status"] = "incomplete"
+            view["missing_fields"].append("candidate_patch_digest_or_admitted_diff_digest")
+            return view
+        if any(value != target for value in targets):
+            view["binding_status"] = "mismatch"
+            return view
+        view["target_digest"] = target
+        statuses: list[Any]
+        if evidence_class == "diagnostic":
+            statuses = [report.get("exit_status")]
+            valid = (
+                type(report.get("schema_version")) is int
+                and report["schema_version"] == 1
+                and report.get("evidence_class") == "diagnostic"
+                and report.get("is_validation_evidence") is False
+                and isinstance(report.get("status"), str) and report["status"] in {
+                    "completed", "timed_out", "output_limit_exceeded"
+                }
+                and type(report.get("timed_out")) is bool
+                and type(report.get("output_truncated")) is bool
+                and type(report.get("passed")) is bool
+            )
+        elif evidence_class == "formal_validation_report":
+            commands = report.get("commands")
+            valid = (
+                type(report.get("schema_version")) is int
+                and report["schema_version"] == 1
+                and type(report.get("passed")) is bool
+                and isinstance(commands, list) and 0 < len(commands) <= 64
+                and all(
+                    isinstance(item, dict) and isinstance(item.get("argv"), list)
+                    and bool(item["argv"]) and bool(item["argv"][0])
+                    and all(isinstance(arg, str) for arg in item["argv"])
+                    for item in commands
+                )
+                and report.get("implementation_mode") == state["implementation_mode"]
+            )
+            statuses = [item.get("returncode") for item in commands] if valid else []
+            view["suite"] = suite
+        else:
+            statuses = [report.get("exit")]
+            argv = report.get("argv")
+            valid = isinstance(argv, list) and bool(argv) and bool(argv[0]) and all(
+                isinstance(item, str) for item in argv
+            )
+            if "passed" in report:
+                valid = valid and type(report["passed"]) is bool
+            # These optional captured-result fields have defined meanings;
+            # contradictory failure declarations must never derive a pass.
+            for flag in ("timed_out", "output_truncated"):
+                if flag in report:
+                    valid = valid and type(report[flag]) is bool
+            if "status" in report:
+                valid = valid and isinstance(report["status"], str) and report["status"] in {
+                    "completed", "failed", "timed_out", "output_limit_exceeded"
+                }
+            declared_failure = (
+                report.get("failure") is not None
+                or report.get("timed_out") is True
+                or report.get("output_truncated") is True
+                or report.get("status") in ("failed", "timed_out", "output_limit_exceeded")
+            )
+            if declared_failure:
+                valid = valid and report.get("passed") is not True and (
+                    report.get("exit") != 0 or report.get("passed") is False
+                )
+            if report.get("status") == "completed":
+                valid = valid and not (
+                    report.get("timed_out") is True or report.get("output_truncated") is True
+                )
+            if report.get("status") == "timed_out" and "timed_out" in report:
+                valid = valid and report["timed_out"] is True
+            if report.get("status") == "output_limit_exceeded" and "output_truncated" in report:
+                valid = valid and report["output_truncated"] is True
+        valid = valid and bool(statuses) and all(
+            type(value) is int and -255 <= value <= 255 for value in statuses
+        )
+        if valid and evidence_class == "diagnostic":
+            expected_status = (
+                "timed_out" if report["timed_out"] else "output_limit_exceeded"
+                if report["output_truncated"] else "completed"
+            )
+            valid = report["status"] == expected_status and report["passed"] == (
+                expected_status == "completed" and statuses == [0]
+            ) and not (report["passed"] and report.get("failure") is not None)
+        if valid and evidence_class == "formal_validation_report":
+            # Optional producer fields retain the same failure meanings as
+            # captured results; omitted fields remain valid legacy reports.
+            for flag in ("timed_out", "output_truncated"):
+                if flag in report:
+                    valid = valid and type(report[flag]) is bool
+            if "status" in report:
+                valid = valid and isinstance(report["status"], str) and report["status"] in {
+                    "completed", "failed", "timed_out", "output_limit_exceeded"
+                }
+            declared_failure = (
+                report.get("failure") is not None
+                or report.get("timed_out") is True
+                or report.get("output_truncated") is True
+                or report.get("status") in ("failed", "timed_out", "output_limit_exceeded")
+            )
+            valid = valid and not (report["passed"] and declared_failure)
+            if report.get("status") == "completed":
+                valid = valid and not (
+                    report.get("timed_out") is True or report.get("output_truncated") is True
+                )
+            if report.get("status") == "timed_out" and "timed_out" in report:
+                valid = valid and report["timed_out"] is True
+            if report.get("status") == "output_limit_exceeded" and "output_truncated" in report:
+                valid = valid and report["output_truncated"] is True
+        if valid and report.get("passed") is True:
+            valid = all(value == 0 for value in statuses)
+            if evidence_class == "diagnostic":
+                valid = valid and report["status"] == "completed" and not (
+                    report["timed_out"] or report["output_truncated"]
+                )
+        if not valid:
+            view["binding_status"] = "malformed"
+            return view
+        view["binding_status"] = "matched_declared_target"
+        view["exit_statuses"] = statuses
+        view["reported_result"] = (
+            "pass" if all(value == 0 for value in statuses)
+            and report.get("passed", True) is True else "fail"
+        )
+        return view
+
+    events = state["events"]
+    reviews = [
+        event for event in events if event["event_type"] == "parent_review"
+        and event.get("review_target_digest", "") == target
+        and event["independent_review_receipt_digest"]
+        and event["candidate_lifecycle_digest"]
+    ]
+    review = reviews[-1] if reviews else None
+    clearing = review is not None and not (
+        set(review["finding_severities"]) & {"High", "Medium"}
+    )
+    review_view: dict[str, Any] = {"status": "not_recorded", "clearing_recorded": False}
+    if review is not None:
+        review_view = {
+            "status": "clearing_recorded" if clearing else "findings_recorded",
+            "clearing_recorded": clearing, "event_digest": review["event_digest"],
+            "receipt_digest": review["independent_review_receipt_digest"],
+            "finding_severities": review["finding_severities"],
+            "provenance": "verified_execution_event_chain",
+        }
+    # Candidate reviews bind a stable attempt/manifest/patch identity, while
+    # validation events bind the lifecycle file after its phase/counters change.
+    # Attribute only validations inside that already reviewed candidate attempt;
+    # legacy validations without an attributable attempt remain unassigned.
+    candidate_validation_events: set[str] = set()
+    current_attempt = ""
+    current_candidate: tuple[str, str, str] | None = None
+    reviewed_candidate = (
+        (review["attempt_id"], review["candidate_digest"], target)
+        if review is not None and review["implementation_mode"] == "candidate"
+        else None
+    )
+    for event in events:
+        kind = event["event_type"]
+        if kind == "writable_attempt_started":
+            current_attempt = event["attempt_id"]
+            current_candidate = None
+        elif kind in {"attempt_closed", "candidate_generation", "correction_rejected"}:
+            current_candidate = None
+            if kind == "attempt_closed":
+                current_attempt = ""
+        elif kind == "parent_review" and event.get("review_target_digest"):
+            current_candidate = (
+                (event["attempt_id"], event["candidate_digest"], event["review_target_digest"])
+                if event["implementation_mode"] == "candidate"
+                and event["attempt_id"] == current_attempt else None
+            )
+        elif kind in {"focused_validation", "authoritative_validation"}:
+            if reviewed_candidate is not None and current_candidate == reviewed_candidate:
+                candidate_validation_events.add(event["event_digest"])
+    validations = [
+        {"event_digest": event["event_digest"], "stage": event["event_type"]}
+        for event in events if event["event_type"] in {
+            "focused_validation", "authoritative_validation"
+        } and review is not None and (
+            event["event_digest"] in candidate_validation_events
+            if review["implementation_mode"] == "candidate"
+            else event["candidate_lifecycle_digest"] == review["candidate_lifecycle_digest"]
+        )
+    ]
+    missing = []
+    if not clearing:
+        missing.append("target_clearing_review_not_recorded")
+    if not any(item["stage"] == "authoritative_validation" for item in validations):
+        missing.append("target_authoritative_validation_not_attributed")
+    # The ledger state belongs to its whole run, not automatically to this
+    # queried patch. This consumer does not admit or attribute an accepted close.
+    if state["state"] == "accepted":
+        missing.append("target_accepted_closure_not_attributed")
+    supplied = [display_test(Path(path), index) for index, path in enumerate(args.evidence)]
+    review_view["unverified_inputs"] = [
+        item for item in supplied if item["evidence_class"] == "unverified_review_input"
+    ]
+    report = {
+        "schema_version": 1, "read_only": True, "target_digest": target,
+        "execution_state_digest": state_digest,
+        "execution": {key: state[key] for key in (
+            "run_id", "plan_path", "plan_digest", "source_head", "genesis_digest"
+        )},
+        "test_evidence": [
+            item for item in supplied if item["evidence_class"] != "unverified_review_input"
+        ],
+        "reviewer_outcome": review_view,
+        "recorded_validation_for_target": validations,
+        "acceptance_holds": {
+            "execution_state": state["state"], "execution_state_scope": "whole_run",
+            "target_accepted_closure": "not_attributed_by_report",
+            "original_stop_reasons": {key: state[key] for key in (
+                "repair_reason_codes", "replan_reason_codes", "descope_reason_codes",
+                "descope_pending_reason_codes", "review_reason_codes",
+            )},
+            "missing_evidence": missing, "gate_decisions": "not_evaluated",
+            "completion": "not_evaluated", "shipment_or_adoption": "not_observed",
+        },
+        "consumption": {key: state[key] for key in (
+            "candidate_generations", "correction_rounds", "parent_direct_remediation_rounds",
+            "focused_validation_events", "authoritative_validation_events",
+            "writable_attempt_starts", "writable_attempt_closures",
+        )},
+        "report_grants_authority": False,
+    }
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser()
     sub = root.add_subparsers(dest="command", required=True)
+    retained = sub.add_parser("report-retained-evidence", help="read-only test, review and acceptance evidence for one retained patch target")
+    retained.add_argument("state")
+    retained.add_argument("--target-digest", required=True)
+    retained.add_argument("--evidence", action="append", default=[], help="explicit retained diagnostic/validation/captured-test JSON; never admitted by this report")
+    retained.set_defaults(handler=report_retained_evidence)
     correction = sub.add_parser("correct-repair-validation")
     correction.add_argument("state")
     correction.add_argument("--run-id", required=True)
@@ -11943,6 +12362,8 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--execution-policy-commit")
     init.add_argument("--independent-work-evidence")
     init.add_argument("--parent-timeout-evidence")
+    init.add_argument("--maintenance-correspondence")
+    init.add_argument("--maintenance-correspondence-digest")
     init.set_defaults(handler=init_state)
     standing = sub.add_parser("standing-authorization")
     standing.add_argument("state")
@@ -12090,18 +12511,6 @@ def parser() -> argparse.ArgumentParser:
     checkpoint.add_argument("--review-receipt", action="append")
     checkpoint.add_argument("--reviewer-registry", required=True)
     checkpoint.set_defaults(handler=create_session_checkpoint)
-    migrate_checkpoint = sub.add_parser("migrate-checkpoint")
-    migrate_checkpoint.add_argument("--legacy-checkpoint", required=True)
-    migrate_checkpoint.add_argument("--state", required=True)
-    migrate_checkpoint.add_argument("--reviewer-registry", required=True)
-    migrate_checkpoint.add_argument("--review-receipt", action="append", default=[])
-    migrate_checkpoint.add_argument(
-        "--checkpoint-review-receipt",
-        action="append",
-        default=[],
-    )
-    migrate_checkpoint.add_argument("--output", required=True)
-    migrate_checkpoint.set_defaults(handler=migrate_session_checkpoint)
     verify_checkpoint = sub.add_parser("verify-checkpoint")
     verify_checkpoint.add_argument("checkpoint")
     verify_checkpoint.add_argument("--state", required=True)
@@ -12150,7 +12559,28 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--execution-policy-commit")
     prepare.add_argument("--independent-work-evidence")
     prepare.add_argument("--parent-timeout-evidence")
+    prepare.add_argument("--maintenance-correspondence")
+    prepare.add_argument("--maintenance-correspondence-digest")
     prepare.set_defaults(handler=prepare_parent_direct_execution)
+    for name in ("maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept",
+                 "maintenance-review-supersede-claim"):
+        maintenance = sub.add_parser(name)
+        if name != "maintenance-review-accept":
+            maintenance.add_argument("--maintenance-originals", required=True)
+            maintenance.add_argument("--maintenance-originals-digest", required=True)
+        if name in {"maintenance-review-dispatch", "maintenance-review-accept"}:
+            maintenance.add_argument("--evidence-directory", required=True)
+        if name == "maintenance-review-dispatch":
+            maintenance.add_argument("--native-run-id", required=True)
+            maintenance.add_argument("--native-executable", required=True)
+            maintenance.add_argument("--native-executable-digest", required=True)
+            maintenance.add_argument("--native-account-home")
+            maintenance.add_argument("--provider-configured", action="store_true")
+            maintenance.add_argument("--task-authorized", action="store_true")
+        if name == "maintenance-review-supersede-claim":
+            maintenance.add_argument("--owner-instruction", required=True)
+            maintenance.add_argument("--owner-instruction-digest", required=True)
+        maintenance.set_defaults(handler=necessity_unsupported_operation)
     current_work = sub.add_parser("current-work")
     current_work.add_argument("--state")
     current_work.set_defaults(handler=necessity_current_work)

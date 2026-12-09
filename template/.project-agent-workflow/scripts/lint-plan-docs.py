@@ -156,6 +156,32 @@ def lint_replanned_index() -> None:
         fail(completed.stderr.strip() or "replanned contract verification failed")
 
 
+def lint_plan_id_uniqueness() -> None:
+    """Refuse a tree where one plan id names two different plan files.
+
+    Allocation serializes linked worktrees of one clone, but independent
+    clones can still pick the same id before either branch is visible to the
+    other. This check is the merge-time backstop: it runs over the whole tree
+    a change would publish, so a duplicate introduced on any branch fails
+    before it can be relied on. The only accepted duplicates are the exact
+    historical pairs recorded in planlib.LEGACY_PLAN_ID_COLLISION_FILES;
+    completed records are never renumbered to satisfy this lint. Replanned
+    lineage records share their source plan's id by design and are not
+    scanned (see planlib.PLAN_ID_OWNING_DIRS).
+    """
+
+    for plan_id, paths in planlib.plan_files_by_id().items():
+        if len(paths) == 1:
+            continue
+        if set(paths) == planlib.LEGACY_PLAN_ID_COLLISION_FILES.get(plan_id, frozenset()):
+            continue
+        fail(
+            f"plan id {plan_id:03d} names multiple plan files: "
+            + ", ".join(paths)
+            + "; renumber the unpublished plan and update its references"
+        )
+
+
 def lint_manifest(path: Path) -> None:
     if not path.is_absolute():
         path = planlib.ROOT / path
@@ -298,7 +324,9 @@ def lint_manifest(path: Path) -> None:
         missing_specs = sorted(
             planlib.required_specs_for(task_types, spec_index) - set(required_specs)
         )
-        if missing_specs:
+        # A light Tier 1 plan names only the specifications its change
+        # directly touches, so the route-derived enumeration is not owed.
+        if missing_specs and planlib.manifest_scalar(values, "light_tier_1").strip() != "true":
             fail(f"{path} required_specs is missing routed specs: {', '.join(missing_specs)}")
     if not is_legacy_checked:
         write_scope = values["write_scope"]
@@ -351,17 +379,12 @@ def lint_replan_fields(
 ) -> None:
     primary_invariant = planlib.manifest_scalar(values, "primary_invariant").strip()
     replan_source = planlib.manifest_scalar(values, "replan_source").strip()
-    replan_sources = values["replan_sources"]
+    replan_sources = planlib.manifest_list(values, "replan_sources")
     replan_contract = planlib.manifest_scalar(values, "replan_contract").strip()
-    integration_gates = values["integration_gates"]
-    successor_plans = values["successor_plans"]
-    inherited_digests = values["inherited_acceptance_digests"]
-    reason_codes = values["replan_reason_codes"]
-    assert isinstance(replan_sources, list)
-    assert isinstance(integration_gates, list)
-    assert isinstance(successor_plans, list)
-    assert isinstance(inherited_digests, list)
-    assert isinstance(reason_codes, list)
+    integration_gates = planlib.manifest_list(values, "integration_gates")
+    successor_plans = planlib.manifest_list(values, "successor_plans")
+    inherited_digests = planlib.manifest_list(values, "inherited_acceptance_digests")
+    reason_codes = planlib.manifest_list(values, "replan_reason_codes")
 
     list_fields = {
         "replan_sources": replan_sources,
@@ -722,6 +745,11 @@ def main() -> int:
         action="store_true",
         help="validate committed parallel execution group descriptions",
     )
+    parser.add_argument(
+        "--check-plan-id-uniqueness",
+        action="store_true",
+        help="validate only that no plan id names two different plan files",
+    )
     args = parser.parse_args()
     if args.print_owner_boundaries is not None:
         try:
@@ -820,9 +848,14 @@ def main() -> int:
         lint_execution_groups()
         print("execution group lint passed")
         return 0
+    if args.check_plan_id_uniqueness:
+        lint_plan_id_uniqueness()
+        print("plan id uniqueness lint passed")
+        return 0
     lint_plan_index()
     lint_checked_index()
     lint_replanned_index()
+    lint_plan_id_uniqueness()
     lint_manifests()
     lint_execution_groups()
     try:

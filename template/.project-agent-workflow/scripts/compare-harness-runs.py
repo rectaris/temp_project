@@ -166,7 +166,11 @@ ORDERING_EVIDENCE_KEYS = {"status", "reviewer_identity", "source", "attestation_
 NAMED_PROTOCOL_KEYS = (PROTOCOL_KEYS - {"repository_baseline"}) | {"comparisons"}
 NAMED_CONFIGURATION_KEYS = {"configuration_id", "dimensions", "configuration_digest"}
 HARNESS_KEYS = {"backend", "runtime"}
-INSTRUCTIONS_KEYS = {"instruction_asset_digests", "harness_profile_selection_digest"}
+INSTRUCTIONS_KEYS = {
+    "instruction_asset_digests",
+    "instruction_asset_order",
+    "harness_profile_selection_digest",
+}
 NAMED_COMPARISON_KEYS = {"comparison_id", "baseline", "candidate"}
 NAMED_CASE_KEYS = CASE_KEYS | {"repository_baseline"}
 NAMED_OBSERVATION_KEYS = (OBSERVATION_KEYS - {"slot"}) | {"configuration_id"}
@@ -329,6 +333,23 @@ def require_digest_map(value: Any, label: str) -> dict[str, str]:
         key = require_text(name, f"{label} key")
         result[key] = require_digest(digest, f"{label}[{key}]")
     return result
+
+
+def require_instruction_asset_order(
+    value: Any, digests: dict[str, str], label: str
+) -> list[str]:
+    """Require the effective instruction order: every digested asset, once.
+
+    The prompt concatenates the assets in this order, so the order is part
+    of the configuration identity even though the digest map cannot see it.
+    """
+
+    if not isinstance(value, list) or not value:
+        raise ComparisonError(f"{label} must be a nonempty list of instruction asset paths")
+    order = [require_text(item, f"{label} entry") for item in value]
+    if len(set(order)) != len(order) or set(order) != set(digests):
+        raise ComparisonError(f"{label} must name every digested instruction asset exactly once")
+    return order
 
 
 def require_version_map(value: Any, label: str) -> dict[str, str]:
@@ -580,6 +601,15 @@ def parse_dimensions(value: Any, label: str) -> dict[str, Any]:
         payload["instructions"], INSTRUCTIONS_KEYS, f"{label} instructions"
     )
     selection = instructions["harness_profile_selection_digest"]
+    asset_digests = require_digest_map(
+        instructions["instruction_asset_digests"],
+        f"{label} instructions instruction_asset_digests",
+    )
+    asset_order = require_instruction_asset_order(
+        instructions["instruction_asset_order"],
+        asset_digests,
+        f"{label} instructions instruction_asset_order",
+    )
     return {
         # Backend and runtime form one dimension: changing the backend always
         # changes the runtime that executes it.
@@ -595,10 +625,8 @@ def parse_dimensions(value: Any, label: str) -> dict[str, Any]:
         # dimension: changing a selected revision changes both. A configuration
         # that selects no Harness Profile records a null selection digest.
         "instructions": {
-            "instruction_asset_digests": require_digest_map(
-                instructions["instruction_asset_digests"],
-                f"{label} instructions instruction_asset_digests",
-            ),
+            "instruction_asset_digests": asset_digests,
+            "instruction_asset_order": asset_order,
             "harness_profile_selection_digest": (
                 None
                 if selection is None

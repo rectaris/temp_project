@@ -656,11 +656,18 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         self.assertNotIn('npm run test', workflow)
         self.assertIn("fetch-depth: 0", workflow)
 
+    def assert_only_classify_needs(self, job_text: str) -> None:
+        # Stage-1 CI job selection gates these jobs on the lightweight
+        # classify job only. Depending on any other job would serialize
+        # the suites this test keeps running in parallel from the start,
+        # so classify is the one permitted dependency, in its exact form.
+        self.assertEqual(job_text.count("    needs:"), 1)
+        self.assertIn("    needs: classify\n", job_text)
+
     def test_large_python_suites_run_as_independent_root_ci_jobs(self) -> None:
         jobs = self.root_workflow_jobs()
         dedicated = {
             "plan-restructure": "python3 tests/test-plan-restructure.py",
-            "plan-execution-state": "python3 tests/test-plan-execution-state.py",
             "sandboxed-plan-worker": "python3 tests/test-sandboxed-plan-worker.py",
         }
         for job, command in dedicated.items():
@@ -669,26 +676,90 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                 self.assertIn(f"        run: {command}\n", jobs[job])
                 self.assertIn("    runs-on: ubuntu-latest\n", jobs[job])
                 self.assertIn("        uses: actions/checkout@v4\n", jobs[job])
-                self.assertNotIn("    needs:", jobs[job])
-                self.assertNotIn(command, jobs["validate"])
+                self.assert_only_classify_needs(jobs[job])
+                self.assertNotIn(command, jobs["validate-static"])
         self.assertIn("bubblewrap", jobs["sandboxed-plan-worker"])
+        # The plan-execution-state suite runs as one matrix job split into
+        # four shards instead of one direct command.
+        self.assertIn("plan-execution-state", jobs)
+        shard_job = jobs["plan-execution-state"]
+        self.assertIn("    runs-on: ubuntu-latest\n", shard_job)
+        self.assertIn("        uses: actions/checkout@v4\n", shard_job)
+        self.assert_only_classify_needs(shard_job)
+        self.assertIn("        shard: [0, 1, 2, 3]\n", shard_job)
+        self.assertIn("tests/test-plan-execution-state.py", shard_job)
+        self.assertIn('SHARD_COUNT: "4"', shard_job)
+        self.assertNotIn("tests/test-plan-execution-state.py", jobs["validate-static"])
+        # The Copier update flow runs as one matrix job split into four
+        # section shards instead of one serial script run inside
+        # validate-smoke.
+        self.assertIn("copier-update", jobs)
+        update_job = jobs["copier-update"]
+        self.assertIn("    runs-on: ubuntu-latest\n", update_job)
+        self.assertIn("        uses: actions/checkout@v4\n", update_job)
+        self.assert_only_classify_needs(update_job)
+        self.assertIn("COPIER_UPDATE_SECTIONS", update_job)
+        self.assertIn("tests/copier-update-shard.sh", update_job)
+        self.assertNotIn("tests/copier-update.sh", jobs["validate-smoke"])
+        # The matrix shards partition the shard runner's section list
+        # exactly: every section runs in exactly one shard, with no
+        # omission or duplication.
+        runner_text = (ROOT / "tests/copier-update-shard.sh").read_text(encoding="utf-8")
+        runner_match = re.search(r'^sections="([^"]+)"$', runner_text, re.MULTILINE)
+        self.assertIsNotNone(runner_match)
+        runner_sections = runner_match.group(1).split()
+        shard_sections: list[str] = []
+        for shard_match in re.finditer(r'sections: "([^"]+)"', update_job):
+            shard_sections.extend(shard_match.group(1).split(","))
+        self.assertEqual(sorted(shard_sections), sorted(runner_sections))
+        self.assertEqual(len(shard_sections), len(runner_sections))
 
     def test_existing_ci_jobs_and_commands_are_preserved(self) -> None:
         jobs = self.root_workflow_jobs()
-        for job in ("validate", "copier-fixture-validator", "minimum-compatibility"):
-            self.assertIn(job, jobs)
-        for command in (
-            "scripts/lint-project-workflow.sh",
-            "tests/smoke.sh",
-            "tests/test-hooks.py",
-            "tests/copier-update.sh",
-            "scripts/check-yaml.py",
-            "scripts/lint-github-actions.sh",
+        for job in (
+            "validate-static",
+            "validate-tests-template",
+            "validate-tests-harness",
+            "validate-tests-feedback",
+            "validate-tests-tools",
+            "validate-smoke",
+            "copier-update",
+            "shell-and-fixture",
+            "copier-fixture-validator",
+            "minimum-compatibility",
         ):
-            with self.subTest(command=command):
-                self.assertIn(command, jobs["validate"])
+            self.assertIn(job, jobs)
+        for job, command in (
+            ("validate-static", "scripts/lint-project-workflow.sh"),
+            ("validate-static", "scripts/check-yaml.py"),
+            ("validate-static", "scripts/lint-github-actions.sh"),
+            ("validate-smoke", "tests/smoke.sh"),
+            ("copier-update", "tests/copier-update-shard.sh"),
+            ("validate-tests-template", "tests/test-hooks.py"),
+            ("validate-tests-tools", "tests/validation-tools-shard.py"),
+        ):
+            with self.subTest(job=job, command=command):
+                self.assertIn(command, jobs[job])
         self.assertIn("python3 tests/test-copier-fixture-validator.py", jobs["copier-fixture-validator"])
         self.assertIn("tests/copier-minimum.sh", jobs["minimum-compatibility"])
+        # The validation-tools matrix groups match the shard runner's
+        # groups: the runner partitions the aggregate suite by module,
+        # and "rest" is its catch-all group.
+        tools_job = jobs["validate-tests-tools"]
+        matrix_match = re.search(r"group: \[([^\]]+)\]", tools_job)
+        self.assertIsNotNone(matrix_match)
+        self.assertEqual(
+            sorted(name.strip() for name in matrix_match.group(1).split(",")),
+            ["intake", "plan", "rest", "worktrees"],
+        )
+        runner_text = (ROOT / "tests/validation-tools-shard.py").read_text(encoding="utf-8")
+        for module_name in (
+            "validation_tools.pr_review_intake",
+            "validation_tools.worktrees",
+            "validation_tools.plan",
+            "validation_tools.plan_authoring",
+        ):
+            self.assertIn(module_name, runner_text)
 
     @staticmethod
     def root_workflow_jobs() -> dict[str, str]:
@@ -858,7 +929,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
 
     def test_root_ci_runs_the_gate_against_the_checked_out_commit_tree(self) -> None:
         jobs = self.root_workflow_jobs()
-        self.assertIn("sh scripts/check-agent-completion.sh --plans-only", jobs["validate"])
+        self.assertIn("sh scripts/check-agent-completion.sh --plans-only", jobs["validate-static"])
 
     def test_generated_workflow_runs_the_gate_and_watches_both_hook_surfaces(self) -> None:
         workflow = (

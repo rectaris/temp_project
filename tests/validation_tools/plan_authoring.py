@@ -2054,35 +2054,37 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
 
     def test_scope_candidates_find_project_owned_seed_counterparts_in_both_directions(self):
-        root_path = "docs/agent/opencode-go.json"
-        template_path = "template/docs/agent/opencode-go.json.jinja"
-        for reverse in (False, True):
-            with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                declared, counterpart = ((template_path, root_path) if reverse else
-                                         (root_path, template_path))
-                document, source = self.scope_fixture(root, declared)
-                before = source.read_bytes()
-                digest, _ = self.module().check_authoring_input(root, source, profile="root")
-                same_digest, report = self.module().check_authoring_input(
-                    root, source, profile="root", scope_candidates=True
-                )
-                rows = self.scope_rows(report)
-                candidate = next(item for item in rows if item["relation"] == "counterpart"
-                                 and item["path"] == counterpart)
-                self.assertEqual("review_required", candidate["status"])
-                generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
-                                 and item["related_path"] == root_path)
-                self.assertEqual("unknown", generated["status"])
-                registration = next(item for item in rows if item["relation"] == "update_registration"
+        for root_path, template_path in (
+            ("docs/agent/opencode-go.json", "template/docs/agent/opencode-go.json.jinja"),
+            ("docs/agent/git-retirement.yaml", "template/docs/agent/git-retirement.yaml.jinja"),
+        ):
+            for reverse in (False, True):
+                with self.subTest(root_path=root_path, reverse=reverse), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    declared, counterpart = ((template_path, root_path) if reverse else
+                                             (root_path, template_path))
+                    document, source = self.scope_fixture(root, declared)
+                    before = source.read_bytes()
+                    digest, _ = self.module().check_authoring_input(root, source, profile="root")
+                    same_digest, report = self.module().check_authoring_input(
+                        root, source, profile="root", scope_candidates=True
+                    )
+                    rows = self.scope_rows(report)
+                    candidate = next(item for item in rows if item["relation"] == "counterpart"
+                                     and item["path"] == counterpart)
+                    self.assertEqual("review_required", candidate["status"])
+                    generated = next(item for item in rows if item["relation"] == "GENERATED_REQUIRED"
+                                     and item["related_path"] == root_path)
+                    self.assertEqual("unknown", generated["status"])
+                    registration = next(item for item in rows if item["relation"] == "update_registration"
+                                        and item["related_path"] == template_path)
+                    self.assertEqual("covered", registration["status"])
+                    consumer = next(item for item in rows if item["relation"] == "update_consumer"
                                     and item["related_path"] == template_path)
-                self.assertEqual("covered", registration["status"])
-                consumer = next(item for item in rows if item["relation"] == "update_consumer"
-                                and item["related_path"] == template_path)
-                self.assertEqual("unknown", consumer["status"])
-                self.assertEqual(digest, same_digest)
-                self.assertEqual(before, source.read_bytes())
-                self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
+                    self.assertEqual("unknown", consumer["status"])
+                    self.assertEqual(digest, same_digest)
+                    self.assertEqual(before, source.read_bytes())
+                    self.assertEqual([declared], self.module().build_document(document, profile="root")["write_scope"])
 
     def test_scope_candidates_respect_actual_ownership_byte_boundary(self):
         for index, profile in enumerate(("root", "generated")):
@@ -2337,6 +2339,225 @@ class PlanAuthoringTest(unittest.TestCase):
                     )
                     planlib.validate_admission_record(parsed)
                     self.assertEqual(len(planlib.validate_validation_witness_map(parsed)), 2)
+
+    def light_input(self, profile: str) -> dict:
+        document = json.loads(json.dumps(self.accepted_case(profile)))
+        for key in ("feasibility_evidence", "witnesses", "completion_conditions"):
+            document.pop(key)
+        document["light_tier_1"] = True
+        document["focused_validation"] = ["tests/smoke.sh"]
+        first = document["acceptance_items"][0]
+        document["acceptance_items"] = [{"id": first["id"], "text": first["text"]}]
+        document["requirements"] = [document["requirements"][0]]
+        requirement = document["requirements"][0]
+        requirement["completion_conditions"] = []
+        requirement["acceptance_items"] = [first["id"]]
+        requirement["write_paths"] = [item["id"] for item in document["write_paths"]]
+        if profile == "root":
+            document["implementation_tier"] = "1"
+        else:
+            document["primary_invariant"] = (
+                "The loader keeps rejecting malformed configuration."
+            )
+        return document
+
+    def test_light_tier_one_plans_render_without_the_admission_fields(self):
+        planlib = load_module(PLANLIB, "planlib_for_light_authoring")
+        module = self.module()
+        for profile in ("root", "generated"):
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, self.light_input(profile))
+                    digest, report = module.check_authoring_input(
+                        root, source, profile=profile
+                    )
+                    self.assertIn("light-tier-1: true", report)
+                    path = module.write_authoring_input(
+                        root, source, expected_digest=digest, profile=profile
+                    )
+                    text = (root / path).read_text(encoding="utf-8")
+                    self.assertIn("light_tier_1: true", text)
+                    for field in (
+                        "feasibility_evidence",
+                        "completion_conditions",
+                        "completion_witness_map",
+                        "validation_witness_map",
+                        "validation_witness_schema",
+                    ):
+                        self.assertNotIn(f"\n{field}:", text)
+                    parsed = planlib.parse_manifest_text(text)
+                    self.assertEqual(planlib.validate_admission_record(parsed), [])
+
+    def test_light_tier_one_refusals(self):
+        module = self.module()
+        cases = {}
+
+        tier_two = self.light_input("root")
+        tier_two["implementation_tier"] = "2"
+        cases["tier two"] = (tier_two, "requires implementation_tier: 1")
+
+        with_evidence = self.light_input("root")
+        with_evidence["feasibility_evidence"] = [
+            {"kind": "existing_mechanism", "evidence": "The loader already rejects it."}
+        ]
+        cases["evidence present"] = (with_evidence, "omits feasibility_evidence")
+
+        two_items = self.light_input("root")
+        two_items["acceptance_items"].append(
+            {"id": "ac-second", "text": "A second acceptance item."}
+        )
+        two_items["requirements"][0]["acceptance_items"].append("ac-second")
+        cases["two acceptance items"] = (two_items, "exactly one acceptance item")
+
+        gated = self.light_input("root")
+        gated["integration_gates"] = ["Merge after the companion plan checks."]
+        cases["integration gates"] = (gated, "no integration gates")
+
+        false_declaration = self.light_input("root")
+        false_declaration["light_tier_1"] = False
+        cases["false declaration"] = (false_declaration, "must be true when it is declared")
+
+        no_focused = self.light_input("root")
+        del no_focused["focused_validation"]
+        cases["no focused validation"] = (no_focused, "focused_validation")
+
+        for name, (document, message) in cases.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, document)
+                    with self.assertRaises(module.AuthoringError) as caught:
+                        module.check_authoring_input(root, source, profile="root")
+                    self.assertIn(message, str(caught.exception))
+
+    def test_heavy_inputs_keep_the_full_admission_contract(self):
+        module = self.module()
+        cases = {}
+
+        missing_evidence = self.accepted_case("root")
+        missing_evidence = json.loads(json.dumps(missing_evidence))
+        missing_evidence["implementation_tier"] = "1"
+        del missing_evidence["feasibility_evidence"]
+        cases["tier one without evidence"] = (
+            missing_evidence, "missing required keys: feasibility_evidence"
+        )
+
+        declared_focused = json.loads(json.dumps(self.accepted_case("root")))
+        declared_focused["focused_validation"] = ["tests/smoke.sh"]
+        cases["declared focused validation"] = (
+            declared_focused, "unknown keys: focused_validation"
+        )
+
+        bare_acceptance = json.loads(json.dumps(self.accepted_case("root")))
+        for item in bare_acceptance["acceptance_items"]:
+            item.pop("witness", None)
+            item.pop("stage", None)
+            item.pop("authoritative_only_reason", None)
+        cases["bare acceptance items"] = (
+            bare_acceptance, "must declare its witness and stage"
+        )
+
+        for name, (document, message) in cases.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, document)
+                    with self.assertRaises(module.AuthoringError) as caught:
+                        module.check_authoring_input(root, source, profile="root")
+                    self.assertIn(message, str(caught.exception))
+
+    def test_light_legacy_argument_conversion_renders_a_light_plan(self):
+        module = self.module()
+        environ = {
+            "PLAN_AUTHORING_LIFECYCLE": "active",
+            "PLAN_AUTHORING_SLUG": "light-legacy-plan",
+            "PLAN_AUTHORING_SUMMARY": "Render a light plan from legacy arguments",
+            "PLAN_AUTHORING_SUMMARY_JA": "旧形式の引数から軽い計画を作る。",
+            "PLAN_ADMISSION_PURPOSE": "implementation",
+            "PLAN_ADMISSION_WRITE_SCOPE": "src/loader.py\n",
+            "PLAN_AUTHORING_LIGHT_TIER_1": "1",
+            "PLAN_ADMISSION_FOCUSED_VALIDATION": "git diff --check\n",
+            "PLAN_ADMISSION_ACCEPTANCE": "The loader rejects the malformed value.\n",
+            "PLAN_AUTHORING_PRIMARY_INVARIANT": (
+                "The loader keeps rejecting malformed configuration."
+            ),
+        }
+        document = module.legacy_input_document(environ)
+        self.assertTrue(document["light_tier_1"])
+        self.assertNotIn("feasibility_evidence", document)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repository(Path(tmp))
+            source = self.write_input(root, document)
+            digest, _ = module.check_authoring_input(
+                root, source, profile="generated", interface="legacy_arguments"
+            )
+            path = module.write_authoring_input(
+                root, source, expected_digest=digest,
+                profile="generated", interface="legacy_arguments",
+            )
+            text = (root / path).read_text(encoding="utf-8")
+            self.assertIn("light_tier_1: true", text)
+            self.assertNotIn("\nfeasibility_evidence:", text)
+
+    def test_root_policy_admits_only_the_reduced_light_set(self):
+        policy = load_module(
+            ROOT / "scripts/check-root-agent-policy.py", "root_policy_for_light_admission"
+        )
+        module = self.module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repository(Path(tmp))
+            source = self.write_input(root, self.light_input("root"))
+            digest, _ = module.check_authoring_input(root, source, profile="root")
+            path = module.write_authoring_input(
+                root, source, expected_digest=digest, profile="root"
+            )
+            text = (root / path).read_text(encoding="utf-8")
+
+        relative = "docs/plan/active/900-light-plan.md"
+        values = policy.parse_plan_manifest(text)
+        self.assertEqual(values["light_tier_1"], "true")
+        policy.check_plan_admission(relative, values)
+
+        heavy_text = text.replace("light_tier_1: true\n", "")
+        with self.assertRaises(SystemExit):
+            policy.check_plan_admission(relative, policy.parse_plan_manifest(heavy_text))
+
+        smuggled = text.replace(
+            "write_scope:", "feasibility_evidence:\n  - {}\nwrite_scope:", 1
+        )
+        with self.assertRaises(SystemExit):
+            policy.check_plan_admission(relative, policy.parse_plan_manifest(smuggled))
+
+        gated = text.replace(
+            "write_scope:", "integration_gates:\n  - Merge after the companion plan.\nwrite_scope:", 1
+        )
+        with self.assertRaises(SystemExit):
+            policy.check_plan_admission(relative, policy.parse_plan_manifest(gated))
+
+    def test_created_plan_admission_accepts_the_reduced_light_set(self):
+        restructure = load_module(
+            ROOT / "scripts/restructure-plan.py", "restructure_for_light_admission"
+        )
+        module = self.module()
+        for profile in ("root", "generated"):
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    source = self.write_input(root, self.light_input(profile))
+                    digest, _ = module.check_authoring_input(root, source, profile=profile)
+                    path = module.write_authoring_input(
+                        root, source, expected_digest=digest, profile=profile
+                    )
+                    text = (root / path).read_text(encoding="utf-8")
+                manifest = restructure.parse_manifest(text)
+                restructure.validate_created_plan_admission(manifest, "light plan")
+
+                heavy_text = text.replace("light_tier_1: true\n", "")
+                with self.assertRaises(restructure.RestructureError):
+                    restructure.validate_created_plan_admission(
+                        restructure.parse_manifest(heavy_text), "unmarked plan"
+                    )
 
     def test_claim_wording_does_not_change_the_structural_decision(self):
         """The check proves references and digests, never that a witness establishes a condition."""
@@ -2697,6 +2918,187 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertTrue(attempt.exists())
                 self.assertFalse(marker.exists())
                 self.assertEqual(before, target.read_bytes())
+    def test_unassigned_backlog_roundtrip_and_mixed_coverage(self):
+        module = self.module()
+        planlib = load_module(PLANLIB, "planlib_unassigned_authoring")
+        for profile in ("root", "generated"):
+            data = self.accepted_case(profile)
+            data["lifecycle"] = "backlog"
+            texts = [item["text"] for item in data["acceptance_items"]]
+            for item in data["acceptance_items"]:
+                for key in ("witness", "stage", "authoritative_only_reason"):
+                    item.pop(key, None)
+                item["unassigned_reason"] = "Live approval acquisition has no complete verification method yet."
+            for mixed in (False, True):
+                with self.subTest(profile=profile, mixed=mixed):
+                    if mixed:
+                        item = dict(data["acceptance_items"][0])
+                        item["id"] = "another-acceptance"
+                        item["text"] = "Preserve the independently assigned fixture predicate."
+                        item.pop("unassigned_reason")
+                        item["witness"] = data["completion_conditions"][0]["witness"]
+                        item["stage"] = "focused"
+                        data["acceptance_items"].append(item)
+                        data["requirements"][0]["acceptance_items"].append(item["id"])
+                    document = module.build_document(data, profile=profile)
+                    rendered = module.render_plan(document, "991")
+                    values = planlib.parse_manifest_text(rendered)
+                    records = planlib.validate_validation_witness_map(values)
+                    self.assertEqual(len(records), int(mixed))
+                    self.assertEqual(document["acceptance"][:len(texts)], texts)
+                    self.assertEqual([r["acceptance_sha256"] for r in document["validation_witness_unassigned"]],
+                                     [module.text_digest(text) for text in texts])
+                    data["lifecycle"] = "active"
+                    with self.assertRaises(module.AuthoringError):
+                        module.build_document(data, profile=profile)
+                    data["lifecycle"] = "backlog"
+
+    def test_unassigned_report_preserves_reasons_and_marks_draft_completion(self):
+        module = self.module()
+        for profile in ("root", "generated"):
+            for mixed in (False, True):
+                with self.subTest(profile=profile, mixed=mixed):
+                    data = self.accepted_case(profile)
+                    data["lifecycle"] = "backlog"
+                    selected = data["acceptance_items"][:1] if mixed else data["acceptance_items"]
+                    reasons = []
+                    for index, item in enumerate(selected, 1):
+                        for key in ("stage", "witness", "authoritative_only_reason"):
+                            item.pop(key, None)
+                        reason = f"Live target {index} lacks an assigned independent verification method."
+                        item["unassigned_reason"] = reason
+                        reasons.append(reason)
+                    document = module.build_document(data, profile=profile)
+                    report = module.render_report(document, "sha256:" + "0" * 64,
+                                                  next_plan_id="991", plan_path="docs/plan/backlog/991-example.md")
+                    self.assertIn("implementation-admission: blocked (unassigned verification)", report)
+                    for reason in reasons:
+                        self.assertIn("unassigned-reason: " + reason, report)
+                    self.assertNotIn("legacy authoring placeholder", report)
+                    self.assertIn("completion-witness-status: unfulfilled draft", report)
+                    self.assertEqual(report.count("verification-status: unassigned"), len(reasons))
+                    self.assertIn("repository-writes-performed: 0", report)
+                    if mixed:
+                        self.assertIn("stage: " + data["acceptance_items"][1]["stage"], report)
+            assigned = module.build_document(self.accepted_case(profile), profile=profile)
+            report = module.render_report(assigned, "sha256:" + "0" * 64,
+                                          next_plan_id="991", plan_path="docs/plan/active/991-example.md")
+            self.assertNotIn("unassigned", report)
+            self.assertNotIn("unfulfilled draft", report)
+
+    def test_plan387_partial_command_is_never_whole_acceptance_evidence(self):
+        # The plan387 authoring input is retained as a test fixture under
+        # tests/fixtures/plan-authoring/ (user decision 2026-12-01); it is
+        # not a plan document of this repository.
+        source = FIXTURES / "387-implement-issue18-limited-implementation-resume.json"
+        data = json.loads(source.read_text())
+        module = self.module()
+        document = module.build_document(data, profile="root")
+        report = module.render_report(document, "sha256:" + "0" * 64,
+                                      next_plan_id="387", plan_path="docs/plan/backlog/387-implement-issue18-limited-implementation-resume.md")
+        self.assertEqual(report.count("completion-witness-status: unfulfilled draft"), 5)
+        self.assertEqual(report.count("verification-status: unassigned"), 5)
+        self.assertIn("implementation-admission: blocked", report)
+        self.assertNotIn("legacy authoring placeholder", report)
+        self.assertEqual(document["validation_witness_map"], [])
+        # A syntactically complete partial-test map and a success note do not
+        # authorize activation of these original whole E1-E5 conditions.
+        root_policy = load_module(ROOT / "scripts/check-root-agent-policy.py", "plan387_root_pending")
+        rendered = module.render_plan(document, "387")
+        values = root_policy.parse_plan_manifest(rendered.replace("status: backlog", "status: in_progress"))
+        with self.assertRaises(SystemExit):
+            root_policy.check_plan_admission("docs/plan/active/387-implement-issue18-limited-implementation-resume.md", values)
+        data["lifecycle"] = "active"
+        with self.assertRaises(module.AuthoringError):
+            module.build_document(data, profile="root")
+
+    def test_unassigned_authoring_rejects_missing_invalid_or_conflicting_reason(self):
+        module = self.module()
+        for profile in ("root", "generated"):
+            for reason in (None, "", " ", "TBD", "t.b.d.", "x" * 241, "語" * 81, "\ud800",
+                           *(f"reason{separator}continued" for separator in ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"))):
+                data = self.accepted_case(profile)
+                data["lifecycle"] = "backlog"
+                item = data["acceptance_items"][0]
+                for key in ("witness", "stage", "authoritative_only_reason"):
+                    item.pop(key, None)
+                if reason is not None:
+                    item["unassigned_reason"] = reason
+                with self.subTest(profile=profile, reason=reason):
+                    with self.assertRaises(module.AuthoringError):
+                        module.build_document(data, profile=profile)
+            data = self.accepted_case(profile)
+            data["lifecycle"] = "backlog"
+            data["acceptance_items"][0]["unassigned_reason"] = "A concrete method remains unassigned."
+            with self.assertRaises(module.AuthoringError):
+                module.build_document(data, profile=profile)
+
+    def test_safe_unicode_and_literal_escapes_in_reasons_roundtrip_without_loss(self):
+        module = self.module()
+        planlib = load_module(PLANLIB, "planlib_reason_roundtrip")
+        for profile in ("root", "generated"):
+            for reason in (
+                'Live "approval" verification remains unassigned; \\u0085 stays literal.',
+                "実環境の取得検証は未設計です。",
+                "Café approval verification remains undefined.",
+            ):
+                with self.subTest(profile=profile, reason=reason):
+                    data = self.accepted_case(profile)
+                    data["lifecycle"] = "backlog"
+                    for item in data["acceptance_items"]:
+                        for key in ("witness", "stage", "authoritative_only_reason"):
+                            item.pop(key, None)
+                        item["unassigned_reason"] = reason
+                    document = module.build_document(data, profile=profile)
+                    rendered = module.render_plan(document, "991")
+                    values = planlib.parse_manifest_text(rendered.encode("utf-8").decode("utf-8"))
+                    planlib.validate_validation_witness_map(values)
+                    pending = [json.loads(entry) for entry in values["validation_witness_unassigned"]]
+                    self.assertEqual([entry["reason"] for entry in pending],
+                                     [reason] * len(data["acceptance_items"]))
+                    self.assertEqual(pending, document["validation_witness_unassigned"])
+
+    def test_splitline_reasons_refuse_check_and_write_before_effects(self):
+        module = self.module()
+        for profile in ("root", "generated"):
+            for separator in ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+                with self.subTest(profile=profile, separator=separator), tempfile.TemporaryDirectory() as tmp:
+                    root = self.make_repository(Path(tmp))
+                    data = self.accepted_case(profile)
+                    data["lifecycle"] = "backlog"
+                    item = data["acceptance_items"][0]
+                    for key in ("witness", "stage", "authoritative_only_reason"):
+                        item.pop(key, None)
+                    item["unassigned_reason"] = f"Live method{separator}remains unassigned."
+                    source = self.write_input(root, data)
+                    before = {path.relative_to(root): path.read_bytes()
+                              for path in root.rglob("*") if path.is_file()}
+                    digest = "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest()
+                    with self.assertRaises(module.AuthoringError):
+                        module.check_authoring_input(root, source, profile=profile)
+                    with self.assertRaises(module.AuthoringError):
+                        module.write_authoring_input(root, source, digest, profile=profile)
+                    self.assertEqual({path.relative_to(root): path.read_bytes()
+                                      for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_plan387_complete_checked_input_regenerates_without_requirement_loss(self):
+        # Fixture copies (tests/fixtures/plan-authoring/) of the origin
+        # plan387 authoring input and its rendered backlog plan; neither is
+        # a plan document of this repository (user decision 2026-12-01).
+        source = FIXTURES / "387-implement-issue18-limited-implementation-resume.json"
+        data = json.loads(source.read_text(encoding="utf-8"))
+        document = self.module().build_document(data, profile="root")
+        rendered = self.module().render_plan(document, "387")
+        self.assertEqual(rendered, (FIXTURES / "387-implement-issue18-limited-implementation-resume.md").read_text(encoding="utf-8"))
+        expected = ['sha256:0d7cabf5a1694a41432b61ad27875ee0c6b69fef2a86b37203c80bee57a323a2', 'sha256:2c84a36e2a222baad191de2332f4cb878a91510ec817db4737c9c521b5a41baa', 'sha256:2c30a0e1bd02f136f1741cda177f803e112048e5bdc61f37305b54b6f94ef372', 'sha256:47022777607a1553215cd75384af833bc3a754eac19a993823a82fa64e959cd2', 'sha256:edad9cbda2cc4ed9975bb1af205b31e2f7a1dd9b3f4242f7c8fb4add73b44e24']
+        self.assertEqual([self.module().text_digest(item) for item in document["acceptance"]], expected)
+        self.assertEqual([self.module().text_digest(document["completion_conditions"][i]["text"]) for i in document["condition_order"]], expected)
+        self.assertEqual(len(document["validation_witness_unassigned"]), 5)
+        self.assertEqual(document["validation_witness_map"], [])
+        self.assertEqual(document["status"], "backlog")
+        for field in ("decisions", "tasks", "validation_notes", "integration_gates"):
+            for clause in data[field]:
+                self.assertIn(clause, rendered)
 
 
 class PlanAuthoringInRepositoryTest(unittest.TestCase):

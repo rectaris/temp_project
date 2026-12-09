@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import chdir
+from contextlib import ExitStack, chdir
 import ast
 import hashlib
 import fcntl
@@ -316,10 +316,11 @@ class PlanExecutionStateTest(unittest.TestCase):
         review_packet_digest: str | None = None,
         inherited_turns: int = 0,
         final_message: str | None = "REVIEW-VERDICT: none\nNo findings.",
+        hook_events: bytes | None = None,
     ) -> Path:
         run_dir = self.repo / ".agent-logs" / label
         raw_dir = run_dir / "raw"
-        raw_dir.mkdir(parents=True)
+        raw_dir.mkdir(parents=True, exist_ok=hook_events is not None)
         event_path = raw_dir / "events.jsonl"
         event = {
             "schema_version": 1,
@@ -342,10 +343,13 @@ class PlanExecutionStateTest(unittest.TestCase):
                     "inherited_turns": inherited_turns,
                 },
             })
-        event_path.write_text(
-            "".join(json.dumps(item, sort_keys=True) + "\n" for item in events),
-            encoding="utf-8",
-        )
+        if hook_events is None:
+            event_path.write_text(
+                "".join(json.dumps(item, sort_keys=True) + "\n" for item in events),
+                encoding="utf-8",
+            )
+        else:
+            event_path.write_bytes(hook_events)
         evidence_digest = "sha256:" + hashlib.sha256(event_path.read_bytes()).hexdigest()
         transcript_digest = None
         if (
@@ -4533,6 +4537,34 @@ class PlanExecutionStateTest(unittest.TestCase):
         self.assertNotEqual(checkpoint.returncode, 0)
         self.assertIn("--reviewer-registry", checkpoint.stderr)
 
+    def test_maintenance_and_execution_reviews_share_global_session_uniqueness(self) -> None:
+        legacy = dict(reviewer_session_digest=digest("original-reviewer"), plan_digest=digest("original-plan"),
+            run_id="original-run", event_id="original-review", execution_genesis_digest=digest("original-genesis"),
+            review_receipt_digest=digest("original-receipt"), predecessor_reference=None)
+        STATE_MODULE.admit_reviewer_session(self.registry, **legacy)
+        original = self.registry.read_bytes()
+        prefix = STATE_MODULE.reviewer_registry_reference(STATE_MODULE.read_reviewer_registry(self.registry))
+        maintenance = dict(reviewer_session_digest=digest("fresh-maintenance-reviewer"),
+            source_genesis_digest=digest("retained-stopped-source"), maintenance_request_digest=digest("actual-request"),
+            maintenance_receipt_digest=digest("actual-maintenance-receipt"), predecessor_reference=prefix)
+        accepted = STATE_MODULE.admit_maintenance_reviewer_session(self.registry, **maintenance)
+        committed = self.registry.read_bytes()
+        self.assertTrue(committed.startswith(original))
+        registry = STATE_MODULE.read_reviewer_registry(self.registry)
+        STATE_MODULE.validate_reviewer_registry_reference(prefix, registry, exact=False)
+        self.assertEqual(STATE_MODULE.admit_maintenance_reviewer_session(self.registry, **maintenance), accepted)
+        self.assertEqual(self.registry.read_bytes(), committed)
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "cannot be reused"):
+            STATE_MODULE.admit_maintenance_reviewer_session(self.registry,
+                **dict(maintenance, reviewer_session_digest=legacy["reviewer_session_digest"]))
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "cannot be reused"):
+            STATE_MODULE.admit_reviewer_session(self.registry,
+                **dict(legacy, reviewer_session_digest=maintenance["reviewer_session_digest"]))
+        with self.assertRaisesRegex(STATE_MODULE.StateError, "cannot be reused"):
+            STATE_MODULE.admit_maintenance_reviewer_session(self.registry,
+                **dict(maintenance, source_genesis_digest=digest("different-stopped-source")))
+        self.assertEqual(self.registry.read_bytes(), committed)
+
     def test_reviewer_registry_supports_long_chains_and_rejects_copies(self) -> None:
         for index in range(80):
             STATE_MODULE.admit_reviewer_session(
@@ -4856,246 +4888,6 @@ class PlanExecutionStateTest(unittest.TestCase):
                 [{"event_type": "elapsed_checkpoint"} for _ in range(64)]
                 + [{"event_type": "session_checkpoint_claimed"}]
             )
-
-    def test_legacy_checkpoint_migrates_into_the_reviewer_registry(self) -> None:
-        state, lifecycle, run_id = self.initialize_execution(
-            "legacy-checkpoint", mode="parent_direct"
-        )
-        (self.repo / "allowed.txt").write_text("legacy checkpoint\n", encoding="utf-8")
-        lifecycle_digest = self.materialize_parent_direct_lifecycle(state, lifecycle)
-        self.run_cli(
-            "record", str(state), "--run-id", run_id,
-            "--event-id", "authoritative", "--event-type", "authoritative_validation",
-            "--implementation-mode", "parent_direct",
-            "--candidate-lifecycle-digest", lifecycle_digest,
-            "--lifecycle-state", str(lifecycle),
-            check=True,
-        )
-        review = self.review_receipt(
-            "legacy-checkpoint-review",
-            digest(self.plan.read_text()),
-            round_value=1,
-        )
-        self.run_cli(
-            "review", str(state), "--run-id", run_id,
-            "--event-id", "legacy-checkpoint-review",
-            "--implementation-mode", "parent_direct",
-            "--review-receipt", str(review),
-            "--review-resource-manifest", str(self.review_manifests[review]),
-            "--invariant-digest", digest("one invariant"),
-            "--lifecycle-state", str(lifecycle),
-            check=True,
-        )
-        subprocess.run(["git", "add", "allowed.txt"], cwd=self.repo, check=True)
-        subprocess.run(["git", "commit", "-qm", "legacy checkpoint"], cwd=self.repo, check=True)
-        current_checkpoint = self.base / "current-checkpoint.json"
-        self.run_cli(
-            "checkpoint", str(state), "--run-id", run_id,
-            "--output", str(current_checkpoint), "--boundary", "checked",
-            "--resource-manifest", str(self.resource_manifest("legacy-checkpoint")),
-            "--review-receipt", str(review),
-            check=True,
-        )
-        current = json.loads(current_checkpoint.read_text(encoding="utf-8"))
-        legacy = {
-            key: value for key, value in current.items()
-            if key not in {"schema_version", "reviewer_registry", "checkpoint_digest"}
-        }
-        legacy["schema_version"] = 1
-        legacy["reviewer_session_digests"] = [
-            json.loads(review.read_text(encoding="utf-8"))["reviewer_session_digest"]
-        ]
-        legacy["checkpoint_digest"] = ""
-        legacy["checkpoint_digest"] = STATE_MODULE.checkpoint_payload_digest(legacy)
-        legacy_path = self.base / "legacy-checkpoint.json"
-        legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
-
-        state_payload = json.loads(state.read_text(encoding="utf-8"))
-        issuance = state_payload["events"][-1]
-        self.assertEqual(issuance["event_type"], "session_checkpoint_emitted")
-        issuance["candidate_digest"] = legacy["checkpoint_digest"]
-        issuance["review_target_digest"] = legacy["checkpoint_digest"]
-        issuance["event_digest"] = digest(json.dumps(
-            {key: value for key, value in issuance.items() if key != "event_digest"},
-            sort_keys=True,
-            separators=(",", ":"),
-        ))
-        prior_events = state_payload["events"][:-1]
-        padded_events = list(prior_events)
-        for index in range(
-            len(prior_events) + 1,
-            STATE_MODULE.MAX_EVENTS,
-        ):
-            elapsed = dict(prior_events[0])
-            elapsed.update({
-                "sequence": index,
-                "event_id": f"legacy-padding-{index}",
-                "event_type": "elapsed_checkpoint",
-                "invariant_digests": [],
-                "finding_severities": [],
-                "independent_review_receipt_digest": "",
-                "candidate_lifecycle_digest": "",
-                "elapsed_seconds": 0.0,
-                "monotonic_ns": padded_events[-1]["monotonic_ns"] + 1,
-                "previous_event_digest": padded_events[-1]["event_digest"],
-            })
-            elapsed["event_digest"] = digest(json.dumps(
-                {key: value for key, value in elapsed.items() if key != "event_digest"},
-                sort_keys=True,
-                separators=(",", ":"),
-            ))
-            padded_events.append(elapsed)
-        legacy["execution_event_chain_digest"] = padded_events[-1]["event_digest"]
-        legacy["checkpoint_digest"] = ""
-        legacy["checkpoint_digest"] = STATE_MODULE.checkpoint_payload_digest(legacy)
-        legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
-        issuance["candidate_digest"] = legacy["checkpoint_digest"]
-        issuance["review_target_digest"] = legacy["checkpoint_digest"]
-        issuance["sequence"] = STATE_MODULE.MAX_EVENTS
-        issuance["monotonic_ns"] = padded_events[-1]["monotonic_ns"] + 1
-        issuance["previous_event_digest"] = padded_events[-1]["event_digest"]
-        issuance["event_digest"] = digest(json.dumps(
-            {key: value for key, value in issuance.items() if key != "event_digest"},
-            sort_keys=True,
-            separators=(",", ":"),
-        ))
-        padded_events.append(issuance)
-        state_payload["events"] = padded_events
-        state_payload["last_monotonic_ns"] = issuance["monotonic_ns"]
-        state_payload["event_chain_digest"] = issuance["event_digest"]
-        state.write_text(json.dumps(state_payload), encoding="utf-8")
-        STATE_MODULE.validate_state(state_payload)
-
-        claimed_state = self.base / "claimed-legacy-state.json"
-        claimed_payload = json.loads(json.dumps(state_payload))
-        claimed_issuance = dict(claimed_payload["events"][-1])
-        claimed_payload["events"] = claimed_payload["events"][:2]
-        claimed_legacy = dict(legacy)
-        claimed_legacy["execution_event_chain_digest"] = claimed_payload["events"][-1][
-            "event_digest"
-        ]
-        claimed_legacy["checkpoint_digest"] = ""
-        claimed_legacy["checkpoint_digest"] = STATE_MODULE.checkpoint_payload_digest(
-            claimed_legacy
-        )
-        claimed_legacy_path = self.base / "claimed-legacy-checkpoint.json"
-        claimed_legacy_path.write_text(json.dumps(claimed_legacy), encoding="utf-8")
-        claimed_issuance["sequence"] = 3
-        claimed_issuance["monotonic_ns"] = (
-            claimed_payload["events"][-1]["monotonic_ns"] + 1
-        )
-        claimed_issuance["previous_event_digest"] = claimed_payload["events"][-1][
-            "event_digest"
-        ]
-        claimed_issuance["candidate_digest"] = claimed_legacy["checkpoint_digest"]
-        claimed_issuance["review_target_digest"] = claimed_legacy["checkpoint_digest"]
-        claimed_issuance["event_digest"] = digest(json.dumps(
-            {
-                key: value for key, value in claimed_issuance.items()
-                if key != "event_digest"
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ))
-        claimed_payload["events"].append(claimed_issuance)
-        claimed_payload["last_monotonic_ns"] = claimed_issuance["monotonic_ns"]
-        claimed_payload["event_chain_digest"] = claimed_issuance["event_digest"]
-        STATE_MODULE.append_checkpoint_event(
-            claimed_payload,
-            event_type="session_checkpoint_claimed",
-            checkpoint=claimed_legacy,
-            successor={
-                "run_id": "claimed-child",
-                "plan_digest": digest("claimed child plan"),
-                "source_head": subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True
-                ).strip(),
-                "primary_invariant_digest": digest("claimed child invariant"),
-                "genesis_digest": digest("claimed child genesis"),
-            },
-        )
-        claimed_state.write_text(json.dumps(claimed_payload), encoding="utf-8")
-        claimed = self.run_cli(
-            "migrate-checkpoint",
-            "--legacy-checkpoint", str(claimed_legacy_path),
-            "--state", str(claimed_state),
-            "--reviewer-registry", str(self.registry),
-            "--review-receipt", str(review),
-            "--checkpoint-review-receipt", str(review),
-            "--output", str(self.base / "claimed-migration.json"),
-        )
-        self.assertNotEqual(claimed.returncode, 0)
-        self.assertIn("claimed legacy checkpoint cannot be migrated", claimed.stderr)
-
-        migrated = self.base / "migrated-checkpoint.json"
-        result = self.run_cli(
-            "migrate-checkpoint",
-            "--legacy-checkpoint", str(legacy_path),
-            "--state", str(state),
-            "--reviewer-registry", str(self.registry),
-            "--review-receipt", str(review),
-            "--checkpoint-review-receipt", str(review),
-            "--output", str(migrated),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        migrated_payload = json.loads(migrated.read_text(encoding="utf-8"))
-        self.assertEqual(
-            migrated_payload["schema_version"],
-            STATE_MODULE.SESSION_CHECKPOINT_SCHEMA_VERSION,
-        )
-        self.assertIn("reviewer_registry", migrated_payload)
-        verified = self.run_cli(
-            "verify-checkpoint", str(migrated), "--state", str(state)
-        )
-        self.assertEqual(verified.returncode, 0, verified.stderr)
-        accepted_head = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True
-        ).strip()
-        child_state = self.base / "legacy-migration-child.json"
-        child_lifecycle = self.base / "legacy-migration-child-lifecycle.json"
-        child_manifest = self.resource_manifest(
-            "legacy-migration-child",
-            session="legacy-migration-child",
-        )
-        initialized = self.run_cli(
-            "init", str(child_state), "--run-id", "legacy-migration-child",
-            "--plan", self.child_plan.relative_to(self.repo).as_posix(),
-            "--plan-digest", digest(self.child_plan.read_text()),
-            "--source-head", accepted_head,
-            "--primary-invariant-digest", digest("child invariant"),
-            "--lifecycle-state", str(child_lifecycle),
-            "--implementation-mode", "candidate",
-            "--predecessor-state", str(state),
-            "--predecessor-checkpoint", str(migrated),
-            "--root-session-manifest", str(child_manifest),
-        )
-        self.assertEqual(initialized.returncode, 0, initialized.stderr)
-        parent_after_claim = json.loads(state.read_text(encoding="utf-8"))
-        self.assertEqual(
-            [event["event_type"] for event in parent_after_claim["events"][-2:]],
-            ["session_checkpoint_migrated", "session_checkpoint_claimed"],
-        )
-        started = self.run_cli(
-            "start", str(child_state), "--run-id", "legacy-migration-child",
-            "--plan", self.child_plan.relative_to(self.repo).as_posix(),
-            "--attempt-id", "legacy-migration-child-attempt",
-            "--attempt-kind", "initial",
-            "--predecessor-state", str(state),
-            "--predecessor-checkpoint", str(migrated),
-            "--root-session-manifest", str(child_manifest),
-            "--lifecycle-state", str(child_lifecycle),
-        )
-        self.assertEqual(started.returncode, 0, started.stderr)
-
-        parsed = STATE_MODULE.parser().parse_args([
-            "migrate-checkpoint",
-            "--legacy-checkpoint", str(legacy_path),
-            "--state", str(state),
-            "--reviewer-registry", str(self.registry),
-            "--output", str(self.base / "zero-review-migration.json"),
-        ])
-        self.assertEqual(parsed.review_receipt, [])
-        self.assertEqual(parsed.checkpoint_review_receipt, [])
 
     def record_review_route_fixture(self, state: Path, run_id: str, label: str) -> Path:
         payload = STATE_MODULE.read_state(state)
@@ -11183,6 +10975,60 @@ class ParentDirectPreparationTest(unittest.TestCase):
         )
         self.assertEqual(report["execution_genesis_digest"], state["genesis_digest"])
 
+    def test_unassigned_verification_refuses_before_records_or_group_claim(self) -> None:
+        record = json.dumps({"acceptance_sha256": digest("Test acceptance."),
+                             "reason": "Live integration verification is not designed."})
+        for declaration in (
+            f"validation_witness_unassigned:\n  - {record}\n",
+            f"validation_witness_unassigned: {record}\n",
+            f"validation_witness_unassigned:\n\n   - {record}\n",
+        ):
+            with self.subTest(declaration=declaration):
+                self.plan.write_text(self.PLAN_BODY + declaration, encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+                subprocess.run(["git", "commit", "-qm", "pending verification"],
+                               cwd=self.repo, check=True)
+                self.head = subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True
+                ).strip()
+                group = self.external / "group-state.json"
+                group.write_text('{"one_use_claim":null}\n', encoding="utf-8")
+                before = {p.name: p.read_bytes() for p in self.external.iterdir()}
+                result = self.run_cli(*self.arguments())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unassigned verification", result.stderr)
+                with mock.patch.object(STATE_MODULE, "claim_group_member_ledger") as claim, \
+                     mock.patch.object(STATE_MODULE, "initialize_reviewer_registry") as registry, \
+                     mock.patch.object(STATE_MODULE, "initialize_continuation_registry") as continuation, \
+                     mock.patch.object(STATE_MODULE, "init_state") as ledger:
+                    with self.assertRaisesRegex(STATE_MODULE.StateError, "unassigned verification"):
+                        self.prepare_in_process(group_state=str(group))
+                    for operation in (claim, registry, continuation, ledger):
+                        operation.assert_not_called()
+                self.assert_nothing_created()
+                self.assertFalse(self.lifecycle.exists())
+                self.assertEqual(
+                    {p.name: p.read_bytes() for p in self.external.iterdir()}, before
+                )
+
+    def test_assigned_verification_with_empty_pending_field_still_prepares(self) -> None:
+        assigned = json.dumps({"acceptance_sha256": digest("Test acceptance."),
+                               "stage": "focused", "witness": "true"})
+        self.plan.write_text(
+            self.PLAN_BODY + "validation_witness_schema: 1\n"
+            + f"validation_witness_map:\n  - {assigned}\n"
+            + "validation_witness_unassigned:\n", encoding="utf-8"
+        )
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "assigned verification"],
+                       cwd=self.repo, check=True)
+        self.head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True
+        ).strip()
+        result = self.run_cli(*self.arguments())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["ready"])
+
     def test_preparation_grants_no_execution_authority(self) -> None:
         self.assertEqual(self.run_cli(*self.arguments()).returncode, 0)
         state = STATE_MODULE.read_state(self.state)
@@ -13928,12 +13774,735 @@ class NecessityExecutionTest(unittest.TestCase):
     def tearDown(self):
         self.f.tearDown()
 
-    def cli(self, *arguments, check=True, timeout=None):
+    def cli(self, *arguments, check=True, timeout=None, env=None):
         result = subprocess.run([sys.executable, str(self.driver), *map(str, arguments)],
-                                cwd=self.repo, text=True, capture_output=True, timeout=timeout)
+                                cwd=self.repo, text=True, capture_output=True, timeout=timeout, env=env)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
+
+    def maintenance_private(self, path, raw):
+        path = Path(path)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
+        return {"path": str(path), "digest": digest(raw)}
+
+    def maintenance_json(self, label, value):
+        return self.maintenance_private(self.base / (label + ".json"),
+                                        (json.dumps(value, sort_keys=True, indent=2) + "\n").encode())
+
+    def maintenance_capture_commands(self, label, checkout, declarations, binding):
+        """Actual local commands in the original parent-capture format; no verdict is synthesized."""
+        import shlex
+        directory = self.base / label
+        directory.mkdir(mode=0o700)
+        request = {"schema_version": 1, "cwd": str(checkout), "output_directory": str(directory),
+                   "binding": binding, "commands": declarations}
+        input_ref = self.maintenance_json(label + "-input", request)
+        capture = {"schema_version": 1, "input_digest": input_ref["digest"], "cwd": str(checkout),
+                   "binding": binding, "started_unix_ns": time.time_ns(), "commands": [], "missing_sources": []}
+        environment = dict(os.environ)
+        for key in list(environment):
+            if key.startswith(("UV_", "VIRTUAL_ENV")) or key in {"CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY",
+                    "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_BASE_URL"}:
+                environment.pop(key)
+        for number, declaration in enumerate(declarations, 1):
+            argv = declaration["argv"]
+            actual = [shutil.which("uv"), *argv[1:]] if argv[0] == "uv" else argv
+            started = time.time_ns()
+            process = subprocess.run(actual, cwd=checkout, env=environment, capture_output=True)
+            row = {**declaration, "command": shlex.join(argv), "exit_status": process.returncode,
+                   "started_unix_ns": started, "finished_unix_ns": time.time_ns()}
+            for key, suffix, raw in (("stdout", "stdout", process.stdout), ("stderr", "stderr", process.stderr),
+                                     ("output", "log", process.stdout + process.stderr)):
+                path = directory / f"command-{number}.{suffix}"
+                self.maintenance_private(path, raw)
+                row[key], row[key + "_digest"] = str(path), digest(raw)
+            self.maintenance_private(directory / f"command-{number}.json",
+                                     (json.dumps(row, sort_keys=True, indent=2) + "\n").encode())
+            capture["commands"].append(row)
+            if process.returncode:
+                break
+        capture.update(finished_unix_ns=time.time_ns(), exit_status=capture["commands"][-1]["exit_status"])
+        capture_ref = self.maintenance_private(directory / "capture.json",
+                                              (json.dumps(capture, sort_keys=True, indent=2) + "\n").encode())
+        return {"input": input_ref, "capture": capture_ref}, capture
+
+    def maintenance_native_support(self, *, generated):
+        """Real Bash ELF and local synthetic peer; never an OpenAI service proof."""
+        import shlex
+        from validation_tools.native_review_inputs import NativeReviewInputsTest
+        support = self.base / "maintenance-local-runtime"
+        support.mkdir(mode=0o700)
+        account = support / "synthetic-original-account"
+        account.mkdir(mode=0o700)
+        self.maintenance_runtime = support
+        self.maintenance_account = account
+        self.maintenance_scenario = support / "scenario"
+        self.maintenance_scenario.write_text("notifications")
+        self.maintenance_runtime_config = support / "execution.json"
+        self.maintenance_runtime_config.write_text(json.dumps({"scenario": "normal", "session": None}))
+        self.maintenance_runtime_config.chmod(0o600)
+        (self.repo / "pyproject.toml").write_text(
+            '[project]\nname = "offline-maintenance-fixture"\nversion = "0.0.0"\nrequires-python = ">=3.11"\ndependencies = []\n'
+            '[tool.uv]\npackage = false\n')
+        locked = subprocess.run(["uv", "lock", "--offline", "--python", sys.executable],
+                                cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(locked.returncode, 0, locked.stderr)
+        prefix = ".project-agent-workflow/scripts" if generated else "scripts"
+        runtime = INSTALLED_SCRIPTS or ROOT / ("template/" + prefix if generated else prefix)
+        if generated:
+            shutil.copytree(runtime, self.repo / prefix, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        else:
+            spec = importlib.util.spec_from_file_location("maintenance_fixture_supply", ROOT / "scripts/project_workflow/copier_inventory.py")
+            inventory = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = inventory
+            spec.loader.exec_module(inventory)
+            for relative in inventory.SOURCE_REQUIRED:
+                if relative.startswith(("scripts/", "template/.project-agent-workflow/scripts/", "docs/agent/")):
+                    destination = self.repo / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / relative, destination)
+        # These are explicit fixture profile/policy inputs, not replacement C/R actors.
+        for relative in ("scripts/check-external-service-policy.py",
+                         ".codex/agents/change_reviewer.toml", "docs/agent/external-services.yaml"):
+            destination = self.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        hooks = (INSTALLED_SCRIPTS.parent / "hooks" if INSTALLED_SCRIPTS else
+                 ROOT / "template/.project-agent-workflow/hooks" if generated else ROOT / ".codex/hooks")
+        hook_relative = ".project-agent-workflow/hooks" if generated else ".codex/hooks"
+        shutil.copytree(hooks, self.repo / hook_relative, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if not generated:
+            shutil.copytree(ROOT / ".project-agent-workflow/hooks", self.repo / ".project-agent-workflow/hooks",
+                            dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        peer = NativeReviewInputsTest.metadata_peer_source().replace(
+            'Path("metadata-scenario.txt")', 'Path(' + repr(str(self.maintenance_scenario)) + ')')
+        (self.repo / "maintenance-peer.py").write_text(peer)
+        execution = r'''import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+payload = sys.stdin.read()
+configuration = json.loads(Path(CONFIGURATION).read_text())
+session = configuration.get("session") or str(uuid.uuid4())
+final_text = configuration.get("stdout_final_message") or {
+    "no-verdict": "Understood. What would you like me to work on in temp_project?",
+    "verdict-high": "REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.",
+}.get(configuration["scenario"], "REVIEW-VERDICT: none\nOffline local fixture only.")
+transcript_text = configuration.get("transcript_final_message") or "REVIEW-VERDICT: none\nOffline local fixture only."
+print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
+lines = payload.splitlines()
+if len(lines) > 1 and lines[-2].startswith("ReviewPacket: "):
+    run_id = os.environ["CODEX_AGENT_LOG_RUN_ID"]
+    hook = Path.cwd() / HOOK / "agent_log_event.py"
+    prompts = (["not a valid first packet", payload] if configuration["scenario"] == "invalid-first" else [payload])
+    for prompt in prompts:
+        result = subprocess.run([sys.executable, str(hook), "--event", "UserPromptSubmit"],
+            input=json.dumps({"prompt": prompt, "session_id": session}), text=True, capture_output=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+    # Actual harmless local queries accompany explicitly synthetic reviewer/verdict data.
+    for _ in range(3):
+        subprocess.run(["git", "rev-parse", "HEAD"], check=True, stdout=subprocess.DEVNULL)
+    events = Path(".agent-logs") / run_id / "raw/events.jsonl"
+    observed = events.read_bytes()
+    sys.argv = [TEST_FILE, "--installed-scripts", str(Path.cwd() / SCRIPTS)]
+    spec = importlib.util.spec_from_file_location("maintenance_runtime_fixture_data", TEST_FILE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    fixture = module.PlanExecutionStateTest()
+    fixture.repo = Path.cwd()
+    fixture.resource_manifest(run_id, session=session, review_packet_digest=lines[-2].split(": ", 1)[1],
+                              final_message=transcript_text, hook_events=observed)
+padding = int(configuration.get("padding_bytes") or 0)
+while padding > 0:
+    chunk = min(padding, 100000)
+    print(json.dumps({"type": "item.completed", "item": {"type": "command_execution",
+          "aggregated_output": "x" * chunk}}), flush=True)
+    padding -= chunk
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
+      "text": final_text}}), flush=True)
+'''
+        execution = execution.replace("CONFIGURATION", repr(str(self.maintenance_runtime_config))).replace("HOOK", repr(hook_relative))
+        execution = execution.replace("TEST_FILE", repr(str(Path(__file__))))
+        execution = execution.replace("SCRIPTS", repr(prefix))
+        (self.repo / "maintenance-execution.py").write_text(execution)
+        python = shlex.quote(str(Path(sys.executable).resolve()))
+        # Resolve the current checkout at runtime; managed FF/copy never uses a Root actor instead.
+        for name, source in (("app-server", "maintenance-peer.py"), ("exec", "maintenance-execution.py")):
+            (self.repo / name).write_text(f'exec {python} -I -B "$(pwd)/{source}" "$@"\n')
+        with (self.repo / ".git/info/exclude").open("a") as excluded:
+            excluded.write(".venv/\n")
+
+
+    def maintenance_native_environment(self):
+        import pwd
+        environment = dict(os.environ)
+        for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
+            environment.pop(key, None)
+        environment.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, CODEX_HOME=str(self.maintenance_account),
+                           PYTHONDONTWRITEBYTECODE="1")
+        return environment
+
+    def maintenance_prior_capture(self, checkout, base, scope, target, plan):
+        binary = Path(shutil.which("bash", path=os.defpath)).resolve()
+        self.assertEqual(binary.read_bytes()[:4], b"\x7fELF")
+        directory = self.base / "actual-prior-maintenance-native"
+        prefix = self.driver.parent.relative_to(self.repo).as_posix()
+        request = {"schema_version": 1, "task_root": str(checkout), "source_head": base,
+                   "product_scope": scope, "product_diff_digest": target, "plan": plan,
+                   "output_directory": str(directory), "native_run_id": "offline-prior-maintenance",
+                   "native_executable": str(binary), "native_executable_digest": digest(binary.read_bytes()),
+                   "native_account_home": str(self.maintenance_account),
+                   "prompt": "Offline original noncanonical assessment fixture; no repository or external service execution.\n",
+                   "resolution": {"backend": "codex", "capability": "deep_review", "kind": "native_profile",
+                       "process_started": False, "profiles": ["change_reviewer"],
+                       "record_type": "read_only_resolution", "schema_version": 1}}
+        input_ref = self.maintenance_json("actual-prior-maintenance-input", request)
+        source = r'''import importlib.util
+import json
+from pathlib import Path
+import sys
+import time
+
+raw = Path(sys.argv[1]).read_bytes()
+request = json.loads(raw)
+sys.argv = [TEST_FILE, "--installed-scripts", str(Path.cwd() / SCRIPTS)]
+spec = importlib.util.spec_from_file_location("actual_prior_maintenance_actor", TEST_FILE)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+api = module.STATE_MODULE
+helper = api.necessity_repair_validation()
+reader, native, processes = helper.maintenance_native_modules(api)
+root = Path.cwd()
+directory = Path(request["output_directory"])
+environment = native.process_environment(request["native_run_id"], request["native_account_home"])
+with native._authorized_runtime(reader, request["native_executable"], request["native_executable_digest"]) as (descriptor, runtime):
+    runtime["account_home"] = native._account_identity(reader, environment["CODEX_HOME"])
+    profile, profile_digest = native.native_profile(reader, root, request["source_head"])
+    runtime["provider_route"] = native._configured_route(reader, descriptor, runtime, environment, root, profile["model"])
+    authorization = native._local_python(processes, [str(root / SCRIPTS / "check-external-service-policy.py"), "authorize",
+        "openai", "read", "inference.native_review", "--provider-configured", "--task-authorized",
+        "--target", "offline-prior-maintenance-only", "--effect", "ordinary"], root)
+    if authorization.returncode:
+        raise RuntimeError("Actual ordinary offline fixture policy refused: " + authorization.stderr.decode(errors="replace"))
+    directory.mkdir(mode=0o700)
+    payload = request["prompt"].encode()
+    reader.write_new(directory / "request.txt", payload)
+    reader.write_new(directory / "selection.json", reader.canonical(request["resolution"]))
+    reader.write_new(directory / "authorization.stdout", authorization.stdout)
+    reader.write_new(directory / "authorization.stderr", authorization.stderr or b"")
+    record = {"schema_version": 1, "record_type": "parent_owner_directed_independent_installation_review_process",
+              "input_digest": reader.digest(raw), "source_head": request["source_head"],
+              "product_diff_digest": request["product_diff_digest"], "request_digest": reader.digest(payload),
+              "runtime": runtime, "profile": profile, "profile_digest": profile_digest,
+              "started_unix_ns": time.time_ns(), "canonical_receipt": False,
+              "diagnosis_confirmed": False, "product_accepted": False,
+              "named_profile_execution": "not_observed", "provider_resolved_model": "not_observed"}
+    record.update(native._run_native(reader, [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
+        "--model", profile["model"], "-c", "model_reasoning_effort=" + json.dumps(profile["model_reasoning_effort"]),
+        "--json", "--cd", str(root), "-"], runtime_fd=descriptor, runtime=runtime, directory=directory,
+        claim_digest=reader.digest(raw), env=environment, payload=payload, cwd=root))
+    record["finished_unix_ns"] = time.time_ns()
+    reader.write_new(directory / "process.json", reader.canonical(record))
+    reader.sync_directory(directory)
+if record["outcome"] != "completed" or record["exit_status"] != 0:
+    raise RuntimeError("Actual prior offline native process failed")
+'''
+        source = source.replace("TEST_FILE", repr(str(Path(__file__)))).replace("SCRIPTS", repr(prefix))
+        script = self.base / "capture-actual-prior-maintenance.py"
+        self.maintenance_private(script, source.encode())
+        result = subprocess.run([sys.executable, "-I", "-B", str(script), input_ref["path"]],
+            cwd=checkout, env=self.maintenance_native_environment(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        process = directory / "process.json"
+        return {"input": input_ref, "process": {"path": str(process), "digest": digest(process.read_bytes())}}
+
+    def maintenance_supersession_instruction(self, failed_repair, *, failure_digest=None, label=None):
+        work = failed_repair["current_work"]
+        return self.maintenance_json(label or "maintenance-supersession-owner-instruction", {
+            "schema_version": 1, "record_type": "accepted_maintenance_supersession_instruction",
+            "instruction": "Supersede the mechanically failed maintenance review claim once.",
+            "source_genesis_digest": failed_repair["genesis_digest"],
+            "failure_digest": failure_digest or work["failure"]["event_digest"],
+            "classification_digest": work["classification"]["event_digest"]})
+
+    def maintenance_supersession_path_for(self, claim, failed_repair):
+        work = failed_repair["current_work"]
+        identity = {"source_genesis_digest": failed_repair["genesis_digest"],
+                    "failure_digest": work["failure"]["event_digest"],
+                    "classification_digest": work["classification"]["event_digest"]}
+        return claim.parent / ("maintenance-native-supersession-" + canonical_digest(identity)[7:] + ".json")
+
+    def maintenance_supersession_flow(self, *, failed_repair, originals, destination, claim, actual_claim,
+                                      binary, protected, assert_source_held, expected_pins=None):
+        """A no-verdict dispatch is superseded once and recovered by a fresh dispatch."""
+        refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn("stated no verdict", refusal.stderr)
+        self.assertFalse((destination / "correspondence.json").exists())
+        self.assertFalse((destination / "retained-runtime").exists())
+        supersession_path = self.maintenance_supersession_path_for(claim, failed_repair)
+        self.assertFalse(supersession_path.exists())
+        wrong = self.maintenance_supersession_instruction(
+            failed_repair, failure_digest=digest("another stopped failure"),
+            label="maintenance-supersession-wrong-instruction")
+        refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--owner-instruction", wrong["path"],
+            "--owner-instruction-digest", wrong["digest"], check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(supersession_path.exists())
+        instruction = self.maintenance_supersession_instruction(failed_repair)
+        superseded = json.loads(self.cli("maintenance-review-supersede-claim",
+            "--maintenance-originals", originals["path"], "--maintenance-originals-digest", originals["digest"],
+            "--owner-instruction", instruction["path"], "--owner-instruction-digest", instruction["digest"]).stdout)
+        self.assertEqual(superseded["classification"], "reviewer_stated_no_verdict")
+        self.assertEqual(superseded["generation"], 2)
+        self.assertEqual(Path(superseded["supersession"]["path"]), supersession_path)
+        record = json.loads(supersession_path.read_bytes())
+        self.assertEqual(record["superseded_claim"]["digest"], digest(actual_claim))
+        self.assertEqual(record["owner_instruction"], instruction)
+        if expected_pins is not None:
+            self.assertEqual(record["predecessor_adopted_control_commit"], expected_pins[0])
+            self.assertEqual(record["successor_adopted_control_commit"], expected_pins[1])
+        self.assertEqual(claim.read_bytes(), actual_claim)
+        repeated = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+            "--owner-instruction-digest", instruction["digest"], check=False)
+        self.assertNotEqual(repeated.returncode, 0)
+        self.maintenance_runtime_config.write_text(json.dumps({"scenario": "normal", "session": None}))
+        second = self.base / "actual-fresh-maintenance-native-second"
+        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance-second",
+            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+            "--native-account-home", self.maintenance_account, "--evidence-directory", second,
+            "--provider-configured", "--task-authorized"]
+        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        identity = {"source_genesis_digest": failed_repair["genesis_digest"],
+                    "failure_digest": failed_repair["current_work"]["failure"]["event_digest"],
+                    "classification_digest": failed_repair["current_work"]["classification"]["event_digest"],
+                    "predecessor_claim_digest": digest(actual_claim),
+                    "supersession_record_digest": superseded["supersession"]["digest"]}
+        successor_claim = claim.parent / ("maintenance-native-" + canonical_digest(identity)[7:] + ".json")
+        self.assertTrue(successor_claim.is_file())
+        self.assertEqual(claim.read_bytes(), actual_claim)
+        redirected = self.base / "must-not-dispatch-a-third-maintenance-generation"
+        retry = list(arguments); retry[retry.index("--evidence-directory") + 1] = redirected
+        retry[retry.index("--native-run-id") + 1] = "offline-fresh-maintenance-third"
+        self.assertNotEqual(self.cli(*retry, env=self.maintenance_native_environment(), check=False).returncode, 0)
+        self.assertFalse(redirected.exists())
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        assert_source_held()
+        return second
+
+    def maintenance_supersession_same_session_flow(self, *, failed_repair, originals, destination, claim,
+                                                   actual_claim, binary, protected, assert_source_held):
+        """A superseding dispatch that reuses the failed session is refused at acceptance."""
+        refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn("stated no verdict", refusal.stderr)
+        instruction = self.maintenance_supersession_instruction(failed_repair)
+        superseded = json.loads(self.cli("maintenance-review-supersede-claim",
+            "--maintenance-originals", originals["path"], "--maintenance-originals-digest", originals["digest"],
+            "--owner-instruction", instruction["path"], "--owner-instruction-digest", instruction["digest"]).stdout)
+        self.assertEqual(superseded["generation"], 2)
+        self.maintenance_runtime_config.write_text(json.dumps(
+            {"scenario": "normal", "session": "supersede-reused-reviewer-session"}))
+        second = self.base / "actual-fresh-maintenance-native-second"
+        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance-second",
+            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+            "--native-account-home", self.maintenance_account, "--evidence-directory", second,
+            "--provider-configured", "--task-authorized"]
+        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        refused = self.cli("maintenance-review-accept", "--evidence-directory", second, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("reused the failed generation's reviewer session", refused.stderr)
+        self.assertFalse((second / "correspondence.json").exists())
+        self.assertFalse((second / "retained-runtime").exists())
+        self.assertEqual(claim.read_bytes(), actual_claim)
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        assert_source_held()
+
+    def maintenance_nested_transaction(self, *, repair_path, failed_repair, failed_repair_state,
+            held_repair, source_ref, publication, prefix, environment, prepare, commit, publish,
+            select, assert_source_held, mode, target_form="full-index",
+            maintenance_padding=0, maintenance_transcript_final=None):
+        """Actual managed publication and local native protocol; all model semantics remain synthetic."""
+        source_checkout = self.repo
+        core_scope = failed_repair["current_work"]["classification"]["evidence"]["repair_write_scope"]
+        self.assertEqual(core_scope, ["allowed.txt"])
+        scope = [*core_scope, "maintenance-supply.txt"]
+        failed_patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", self.source,
+                                                "--", "allowed.txt"], cwd=source_checkout)
+        assessed_options = (["--binary", "--full-index"] if target_form == "full-index"
+                            else ["--no-ext-diff", "--no-textconv", "--binary"])
+        foreign_patch = subprocess.check_output(["git", "diff", *assessed_options, self.source,
+                                                 "--", "allowed.txt"], cwd=source_checkout)
+        self.assertEqual(digest(failed_patch), failed_repair["current_work"]["failure"]["target_digest"])
+        candidate_ref = self.maintenance_private(self.base / "exact-original-failed-maintenance-source.patch", failed_patch)
+        source_ref_data = {"path": str(failed_repair_state), "digest": digest(failed_repair_state.read_bytes())}
+        journal_path = Path(failed_repair["journal"]["path"])
+        journal_ref = {"path": str(journal_path), "digest": digest(journal_path.read_bytes())}
+        main_owner = self.maintenance_json("maintenance-original-owner", {
+            "source": failed_repair["genesis_digest"], "scope": core_scope,
+            "instruction": "Approve only the classified offline fixture maintenance product.",
+            "proposal": "Preserve the exact stopped failure, requirements and original validation; no source retry or adoption.",
+            "answer": {"maintenance": "explicitly-approved-offline-fixture"}})
+        additional_owner = self.maintenance_json("maintenance-ancillary-owner", {
+            "scope": scope, "extra": "maintenance-supply.txt", "parent": main_owner,
+            "instruction": "Approve only the disclosed additional supply path in the same fixture transaction.",
+            "proposal": "Original classified scope remains unchanged; the additional path needs this separate explicit approval.",
+            "answer": {"ancillary": "explicitly-approved-offline-fixture"}})
+        def owner_binding(reference, *, ancillary=False):
+            return {"original": reference, "scope_field": ["scope"], "instruction_field": ["instruction"],
+                    "proposal_field": ["proposal"], "answer_field": ["answer"],
+                    "affirmative_answer": {"ancillary" if ancillary else "maintenance": "explicitly-approved-offline-fixture"},
+                    "source_genesis_field": None if ancillary else ["source"],
+                    "parent_field": ["parent"] if ancillary else None}
+        plan = "docs/plan/active/005-accepted-maintenance.md"
+        author, author_record = prepare("accepted-maintenance-author", "accepted-maintenance-author-owner", direct=True)
+        source_text = (author / repair_path).read_text()
+        self.assertIn("status: in_progress\n", source_text)
+        (author / repair_path).write_text(source_text.replace("status: in_progress\n", "status: deferred\n"
+            "completion_deferred_reason: hold the original classified failure during separately accepted maintenance\n", 1))
+        maintenance_text = self.repair_proposal_content.replace("status: in_progress\n", "status: deferred\n"
+            "completion_deferred_reason: offline parent-owned first implementation with original source evidence retained\n", 1)
+        maintenance_text = re.sub(r"(?m)^primary_invariant: .+$", "primary_invariant: repair only the classified whitespace prerequisite", maintenance_text, count=1)
+        self.assertIn("write_scope:\n  - allowed.txt\n", maintenance_text)
+        maintenance_text = maintenance_text.replace("write_scope:\n  - allowed.txt\n", "write_scope:\n  - maintenance-supply.txt\n  - allowed.txt\n", 1)
+        (author / plan).write_text(maintenance_text)
+        index = author / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
+                         + "005\t" + plan + "\tdeferred\n")
+        commit(author, "Publish only the exact deferred accepted-maintenance fixture plan")
+        publish("accepted-maintenance-author", "accepted-maintenance-author-owner", author, author_record, direct=True)
+        assert_source_held()
+        for path, original in held_repair.items():
+            self.assertEqual(path.read_bytes(), original)
+        maintenance, managed = prepare(plan, "accepted-maintenance-product-owner")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=maintenance, text=True).strip()
+        (maintenance / "allowed.txt").write_text("maintenance-safe intermediate\n")
+        (maintenance / "maintenance-supply.txt").write_text("explicitly approved fixture supply\n")
+        subprocess.run(["git", "add", "--intent-to-add", "--", *scope], cwd=maintenance, check=True, capture_output=True)
+        patch = subprocess.check_output(["git", "diff", *assessed_options, base, "--", *scope], cwd=maintenance)
+        target = digest(patch)
+        prior = self.maintenance_prior_capture(maintenance, base, scope, target, plan)
+        # Read fixture declarations, not a Root controller substituted for the installed actor.
+        with chdir(maintenance):
+            actor = load_state_module(maintenance / prefix / "plan-execution-state.py")
+            reader = actor.necessity_reconstruction_module()
+            admitted = reader.parse_manifest((maintenance / plan).read_text())
+            focused_commands = reader.items(admitted, "focused_validation")
+            authoritative_commands = reader.items(admitted, "validation")
+        import shlex
+        def validation(label, commands):
+            declared = [{"argv": ["uv", "run", "--locked", *shlex.split(command)], "declared_command": command}
+                        for command in commands]
+            reference, capture = self.maintenance_capture_commands(label, maintenance, declared, {"target": target, "scope": scope})
+            self.assertEqual(capture["exit_status"], 0)
+            return {**reference, "target_field": ["target"], "scope_field": ["scope"]}
+        focused = validation("maintenance-original-focused", focused_commands)
+        authoritative = validation("maintenance-original-authoritative", authoritative_commands)
+        product_commit = commit(maintenance, "Commit only the actual scoped accepted-maintenance fixture product")
+        self.assertEqual(subprocess.check_output(["git", "diff", *assessed_options, base, product_commit,
+                                                 "--", *scope], cwd=maintenance), patch)
+        completed = (maintenance / plan).read_text().replace("- [ ] ", "- [x] ")
+        completed = completed.replace("status: deferred\n", "status: in_progress\n", 1)
+        completed = re.sub(r"(?m)^completion_deferred_reason:.*\n", "", completed)
+        (maintenance / plan).write_text(completed + "- Parent actual original native/capture evidence is complete; publication/retirement remain mandatory.\n")
+        index = maintenance / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace(plan + "\tdeferred", plan + "\tin_progress"))
+        for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+            process = subprocess.run([str(maintenance / prefix / name), plan],
+                cwd=maintenance, env=environment, text=True, capture_output=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
+        rows = (maintenance / "docs/plan/checked.md").read_text().splitlines()
+        archives = [line.split("\t")[1] for line in rows if "\t" in line and line.split("\t")[1].endswith(Path(plan).name)]
+        self.assertEqual(len(archives), 1)
+        archive = archives[0]
+        closing = commit(maintenance, "Close only the accepted-maintenance fixture lifecycle")
+        transport_owner = self.maintenance_json("maintenance-exact-transport-owner", {
+            "source": failed_repair["genesis_digest"], "commit": closing, "source_ref": source_ref,
+            "instruction": "Explicitly authorize this exact no-edit offline local publication transaction only.",
+            "proposal": {"commit": closing, "source_ref": source_ref, "no_new_commit": True,
+                         "no_source_restart_or_operational_permission": True},
+            "answer": {"transport": "explicitly-approved-offline-fixture"}})
+        transport, transported = prepare("accepted-maintenance-exact-transport", "accepted-maintenance-transport-owner", direct=True)
+        advanced = subprocess.run(["git", "merge", "--ff-only", closing], cwd=transport, capture_output=True, text=True)
+        self.assertEqual(advanced.returncode, 0, advanced.stderr)
+        declaration = [{"argv": [sys.executable, "-B", str(transport / prefix / "manage-plan-worktrees.py"),
+            "publish", "--direct-task", "accepted-maintenance-exact-transport", "--owner-id",
+            "accepted-maintenance-transport-owner", "--accepted-commit", closing],
+            "declared_command": "normal exact-owner offline no-edit publication and transport retirement"}]
+        publication_capture, publication_result = self.maintenance_capture_commands("maintenance-normal-publication", transport,
+            declaration, {"owner": transport_owner, "accepted_commit": closing})
+        self.assertEqual(publication_result["exit_status"], 0)
+        self.assertFalse(transport.exists())
+        declaration = [{"argv": [sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+            "retire", plan, "--owner-id", "accepted-maintenance-product-owner"],
+            "declared_command": "normal original accepted-maintenance implementation retirement"}]
+        retirement_capture, retirement_result = self.maintenance_capture_commands("maintenance-normal-retirement", publication,
+            declaration, {"owner": main_owner, "accepted_commit": closing})
+        self.assertEqual(retirement_result["exit_status"], 0)
+        self.assertFalse(maintenance.exists())
+        assert_source_held()
+        for path, original in held_repair.items():
+            self.assertEqual(path.read_bytes(), original)
+        record = {"schema_version": 1, "record_type": "accepted_maintenance_originals",
+            "source_state": source_ref_data, "source_journal": journal_ref, "failed_candidate": candidate_ref,
+            "product": {"base_commit": base, "product_commit": product_commit, "published_commit": closing,
+                        "plan": plan, "checked": archive, "scope": scope, "target_digest": target,
+                        "worktree": str(maintenance), "branch_ref": managed["branch_ref"]},
+            "approval": owner_binding(main_owner),
+            "ancillary_approvals": [{"approval": owner_binding(additional_owner, ancillary=True), "paths_field": ["extra"]}],
+            "focused_validation": focused, "authoritative_validation": authoritative, "prior_assessment": prior,
+            "publication": {"source_ref": source_ref,
+                "publish": {"capture": publication_capture, "cwd": str(transport), "row": 1, "actor_commit": closing},
+                "retire": {"capture": retirement_capture, "cwd": str(publication), "row": 1, "actor_commit": closing},
+                "transport": {"original": transport_owner, "commit_field": ["commit"], "source_ref_field": ["source_ref"],
+                    "source_genesis_field": ["source"], "instruction_field": ["instruction"], "proposal_field": ["proposal"],
+                    "answer_field": ["answer"], "affirmative_answer": {"transport": "explicitly-approved-offline-fixture"}}}}
+        originals = self.maintenance_json("actual-accepted-maintenance-originals", record)
+        select(publication)
+        protected = {path: path.read_bytes() for path in (failed_repair_state, journal_path, self.f.registry)}
+        with chdir(publication):
+            pointer = STATE_MODULE.necessity_index(publication)
+        protected[pointer] = pointer.read_bytes()
+        claim_key = canonical_digest({"source_genesis_digest": failed_repair["genesis_digest"],
+            "failure_digest": failed_repair["current_work"]["failure"]["event_digest"],
+            "classification_digest": failed_repair["current_work"]["classification"]["event_digest"]})
+        claim = failed_repair_state.parent / ("maintenance-native-" + claim_key[7:] + ".json")
+        checked = json.loads(self.cli("maintenance-originals-check", "--maintenance-originals", originals["path"],
+                                     "--maintenance-originals-digest", originals["digest"]).stdout)
+        self.assertTrue(checked["fresh_native_review_required"])
+        self.assertFalse(claim.exists())
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        unsafe_owner = self.maintenance_json("unsafe-maintenance-owner",
+                                             json.loads(Path(main_owner["path"]).read_bytes()))
+        Path(unsafe_owner["path"]).chmod(0o644)
+        for label, mutate in (
+            ("wrong-target", lambda item: item["product"].update(target_digest=digest("another target"))),
+            ("foreign-product-target", lambda item: item["product"].update(target_digest=digest(foreign_patch))),
+            ("unapproved-path", lambda item: item["product"]["scope"].append("unapproved.txt")),
+            ("missing-ancillary", lambda item: item.update(ancillary_approvals=[])),
+            ("foreign-source", lambda item: item["source_state"].update(path=str(self.base / "foreign-source.json"))),
+            ("changed-validation", lambda item: item["authoritative_validation"].update(target_field=["missing-original-target"])),
+            ("wrong-publication", lambda item: item["publication"].update(source_ref="refs/heads/another-source")),
+            ("changed-runtime", lambda item: item["prior_assessment"]["process"].update(digest=digest("changed actual runtime evidence"))),
+            ("changed-retained-history", lambda item: item["source_journal"].update(digest=digest("changed source history"))),
+            ("unsafe-original", lambda item: item["approval"].update(original=unsafe_owner)),
+        ):
+            altered = json.loads(json.dumps(record)); mutate(altered)
+            rejected = self.maintenance_json("rejected-maintenance-" + label, altered)
+            process = self.cli("maintenance-originals-check", "--maintenance-originals", rejected["path"],
+                               "--maintenance-originals-digest", rejected["digest"], check=False)
+            self.assertNotEqual(process.returncode, 0, label)
+            self.assertFalse(claim.exists())
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        config = {"scenario": mode, "session": "nested-repair-independent-diagnosis" if mode == "reuse-session" else None}
+        if mode in ("supersede", "supersede-pin-advance"):
+            config["scenario"] = "no-verdict"
+        elif mode == "supersede-verdict":
+            config["scenario"] = "verdict-high"
+        elif mode == "supersede-same-session":
+            config["scenario"] = "no-verdict"
+            config["session"] = "supersede-reused-reviewer-session"
+        if maintenance_padding:
+            config["padding_bytes"] = maintenance_padding
+        if maintenance_transcript_final is not None:
+            config["transcript_final_message"] = maintenance_transcript_final
+        self.maintenance_runtime_config.write_text(json.dumps(config))
+        binary = Path(shutil.which("bash", path=os.defpath)).resolve()
+        destination = self.base / "actual-fresh-maintenance-native"
+        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance",
+            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+            "--native-account-home", self.maintenance_account, "--evidence-directory", destination,
+            "--provider-configured", "--task-authorized"]
+        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+        diagnostics = {}
+        if dispatched.returncode:
+            for name in ("process.json", "stderr.txt", "stdout.jsonl"):
+                path = destination / name
+                if path.is_file():
+                    diagnostics[name] = path.read_text(errors="replace")
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr + "\n" + json.dumps(diagnostics, sort_keys=True))
+        self.assertTrue(claim.is_file())
+        actual_claim = claim.read_bytes()
+        if mode == "supersede-verdict":
+            refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+            self.assertNotEqual(refusal.returncode, 0)
+            self.assertIn("findings remain unresolved", refusal.stderr)
+            self.assertFalse((destination / "correspondence.json").exists())
+            instruction = self.maintenance_supersession_instruction(failed_repair)
+            refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+                "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+                "--owner-instruction-digest", instruction["digest"], check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
+            self.assertEqual(claim.read_bytes(), actual_claim)
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+            assert_source_held()
+            return False
+        if mode == "supersede-same-session":
+            self.maintenance_supersession_same_session_flow(
+                failed_repair=failed_repair, originals=originals, destination=destination,
+                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                assert_source_held=assert_source_held)
+            return False
+        if mode == "supersede-pin-advance":
+            def advance_adoption_pin(label):
+                adoption, adoption_record = prepare(label, label + "-owner", direct=True)
+                subprocess.run(["git", "commit", "--allow-empty", "-qm",
+                                "Advance only the offline maintenance adoption target"],
+                               cwd=adoption, check=True, capture_output=True)
+                target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=adoption, text=True).strip()
+                advanced_path = adoption / "docs/agent/delegation-policy.json"
+                advanced_policy = json.loads(advanced_path.read_bytes())
+                advanced_policy["controller_adoption_commit"] = target
+                advanced_path.write_text(json.dumps(advanced_policy))
+                commit(adoption, "Publish only the advanced offline maintenance adoption pin")
+                publish(label, label + "-owner", adoption, adoption_record, direct=True)
+                return target
+            predecessor_pin = json.loads(actual_claim)["packet"]["adopted_control_commit"]
+            successor_pin = advance_adoption_pin("maintenance-adoption-advance-one")
+            self.assertNotEqual(successor_pin, predecessor_pin)
+            # Rewriting the retained packet's pin to the advanced value
+            # breaks the claim's packet-digest binding, so supersession
+            # refuses and writes no record; the original claim is restored
+            # byte for byte before the genuine supersession below.
+            forged = json.loads(actual_claim)
+            forged["packet"]["adopted_control_commit"] = successor_pin
+            claim.write_bytes((json.dumps(forged, sort_keys=True, indent=2) + "\n").encode())
+            try:
+                instruction = self.maintenance_supersession_instruction(
+                    failed_repair, label="maintenance-supersession-forged-claim-instruction")
+                refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+                    "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+                    "--owner-instruction-digest", instruction["digest"], check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
+            finally:
+                claim.write_bytes(actual_claim)
+            destination = self.maintenance_supersession_flow(
+                failed_repair=failed_repair, originals=originals, destination=destination,
+                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                assert_source_held=assert_source_held,
+                expected_pins=(predecessor_pin, successor_pin))
+            # Adoption advances once more after the superseding dispatch;
+            # the acceptance below still verifies the second generation
+            # under its own recorded pin (the symmetric substitution).
+            advance_adoption_pin("maintenance-adoption-advance-two")
+        elif mode == "supersede":
+            destination = self.maintenance_supersession_flow(
+                failed_repair=failed_repair, originals=originals, destination=destination,
+                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                assert_source_held=assert_source_held)
+        elif mode != "normal":
+            refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+            self.assertNotEqual(refusal.returncode, 0)
+            self.assertFalse((destination / "correspondence.json").exists())
+            self.assertFalse((destination / "retained-runtime").exists())
+            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+            redirected = self.base / "must-not-resend-maintenance"
+            retry = list(arguments); retry[retry.index("--evidence-directory") + 1] = redirected
+            self.assertNotEqual(self.cli(*retry, env=self.maintenance_native_environment(), check=False).returncode, 0)
+            self.assertFalse(redirected.exists())
+            self.assertEqual(claim.read_bytes(), actual_claim)
+            assert_source_held()
+            return False
+        accepted = json.loads(self.cli("maintenance-review-accept", "--evidence-directory", destination).stdout)["correspondence"]
+        self.maintenance_correspondence = accepted
+        with chdir(publication):
+            registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
+        correspondence = json.loads(Path(accepted["path"]).read_bytes())
+        self.assertEqual(correspondence["core"]["observed_counts"],
+                         {"review_requests": 2 if mode in ("supersede", "supersede-pin-advance") else 1,
+                          "formal_reviews": 1})
+        entry = registry["reviewers"][correspondence["core"]["reviewer_session_digest"]]
+        self.assertEqual(entry["record_type"], "accepted_maintenance_review_admission")
+        self.assertNotIn("execution_genesis_digest", entry)
+        self.assertEqual({path: path.read_bytes() for path in protected if path != self.f.registry},
+                         {path: raw for path, raw in protected.items() if path != self.f.registry})
+        registry_after = self.f.registry.read_bytes()
+        self.cli("maintenance-review-accept", "--evidence-directory", destination)
+        self.assertEqual(self.f.registry.read_bytes(), registry_after)
+        activation, prepared = prepare("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", direct=True)
+        text = (activation / repair_path).read_text().replace("status: deferred\n", "status: in_progress\n", 1)
+        text = re.sub(r"(?m)^completion_deferred_reason:.*\n", "", text)
+        (activation / repair_path).write_text(text)
+        index = activation / "docs/plan/plan.md"
+        index.write_text(index.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+        commit(activation, "Activate only the unchanged original repair with actual accepted-maintenance correspondence")
+        publish("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", activation, prepared, direct=True)
+        failed_product = (source_checkout / "allowed.txt").read_bytes()
+        subprocess.run(["git", "stash", "push", "-m", "Retain the exact classified maintenance-source candidate", "--", "allowed.txt"],
+                       cwd=source_checkout, check=True, capture_output=True)
+        retained = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source_checkout, text=True).strip()
+        self.assertEqual(subprocess.check_output(["git", "show", retained + ":allowed.txt"], cwd=source_checkout), failed_product)
+        advanced = subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source_checkout, capture_output=True, text=True)
+        self.assertEqual(advanced.returncode, 0, advanced.stderr)
+        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-plan-worktrees.py"),
+            "resume", repair_path, "--owner-id", "versioned-repair-owner"], cwd=source_checkout,
+            env=environment, capture_output=True, text=True)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        select(source_checkout)
+        self.state, self.lifecycle, self.run_id = self.base / "fresh-maintenance-source.json", self.base / "fresh-maintenance-lifecycle.json", "actual-fresh-maintenance-source"
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_checkout, text=True).strip()
+        init_arguments = ["init", self.state, "--run-id", self.run_id, "--plan", repair_path,
+            "--plan-digest", digest((source_checkout / repair_path).read_bytes()), "--source-head", self.source,
+            "--primary-invariant-digest", failed_repair["primary_invariant_digest"], "--lifecycle-state", self.lifecycle,
+            "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+            "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source,
+            "--maintenance-correspondence", accepted["path"], "--maintenance-correspondence-digest", accepted["digest"]]
+        plan_path = source_checkout / repair_path
+        plan_bytes = plan_path.read_bytes()
+        registry_before_resume = self.f.registry.read_bytes()
+        for label, changed in (
+            ("requirements", plan_bytes.replace(b"acceptance:\n", b"acceptance:\n  - Replace an original requirement without owner authority.\n", 1)),
+            ("validation", plan_bytes.replace(b"validation:\n", b"validation:\n  - false\n", 1)),
+            ("scope", plan_bytes.replace(b"write_scope:\n", b"write_scope:\n  - unauthorized.txt\n", 1)),
+        ):
+            self.assertNotEqual(changed, plan_bytes)
+            plan_path.write_bytes(changed)
+            try:
+                attempted = list(init_arguments)
+                attempted[attempted.index("--plan-digest") + 1] = digest(changed)
+                refusal = self.cli(*attempted, check=False)
+                self.assertNotEqual(refusal.returncode, 0, label)
+                self.assertFalse(self.state.exists())
+                self.assertFalse(self.lifecycle.exists())
+                self.assertEqual(pointer.read_bytes(), protected[pointer])
+                self.assertEqual(failed_repair_state.read_bytes(), protected[failed_repair_state])
+                self.assertEqual(journal_path.read_bytes(), protected[journal_path])
+                self.assertEqual(self.f.registry.read_bytes(), registry_before_resume)
+            finally:
+                plan_path.write_bytes(plan_bytes)
+        self.cli(*init_arguments)
+        fresh = self.snapshot()
+        self.assertEqual(fresh["prior_execution"]["genesis_digest"], failed_repair["genesis_digest"])
+        self.assertEqual(fresh["prior_execution"]["transition"]["kind"], "accepted_maintenance_resume")
+        self.assertEqual(failed_repair_state.read_bytes(), protected[failed_repair_state])
+        self.assertEqual(journal_path.read_bytes(), protected[journal_path])
+        self.assertEqual(fresh["prior_execution"]["cumulative_known"]["formal_reviews"],
+            failed_repair["current_work"]["formal_reviews"] + failed_repair["prior_execution"]["cumulative_known"]["formal_reviews"] + 1)
+        self.assertEqual(fresh["execution_policy"]["value"]["unknown_historical_consumption"],
+                         failed_repair["execution_policy"]["value"]["unknown_historical_consumption"])
+        assert_source_held()
+        return True
 
     def seed_legacy_repair_control(self, scripts):
         """An executable offline compatibility baseline, not a released-version claim."""
@@ -14656,6 +15225,30 @@ class NecessityExecutionTest(unittest.TestCase):
         self.addCleanup(Path(str(pointer) + ".lock").unlink, missing_ok=True)
         return guard
 
+    def test_necessity_admission_refuses_unassigned_verification_before_effects(self):
+        self.setup_policy()
+        record = json.dumps({"acceptance_sha256": digest("Test acceptance."),
+                             "reason": "Live integration verification is not designed."})
+        text = self.f.plan.read_text()
+        self.assertIn("\n## Tasks\n", text)
+        self.f.plan.write_text(text.replace(
+            "\n## Tasks\n", f"validation_witness_unassigned:\n  - {record}\n\n## Tasks\n", 1))
+        self.source = self.commit("Publish pending verification")
+        refused = self.initialize(check=False)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("unassigned verification", refused.stderr)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+        prepared = self.cli("prepare-parent-direct", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry,
+            "--continuation-registry", self.base / "unused-unassigned-continuations.jsonl",
+            check=False)
+        self.assertNotEqual(prepared.returncode, 0, prepared.stdout)
+        self.assertIn("unassigned verification", prepared.stderr)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+
     def test_serial_file_edit_startup_rejects_guard_drift_before_callbacks(self):
         self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
                           validation=["git diff --check"], single=True)
@@ -14840,9 +15433,15 @@ class NecessityExecutionTest(unittest.TestCase):
         child = child.replace("  -  docs/plan/active/001-test.md\n", "")
         self.f.child_plan.write_text(child)
         for plan in (self.f.plan, self.f.child_plan):
-            plan.write_text(re.sub(
+            text = re.sub(
                 r"(?m)^((?:focused_)?validation:)\n  - true\n",
-                r"\1\n  - git diff --check\n", plan.read_text()))
+                r"\1\n  - git diff --check\n", plan.read_text())
+            if not managed:
+                text = text.replace(
+                    "required_specs:\n  - AGENTS.md\n",
+                    "required_specs:\n  - AGENTS.md\n"
+                    "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n", 1)
+            plan.write_text(text)
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nid\tpath\tstatus\n"
             "001\tdocs/plan/active/001-test.md\tin_progress\n"
@@ -14886,6 +15485,7 @@ class NecessityExecutionTest(unittest.TestCase):
             self.addCleanup(path.unlink, missing_ok=True)
         manager = group.worktree_manager()
         identity = manager.repository_identity(self.repo)
+        metadata_before = {}
         ownership = None
         for member in members:
             paths = manager.metadata_paths(identity, {"kind": "plan",
@@ -14893,13 +15493,74 @@ class NecessityExecutionTest(unittest.TestCase):
             for label, path in paths.items():
                 if label != "directory":
                     self.addCleanup(path.unlink, missing_ok=True)
+                    metadata_before[path] = (
+                        (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                        if path.exists() else None)
             if member["plan_id"] == "001":
                 ownership = paths["record"]
+        workflow = self.repo / (
+            ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md" if managed
+            else "docs/agent/SPEC_PLAN_WORKFLOW.md")
+        workflow_before = workflow.read_bytes(), stat.S_IMODE(workflow.stat().st_mode)
+        description_before = description.read_bytes()
+        source_target = self.repo / "allowed.txt"
+        source_target_before = source_target.read_bytes(), stat.S_IMODE(source_target.stat().st_mode)
+        alias = self.base / "unsafe-required-spec"
+        initialization_arguments = [
+            sys.executable, str(group_script), "group-init", str(state_path),
+            "--group-description", description_label, "--target-ref", source_ref,
+            "--integration-session-id", "startup-integrator",
+            "--integration-session-pid", str(os.getppid()),
+        ]
+        for invalid in ("oversized-description", "oversized-spec", "symlink-spec", "hardlinked-spec"):
+            with self.subTest(invalid_group_input=invalid):
+                try:
+                    if invalid == "oversized-description":
+                        description.write_bytes(description_before + b" " * (64 * 1024))
+                    elif invalid == "oversized-spec":
+                        workflow.write_bytes(workflow_before[0] + b" " * (512 * 1024))
+                    elif invalid == "symlink-spec":
+                        alias.write_bytes(workflow_before[0])
+                        workflow.unlink()
+                        workflow.symlink_to(alias)
+                    else:
+                        os.link(workflow, alias)
+                    subprocess.run(
+                        ["git", "add", "--", description_label, workflow.relative_to(self.repo).as_posix()],
+                        cwd=self.repo, check=True)
+                    subprocess.run(
+                        ["git", "commit", "--allow-empty", "-qm", f"Publish invalid group input {invalid}"],
+                        cwd=self.repo, check=True)
+                    invalid_head = subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+                    refused = subprocess.run(
+                        [*initialization_arguments, "--start-commit", invalid_head],
+                        cwd=self.repo, text=True, capture_output=True,
+                        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+                    self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                    self.assertFalse(state_path.exists())
+                    for path, original in metadata_before.items():
+                        observed = ((path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                                    if path.exists() else None)
+                        self.assertEqual(observed, original)
+                    self.assertEqual(
+                        (source_target.read_bytes(), stat.S_IMODE(source_target.stat().st_mode)),
+                        source_target_before)
+                finally:
+                    workflow.unlink(missing_ok=True)
+                    alias.unlink(missing_ok=True)
+                    workflow.write_bytes(workflow_before[0])
+                    workflow.chmod(workflow_before[1])
+                    description.write_bytes(description_before)
+                    subprocess.run(
+                        ["git", "add", "--", description_label, workflow.relative_to(self.repo).as_posix()],
+                        cwd=self.repo, check=True)
+                    subprocess.run(
+                        ["git", "commit", "--allow-empty", "-qm", "Restore valid group inputs"],
+                        cwd=self.repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         initialized = subprocess.run(
-            [sys.executable, str(group_script), "group-init", str(state_path),
-             "--group-description", description_label, "--target-ref", source_ref,
-             "--start-commit", head, "--integration-session-id", "startup-integrator",
-             "--integration-session-pid", str(os.getppid())],
+            [*initialization_arguments, "--start-commit", head],
             cwd=self.repo, text=True, capture_output=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
@@ -16825,7 +17486,8 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(recovered["observed_consumption"]["formal_reviews"], 11)
 
     def exercise_versioned_repair_metadata_composition(
-            self, *, generated=False, nested_repair=False, readopt_accepted_history=False):
+            self, *, generated=False, nested_repair=False, readopt_accepted_history=False, maintenance_mode=None,
+            maintenance_target_form="full-index", maintenance_padding=0, maintenance_transcript_final=None):
         """Real managed publication/recovery; all reviewer receipts are offline fixtures."""
         global STATE_MODULE
         original_api = STATE_MODULE
@@ -16834,6 +17496,9 @@ class NecessityExecutionTest(unittest.TestCase):
         helper_relative = "repair_validation.py" if generated else "project_workflow/repair_validation.py"
         installed = {relative: (runtime / relative).read_bytes()
                      for relative in ("restructure-plan.py", helper_relative)}
+        if maintenance_mode is not None:
+            nested_repair = True
+            self.maintenance_native_support(generated=generated)
         context = self.promoted_worktree_fixture(generated=generated, legacy_repair_control=True,
                                                  large_repair_source=True)
         if nested_repair:
@@ -17075,88 +17740,97 @@ class NecessityExecutionTest(unittest.TestCase):
             held_repair = {path: path.read_bytes() for path in (
                 repair / repair_path, repair / "docs/plan/plan.md", repair / "allowed.txt",
                 Path(repair_record["record"]))}
-            subrepair_path = "docs/plan/active/005-subrepair.md"
-            declaration, prepared = prepare("nested-subrepair-declaration", "nested-subrepair-author", direct=True)
-            (declaration / repair_path).write_text(reader.repair_metadata_content(
-                (declaration / repair_path).read_text(), subrepair_path, checked=False,
-                reason="the confirmed repair failure needs its independently classified subrepair"))
-            subrepair_text = re.sub(
-                r"(?m)^primary_invariant: .+$", "primary_invariant: the subrepair preserves its own distinct product condition",
-                self.repair_proposal_content, count=1)
-            (declaration / subrepair_path).write_text(subrepair_text)
-            active = declaration / "docs/plan/plan.md"
-            active.write_text(active.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
-                              + "005\t" + subrepair_path + "\tin_progress\n")
-            commit(declaration, "Publish the classified repair's own independent subrepair")
-            publish("nested-subrepair-declaration", "nested-subrepair-author", declaration, prepared, direct=True)
-            subrepair, prepared = prepare(subrepair_path, "nested-subrepair-owner")
-            select(subrepair)
-            self.initialize_plan(subrepair_path, "actual-nested-independent-subrepair")
-            self.assertEqual(self.snapshot()["prior_execution"]["transition"]["source_genesis_digest"],
-                             failed_repair["genesis_digest"])
-            (subrepair / "allowed.txt").write_text("the actual subrepair product\n")
-            self.route()
-            self.review(session="nested-subrepair-offline-clearing")
-            subrepair_archive = self.accept_and_archive(subrepair_path)
-            accepted_subrepair, subrepair_state = self.snapshot(), self.state
-            protected[subrepair_state] = subrepair_state.read_bytes()
-            publish(subrepair_path, "nested-subrepair-owner", subrepair, prepared)
-            for path, original in held_repair.items():
-                self.assertEqual(path.read_bytes(), original, str(path))
-            assert_source_held()
-            # A checked repair need not be the immediately preceding execution.
-            unrelated_path = "docs/plan/active/006-intervening.md"
-            declaration, prepared = prepare("nested-intervening-declaration", "nested-intervening-author", direct=True)
-            (declaration / repair_path).write_text(
-                (declaration / repair_path).read_text().replace(subrepair_path, subrepair_archive))
-            (declaration / unrelated_path).write_text(re.sub(
-                r"(?m)^primary_invariant: .+$", "primary_invariant: preserve independently accepted intervening work",
-                self.repair_proposal_content, count=1))
-            active = declaration / "docs/plan/plan.md"
-            active.write_text(active.read_text() + "006\t" + unrelated_path + "\tin_progress\n")
-            commit(declaration, "Publish unrelated work without reopening either stopped source")
-            publish("nested-intervening-declaration", "nested-intervening-author", declaration, prepared, direct=True)
-            unrelated, prepared = prepare(unrelated_path, "nested-intervening-owner")
-            select(unrelated)
-            self.initialize_plan(unrelated_path, "actual-intervening-accepted-work")
-            (unrelated / "allowed.txt").write_text("independently accepted intervening product\n")
-            self.route()
-            self.review(session="nested-intervening-offline-clearing")
-            self.accept_and_archive(unrelated_path)
-            accepted_unrelated = self.snapshot()
-            unrelated_state = self.state
-            publish(unrelated_path, "nested-intervening-owner", unrelated, prepared)
-            activation, prepared = prepare("nested-repair-activation", "nested-repair-activation-owner", direct=True)
-            (activation / repair_path).write_text(reader.repair_metadata_content(
-                (activation / repair_path).read_text(), subrepair_archive, checked=True))
-            active = activation / "docs/plan/plan.md"
-            active.write_text(active.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
-            commit(activation, "Activate only the unchanged repair with its checked subrepair")
-            publish("nested-repair-activation", "nested-repair-activation-owner", activation, prepared, direct=True)
-            for path, original in held_repair.items():
-                self.assertEqual(path.read_bytes(), original, str(path))
-            failed_product = (repair / "allowed.txt").read_bytes()
-            subprocess.run(["git", "stash", "push", "-m", "Preserve the classified failed repair", "--", "allowed.txt"],
-                           cwd=repair, check=True, capture_output=True)
-            repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
-            self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
-            subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
-            resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
-                "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
-            self.assertEqual(resumed.returncode, 0, resumed.stderr)
-            select(repair)
-            self.initialize_plan(repair_path, "actual-fresh-same-repair-after-checked-subrepair")
-            fresh_repair = self.snapshot()
-            self.assertEqual(fresh_repair["prior_execution"]["genesis_digest"], accepted_unrelated["genesis_digest"])
-            self.assertEqual(fresh_repair["prior_execution"]["transition"]["source_genesis_digest"],
-                             failed_repair["genesis_digest"])
-            self.assertEqual(fresh_repair["prior_execution"]["transition"]["repair_genesis_digest"],
-                             accepted_subrepair["genesis_digest"])
-            self.assertNotEqual(fresh_repair["primary_invariant_digest"], stopped["primary_invariant_digest"])
-            self.assertNotEqual(fresh_repair["primary_invariant_digest"], accepted_subrepair["primary_invariant_digest"])
-            self.assertGreaterEqual(fresh_repair["prior_execution"]["cumulative_known"]["formal_reviews"],
-                                    failed_repair["current_work"]["formal_reviews"])
-            assert_source_held()
+            if maintenance_mode is not None:
+                if not self.maintenance_nested_transaction(repair_path=repair_path, failed_repair=failed_repair,
+                        failed_repair_state=failed_repair_state, held_repair=held_repair, source_ref=source_ref,
+                        publication=publication, prefix=prefix, environment=environment, prepare=prepare, commit=commit,
+                        publish=publish, select=select, assert_source_held=assert_source_held, mode=maintenance_mode,
+                        target_form=maintenance_target_form, maintenance_padding=maintenance_padding,
+                        maintenance_transcript_final=maintenance_transcript_final):
+                    return
+            else:
+                subrepair_path = "docs/plan/active/005-subrepair.md"
+                declaration, prepared = prepare("nested-subrepair-declaration", "nested-subrepair-author", direct=True)
+                (declaration / repair_path).write_text(reader.repair_metadata_content(
+                    (declaration / repair_path).read_text(), subrepair_path, checked=False,
+                    reason="the confirmed repair failure needs its independently classified subrepair"))
+                subrepair_text = re.sub(
+                    r"(?m)^primary_invariant: .+$", "primary_invariant: the subrepair preserves its own distinct product condition",
+                    self.repair_proposal_content, count=1)
+                (declaration / subrepair_path).write_text(subrepair_text)
+                active = declaration / "docs/plan/plan.md"
+                active.write_text(active.read_text().replace(repair_path + "\tin_progress", repair_path + "\tdeferred")
+                                  + "005\t" + subrepair_path + "\tin_progress\n")
+                commit(declaration, "Publish the classified repair's own independent subrepair")
+                publish("nested-subrepair-declaration", "nested-subrepair-author", declaration, prepared, direct=True)
+                subrepair, prepared = prepare(subrepair_path, "nested-subrepair-owner")
+                select(subrepair)
+                self.initialize_plan(subrepair_path, "actual-nested-independent-subrepair")
+                self.assertEqual(self.snapshot()["prior_execution"]["transition"]["source_genesis_digest"],
+                                 failed_repair["genesis_digest"])
+                (subrepair / "allowed.txt").write_text("the actual subrepair product\n")
+                self.route()
+                self.review(session="nested-subrepair-offline-clearing")
+                subrepair_archive = self.accept_and_archive(subrepair_path)
+                accepted_subrepair, subrepair_state = self.snapshot(), self.state
+                protected[subrepair_state] = subrepair_state.read_bytes()
+                publish(subrepair_path, "nested-subrepair-owner", subrepair, prepared)
+                for path, original in held_repair.items():
+                    self.assertEqual(path.read_bytes(), original, str(path))
+                assert_source_held()
+                # A checked repair need not be the immediately preceding execution.
+                unrelated_path = "docs/plan/active/006-intervening.md"
+                declaration, prepared = prepare("nested-intervening-declaration", "nested-intervening-author", direct=True)
+                (declaration / repair_path).write_text(
+                    (declaration / repair_path).read_text().replace(subrepair_path, subrepair_archive))
+                (declaration / unrelated_path).write_text(re.sub(
+                    r"(?m)^primary_invariant: .+$", "primary_invariant: preserve independently accepted intervening work",
+                    self.repair_proposal_content, count=1))
+                active = declaration / "docs/plan/plan.md"
+                active.write_text(active.read_text() + "006\t" + unrelated_path + "\tin_progress\n")
+                commit(declaration, "Publish unrelated work without reopening either stopped source")
+                publish("nested-intervening-declaration", "nested-intervening-author", declaration, prepared, direct=True)
+                unrelated, prepared = prepare(unrelated_path, "nested-intervening-owner")
+                select(unrelated)
+                self.initialize_plan(unrelated_path, "actual-intervening-accepted-work")
+                (unrelated / "allowed.txt").write_text("independently accepted intervening product\n")
+                self.route()
+                self.review(session="nested-intervening-offline-clearing")
+                self.accept_and_archive(unrelated_path)
+                accepted_unrelated = self.snapshot()
+                unrelated_state = self.state
+                publish(unrelated_path, "nested-intervening-owner", unrelated, prepared)
+                activation, prepared = prepare("nested-repair-activation", "nested-repair-activation-owner", direct=True)
+                (activation / repair_path).write_text(reader.repair_metadata_content(
+                    (activation / repair_path).read_text(), subrepair_archive, checked=True))
+                active = activation / "docs/plan/plan.md"
+                active.write_text(active.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+                commit(activation, "Activate only the unchanged repair with its checked subrepair")
+                publish("nested-repair-activation", "nested-repair-activation-owner", activation, prepared, direct=True)
+                for path, original in held_repair.items():
+                    self.assertEqual(path.read_bytes(), original, str(path))
+                failed_product = (repair / "allowed.txt").read_bytes()
+                subprocess.run(["git", "stash", "push", "-m", "Preserve the classified failed repair", "--", "allowed.txt"],
+                               cwd=repair, check=True, capture_output=True)
+                repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
+                self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
+                subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
+                resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
+                    "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                select(repair)
+                self.initialize_plan(repair_path, "actual-fresh-same-repair-after-checked-subrepair")
+                fresh_repair = self.snapshot()
+                self.assertEqual(fresh_repair["prior_execution"]["genesis_digest"], accepted_unrelated["genesis_digest"])
+                self.assertEqual(fresh_repair["prior_execution"]["transition"]["source_genesis_digest"],
+                                 failed_repair["genesis_digest"])
+                self.assertEqual(fresh_repair["prior_execution"]["transition"]["repair_genesis_digest"],
+                                 accepted_subrepair["genesis_digest"])
+                self.assertNotEqual(fresh_repair["primary_invariant_digest"], stopped["primary_invariant_digest"])
+                self.assertNotEqual(fresh_repair["primary_invariant_digest"], accepted_subrepair["primary_invariant_digest"])
+                self.assertGreaterEqual(fresh_repair["prior_execution"]["cumulative_known"]["formal_reviews"],
+                                        failed_repair["current_work"]["formal_reviews"])
+                assert_source_held()
         (repair / "allowed.txt").write_text("repaired\n")
         self.route()
         self.review(session="versioned-independent-repair-offline-clearing")
@@ -17264,14 +17938,17 @@ class NecessityExecutionTest(unittest.TestCase):
                 self.assertEqual(source_pointer.read_bytes(), pointer_before_activation)
                 assert_source_held()
             wrong = json.loads(json.dumps(spec_value))
-            wrong["repair"]["repair_execution_state"] = str(subrepair_state)
-            refused_nested_proof("accepted-descendant-is-not-the-required-repair", wrong)
+            wrong["repair"]["repair_execution_state"] = str(subrepair_state if maintenance_mode is None else failed_repair_state)
+            refused_nested_proof("accepted-descendant-is-not-the-required-repair" if maintenance_mode is None
+                                 else "unaccepted-original-is-not-the-required-repair", wrong)
             for label, changed in (
                 ("source-invariant", re.sub(r"(?m)^primary_invariant: .+$",
                                            "primary_invariant: an unauthorized replacement invariant",
                                            activation_before.decode(), count=1)),
                 ("source-scope", activation_before.decode().replace(
                     "write_scope:\n", "write_scope:\n  - unauthorized.txt\n", 1)),
+                ("source-validation", activation_before.decode().replace(
+                    "\nvalidation:\n", "\nvalidation:\n  - false\n", 1)),
             ):
                 self.assertNotEqual(changed.encode(), activation_before)
                 (receiver / source_path).write_text(changed)
@@ -17303,15 +17980,32 @@ class NecessityExecutionTest(unittest.TestCase):
             finally:
                 registry.unlink(missing_ok=True)
                 original_registry.rename(registry)
-            checked_subrepair = receiver / subrepair_archive
-            checked_bytes = checked_subrepair.read_bytes()
-            changed_checked = checked_bytes.replace(b"status: checked", b"status: in_progress", 1)
-            self.assertNotEqual(changed_checked, checked_bytes)
-            checked_subrepair.write_bytes(changed_checked)
-            try:
-                refused_nested_proof("changed-checked-subrepair-publication", spec_value)
-            finally:
-                checked_subrepair.write_bytes(checked_bytes)
+            if maintenance_mode is None:
+                checked_subrepair = receiver / subrepair_archive
+                checked_bytes = checked_subrepair.read_bytes()
+                changed_checked = checked_bytes.replace(b"status: checked", b"status: in_progress", 1)
+                self.assertNotEqual(changed_checked, checked_bytes)
+                checked_subrepair.write_bytes(changed_checked)
+                try:
+                    refused_nested_proof("changed-checked-subrepair-publication", spec_value)
+                finally:
+                    checked_subrepair.write_bytes(checked_bytes)
+            else:
+                receipt_path = Path(self.maintenance_correspondence["path"])
+                receipt_bytes = receipt_path.read_bytes()
+                unavailable_receipt = receipt_path.with_name(receipt_path.name + ".unavailable-for-R")
+                receipt_path.rename(unavailable_receipt)
+                try:
+                    refused_nested_proof("missing-accepted-maintenance-correspondence", spec_value)
+                finally:
+                    unavailable_receipt.rename(receipt_path)
+                changed_receipt = json.loads(receipt_bytes)
+                changed_receipt["core"]["original_failure_digest"] = digest("a foreign failed operation")
+                receipt_path.write_text(json.dumps(changed_receipt))
+                try:
+                    refused_nested_proof("changed-accepted-maintenance-correspondence", spec_value)
+                finally:
+                    receipt_path.write_bytes(receipt_bytes)
             assert_source_held()
         exercise_metadata_recovery(activation_reader, receiver, activation_request, spec_value,
                                    [source_state, repair_state], activation_before)
@@ -17400,7 +18094,9 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=publication), candidate)
         runtime_states = [context["predecessor_state"], source_state, repair_state, self.state]
         if nested_repair:
-            runtime_states.extend((failed_repair_state, subrepair_state, unrelated_state))
+            runtime_states.append(failed_repair_state)
+            if maintenance_mode is None:
+                runtime_states.extend((subrepair_state, unrelated_state))
         unavailable = [source_pointer, self.f.registry]
         for state_path in runtime_states:
             runtime = json.loads(state_path.read_bytes())
@@ -17467,6 +18163,1140 @@ class NecessityExecutionTest(unittest.TestCase):
         verified = subprocess.run([sys.executable, str(final_observer / prefix / "restructure-plan.py"), "--verify"],
                                   cwd=final_observer, text=True, capture_output=True, env=environment)
         self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_accepted_maintenance_source_reaches_versioned_dependent(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
+
+    def test_accepted_maintenance_rejects_invalid_first_packet_without_resend(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="invalid-first")
+
+    def test_accepted_maintenance_rejects_reused_global_reviewer_session(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="reuse-session")
+
+    def test_accepted_maintenance_originals_accept_abbreviated_assessment_target(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
+            maintenance_target_form="abbreviated")
+
+    def test_accepted_maintenance_accepts_stdout_above_one_mib(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
+            maintenance_padding=1_300_000)
+
+    def test_accepted_maintenance_verdict_comes_from_captured_stdout_not_transcript(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
+            maintenance_transcript_final="REVIEW-VERDICT: High\nThe transcript copy alone would refuse this acceptance.")
+
+    def test_accepted_maintenance_supersession_recovers_no_verdict_dispatch(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede")
+
+    def test_accepted_maintenance_supersession_recovers_across_adoption_advancement(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-pin-advance")
+
+    def test_accepted_maintenance_supersession_refuses_stated_verdict(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-verdict")
+
+    def test_accepted_maintenance_supersession_refuses_reused_reviewer_session(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-same-session")
+
+    def load_native_review_execution_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "native_review_execution.py",
+                      STATE_SCRIPT.parent / "native_review_execution.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("native_review_execution_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_native_capture_and_acceptance_bounds_agree(self):
+        api = STATE_MODULE
+        native = self.load_native_review_execution_module()
+        self.assertEqual(native.STDOUT_MAX_BYTES, api.NATIVE_STDOUT_MAX_BYTES)
+        self.assertEqual(native.STDERR_MAX_BYTES, api.NATIVE_STDERR_MAX_BYTES)
+        self.assertEqual(api.RESOURCE_EVIDENCE_MAX_BYTES, api.NATIVE_STDOUT_MAX_BYTES)
+        self.assertEqual(api.NATIVE_STDOUT_MAX_BYTES, 16 * 1024 * 1024)
+        self.assertEqual(api.NATIVE_STDERR_MAX_BYTES, 4 * 1024 * 1024)
+        self.assertGreater(api.NATIVE_STDOUT_MAX_BYTES, api.CANDIDATE_MANIFEST_MAX_BYTES)
+
+    def test_maintenance_review_verdict_comes_from_final_captured_message(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        self.assertEqual(
+            helper.maintenance_review_verdict(api, stream(
+                "REVIEW-VERDICT: High\nAn earlier finding.", "REVIEW-VERDICT: none\nClear.")),
+            ())
+        self.assertEqual(
+            helper.maintenance_review_verdict(api, stream("REVIEW-VERDICT: Medium,Low\nFindings.")),
+            ("Medium", "Low"))
+        large_line = json.dumps({"type": "item.completed", "item": {
+            "type": "command_execution", "aggregated_output": "x" * 100_000}})
+        self.assertGreater(len(large_line), 65_536)
+        padded = ("\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "fixture-session"}), large_line,
+            json.dumps({"type": "item.completed",
+                        "item": {"type": "agent_message", "text": "REVIEW-VERDICT: none\nClear."}}),
+        ]) + "\n").encode()
+        self.assertEqual(helper.maintenance_review_verdict(api, padded), ())
+        with self.assertRaises(api.StateError):
+            helper.maintenance_review_verdict(api, stream(
+                "Understood. What would you like me to work on in temp_project?"))
+        with self.assertRaises(api.StateError):
+            helper.maintenance_review_verdict(api, stream("REVIEW-VERDICT: none\nREVIEW-VERDICT: none"))
+        with self.assertRaises(api.StateError):
+            helper.maintenance_review_verdict(api, stream())
+        messages = helper.maintenance_reviewer_messages(api, stream(
+            "REVIEW-VERDICT: none\nClear.", "A later note without a verdict."))
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(helper.maintenance_message_states_verdict(api, messages[0]))
+        self.assertFalse(helper.maintenance_message_states_verdict(api, messages[1]))
+        # A verdict line after introductory text is still a stated verdict for
+        # supersession purposes, even though acceptance's first-line grammar
+        # refuses that same message.
+        self.assertTrue(helper.maintenance_message_states_verdict(
+            api, "Introductory note.\nREVIEW-VERDICT: High\nA finding."))
+        self.assertFalse(helper.maintenance_message_states_verdict(
+            api, "Introductory note.\nNo verdict line follows."))
+
+    def test_maintenance_supersession_size_ground_checks_stated_verdict(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
+            "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
+            "inherited_turns": 0}}) + "\n").encode()
+        (manifest_dir / "hooks.jsonl").write_bytes(hooks)
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({
+            "hook_event_log": "hooks.jsonl",
+            "resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": api.digest("fixture-session")},
+                "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
+                "evidence_digests": {"codex_hooks": api.digest(hooks)}}}))
+        manifest.chmod(0o600)
+
+        def evidence_directory(stdout_raw):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json", "stderr.txt"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
+            process = directory / "process.json"
+            process.write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            # The classification branching is the unit under test; the evidence
+            # replay and the published-module loading are covered end to end by
+            # the supersession flows, and the loading resolves modules through
+            # the adopted controller commit, which a bare checkout may not have.
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        unresolved = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
+        no_findings = stream("REVIEW-VERDICT: none\nClear.")
+        for error in (size_error, bound_error):
+            for stated in (unresolved, no_findings):
+                with self.subTest(error=error, stdout=stated[:40]), replay(error):
+                    with self.assertRaises(api.StateError) as raised:
+                        helper.maintenance_supersession_classification(api, evidence_directory(stated))
+                    self.assertIn("stated a verdict; supersession is unavailable", str(raised.exception))
+        for error in (size_error, bound_error):
+            for stdout_raw in (stream("Understood. What would you like me to work on in temp_project?"),):
+                with self.subTest(error=error, stdout=stdout_raw[:40]), replay(error):
+                    classification, basis = helper.maintenance_supersession_classification(
+                        api, evidence_directory(stdout_raw))
+                    self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
+                    self.assertIn("stdout.jsonl", basis["evidence_files"])
+                    self.assertIn("process.json", basis["evidence_files"])
+
+    def test_maintenance_supersession_size_ground_verifies_captured_output(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
+            "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
+            "inherited_turns": 0}}) + "\n").encode()
+        (manifest_dir / "hooks.jsonl").write_bytes(hooks)
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({
+            "hook_event_log": "hooks.jsonl",
+            "resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": api.digest("fixture-session")},
+                "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
+                "evidence_digests": {"codex_hooks": api.digest(hooks)}}}))
+        manifest.chmod(0o600)
+
+        def evidence_directory(stdout_raw, stderr_raw, *, recorded_stdout=None, recorded_stderr=None,
+                               request_raw=b"{}", recorded_request=None):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("selection.json", "authorization.json"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "request.txt").write_bytes(request_raw)
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            (directory / "stderr.txt").write_bytes(stderr_raw)
+            bound_stdout = stdout_raw if recorded_stdout is None else recorded_stdout
+            bound_stderr = stderr_raw if recorded_stderr is None else recorded_stderr
+            bound_request = request_raw if recorded_request is None else recorded_request
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(bound_request), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
+            process = directory / "process.json"
+            process.write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
+                "stdout_digest": api.digest(bound_stdout), "stdout_bytes": len(bound_stdout),
+                "stderr_digest": api.digest(bound_stderr), "stderr_bytes": len(bound_stderr)}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        stated = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
+        no_verdict = stream("Understood. What would you like me to work on in temp_project?")
+        # The captured stdout was altered after dispatch: the file no longer
+        # states the verdict the process record's digest binds (the original
+        # stream stated High). The size refusal the replay stopped on must not
+        # let the altered stream ground a supersession.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, altered="stdout"), replay(error):
+                with self.assertRaises(api.StateError) as raised:
+                    helper.maintenance_supersession_classification(
+                        api, evidence_directory(no_verdict, b"{}", recorded_stdout=stated))
+                self.assertIn("captured output changed after its dispatch", str(raised.exception))
+        # The captured stderr was enlarged after dispatch beyond its
+        # acceptance bound, which is the owned-reader size refusal itself:
+        # the process record binds the original small stderr, so the size
+        # ground refuses instead of resting on the enlarged bytes.
+        with self.subTest(altered="stderr"), replay(bound_error):
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_supersession_classification(
+                    api, evidence_directory(
+                        no_verdict, b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10),
+                        recorded_stderr=b"{}"))
+            self.assertIn("captured output changed after its dispatch", str(raised.exception))
+        # A fixed record was enlarged after dispatch beyond the small-record
+        # bound, which is likewise the owned-reader size refusal itself: no
+        # dispatch could have produced it (the request builder refuses above
+        # the same bound), and the claim binds the original small request, so
+        # the size ground refuses instead of recording the altered bytes.
+        with self.subTest(altered="request"), replay(bound_error):
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_supersession_classification(
+                    api, evidence_directory(
+                        no_verdict, b"{}", request_raw=b"r" * (256 * 1024 + 10),
+                        recorded_request=b"{}"))
+            self.assertIn("retained evidence changed after its dispatch", str(raised.exception))
+        # Intact captured output still grounds the size classification.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, altered=None), replay(error):
+                classification, _basis = helper.maintenance_supersession_classification(
+                    api, evidence_directory(no_verdict, b"{}"))
+                self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
+
+    def test_maintenance_supersession_size_ground_verifies_transcript_identities(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts):
+            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        def evidence_directory(transcript_session):
+            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+            self.addCleanup(shutil.rmtree, manifest_dir, True)
+            hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
+                "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
+                "inherited_turns": 0}}) + "\n").encode()
+            (manifest_dir / "hooks.jsonl").write_bytes(hooks)
+            transcript = (json.dumps({"record_type": "review_packet_start", "metadata": {
+                "session_id": transcript_session,
+                "review_packet_digest": "sha256:fixture-packet",
+                "inherited_turns": 0}}) + "\n").encode()
+            (manifest_dir / "transcript.jsonl").write_bytes(transcript)
+            manifest = manifest_dir / "manifest.json"
+            manifest.write_text(json.dumps({
+                "hook_event_log": "hooks.jsonl", "transcript_log": "transcript.jsonl",
+                "resource_observations": {
+                    "root_session_identity": {"status": "observed",
+                                              "digest": api.digest("fixture-session")},
+                    "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
+                    "evidence_digests": {"codex_hooks": api.digest(hooks),
+                                         "external_transcript": api.digest(transcript)}}}))
+            manifest.chmod(0o600)
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json"):
+                (directory / name).write_bytes(b"{}")
+            stdout_raw = stream("Understood. What would you like me to work on in temp_project?")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            (directory / "stderr.txt").write_bytes(b"{}")
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
+            (directory / "process.json").write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        # The transcript bound to the manifest carries another session's
+        # identity while the hook log and the captured output identify the
+        # run's own session: acceptance derives identities from every bound
+        # source and refuses the conflict, so the size ground must refuse too
+        # instead of re-deriving only the hook log.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, transcript="conflicting"), replay(error):
+                with self.assertRaises(api.StateError) as raised:
+                    helper.maintenance_supersession_classification(
+                        api, evidence_directory("another-session"))
+                self.assertIn("bound resource evidence contains conflicting", str(raised.exception))
+        # A transcript deriving the run's own session leaves the size ground
+        # available.
+        for error in (size_error, bound_error):
+            with self.subTest(error=error, transcript="matching"), replay(error):
+                classification, _basis = helper.maintenance_supersession_classification(
+                    api, evidence_directory("fixture-session"))
+                self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
+
+    def test_maintenance_supersession_size_ground_streams_oversized_hook_log(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def build(hooks_digest_delta=b""):
+            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+            self.addCleanup(shutil.rmtree, manifest_dir, True)
+            packet_start = json.dumps({"event": "ReviewPacketStart", "payload": {
+                "session_id": "fixture-session",
+                "review_packet_digest": "sha256:fixture-packet",
+                "inherited_turns": 0}}) + "\n"
+            filler = json.dumps({"event": "SessionStart", "payload": {
+                "session_id": "fixture-session"}}) + "\n"
+            hooks_path = manifest_dir / "hooks.jsonl"
+            with hooks_path.open("w") as handle:
+                handle.write(packet_start)
+                chunk = filler * 10000
+                written = len(packet_start)
+                while written <= api.RESOURCE_EVIDENCE_MAX_BYTES:
+                    handle.write(chunk)
+                    written += len(chunk)
+            hooks = hooks_path.read_bytes()
+            self.assertGreater(len(hooks), api.RESOURCE_EVIDENCE_MAX_BYTES)
+            manifest = manifest_dir / "manifest.json"
+            manifest.write_text(json.dumps({
+                "hook_event_log": "hooks.jsonl",
+                "resource_observations": {
+                    "root_session_identity": {"status": "observed",
+                                              "digest": api.digest("fixture-session")},
+                    "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
+                    "evidence_digests": {
+                        "codex_hooks": api.digest(hooks + hooks_digest_delta),
+                        "external_transcript": None}}}))
+            manifest.chmod(0o600)
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json"):
+                (directory / name).write_bytes(b"{}")
+            stdout_raw = ("\n".join([
+                json.dumps({"type": "thread.started", "thread_id": "fixture-session"}),
+                json.dumps({"type": "item.completed", "item": {
+                    "type": "agent_message",
+                    "text": "Understood. What would you like me to work on in temp_project?"}})]) + "\n").encode()
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            (directory / "stderr.txt").write_bytes(b"{}")
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
+            (directory / "process.json").write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def fake_evidence(_api, _directory):
+            raise api.StateError("resource codex_hooks evidence exceeds size limit")
+
+        reader = self.load_parent_authority_module()
+        with mock.patch.object(helper, "maintenance_native_evidence", fake_evidence), \
+                mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)), \
+                mock.patch.object(helper, "maintenance_context",
+                                  lambda _api, _reference: (None, {"prior_assessment": {
+                                      "session_digest": api.digest("prior-session")}}, None, None)):
+            # The hook log itself is the oversized evidence: one matching
+            # packet-start observation and consistent session identities must
+            # still ground the size classification through the streamed
+            # first-packet verification.
+            classification, _basis = helper.maintenance_supersession_classification(api, build())
+            self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
+            # The streamed verification still binds the log to its manifest
+            # digest: a log the recorded digest does not cover refuses.
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_supersession_classification(api, build(hooks_digest_delta=b"x"))
+            self.assertIn("does not match its manifest digest", str(raised.exception))
+
+    def test_maintenance_predecessor_evidence_recheck_binds_content_digests(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            (directory / name).write_bytes(b"{}")
+        stdout_raw = b'{"type":"thread.started","thread_id":"fixture-session"}\n'
+        (directory / "stdout.jsonl").write_bytes(stdout_raw)
+        # stderr exceeds its acceptance bound, which is the size ground the
+        # record rests on; its content is bound by digest, not only by size.
+        stderr_raw = b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10)
+        (directory / "stderr.txt").write_bytes(stderr_raw)
+        process = directory / "process.json"
+        process.write_text(json.dumps({"claim_path": str(directory / "claim.json")}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        basis = helper.maintenance_evidence_sizes(api, directory)
+        record = {"classification": "evidence_exceeds_acceptance_bound",
+                  "classification_basis": basis}
+        predecessor = {"evidence_directory": str(directory)}
+        with mock.patch.object(helper, "maintenance_native_modules", lambda _api: (None, None, None)):
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # A same-length replacement of the captured output changes its
+            # digest, so the recheck refuses even though every size matches.
+            (directory / "stdout.jsonl").write_bytes(stdout_raw.replace(b"fixture", b"Fixture"))
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            # The same holds for the oversized evidence file itself.
+            (directory / "stderr.txt").write_bytes(b"E" + stderr_raw[1:])
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+    def test_maintenance_predecessor_evidence_recheck_binds_predecessor_manifest(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-recheck-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            (directory / name).write_bytes(b"{}")
+        (directory / "stdout.jsonl").write_bytes(
+            b'{"type":"thread.started","thread_id":"fixture-session"}\n')
+        # stderr exceeds its acceptance bound, which is the size ground the
+        # record rests on.
+        (directory / "stderr.txt").write_bytes(b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10))
+        manifest = manifest_dir / "manifest.json"
+
+        def write_manifest(session_digest):
+            manifest.write_text(json.dumps({"resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": session_digest}}}))
+            manifest.chmod(0o600)
+
+        write_manifest(api.digest("fixture-session"))
+        process = directory / "process.json"
+        process.write_text(json.dumps({
+            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        basis = helper.maintenance_evidence_sizes(api, directory)
+        basis["evidence_files"].update(helper.maintenance_manifest_evidence_sizes(api, directory))
+        # The manifest itself is part of the basis, not only the resource
+        # files it declares (this manifest declares none).
+        self.assertIn("manifest:manifest", basis["evidence_files"])
+        record = {"classification": "evidence_exceeds_acceptance_bound",
+                  "classification_basis": basis}
+        predecessor = {"evidence_directory": str(directory)}
+        with mock.patch.object(helper, "maintenance_native_modules", lambda _api: (None, None, None)):
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # Changing only the manifest's recorded root session identity
+            # (same byte length, different digest) invalidates the record:
+            # that identity is the fallback predecessor session, so leaving
+            # the manifest unbound would let a successor evade the reuse
+            # check against the failed generation's actual session.
+            write_manifest(api.digest("altered-session"))
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # The process record itself is bound too: restoring the manifest
+            # and repointing process.json at a byte-identical copy of it
+            # still changes the record that directs the evidence reads, so
+            # the recheck refuses instead of authorizing a successor whose
+            # acceptance would reject the altered path.
+            write_manifest(api.digest("fixture-session"))
+            manifest_copy = manifest_dir / "manifest-copy.json"
+            manifest_copy.write_bytes(manifest.read_bytes())
+            manifest_copy.chmod(0o600)
+            process.write_text(json.dumps({
+                "claim_path": str(directory / "claim.json"),
+                "manifest_path": str(manifest_copy)}))
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+    def test_maintenance_predecessor_evidence_recheck_binds_all_evidence_for_no_verdict(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        reader = self.load_parent_authority_module()
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-recheck-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        for name in ("request.txt", "selection.json", "authorization.json", "started.json"):
+            (directory / name).write_bytes(b"{}")
+        stdout_raw = b'{"type":"thread.started","thread_id":"fixture-session"}\n'
+        (directory / "stdout.jsonl").write_bytes(stdout_raw)
+        (directory / "stderr.txt").write_bytes(b"fixture stderr\n")
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({"resource_observations": {
+            "root_session_identity": {"status": "observed",
+                                      "digest": api.digest("fixture-session")}}}))
+        manifest.chmod(0o600)
+        process = directory / "process.json"
+        process.write_text(json.dumps({
+            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        # The basis the no-verdict classification records: the captured output
+        # plus the complete retained evidence, manifest included.
+        basis = {"stdout_digest": api.digest(stdout_raw),
+                 "stdout_bytes": len(stdout_raw), "reviewer_messages": 1}
+        basis.update(helper.maintenance_evidence_sizes(api, directory))
+        basis["evidence_files"].update(helper.maintenance_manifest_evidence_sizes(api, directory))
+        self.assertIn("manifest:manifest", basis["evidence_files"])
+        self.assertIn("stderr.txt", basis["evidence_files"])
+        self.assertIn("process.json", basis["evidence_files"])
+        record = {"classification": "reviewer_stated_no_verdict",
+                  "classification_basis": basis}
+        predecessor = {"evidence_directory": str(directory)}
+        with mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            # Deleting the predecessor manifest after supersession refuses:
+            # acceptance reads the predecessor session back from it, so a
+            # missing manifest must stop the superseding dispatch, not only
+            # fail the successor's acceptance after the generation is spent.
+            manifest.unlink()
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+    def test_maintenance_supersession_classification_no_verdict_binds_all_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        reader = self.load_parent_authority_module()
+        directory = Path(tempfile.mkdtemp(prefix="maintenance-classification-evidence-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-classification-manifest-"))
+        self.addCleanup(shutil.rmtree, manifest_dir, True)
+        for name in ("request.txt", "selection.json", "authorization.json",
+                     "started.json", "stderr.txt"):
+            (directory / name).write_bytes(b"{}")
+        stdout_raw = ("\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "fixture-session"}),
+            json.dumps({"type": "item.completed", "item": {
+                "type": "agent_message", "text": "Understood. No verdict stated."}})]) + "\n").encode()
+        (directory / "stdout.jsonl").write_bytes(stdout_raw)
+        manifest = manifest_dir / "manifest.json"
+        manifest.write_text(json.dumps({"resource_observations": {
+            "root_session_identity": {"status": "observed",
+                                      "digest": api.digest("fixture-session")}}}))
+        manifest.chmod(0o600)
+        process = directory / "process.json"
+        process.write_text(json.dumps({
+            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
+        for path in directory.iterdir():
+            path.chmod(0o600)
+
+        def fake_evidence(_api, _directory):
+            raise api.StateError("maintenance reviewer stated no verdict")
+
+        with mock.patch.object(helper, "maintenance_native_evidence", fake_evidence), \
+                mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
+            classification, basis = helper.maintenance_supersession_classification(api, directory)
+        self.assertEqual(classification, "reviewer_stated_no_verdict")
+        self.assertEqual(basis["stdout_digest"], api.digest(stdout_raw))
+        # The recorded basis is the complete retained evidence, so the
+        # recheck can bind the manifest and stderr as well as the output.
+        self.assertIn("manifest:manifest", basis["evidence_files"])
+        self.assertIn("stderr.txt", basis["evidence_files"])
+        self.assertIn("stdout.jsonl", basis["evidence_files"])
+        self.assertIn("process.json", basis["evidence_files"])
+
+    def test_maintenance_adoption_pin_advancement_proof(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        root = Path(tempfile.mkdtemp(prefix="maintenance-pin-advancement-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=root, check=True)
+        policy = root / "docs/agent/delegation-policy.json"
+        policy.parent.mkdir(parents=True)
+
+        def commit(message, pin, marker=None):
+            policy.write_text(json.dumps({"controller_adoption_commit": pin}))
+            if marker is not None:
+                (root / marker).write_text("unrelated fixture change\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+        first = commit("Publish the policy before any adoption", None)
+        second = commit("Publish the first adoption value", first)
+        unpublished = commit("Advance the head without publishing a new adoption value",
+                             first, marker="unrelated.txt")
+        self.assertNotEqual(unpublished, second)
+        third = commit("Publish the second adoption value", second)
+        fourth = commit("Publish the third adoption value", third)
+        tree = subprocess.check_output(["git", "rev-parse", fourth + "^{tree}"], cwd=root, text=True).strip()
+        side = subprocess.check_output(["git", "commit-tree", tree, "-m", "Unreachable side commit"],
+                                       cwd=root, text=True).strip()
+        registry = api.read_reviewer_registry(self.f.registry)
+        reference = api.reviewer_registry_reference(registry)
+
+        def packet(pin):
+            return {"schema_version": 1, "purpose": "accepted_maintenance_correspondence",
+                    "source_genesis_digest": digest("source genesis"),
+                    "source_plan_digest": digest("source plan"),
+                    "failure_digest": digest("failure"), "diagnosis_digest": digest("diagnosis"),
+                    "classification_digest": digest("classification"),
+                    "maintenance_originals_digest": digest("originals"),
+                    "maintenance_product_commit": "a" * 40,
+                    "maintenance_product_digest": digest("product"),
+                    "adopted_control_commit": pin, "reviewer_registry": reference}
+
+        with chdir(root):
+            # The scan reports exactly the values the policy actually
+            # published, in publication order; a head commit that never
+            # carried a new value publishes nothing.
+            self.assertEqual(helper.maintenance_published_adoption_values(api),
+                             [first, second, third])
+            # Each generation's recorded pin proves under its own value,
+            # including the current pin itself.
+            helper.maintenance_prove_recorded_pin(api, first, third)
+            helper.maintenance_prove_recorded_pin(api, second, third)
+            helper.maintenance_prove_recorded_pin(api, third, third)
+            # An ancestor commit that was never a published adoption value
+            # does not prove, and neither does a commit that is not an
+            # ancestor of the current pin at all.
+            for recorded in (unpublished, side, fourth, "not-a-commit"):
+                with self.assertRaises(api.StateError, msg=recorded):
+                    helper.maintenance_prove_recorded_pin(api, recorded, third)
+            predecessor = {"packet": packet(second)}
+            record = {"predecessor_adopted_control_commit": second,
+                      "successor_adopted_control_commit": third}
+            # A genuine advancement along the record's binding matches.
+            helper.maintenance_packet_matches_predecessor(api, predecessor, packet(third), registry, record)
+            # The record's predecessor pin must be the predecessor packet's
+            # own pin.
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(
+                    api, predecessor, packet(third), registry,
+                    {**record, "predecessor_adopted_control_commit": first})
+            # A successor pin that is not a descendant of the predecessor pin
+            # (a backward move) refuses.
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(
+                    api, {"packet": packet(third)}, packet(first), registry,
+                    {"predecessor_adopted_control_commit": third,
+                     "successor_adopted_control_commit": first})
+            # A superseding packet whose pin is not the record's successor
+            # pin refuses (an adoption intervened after supersession).
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(
+                    api, predecessor, packet(second), registry, record)
+            # Every other packet field stays exact-match across generations.
+            altered = packet(third)
+            altered["failure_digest"] = digest("another failure")
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(api, predecessor, altered, registry, record)
+
+    def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+
+        def stream(*texts, thread="fixture-session"):
+            lines = [json.dumps({"type": "thread.started", "thread_id": thread})]
+            lines.extend(json.dumps({"type": "item.completed",
+                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
+            return ("\n".join(lines) + "\n").encode()
+
+        def evidence_directory(stdout_raw, *, identity_digest, hooks_session, extra_hooks=()):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
+            self.addCleanup(shutil.rmtree, manifest_dir, True)
+            manifest = manifest_dir / "manifest.json"
+            record = {"resource_observations": {
+                "root_session_identity": {"status": "observed", "digest": identity_digest},
+                "metrics": {"tool_call_count": {"status": "observed", "value": 1}}}}
+            if hooks_session is not None:
+                hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
+                    "session_id": hooks_session,
+                    "review_packet_digest": "sha256:fixture-packet",
+                    "inherited_turns": 0}}) + "\n"
+                    + "".join(json.dumps(entry) + "\n" for entry in extra_hooks)).encode()
+                (manifest_dir / "hooks.jsonl").write_bytes(hooks)
+                record["hook_event_log"] = "hooks.jsonl"
+                record["resource_observations"]["evidence_digests"] = {
+                    "codex_hooks": api.digest(hooks)}
+            manifest.write_text(json.dumps(record))
+            manifest.chmod(0o600)
+            for name in ("request.txt", "selection.json", "authorization.json", "stderr.txt"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            runtime = {"fixture": "runtime"}
+            claim_record = {
+                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
+                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
+                "evidence_directory": str(directory),
+                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
+                "authorization_digest": api.digest(b"{}")}
+            claim = directory / "claim.json"
+            claim.write_text(json.dumps(claim_record))
+            claim_digest = api.canonical_digest(claim_record)
+            (directory / "started.json").write_text(json.dumps({
+                "schema_version": 1, "claim_digest": claim_digest,
+                "runtime_digest": api.canonical_digest(runtime),
+                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
+            process = directory / "process.json"
+            process.write_text(json.dumps({
+                "claim_path": str(claim), "manifest_path": str(manifest),
+                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
+                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
+                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        def replay(error):
+            def fake_evidence(_api, _directory):
+                raise error
+            reader = self.load_parent_authority_module()
+            stack = ExitStack()
+            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
+            stack.enter_context(mock.patch.object(
+                helper, "maintenance_context",
+                lambda _api, _reference: (None, {"prior_assessment": {
+                    "session_digest": api.digest("prior-session")}}, None, None)))
+            return stack
+
+        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
+        bound_error = ValueError("authority input exceeds its byte bound")
+        # The captured output states no verdict, so the verdict check does not
+        # bar the size ground and each scenario reaches the eligibility check.
+        clear = "Review in progress; no verdict stated."
+        scenarios = (
+            # The failed run reused the prior noncanonical assessment's session:
+            # the captured thread is that session and the manifest identity
+            # records it, so the size ground must refuse despite the run
+            # stating no verdict.
+            (stream(clear, thread="prior-session"), api.digest("prior-session"),
+             "prior-session", (), "reused the prior noncanonical session"),
+            # The manifest records a session the captured thread does not bind.
+            (stream(clear), api.digest("unbound-session"),
+             "fixture-session", (), "differs from its captured thread"),
+            # The first-packet (hook inheritance) evidence is missing.
+            (stream(clear), api.digest("fixture-session"),
+             None, (), "session or first-packet evidence is unavailable"),
+            # The hook log's one packet-start observation binds another session,
+            # so the first-packet check refuses even though the manifest identity
+            # and the captured thread agree with each other.
+            (stream(clear), api.digest("fixture-session"),
+             "another-session", (), "does not observe this review packet at inherited turn zero"),
+            # The packet-start observation matches, but another bound hook event
+            # (a SessionStart) carries a different session: the ordinary identity
+            # check rejects conflicting root-session identities in the same hook
+            # evidence, so the size ground must refuse as well.
+            (stream(clear), api.digest("fixture-session"),
+             "fixture-session",
+             ({"event": "SessionStart", "payload": {"session_id": "another-session"}},),
+             "bound hook evidence contains conflicting session identities"),
+        )
+        for error in (size_error, bound_error):
+            for stdout_raw, identity_digest, hooks_session, extra_hooks, message in scenarios:
+                with self.subTest(error=error, message=message), replay(error):
+                    with self.assertRaises(api.StateError) as raised:
+                        helper.maintenance_supersession_classification(
+                            api, evidence_directory(
+                                stdout_raw, identity_digest=identity_digest,
+                                hooks_session=hooks_session, extra_hooks=extra_hooks))
+                    self.assertIn(message, str(raised.exception))
+
+    def test_maintenance_predecessor_evidence_recheck_detects_changed_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        reader = self.load_parent_authority_module()
+
+        def evidence_directory(stdout_raw):
+            directory = Path(tempfile.mkdtemp(prefix="maintenance-recheck-evidence-"))
+            self.addCleanup(shutil.rmtree, directory, True)
+            for name in ("request.txt", "selection.json", "authorization.json",
+                         "started.json", "stderr.txt"):
+                (directory / name).write_bytes(b"{}")
+            (directory / "process.json").write_bytes(b"{}")
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            return directory
+
+        with mock.patch.object(
+                helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
+            # The no-verdict basis binds the captured output by digest and size
+            # and the complete retained evidence besides: unchanged evidence
+            # passes, changed or deleted output refuses.
+            stdout_raw = b"{}\n"
+            directory = evidence_directory(stdout_raw)
+            predecessor = {"evidence_directory": str(directory)}
+            no_verdict_basis = {"stdout_digest": api.digest(stdout_raw),
+                                "stdout_bytes": len(stdout_raw),
+                                "reviewer_messages": 1}
+            no_verdict_basis.update(helper.maintenance_evidence_sizes(api, directory))
+            record = {"classification": "reviewer_stated_no_verdict",
+                      "classification_basis": no_verdict_basis}
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            (directory / "stdout.jsonl").write_bytes(b"{\"changed\": true}\n")
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            self.assertIn("changed after its supersession", str(raised.exception))
+            (directory / "stdout.jsonl").write_bytes(stdout_raw)
+            # Deleting another retained evidence file (stderr) refuses too:
+            # the no-verdict recheck is not limited to the captured output.
+            (directory / "stderr.txt").unlink()
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            (directory / "stdout.jsonl").unlink()
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+            # The size basis binds every evidence file's size and bound: the
+            # oversized file shrunk back under its bound, or deleted, refuses.
+            directory = evidence_directory(b"{}\n")
+            predecessor = {"evidence_directory": str(directory)}
+            os.truncate(directory / "stderr.txt", api.NATIVE_STDERR_MAX_BYTES + 1)
+            record = {"classification": "evidence_exceeds_acceptance_bound",
+                      "classification_basis": helper.maintenance_evidence_sizes(api, directory)}
+            helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            os.truncate(directory / "stderr.txt", 0)
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+            self.assertIn("changed after its supersession", str(raised.exception))
+            (directory / "stderr.txt").unlink()
+            with self.assertRaises(api.StateError):
+                helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
+
+    def test_maintenance_dispatch_claim_rechecks_predecessor_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        root = Path(tempfile.mkdtemp(prefix="maintenance-dispatch-claim-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        predecessor_raw = b'{"record_type": "accepted_maintenance_native_claim"}'
+        first = root / "claim.json"
+        first.write_bytes(predecessor_raw)
+        record_path = root / "supersession.json"
+        record_path.write_bytes(b"{}")
+        successor = root / "claim-generation-2.json"
+        record = {"superseded_claim": {"digest": api.digest(predecessor_raw)},
+                  "classification": "reviewer_stated_no_verdict",
+                  "classification_basis": {}}
+
+        class FakeApi:
+            StateError = api.StateError
+            NECESSITY_EVENT_MAX_BYTES = api.NECESSITY_EVENT_MAX_BYTES
+            digest = staticmethod(api.digest)
+            cloud_json = staticmethod(api.cloud_json)
+
+            @staticmethod
+            def necessity_private_read(path, limit):
+                return Path(path).read_bytes()
+
+        def recheck_refuses(_api, _predecessor, _record):
+            raise api.StateError(
+                "maintenance superseded run's captured output changed after its supersession")
+
+        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: first), \
+                mock.patch.object(helper, "maintenance_supersession_path", lambda _api, _source: record_path), \
+                mock.patch.object(helper, "maintenance_supersession_record",
+                                  lambda _api, _source: (record_path, b"{}", record)), \
+                mock.patch.object(helper, "maintenance_generation_claim_path",
+                                  lambda _api, _source, _predecessor, _record: successor), \
+                mock.patch.object(helper, "maintenance_predecessor_evidence_recheck", recheck_refuses):
+            # Changed predecessor evidence refuses the successor dispatch
+            # before its claim is occupied or the native process starts.
+            with self.assertRaises(api.StateError) as raised:
+                helper.maintenance_dispatch_claim(FakeApi, {})
+            self.assertIn("changed after its supersession", str(raised.exception))
+            self.assertFalse(successor.exists())
+
+        calls = []
+
+        def recheck_passes(_api, predecessor, checked_record):
+            calls.append((predecessor, checked_record))
+
+        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: first), \
+                mock.patch.object(helper, "maintenance_supersession_path", lambda _api, _source: record_path), \
+                mock.patch.object(helper, "maintenance_supersession_record",
+                                  lambda _api, _source: (record_path, b"{}", record)), \
+                mock.patch.object(helper, "maintenance_generation_claim_path",
+                                  lambda _api, _source, _predecessor, _record: successor), \
+                mock.patch.object(helper, "maintenance_predecessor_evidence_recheck", recheck_passes):
+            claim_path, generation, supersession = helper.maintenance_dispatch_claim(FakeApi, {})
+            self.assertEqual((claim_path, generation), (successor, 2))
+            self.assertEqual(supersession["predecessor_claim_digest"], api.digest(predecessor_raw))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], record)
+
+    def test_maintenance_predecessor_session_survives_oversized_evidence(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        root = Path(tempfile.mkdtemp(prefix="maintenance-predecessor-root-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        run_id = "offline-predecessor"
+        manifest = root / ".agent-logs" / run_id / "manifest.json"
+        expected = api.digest("predecessor-session")
+        manifest_record = {"resource_observations": {
+            "root_session_identity": {"status": "observed", "digest": expected}}}
+
+        class FakeApi:
+            StateError = api.StateError
+            NECESSITY_EVENT_MAX_BYTES = api.NECESSITY_EVENT_MAX_BYTES
+
+            @staticmethod
+            def necessity_private_read(path, limit):
+                return b"{}"
+
+            @staticmethod
+            def cloud_json(raw):
+                return {"manifest_path": str(manifest)}
+
+            @staticmethod
+            def repository_root():
+                return root
+
+            @staticmethod
+            def resource_observations_from_manifest(path):
+                raise api.StateError("resource external_transcript evidence exceeds size limit")
+
+            @staticmethod
+            def read_bounded_json(path, label, outside_repository=False):
+                return manifest_record
+
+        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: root / "claim.json"), \
+                mock.patch.object(helper, "maintenance_predecessor_claim", lambda _api, _raw: {
+                    "evidence_directory": str(root), "native_run_id": run_id}):
+            self.assertEqual(helper.maintenance_predecessor_session(FakeApi, {}), expected)
+
+    def load_repair_validation_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "repair_validation.py",
+                      STATE_SCRIPT.parent / "repair_validation.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("repair_validation_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def load_parent_authority_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "parent_authority.py",
+                      STATE_SCRIPT.parent / "parent_authority.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("parent_authority_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_maintenance_patch_forms_change_only_genuine_index_lines(self):
+        helper = self.load_repair_validation_module()
+        genuine_old, genuine_new = "a" * 40, "b" * 40
+        added_old, added_new = "c" * 40, "d" * 40
+        context_old, context_new = "e" * 40, "f" * 40
+        plain_old, plain_new = "0" * 40, "9" * 40
+        patch = (
+            b"diff --git a/one.txt b/one.txt\n"
+            + b"index " + genuine_old.encode() + b".." + genuine_new.encode() + b" 100644\n"
+            + b"--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-old\n"
+            + b"+index " + added_old.encode() + b".." + added_new.encode() + b" 100644\n"
+            + b" index " + context_old.encode() + b".." + context_new.encode() + b" 100644\n"
+            + b"diff --git a/two.txt b/two.txt\n"
+            + b"index " + plain_old.encode() + b".." + plain_new.encode() + b"\n"
+            + b"--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-x\n+y\n")
+        forms = helper.maintenance_patch_forms(patch)
+        self.assertEqual(forms[0], patch)
+        self.assertEqual(len(set(forms)), len(forms))
+        expected_abbreviated = (
+            patch.replace(genuine_old.encode(), genuine_old[:8].encode())
+                 .replace(genuine_new.encode(), genuine_new[:8].encode())
+                 .replace(plain_old.encode(), plain_old[:8].encode())
+                 .replace(plain_new.encode(), plain_new[:8].encode()))
+        self.assertIn(expected_abbreviated, forms)
+        for form in forms:
+            self.assertIn(b"+index " + added_old.encode() + b".." + added_new.encode() + b" 100644\n", form)
+            self.assertIn(b" index " + context_old.encode() + b".." + context_new.encode() + b" 100644\n", form)
+
+    def test_maintenance_patch_forms_accept_assessed_form_and_reject_other_product(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
+            (repo / "one.txt").write_text("before\n")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            (repo / "one.txt").write_text("after\n")
+            subprocess.run(["git", "commit", "-qam", "product"], cwd=repo, check=True)
+            product = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            scope = ["one.txt"]
+            full = api.git_output(repo, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+                                  base, product, "--", *scope)
+            assessed = api.git_output(repo, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                                      base, product, "--", *scope)
+            accepted = {api.digest(form) for form in helper.maintenance_patch_forms(full)}
+            self.assertIn(api.digest(assessed), accepted)
+            self.assertIn(api.digest(full), accepted)
+            (repo / "one.txt").write_text("different\n")
+            subprocess.run(["git", "commit", "-qam", "other product"], cwd=repo, check=True)
+            other = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            other_assessed = api.git_output(repo, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                                            base, other, "--", *scope)
+            self.assertNotIn(api.digest(other_assessed), accepted)
 
     def test_versioned_repair_rebind_maintenance_pin_composition(self):
         self.exercise_versioned_repair_metadata_composition(generated=INSTALLED_SCRIPTS is not None)
@@ -18742,7 +20572,7 @@ class NecessityExecutionTest(unittest.TestCase):
                     path.rename(saved)
                 os.mkfifo(path, 0o600)
                 try:
-                    refused = self.parent_timeout_start(fixture, prepare=generated, check=False, timeout=5)
+                    refused = self.parent_timeout_start(fixture, prepare=generated, check=False, timeout=30)
                     self.assertNotEqual(refused.returncode, 0, refused.stdout)
                     self.assertFalse(self.state.exists())
                     self.assertFalse(self.lifecycle.exists())
@@ -18818,7 +20648,7 @@ except (controller.StateError, OSError):
     raise SystemExit(77)
 """)
                     case.driver = actor
-                    refused = case.parent_timeout_start(fixture, check=False, timeout=5)
+                    refused = case.parent_timeout_start(fixture, check=False, timeout=30)
                     self.assertEqual(refused.returncode, 77, refused.stderr)
                     self.assertFalse(case.state.exists())
                     self.assertFalse(case.lifecycle.exists())
@@ -18874,7 +20704,11 @@ except (controller.StateError, OSError):
                     else:
                         os.link(unrelated, lock)
                     before = lock.stat()
-                    refused = case.parent_timeout_start(fixture, prepare=generated, check=False, timeout=5)
+                    # The timeout is a hang guard: the command must refuse the
+                    # unsafe lock instead of blocking on it. Thirty seconds
+                    # leaves room for startup on a slow 2 vCPU host, where the
+                    # refusal itself was measured beyond the former five.
+                    refused = case.parent_timeout_start(fixture, prepare=generated, check=False, timeout=30)
                     self.assertNotEqual(refused.returncode, 0, refused.stdout)
                     self.assertFalse(case.state.exists())
                     self.assertFalse(case.lifecycle.exists())
@@ -19047,6 +20881,477 @@ except (controller.StateError, OSError):
 
 
 
+class RetainedEvidenceStatusTest(unittest.TestCase):
+    """Synthetic retained fixtures; none claims actual reviewer runtime evidence."""
+
+    setUp = PlanExecutionStateTest.setUp
+    tearDown = PlanExecutionStateTest.tearDown
+    run_cli = PlanExecutionStateTest.run_cli
+    record = PlanExecutionStateTest.record
+    initialize_execution = PlanExecutionStateTest.initialize_execution
+    resource_manifest = PlanExecutionStateTest.resource_manifest
+    write_review_transcript = PlanExecutionStateTest.write_review_transcript
+    review_receipt = PlanExecutionStateTest.review_receipt
+    start_writable_attempt = PlanExecutionStateTest.start_writable_attempt
+    write_applied_lifecycle = PlanExecutionStateTest.write_applied_lifecycle
+    append_candidate_review_fixture = PlanExecutionStateTest.append_candidate_review_fixture
+    close_writable_attempt = PlanExecutionStateTest.close_writable_attempt
+
+    target = digest("retained patch fixture")
+
+    def evidence(self, label: str, **extra: Any) -> Path:
+        payload = {
+            "plan_path": "docs/plan/active/001-test.md",
+            "plan_digest": digest(self.plan.read_bytes()), "source_head": self.head,
+            "candidate_patch_digest": self.target[7:], "argv": ["fixture-test"], "exit": 0,
+        }
+        payload.update(extra)
+        path = self.base / (label + ".json")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def snapshot(self) -> dict[str, bytes]:
+        return {str(path.relative_to(self.base)): path.read_bytes()
+                for path in self.base.rglob("*") if path.is_file() and not path.is_symlink()}
+
+    def report(self, *paths: Path, generated: bool = False,
+               state: Path | None = None, target: str | None = None) -> dict[str, Any]:
+        before = self.snapshot()
+        script = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py" if generated else STATE_SCRIPT
+        args = [sys.executable, str(script), "report-retained-evidence", str(state or self.state),
+                "--target-digest", target or self.target]
+        for path in paths:
+            args.extend(("--evidence", str(path)))
+        result = subprocess.run(args, cwd=self.repo, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(), before, "report must not write source, registry or Git bytes")
+        return json.loads(result.stdout)
+
+    def test_necessity_state_is_reported_out_of_scope_not_missing_evidence(self) -> None:
+        # A schema 8 (necessity) state keeps its history in the journal, not
+        # in the flat event ledger. The report must say so explicitly instead
+        # of claiming the evidence is missing, and must stay read-only.
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["schema_version"] = 8
+        state["implementation_mode"] = "parent_direct"
+        state["events"] = []
+        state["execution_policy"] = {
+            "path": "docs/agent/delegation-policy.json", "commit": "0" * 40,
+            "digest": digest("policy"), "value": {}, "repository_digest": digest("repo"),
+        }
+        state["journal"] = {
+            "path": "journal.jsonl", "path_digest": digest("journal path"),
+            "store_id": digest("journal store"), "device": 0, "inode": 0, "event_count": 0,
+        }
+        state["current_work"] = {
+            key: 0 for key in (
+                "route", "preflight", "review", "assessment", "open_review",
+                "open_correction", "failure", "diagnosis", "focused", "authoritative",
+                "hold", "accepted", "review_requests", "formal_reviews",
+                "classification", "interrupted_correction",
+                "corrections_started", "corrections_completed", "diagnosis_attempts",
+                "reconstructions",
+            )
+        }
+        state["reviewer_registry"] = {
+            "registry_id": digest("registry"), "path_digest": digest("registry path"),
+            "event_chain_digest": digest("registry chain"), "event_count": 0,
+        }
+        state["reviewer_registry_path"] = "reviewer-registry.json"
+        state["prior_execution"] = None
+        necessity_state = self.base / "necessity-state.json"
+        necessity_state.write_text(json.dumps(state), encoding="utf-8")
+        report = self.report(state=necessity_state)
+        self.assertEqual(report["scope"], "out_of_scope")
+        self.assertEqual(report["execution_state_schema_version"], 8)
+        self.assertEqual(report["acceptance_holds"]["missing_evidence"], [])
+        self.assertFalse(report["report_grants_authority"])
+
+    def test_test_success_survives_absent_review_with_missing_provenance(self) -> None:
+        receipt = self.evidence("captured-success", stdout="never print this raw body")
+        root = self.report(receipt)
+        self.assertEqual(root, self.report(receipt, generated=True))
+        item = root["test_evidence"][0]
+        self.assertEqual(item["evidence_class"], "captured_test_result")
+        self.assertEqual(item["reported_result"], "pass")
+        self.assertEqual(item["source_digest"], digest(receipt.read_bytes()))
+        self.assertEqual(item["provenance_verification"], "declared_only")
+        for field in ["environment", "input", "expected_outcome", "execution_genesis_digest"]:
+            self.assertIn(field, item["missing_fields"])
+        self.assertEqual(root["reviewer_outcome"]["status"], "not_recorded")
+        self.assertIn("target_clearing_review_not_recorded", root["acceptance_holds"]["missing_evidence"])
+        self.assertEqual(root["acceptance_holds"]["gate_decisions"], "not_evaluated")
+        self.assertFalse(root["report_grants_authority"])
+        self.assertNotIn("never print this raw body", json.dumps(root))
+
+    def test_diagnostic_and_formal_test_reports_keep_their_classes(self) -> None:
+        diagnostic = self.evidence(
+            "diagnostic", schema_version=1, record_type="candidate_preflight_diagnostic",
+            evidence_class="diagnostic", is_validation_evidence=False,
+            status="completed", timed_out=False, output_truncated=False,
+            exit_status=0, passed=True,
+        )
+        validation = self.evidence(
+            "validation", schema_version=1, suite="authoritative", passed=True,
+            implementation_mode="candidate", commands=[{"argv": ["fixture-test"], "returncode": 0}],
+        )
+        report = self.report(diagnostic, validation)
+        self.assertEqual([x["evidence_class"] for x in report["test_evidence"]],
+                         ["diagnostic", "formal_validation_report"])
+        self.assertEqual([x["reported_result"] for x in report["test_evidence"]], ["pass", "pass"])
+        self.assertEqual(report["recorded_validation_for_target"], [])
+        self.assertEqual(report["consumption"]["authoritative_validation_events"], 0)
+        self.assertFalse(report["reviewer_outcome"]["clearing_recorded"])
+        for item in report["test_evidence"]:
+            self.assertEqual(item["formal_admission"], "not_established_by_report")
+
+    def test_review_messages_and_requested_identity_cannot_clear_review(self) -> None:
+        for status in ["interim", "failed", "completed"]:
+            with self.subTest(status=status):
+                evidence = self.evidence("review-" + status, record_type="review_outcome",
+                                         status=status, final_message="REVIEW-VERDICT: none",
+                                         requested_model="requested-only", passed=True)
+                report = self.report(evidence)
+                self.assertEqual(report["test_evidence"], [])
+                raw_review = report["reviewer_outcome"]["unverified_inputs"][0]
+                self.assertEqual(raw_review["binding_status"], "unattributed")
+                self.assertEqual(raw_review["reported_status"], status)
+                self.assertIsNone(raw_review["declared_target_matches"])
+                self.assertEqual(report["reviewer_outcome"]["status"], "not_recorded")
+                self.assertNotIn("requested-only", json.dumps(report))
+        result = self.record("plain-review", "parent_review", "--invariant-digest", digest("one invariant"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.report()["reviewer_outcome"]["status"], "not_recorded")
+
+    def test_stale_missing_wrong_target_and_contradictory_reports_never_pass(self) -> None:
+        invalid = [
+            {"source_head": "0" * 40}, {"plan_digest": digest("another plan")},
+            {"candidate_patch_digest": "0" * 64}, {"execution_genesis_digest": digest("another run")},
+            {"run_id": "another-run"}, {"plan_path": None}, {"candidate_patch_digest": None},
+            {"admitted_diff_digest": digest("conflicting target")}, {"exit": False},
+            {"argv": []}, {"passed": "true"}, {"suite": []}, {"record_type": [], "status": {}},
+            {"status": "failed", "timed_out": True}, {"status": "failed"},
+            {"timed_out": True}, {"output_truncated": True}, {"failure": "assertion failed"},
+            {"timed_out": "true"}, {"output_truncated": 1}, {"status": []},
+            {"status": "completed", "timed_out": True, "passed": False},
+            {"status": "timed_out", "timed_out": False, "exit": -15, "passed": False},
+            {"status": "output_limit_exceeded", "output_truncated": False, "exit": 1},
+            {"exit": 1, "status": "failed", "passed": True},
+            {"schema_version": 1, "suite": "focused", "passed": True, "implementation_mode": "candidate",
+             "commands": [{"argv": ["fixture-test"], "returncode": 1}]},
+            {"schema_version": 1, "record_type": "candidate_preflight_diagnostic",
+             "evidence_class": "formal_validation", "is_validation_evidence": True,
+             "status": "completed", "timed_out": False, "output_truncated": False,
+             "exit_status": 0, "passed": True},
+        ]
+        for index, fields in enumerate(invalid):
+            with self.subTest(fields=fields):
+                item = self.report(self.evidence(f"invalid-{index}", **fields))["test_evidence"][0]
+                self.assertNotEqual(item["reported_result"], "pass")
+                self.assertNotEqual(item["binding_status"], "matched_declared_target")
+
+    def test_failed_and_timed_out_tests_remain_visible_without_acceptance(self) -> None:
+        failed = self.evidence("failed-test", exit=7)
+        timed = self.evidence(
+            "timed", schema_version=1, record_type="candidate_preflight_diagnostic",
+            evidence_class="diagnostic", is_validation_evidence=False, status="timed_out",
+            timed_out=True, output_truncated=False, exit_status=-15, passed=False,
+        )
+        report = self.report(failed, timed)
+        self.assertEqual([x["reported_result"] for x in report["test_evidence"]], ["fail", "fail"])
+        self.assertEqual([x["exit_statuses"] for x in report["test_evidence"]], [[7], [-15]])
+        self.assertFalse(report["report_grants_authority"])
+
+    def test_accepted_correction_does_not_attribute_global_acceptance_to_old_target(self) -> None:
+        state, lifecycle, run_id = self.initialize_execution("report-corrected-close")
+        first = "report-candidate-A"
+        result = self.start_writable_attempt(state, lifecycle, run_id, first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.close_writable_attempt(
+            state, lifecycle, run_id, first, invariant=digest("one invariant"),
+            outcome="correction_requested", reason="evidence_incomplete",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        old_target = digest("patch:" + first)
+        second = "report-candidate-B"
+        result = self.start_writable_attempt(state, lifecycle, run_id, second, kind="correction")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.close_writable_attempt(
+            state, lifecycle, run_id, second, invariant=digest("one invariant"), outcome="accepted",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.report(state=state, target=old_target)
+        holds = report["acceptance_holds"]
+        self.assertEqual(holds["execution_state"], "accepted")
+        self.assertEqual(holds["execution_state_scope"], "whole_run")
+        self.assertEqual(holds["target_accepted_closure"], "not_attributed_by_report")
+        self.assertIn("target_accepted_closure_not_attributed", holds["missing_evidence"])
+        self.assertEqual(report["reviewer_outcome"]["status"], "not_recorded")
+        self.assertFalse(report["report_grants_authority"])
+        self.assertEqual(report, self.report(state=state, target=old_target, generated=True))
+
+    def test_malformed_oversized_symlink_fifo_and_duplicate_json_are_bounded(self) -> None:
+        bad = self.base / "bad.json"
+        for value in ['{"duplicate":0,"duplicate":1}', '[1]', '{bad', 'NaN']:
+            with self.subTest(value=value):
+                bad.write_text(value, encoding="utf-8")
+                item = self.report(bad)["test_evidence"][0]
+                self.assertNotEqual(item["reported_result"], "pass")
+        bad.write_bytes(b"x" * (STATE_MODULE.CANDIDATE_MANIFEST_MAX_BYTES + 1))
+        self.assertEqual(self.report(bad)["test_evidence"][0]["binding_status"], "unreadable_or_malformed")
+        link = self.base / "symlink.json"
+        link.symlink_to(self.evidence("link-source"))
+        self.assertEqual(self.report(link)["test_evidence"][0]["binding_status"], "unreadable_or_malformed")
+        fifo = self.base / "fifo"
+        os.mkfifo(fifo)
+        # Exclude the FIFO from snapshot's ordinary-file reads; CLI has a timeout.
+        self.assertEqual(self.report(fifo)["test_evidence"][0]["binding_status"], "unreadable_or_malformed")
+
+    def test_existing_execution_refusal_stop_reasons_and_consumption_are_unchanged(self) -> None:
+        state, lifecycle, run_id = self.initialize_execution("report-epoch", require_preflight=True)
+        gate_args = ("check", str(state), "--run-id", run_id, "--operation", "execution",
+                     "--lifecycle-state", str(lifecycle))
+        before = self.run_cli(*gate_args)
+        self.assertNotEqual(before.returncode, 0)
+        report = self.report(self.evidence("epoch-test"), state=state)
+        after = self.run_cli(*gate_args)
+        self.assertEqual((after.returncode, after.stderr), (before.returncode, before.stderr))
+        self.assertFalse(report["report_grants_authority"])
+        result = self.record("drift", "scope_drift", "--invariant-digest", digest("one invariant"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.report()
+        self.assertEqual(report["acceptance_holds"]["execution_state"], "replan_required")
+        self.assertEqual(report["acceptance_holds"]["original_stop_reasons"]["replan_reason_codes"], ["scope_drift"])
+        self.assertEqual(report["consumption"]["focused_validation_events"], 0)
+        self.assertEqual(report, self.report(generated=True))
+
+    def test_only_attributed_target_matching_formal_review_is_displayed(self) -> None:
+        state, lifecycle, run_id = self.initialize_execution("report-formal", mode="parent_direct")
+        (self.repo / "allowed.txt").write_text("reviewed fixture\n", encoding="utf-8")
+        receipt = self.review_receipt("report-formal", digest(self.plan.read_bytes()), round_value=1)
+        result = self.run_cli(
+            "review", str(state), "--run-id", run_id, "--event-id", "formal-review",
+            "--implementation-mode", "parent_direct", "--review-receipt", str(receipt),
+            "--review-resource-manifest", str(self.review_manifests[receipt]),
+            "--invariant-digest", digest("one invariant"), "--lifecycle-state", str(lifecycle),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        review = json.loads(state.read_text())["events"][-1]
+        target = review["review_target_digest"]
+        wrong = self.report(state=state)
+        self.assertEqual(wrong["reviewer_outcome"]["status"], "not_recorded")
+        matched = self.report(state=state, target=target)
+        self.assertTrue(matched["reviewer_outcome"]["clearing_recorded"])
+        self.assertEqual(matched["reviewer_outcome"]["receipt_digest"], digest(receipt.read_bytes()))
+        lifecycle_digest = digest(lifecycle.read_bytes())
+        result = self.run_cli(
+            "record", str(state), "--run-id", run_id, "--event-id", "formal-validation",
+            "--event-type", "authoritative_validation", "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", lifecycle_digest, "--lifecycle-state", str(lifecycle),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        matched = self.report(state=state, target=target)
+        self.assertEqual(matched["recorded_validation_for_target"][0]["stage"], "authoritative_validation")
+        self.assertEqual(matched["consumption"]["authoritative_validation_events"], 1)
+        self.assertFalse(matched["report_grants_authority"])
+
+
+    def candidate_for_report(self, state: Path, lifecycle: Path, run_id: str,
+                             attempt: str, target: str, *, kind: str = "initial") -> str:
+        result = self.start_writable_attempt(state, lifecycle, run_id, attempt, kind=kind)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        candidate = digest("report manifest:" + attempt)
+        self.write_applied_lifecycle(lifecycle, run_id, attempt, candidate, target[7:])
+        payload = json.loads(lifecycle.read_text())
+        rounds = json.loads(state.read_text())["correction_rounds"]
+        payload.update(phase="admitted", focused_validation_count=0,
+                       authoritative_validation_count=0, correction_round=rounds,
+                       candidate_generations=rounds + 1, parent_review_rejections=rounds)
+        lifecycle.write_text(json.dumps(payload) + "\n")
+        self.append_candidate_review_fixture(
+            state, lifecycle, run_id, attempt, candidate, target[7:], digest("one invariant")
+        )
+        return candidate
+
+    def candidate_validation_for_report(self, state: Path, lifecycle: Path,
+                                        run_id: str, label: str, suite: str) -> None:
+        payload = json.loads(lifecycle.read_text())
+        payload.update(phase=suite + "_passed")
+        payload[suite + "_validation_count"] = 1
+        lifecycle.write_text(json.dumps(payload, sort_keys=True) + "\n")
+        result = self.run_cli(
+            "record", str(state), "--run-id", run_id, "--event-id", label,
+            "--event-type", suite + "_validation", "--implementation-mode", "candidate",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+            "--lifecycle-state", str(lifecycle),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_candidate_validation_uses_reviewed_attempt_despite_changing_lifecycle(self) -> None:
+        state, lifecycle, run_id = self.initialize_execution("report-candidate-attribution")
+        self.candidate_for_report(state, lifecycle, run_id, "candidate-A", self.target)
+        self.candidate_validation_for_report(state, lifecycle, run_id, "focus-A", "focused")
+        self.candidate_validation_for_report(state, lifecycle, run_id, "auth-A", "authoritative")
+        events = json.loads(state.read_text())["events"]
+        identities = [event["candidate_lifecycle_digest"] for event in events
+                      if event["event_type"] != "writable_attempt_started"]
+        self.assertEqual(len(set(identities)), 3, "review and validation identities must differ")
+        report = self.report(state=state)
+        self.assertEqual(report, self.report(state=state, generated=True))
+        self.assertEqual([item["stage"] for item in report["recorded_validation_for_target"]],
+                         ["focused_validation", "authoritative_validation"])
+        self.assertNotIn("target_authoritative_validation_not_attributed",
+                         report["acceptance_holds"]["missing_evidence"])
+        self.assertFalse(report["report_grants_authority"])
+        self.assertEqual(report["consumption"]["authoritative_validation_events"], 1)
+        wrong = self.report(state=state, target=digest("unreviewed patch"))
+        self.assertEqual(wrong["recorded_validation_for_target"], [])
+
+    def test_candidate_validation_never_crosses_attempt_or_review_boundaries(self) -> None:
+        state, lifecycle, run_id = self.initialize_execution("report-candidate-boundaries")
+        first = self.candidate_for_report(state, lifecycle, run_id, "candidate-A", self.target)
+        self.candidate_validation_for_report(state, lifecycle, run_id, "focus-A", "focused")
+        result = self.close_writable_attempt(
+            state, lifecycle, run_id, "candidate-A", invariant=digest("one invariant"),
+            outcome="correction_requested", reason="evidence_incomplete", candidate=first,
+            lifecycle_digest=digest(lifecycle.read_bytes()),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        other = digest("different candidate patch")
+        self.candidate_for_report(state, lifecycle, run_id, "candidate-B", other, kind="correction")
+        self.candidate_validation_for_report(state, lifecycle, run_id, "auth-B", "authoritative")
+        for target, expected in [(self.target, ["focused_validation"]),
+                                 (other, ["authoritative_validation"])]:
+            with self.subTest(target=target):
+                report = self.report(state=state, target=target)
+                self.assertEqual(report, self.report(state=state, target=target, generated=True))
+                self.assertEqual([item["stage"] for item in report["recorded_validation_for_target"]],
+                                 expected)
+                self.assertFalse(report["report_grants_authority"])
+        self.assertIn("target_authoritative_validation_not_attributed",
+                      self.report(state=state)["acceptance_holds"]["missing_evidence"])
+
+    def test_legacy_review_without_target_digest_remains_unattributed(self) -> None:
+        result = self.record("legacy-review", "parent_review", "--invariant-digest", digest("one invariant"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(self.state.read_text())
+        event = payload["events"][-1]
+        del event["review_target_digest"]
+        event["event_digest"] = STATE_MODULE.canonical_digest(
+            {key: value for key, value in event.items() if key != "event_digest"}
+        )
+        payload["event_chain_digest"] = event["event_digest"]
+        STATE_MODULE.validate_state(payload)
+        self.state.write_text(json.dumps(payload) + "\n")
+        report = self.report()
+        self.assertEqual(report, self.report(generated=True))
+        self.assertEqual(report["reviewer_outcome"]["status"], "not_recorded")
+        self.assertEqual(report["recorded_validation_for_target"], [])
+        self.assertFalse(report["report_grants_authority"])
+
+    def test_json_overflow_in_unexamined_producer_fields_never_passes(self) -> None:
+        classes = [
+            {},
+            {"schema_version": 1, "suite": "focused", "passed": True,
+             "implementation_mode": "candidate",
+             "commands": [{"argv": ["fixture-test"], "returncode": 0}]},
+            {"schema_version": 1, "record_type": "candidate_preflight_diagnostic",
+             "evidence_class": "diagnostic", "is_validation_evidence": False,
+             "status": "completed", "timed_out": False, "output_truncated": False,
+             "exit_status": 0, "passed": True},
+        ]
+        for index, fields in enumerate(classes):
+            for number in ["1e999", "-1e999", "1e309", "1e308"]:
+                with self.subTest(evidence_class=index, number=number):
+                    evidence = self.evidence(f"overflow-{index}-{number}",
+                                             telemetry={"durations": ["NUMERIC_TOKEN"]}, **fields)
+                    evidence.write_text(evidence.read_text().replace('"NUMERIC_TOKEN"', number))
+                    report = self.report(evidence)
+                    self.assertEqual(report, self.report(evidence, generated=True))
+                    item = report["test_evidence"][0]
+                    if number == "1e308":
+                        self.assertEqual(item["reported_result"], "pass")
+                    else:
+                        self.assertEqual(item["binding_status"], "unreadable_or_malformed")
+                        self.assertNotEqual(item["reported_result"], "pass")
+
+    def test_diagnostic_failure_declarations_cannot_coexist_with_pass(self) -> None:
+        for index, failure in enumerate(["assertion failed", "", {}, False, None]):
+            with self.subTest(failure=failure):
+                evidence = self.evidence(
+                    f"diagnostic-failure-{index}", schema_version=1,
+                    record_type="candidate_preflight_diagnostic", evidence_class="diagnostic",
+                    is_validation_evidence=False, status="completed", timed_out=False,
+                    output_truncated=False, exit_status=0, passed=True, failure=failure,
+                )
+                report = self.report(evidence)
+                self.assertEqual(report, self.report(evidence, generated=True))
+                item = report["test_evidence"][0]
+                if failure is None:
+                    self.assertEqual(item["reported_result"], "pass")
+                else:
+                    self.assertEqual(item["binding_status"], "malformed")
+                    self.assertNotEqual(item["reported_result"], "pass")
+        failed = self.evidence(
+            "diagnostic-valid-failure", schema_version=1,
+            record_type="candidate_preflight_diagnostic", evidence_class="diagnostic",
+            is_validation_evidence=False, status="completed", timed_out=False,
+            output_truncated=False, exit_status=1, passed=False, failure="assertion failed",
+        )
+        item = self.report(failed)["test_evidence"][0]
+        self.assertEqual(item["binding_status"], "matched_declared_target")
+        self.assertEqual(item["reported_result"], "fail")
+
+
+    def test_formal_validation_failure_declarations_cannot_be_reported_as_pass(self) -> None:
+        cases = [
+            {"status": "failed"}, {"status": "timed_out"},
+            {"status": "output_limit_exceeded"}, {"timed_out": True},
+            {"output_truncated": True}, {"timed_out": 1},
+            {"output_truncated": "true"}, {"status": "unknown"},
+            {"status": 1},
+            {"status": "completed", "timed_out": True, "passed": False},
+            {"status": "completed", "output_truncated": True, "passed": False},
+            {"status": "timed_out", "timed_out": False, "passed": False},
+            {"status": "output_limit_exceeded", "output_truncated": False, "passed": False},
+        ]
+        for index, fields in enumerate(cases):
+            defaults = {"schema_version": 1, "suite": "authoritative", "passed": True,
+                        "implementation_mode": "candidate",
+                        "commands": [{"argv": ["fixture-test"], "returncode": 0}]}
+            defaults.update(fields)
+            evidence = self.evidence("formal-contradiction-" + str(index), **defaults)
+            for generated in (False, True):
+                with self.subTest(fields=fields, generated=generated):
+                    report = self.report(evidence, generated=generated)
+                    item = report["test_evidence"][0]
+                    self.assertEqual(item["evidence_class"], "formal_validation_report")
+                    self.assertEqual(item["binding_status"], "malformed")
+                    self.assertEqual(item["reported_result"], "not_observed")
+                    self.assertFalse(report["report_grants_authority"])
+
+    def test_formal_validation_legacy_success_and_actual_failure_remain_visible(self) -> None:
+        cases = [
+            ({}, "pass"),
+            ({"status": "completed", "timed_out": False, "output_truncated": False}, "pass"),
+            ({"passed": False, "status": "failed"}, "fail"),
+            ({"passed": False, "status": "timed_out", "timed_out": True}, "fail"),
+            ({"passed": False, "status": "output_limit_exceeded", "output_truncated": True}, "fail"),
+            ({"passed": False, "commands": [{"argv": ["fixture-test"], "returncode": 1}]}, "fail"),
+        ]
+        for index, (fields, expected) in enumerate(cases):
+            defaults = {"schema_version": 1, "suite": "authoritative", "passed": True,
+                        "implementation_mode": "candidate",
+                        "commands": [{"argv": ["fixture-test"], "returncode": 0}]}
+            defaults.update(fields)
+            evidence = self.evidence("formal-consistent-" + str(index), **defaults)
+            root = self.report(evidence)
+            self.assertEqual(root, self.report(evidence, generated=True))
+            item = root["test_evidence"][0]
+            self.assertEqual(item["binding_status"], "matched_declared_target")
+            self.assertEqual(item["reported_result"], expected)
+            self.assertEqual(item["formal_admission"], "not_established_by_report")
+            self.assertFalse(root["report_grants_authority"])
 
 
 if __name__ == "__main__":
