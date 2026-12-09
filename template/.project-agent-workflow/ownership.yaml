@@ -27,6 +27,7 @@ copier_managed:
   - .github/ISSUE_TEMPLATE/theme.md
   - .github/workflows/project-agent-workflow.yml
   - .github/workflows/codex-ci-autofix.yml
+  - .github/workflows/pr-body-check.yml
   - .githooks/pre-commit
 
 seeded_project_owned:
@@ -38,6 +39,7 @@ seeded_project_owned:
   - .codex/agents/*.toml
   - docs/agent/**
   - docs/plan/**
+  - docs/work-log/**
 
 field_overrides:
   - path: .codex/agents/*.toml
