@@ -3,16 +3,14 @@ name: pr-body-check
 # Advisory check for the pull request body format.
 #
 # This workflow is intentionally not a required check: a failure never
-# blocks a merge. It only makes two format problems visible:
+# blocks a merge. It only makes format problems visible, as defined by
+# scripts/check-pr-body.py:
 #   (a) the task section has no link to the theme or work-item Issue and
 #       the body does not state the small-work exception
 #       (see docs/agent/SPEC_WORK_LOG.md);
 #   (b) one of the required section headings of the pull request template
-#       is missing. The notes section (## 備考) is optional in the
-#       template, so its absence is reported as a note, never a failure.
-# A numbered reference outside the task section (for example a related
-# pull request listed under notes) does not count as the Issue link;
-# a closing reference (Closes / Fixes / Resolves) anywhere does.
+#       is missing. The notes section is optional in the template, so its
+#       absence is reported as a note, never a failure.
 # Whether it becomes a required check is decided at the stage-4 review of
 # the work-log migration, from the false-positive record until then.
 # It is independent of ci.yml on purpose: it is not part of the classify
@@ -29,59 +27,8 @@ jobs:
   pr-body-check:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Check pull request body
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import re
-          import sys
-
-          body = os.environ.get("PR_BODY") or ""
-          problems = []
-          notes = []
-
-          task_match = re.search(
-              r"^##\s+課題\s*$(.*?)(?=^##\s+|\Z)", body, re.MULTILINE | re.DOTALL
-          )
-          task_section = task_match.group(1) if task_match else ""
-          has_issue_link = (
-              re.search(r"#\d+", task_section)
-              or re.search(r"issues/\d+", task_section)
-              or re.search(r"\b(closes|fixes|resolves)\s+#\d+", body, re.IGNORECASE)
-          )
-          has_exception = (
-              re.search(
-                  r"Issue\s*[はを]?\s*(作成していない|作っていない|作らなかった|作成しない|なし)",
-                  body,
-              )
-              or re.search(r"no issue", body, re.IGNORECASE)
-          )
-          if not has_issue_link and not has_exception:
-              problems.append(
-                  "「課題」に元の Issue へのリンクがなく、小さい作業の例外の記載もありません。"
-              )
-
-          for heading in (
-              "概要",
-              "課題",
-              "対処法と、設計からの変更",
-              "スコープ",
-              "検証",
-              "影響と、マージ後の作業",
-          ):
-              if not re.search(r"^##\s+" + re.escape(heading) + r"\s*$", body, re.MULTILINE):
-                  problems.append("見出し「## " + heading + "」がありません。")
-          if not re.search(r"^##\s+備考\s*$", body, re.MULTILINE):
-              notes.append("見出し「## 備考」は任意項目のため、無くても問題ありません。")
-
-          for note in notes:
-              print("参考: " + note)
-          if problems:
-              print("PR 本文チェック（助言）: 次の点を確認してください。")
-              for problem in problems:
-                  print(" - " + problem)
-              sys.exit(1)
-          print("PR 本文チェック（助言）: 形式はそろっています。")
-          PY
+        run: python3 scripts/check-pr-body.py
