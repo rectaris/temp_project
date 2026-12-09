@@ -3749,8 +3749,17 @@ def validate_state(value: Any) -> dict[str, Any]:
     if isinstance(value, dict) and value.get("schema_version") == NECESSITY_SCHEMA_VERSION:
         return necessity_projection(value)
     cloud = isinstance(value, dict) and value.get("review_mode") == "delegated_cloud"
-    if not isinstance(value, dict) or set(value) != (EXACT_KEYS | CLOUD_STATE_KEYS if cloud else EXACT_KEYS):
+    base_keys = EXACT_KEYS | CLOUD_STATE_KEYS if cloud else EXACT_KEYS
+    if not isinstance(value, dict) or set(value) not in {
+        frozenset(base_keys), frozenset(base_keys | {"candidate_lifecycle_path"})
+    }:
         raise StateError("execution state has an invalid exact schema")
+    if "candidate_lifecycle_path" in value:
+        recorded_path = value["candidate_lifecycle_path"]
+        if not isinstance(recorded_path, str) or not recorded_path \
+                or not Path(recorded_path).is_absolute() \
+                or str(Path(recorded_path)) != os.path.normpath(str(Path(recorded_path))):
+            raise StateError("recorded lifecycle path is not canonical")
     if value["schema_version"] != (7 if cloud else SCHEMA_VERSION) or isinstance(value["schema_version"], bool):
         raise StateError("execution state schema version mismatch")
     if not isinstance(value["run_id"], str) or not ID_RE.fullmatch(value["run_id"]):
@@ -5738,6 +5747,7 @@ def initial_state(
         "candidate_lifecycle_identity_digest": lifecycle_identity_digest(
             run_id, lifecycle_path
         ),
+        "candidate_lifecycle_path": str(lifecycle_path.resolve()),
         "state": "active",
         "implementation_mode": implementation_mode,
         "candidate_generations": 0,
@@ -8870,6 +8880,78 @@ def require_lifecycle_identity(state: dict[str, Any], run_id: str, lifecycle_pat
         raise StateError("candidate lifecycle identity mismatch")
 
 
+def recorded_lifecycle_path(state: dict[str, Any]) -> Path | None:
+    """Return the admission-recorded lifecycle path when it verifies.
+
+    The recorded string is recovery information only: it is trusted solely
+    after the canonical destination checks pass and the lifecycle identity
+    digest recomputed from the run identifier and the resolved string equals
+    the digest currently bound in the ledger. A retained old-form record
+    has no field and returns None. A field that is malformed, unsafe, or
+    fails the digest check refuses as a corrupted record, with one verified
+    exception: the finite cloud-addition continuation legitimately rebinds
+    the lifecycle identity to a new path while keeping the source ledger's
+    genesis record. That exception applies only when an admitted
+    cloud-addition event is present and the recorded path is exactly the
+    record retained in that event's fold-verified source bytes;
+    the stale record then returns None and resolution falls back to the
+    supplied path under the handlers' own digest verification.
+    """
+    value = state.get("candidate_lifecycle_path")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise StateError("recorded lifecycle path is not a canonical string")
+    path = Path(value)
+    if not path.is_absolute() or str(path) != os.path.normpath(str(path)):
+        raise StateError("recorded lifecycle path is not canonical")
+    require_outside_repository(path, "recorded candidate lifecycle state")
+    reject_symlink_ancestors(path, include_target=True)
+    recorded_digest = lifecycle_identity_digest(state["run_id"], path)
+    if recorded_digest == execution_value(
+        state, "candidate_lifecycle_identity_digest"
+    ):
+        return path
+    event = cloud_addition(state)
+    if event is not None:
+        # The stale record is genuine only if it is the exact record the
+        # admission carried forward: the event's retained source bytes are
+        # pinned by the fold (which verified the destination's prefix equals
+        # that source), so a record equal to the source's record, under the
+        # same genesis, was not rewritten after the rebinding.
+        try:
+            original = cloud_json(event["cloud_evidence"]["source_bytes"].encode())
+        except (KeyError, TypeError, ValueError, StateError):
+            original = None
+        if (isinstance(original, dict)
+                and original.get("genesis_digest") == state["genesis_digest"]
+                and original.get("candidate_lifecycle_path") == value):
+            return None
+    raise StateError(
+        "recorded lifecycle path does not verify against the bound lifecycle identity")
+
+
+def resolve_lifecycle_path(state: dict[str, Any], supplied: str | None) -> Path | None:
+    """Resolve one lifecycle-bound operation's effective lifecycle path.
+
+    A supplied path must equal the recorded path when one exists and
+    verifies against the current binding. An omitted path resolves to the
+    recorded path when one exists and verifies; for a retained old-form
+    record, or a genesis record left stale by a legitimate lifecycle
+    rebinding, an omission resolves to None and the caller applies the
+    historical refusal for its command.
+    """
+    recorded = recorded_lifecycle_path(state)
+    if supplied is not None:
+        candidate = Path(supplied)
+        if recorded is not None and candidate.resolve() != recorded:
+            raise StateError(
+                "candidate lifecycle identity mismatch"
+            )
+        return candidate
+    return recorded
+
+
 def record_writable_attempt_start(args: argparse.Namespace) -> None:
     path = Path(args.state)
     lifecycle_path = Path(args.lifecycle_state)
@@ -9498,8 +9580,22 @@ NECESSITY_REPLAN_EVENTS = {
 NECESSITY_ALLOWED_EVENTS = NECESSITY_RECORD_TYPES | NECESSITY_REPLAN_EVENTS | {
     "review_route_checked", "adversarial_preflight", "parent_review",
     "focused_validation", "authoritative_validation", "failure_diagnosis",
-    "elapsed_checkpoint", "implementation_accepted",
+    "elapsed_checkpoint", "implementation_accepted", "execution_retired",
 }
+RETIREMENT_EVENT_KIND = "execution_retired"
+RETIREMENT_TRANSITION_KIND = "retired_fresh_successor"
+RETIREMENT_RULES_ID = "unstarted_fresh_retirement_v1"
+RETIREMENT_INSTRUCTION_TYPE = "unstarted_fresh_retirement_instruction"
+RETIREMENT_EVIDENCE_KEYS = {
+    "owner_instruction", "retired_genesis_digest", "retired_event_chain_digest",
+    "eligibility", "predecessor", "recorded_pin", "current_pin", "lifecycle_path",
+}
+RETIREMENT_ELIGIBILITY_KEYS = {
+    "rules", "counters", "current_work_digest", "writable_attempt_starts",
+    "event_kind_counts",
+}
+RETIREMENT_BENIGN_EVENT_KINDS = {"review_route_checked", "elapsed_checkpoint"}
+RETIREMENT_LIFECYCLE_REQUIRED_COMMANDS = {"record", "review", "preflight"}
 
 
 def necessity_private_read(path: Path, maximum: int = EXECUTION_STATE_MAX_BYTES) -> bytes:
@@ -9916,6 +10012,8 @@ def necessity_context(state: dict[str, Any], *, target: bool = False, historical
     plan = root / state["plan_path"]
     reject_symlink_ancestors(plan, include_target=True)
     if runnable:
+        if "retirement" in state:
+            raise StateError("retired execution is terminal; only its admitted successor may run")
         if not plan.is_file():
             raise StateError("prospective product authority requires its active runnable plan")
         current = necessity_reconstruction_module().parse_manifest(plan.read_text(encoding="utf-8"))
@@ -10005,10 +10103,61 @@ def necessity_accepted_history(state: dict[str, Any]) -> None:
     necessity_resolve_manifest(evidence["manifest_reference"], evidence["manifest_digest"], state)
 
 
+def validate_retirement_reference(value: Any) -> dict[str, Any]:
+    reference = cloud_exact(value, {"event_digest", "target_digest", "sequence", "evidence"},
+                            "execution retirement record")
+    require_digest(reference["event_digest"], "retirement event")
+    require_digest(reference["target_digest"], "retirement target", allow_empty=True)
+    if type(reference["sequence"]) is not int or reference["sequence"] < 1:
+        raise StateError("retirement sequence must be a positive integer")
+    evidence = cloud_exact(reference["evidence"], RETIREMENT_EVIDENCE_KEYS, "retirement evidence")
+    cloud_exact(evidence["owner_instruction"], {"path", "digest"}, "retirement owner instruction")
+    if not isinstance(evidence["owner_instruction"]["path"], str) \
+            or not evidence["owner_instruction"]["path"]:
+        raise StateError("retirement owner instruction path is not a canonical string")
+    require_digest(evidence["owner_instruction"]["digest"], "retirement owner instruction")
+    require_digest(evidence["retired_genesis_digest"], "retired genesis")
+    require_digest(evidence["retired_event_chain_digest"], "retired event chain")
+    cloud_exact(evidence["eligibility"], RETIREMENT_ELIGIBILITY_KEYS, "retirement eligibility")
+    cloud_exact(evidence["predecessor"], {"genesis_digest", "transition_kind", "correspondence_digest"},
+                "retirement predecessor")
+    require_digest(evidence["predecessor"]["genesis_digest"], "retirement predecessor genesis")
+    if not isinstance(evidence["predecessor"]["transition_kind"], str) \
+            or not evidence["predecessor"]["transition_kind"]:
+        raise StateError("retirement predecessor transition is not a canonical string")
+    if evidence["predecessor"]["correspondence_digest"] is not None:
+        require_digest(evidence["predecessor"]["correspondence_digest"], "retirement correspondence")
+    for key in ("recorded_pin", "current_pin"):
+        pin = evidence[key]
+        if pin is not None and (not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{40}", pin)):
+            raise StateError("retirement adoption pin is not an exact commit")
+    lifecycle = evidence["lifecycle_path"]
+    if not isinstance(lifecycle, dict) or lifecycle.get("state") not in {"verified", "unknown"}:
+        raise StateError("retirement lifecycle-path state is not supported")
+    if lifecycle["state"] == "verified":
+        cloud_exact(lifecycle, {"state", "path"}, "retirement verified lifecycle path")
+        if not isinstance(lifecycle["path"], str) or not lifecycle["path"]:
+            raise StateError("retirement verified lifecycle path is not a canonical string")
+    else:
+        cloud_exact(lifecycle, {"state", "existence", "contents"}, "retirement unknown lifecycle path")
+        if lifecycle["existence"] != "unverified" or lifecycle["contents"] != "unverified":
+            raise StateError("retirement unknown lifecycle path must state its unverified scope")
+    return reference
+
+
 def necessity_projection(value: Any) -> dict[str, Any]:
     required = EXACT_KEYS | {"execution_policy", "journal", "current_work", "reviewer_registry",
                              "reviewer_registry_path", "prior_execution"}
-    cloud_exact(value, required, "prospective execution projection")
+    optional = {"candidate_lifecycle_path", "retirement"} & set(value) if isinstance(value, dict) else set()
+    cloud_exact(value, required | optional, "prospective execution projection")
+    if "candidate_lifecycle_path" in value:
+        recorded_path = value["candidate_lifecycle_path"]
+        if not isinstance(recorded_path, str) or not recorded_path \
+                or not Path(recorded_path).is_absolute() \
+                or str(Path(recorded_path)) != os.path.normpath(str(Path(recorded_path))):
+            raise StateError("recorded lifecycle path is not canonical")
+    if "retirement" in value:
+        validate_retirement_reference(value["retirement"])
     if (type(value["schema_version"]) is not int or value["schema_version"] != NECESSITY_SCHEMA_VERSION
             or value["implementation_mode"] != "parent_direct" or value["events"] != []):
         raise StateError("invalid prospective execution mode or embedded history")
@@ -10035,6 +10184,101 @@ def necessity_projection(value: Any) -> dict[str, Any]:
     return value
 
 
+def necessity_inherited_correspondence_digest(state: dict[str, Any]) -> str | None:
+    """The correspondence digest a fresh execution inherited, if it carried one.
+
+    The binding enters through an accepted-maintenance genesis or is
+    propagated unchanged through a retirement successor's genesis; both
+    shapes resolve to the same digest so the once-per-correspondence rule
+    cannot be bypassed by retiring a successor.
+    """
+    link = state.get("prior_execution")
+    transition = link.get("transition") if isinstance(link, dict) else None
+    if not isinstance(transition, dict):
+        return None
+    if transition.get("kind") == "accepted_maintenance_resume":
+        return canonical_digest(transition["correspondence"])
+    if transition.get("kind") == RETIREMENT_TRANSITION_KIND:
+        value = transition.get("correspondence_digest")
+        if value is not None:
+            require_digest(value, "inherited correspondence")
+        return value
+    return None
+
+
+def necessity_retirement_eligibility(state: dict[str, Any]) -> dict[str, int]:
+    """Recompute the admitted unstarted shape from the folded ledger itself.
+
+    Eligibility is enumerated, never a denylist: the ledger must be active,
+    no writable attempt may ever have started, and every product-bearing
+    current-work slot and counter must be empty. Only the route slot may be
+    occupied, because a review-route check records route evidence only.
+    """
+    work = state["current_work"]
+    occupied = [key for key in NECESSITY_WORK_KEYS
+                if key not in NECESSITY_COUNTERS and key != "route" and work[key] is not None]
+    counters = {key: work[key] for key in NECESSITY_COUNTERS}
+    if (state["state"] != "active" or occupied or any(counters.values())
+            or state["writable_attempt_starts"] != 0 or state["open_attempt_id"]
+            or state["focused_validation_events"] != 0
+            or state["authoritative_validation_events"] != 0
+            or state["candidate_generations"] != 0 or state["correction_rounds"] != 0
+            or state["parent_direct_remediation_rounds"] != 0
+            or state["accepted_candidate_digest"] or state["successor_claim_digest"]):
+        raise StateError("retirement requires an unstarted fresh execution with no product record")
+    return counters
+
+
+def necessity_fold_retirement(state: dict[str, Any], event: dict[str, Any]) -> None:
+    evidence = event["evidence"]
+    validate_retirement_reference({"event_digest": event["event_digest"],
+        "target_digest": event["target_digest"], "sequence": event["sequence"],
+        "evidence": evidence})
+    prior = state["prior_execution"]
+    if not prior or not isinstance(prior.get("transition"), dict):
+        raise StateError("retirement requires a fresh execution whose genesis carries a transition")
+    counters = necessity_retirement_eligibility(state)
+    eligibility = evidence["eligibility"]
+    kind_counts = eligibility["event_kind_counts"]
+    if (eligibility["rules"] != RETIREMENT_RULES_ID or eligibility["counters"] != counters
+            or eligibility["current_work_digest"] != canonical_digest(state["current_work"])
+            or eligibility["writable_attempt_starts"] != state["writable_attempt_starts"]
+            or not isinstance(kind_counts, dict)
+            or any(kind not in RETIREMENT_BENIGN_EVENT_KINDS or type(count) is not int or count < 0
+                   for kind, count in kind_counts.items())
+            or sum(kind_counts.values()) != event["sequence"] - 1
+            or kind_counts.get("review_route_checked", 0) > 1
+            or (kind_counts.get("review_route_checked", 0) == 1)
+                != (state["current_work"]["route"] is not None)):
+        raise StateError("retirement eligibility evidence differs from the folded ledger")
+    if (evidence["retired_genesis_digest"] != state["genesis_digest"]
+            or evidence["retired_event_chain_digest"] != event["previous_event_digest"]):
+        raise StateError("retirement does not bind the exact retired genesis and event-chain leaf")
+    transition = prior["transition"]
+    expected_correspondence = necessity_inherited_correspondence_digest(state)
+    predecessor = evidence["predecessor"]
+    if (predecessor["genesis_digest"] != prior["genesis_digest"]
+            or predecessor["transition_kind"] != transition.get("kind")
+            or predecessor["correspondence_digest"] != expected_correspondence):
+        raise StateError("retirement predecessor binding differs from the retired genesis")
+    if evidence["recorded_pin"] != state["execution_policy"]["value"]["controller_adoption_commit"]:
+        raise StateError("retirement recorded pin differs from the retired execution policy")
+    lifecycle = evidence["lifecycle_path"]
+    recorded = state.get("candidate_lifecycle_path")
+    if lifecycle["state"] == "verified":
+        if recorded is not None and lifecycle["path"] != recorded:
+            raise StateError("retirement lifecycle path differs from the recorded path")
+        if lifecycle_identity_digest(state["run_id"], Path(lifecycle["path"])) \
+                != state["candidate_lifecycle_identity_digest"]:
+            raise StateError(
+                "retirement lifecycle path does not verify against the bound lifecycle identity")
+    elif recorded is not None:
+        raise StateError("retirement cannot claim an unknown lifecycle path for a recorded admission")
+    state["retirement"] = {"event_digest": event["event_digest"],
+        "target_digest": event["target_digest"], "sequence": event["sequence"],
+        "evidence": evidence}
+
+
 def necessity_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
     cloud_exact(event, NECESSITY_EVENT_KEYS, "prospective event")
     journal = state["journal"]
@@ -10051,6 +10295,8 @@ def necessity_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         raise StateError("prospective elapsed observation must be finite and nonnegative")
     if event["event_digest"] != canonical_digest({key: value for key, value in event.items() if key != "event_digest"}):
         raise StateError("prospective event digest differs from its actual bytes")
+    if "retirement" in state:
+        raise StateError("retired execution is terminal; no further record is admitted")
     work = state["current_work"]
     kind, evidence, target_digest = event["event_type"], event["evidence"], event["target_digest"]
     if work["accepted"]:
@@ -10284,6 +10530,10 @@ def necessity_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         state["accepted_candidate_digest"] = target_digest
         state["accepted_closing_event_digest"] = event["event_digest"]
         state["accepted_source_head"] = evidence["accepted_source_head"]
+    elif kind == RETIREMENT_EVENT_KIND:
+        if target_digest:
+            raise StateError("retirement is a non-product record and binds no product target")
+        necessity_fold_retirement(state, event)
     elif evidence != {}:
         raise StateError("elapsed observation cannot carry unrelated authority")
     state["correction_rounds"] = work["corrections_started"]
@@ -10925,8 +11175,13 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
             observed = necessity_repair_validation().maintenance_transition(sys.modules[__name__], transition, previous, child)
             for key, value in observed.items():
                 expected[key] += value
+        retirement_link = isinstance(transition, dict) and transition.get("kind") == RETIREMENT_TRANSITION_KIND
+        if retirement_link:
+            necessity_repair_validation().retirement_successor_transition(
+                sys.modules[__name__], transition, previous, child)
         correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
-        if (changed_policy or correction) and not independent and not parent_timeout and not maintenance:
+        if (changed_policy or correction) and not independent and not parent_timeout and not maintenance \
+                and not retirement_link:
             if changed_policy and previous["state"] == "accepted":
                 if transition is not None and (
                         not isinstance(transition, dict) or transition.get("kind") != "checked_repair_resume"):
@@ -10943,7 +11198,7 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
         if transition is not None:
             if not isinstance(transition, dict) or transition.get("kind") not in {
                 "reconstruction", "independent_repair", "checked_repair_resume", "independent_work",
-                "parent_validation_timeout", "accepted_maintenance_resume",
+                "parent_validation_timeout", "accepted_maintenance_resume", RETIREMENT_TRANSITION_KIND,
             }:
                 raise StateError("retained transition has no concrete admitted operation")
             if transition["kind"] == "reconstruction":
@@ -11068,6 +11323,8 @@ def necessity_checked_repair(
     retained: dict[str, dict[str, Any]] = {}
     originals: dict[str, dict[str, Any]] = {}
     resumed_sources: set[str] = set()
+    succeeded_retirements: set[str] = set()
+    retirement_correspondences: set[str] = set()
     for item in reversed(ancestors):
         genesis = item["genesis_digest"]
         if genesis in retained:
@@ -11098,6 +11355,20 @@ def necessity_checked_repair(
             resumed_sources.add(stopped["genesis_digest"])
             if stopped["genesis_digest"] in originals:
                 originals[genesis] = originals[stopped["genesis_digest"]]
+        elif transition and transition.get("kind") == RETIREMENT_TRANSITION_KIND:
+            retired = retained.get(transition.get("predecessor_genesis_digest"))
+            if retired is None or retired["genesis_digest"] in succeeded_retirements:
+                raise StateError("retained retirement succession has missing or forked proof")
+            correspondence_digest = transition.get("correspondence_digest")
+            if correspondence_digest is not None and correspondence_digest in retirement_correspondences:
+                raise StateError("retirement and successor admission is permitted at most once per correspondence")
+            necessity_repair_validation().retirement_successor_transition(
+                sys.modules[__name__], transition, retired, item)
+            succeeded_retirements.add(retired["genesis_digest"])
+            if correspondence_digest is not None:
+                retirement_correspondences.add(correspondence_digest)
+            if retired["genesis_digest"] in originals:
+                originals[genesis] = originals[retired["genesis_digest"]]
         retained[genesis] = item
     repairs = [(item, originals[item["genesis_digest"]]) for item in ancestors
                if item["state"] == "accepted" and item["genesis_digest"] in originals
@@ -11222,6 +11493,11 @@ def necessity_init(args: argparse.Namespace) -> None:
                 "classification_digest": previous_state["current_work"]["classification"]["event_digest"],
                 "correspondence": {"path": maintenance_input, "digest": maintenance_digest}}
             maintenance_counts = helper.maintenance_transition(sys.modules[__name__], transition, previous_state, state)
+        elif "retirement" in previous_state:
+            if timeout_input or independent_input:
+                raise StateError("retired execution admits only its retirement successor")
+            transition = necessity_repair_validation().retirement_successor_admission(
+                sys.modules[__name__], previous_state, state)
         elif resumed:
             if previous_state["state"] != "accepted":
                 raise StateError("ancestor resumption cannot abandon the current unfinished execution")
@@ -11356,9 +11632,22 @@ def necessity_operation(args: argparse.Namespace, state: dict[str, Any]) -> None
         raise StateError("prospective run identity mismatch")
     if getattr(args, "implementation_mode", "parent_direct") != "parent_direct":
         raise StateError("prospective operation does not carry candidate authority")
-    if (getattr(args, "lifecycle_state", None) and lifecycle_identity_digest(
-            state["run_id"], Path(args.lifecycle_state)) != state["candidate_lifecycle_identity_digest"]):
-        raise StateError("prospective lifecycle identity changed")
+    supplied_lifecycle = getattr(args, "lifecycle_state", None)
+    effective_lifecycle = resolve_lifecycle_path(state, supplied_lifecycle)
+    if effective_lifecycle is not None:
+        if lifecycle_identity_digest(
+                state["run_id"], effective_lifecycle) != state["candidate_lifecycle_identity_digest"]:
+            raise StateError("prospective lifecycle identity changed")
+    elif supplied_lifecycle is None and args.command in RETIREMENT_LIFECYCLE_REQUIRED_COMMANDS:
+        raise StateError("prospective lifecycle-bound operation requires its lifecycle path")
+    if "retirement" in state and args.command not in {"check", "recover-state", "review-route-packet"}:
+        raise StateError("retired execution is terminal; record operations refuse")
+    if ("retirement" in state and args.command == "check"
+            and getattr(args, "operation", "execution") in {"execution", "completion", "archive"}):
+        # The recorded state value stays "active" by design, so an
+        # authorizing gate must recognize the retirement itself; only
+        # read-only historical checks remain available.
+        raise StateError("retired execution is terminal; execution authorization refuses")
     invariants = getattr(args, "invariant_digest", None)
     if invariants is not None and invariants != [state["primary_invariant_digest"]]:
         raise StateError("prospective operation changes the affected invariant boundary")
@@ -11638,6 +11927,145 @@ def necessity_resolve_manifest(reference: Any, expected: str, state: dict[str, A
     return selected
 
 
+def necessity_retirement_instruction(state: dict[str, Any], reference: Any) -> dict[str, Any]:
+    """Verify the one owner instruction bound to an execution retirement."""
+    cloud_exact(reference, {"path", "digest"}, "retirement owner instruction")
+    require_digest(reference["digest"], "retirement owner instruction")
+    path = necessity_private_destination(reference["path"], "retirement owner instruction")
+    raw = necessity_private_read(path)
+    if digest(raw) != reference["digest"]:
+        raise StateError("retirement owner instruction differs from its bound digest")
+    record = cloud_exact(cloud_json(raw), {
+        "schema_version", "record_type", "instruction",
+        "execution_genesis_digest", "plan_digest",
+    }, "retirement owner instruction")
+    if (type(record["schema_version"]) is not int or record["schema_version"] != 1
+            or record["record_type"] != RETIREMENT_INSTRUCTION_TYPE
+            or record["execution_genesis_digest"] != state["genesis_digest"]
+            or record["plan_digest"] != state["plan_digest"]):
+        raise StateError("retirement owner instruction belongs to another execution or plan")
+    cloud_text(record["instruction"], "retirement owner instruction", 400)
+    return record
+
+
+def necessity_unsettled_dispatch_claim(state: dict[str, Any], state_path: Path) -> str | None:
+    """Name a bound native dispatch claim whose effect is not yet recorded.
+
+    A dispatch claim is an undecided authority record held outside the
+    journal: while it is unsettled, the native process it authorized may
+    still start or already be running, and its result could no longer be
+    recorded after retirement. A route claim is settled only when the
+    recorded route check binds its exact packet; a claim that cannot be
+    read or attributed to another execution fails closed.
+    """
+    for claim_path in sorted(state_path.parent.glob("native-dispatch-*.json")):
+        try:
+            claim = cloud_json(necessity_private_read(claim_path))
+        except (OSError, StateError, ValueError):
+            return claim_path.name
+        if not isinstance(claim, dict) or claim.get("record_type") != "native_dispatch_claim":
+            return claim_path.name
+        if claim.get("execution_genesis_digest") != state["genesis_digest"]:
+            continue
+        recorded_path = claim.get("state_path")
+        if not isinstance(recorded_path, str) or Path(recorded_path).resolve() != state_path.resolve():
+            continue
+        if claim.get("purpose") == "route":
+            route = state["current_work"]["route"]
+            if route and route["evidence"]["probe_packet_digest"] == claim.get("packet_digest"):
+                continue
+        return claim_path.name
+    return None
+
+
+def necessity_retire_unstarted_fresh(args: argparse.Namespace, state: dict[str, Any],
+                                     policy: dict[str, Any]) -> None:
+    """Retire one unstarted fresh execution as an append-only journal record.
+
+    The ledger state value and the current-execution pointer are never
+    changed here; the successor's admission verifies this record and moves
+    the pointer for the first time. Retirement never requires the lifecycle
+    path: a path that verifies is bound as verified, and an unknown path is
+    recorded as unknown with its existence and contents unverified.
+    """
+    path = Path(args.state).absolute()
+    if args.run_id != state["run_id"]:
+        raise StateError("prospective run identity mismatch")
+    pointer = necessity_pointer(repository_root())
+    if pointer["genesis_digest"] != state["genesis_digest"] or pointer["state_path"] != str(path):
+        raise StateError("retirement applies only to the current execution")
+    if "retirement" in state:
+        raise StateError("execution is already retired")
+    if not state["prior_execution"] or not isinstance(state["prior_execution"].get("transition"), dict):
+        raise StateError("retirement requires a fresh execution whose genesis carries a transition")
+    if ({key: value for key, value in state["execution_policy"].items() if key != "commit"}
+            != {key: value for key, value in policy.items() if key != "commit"}):
+        # The only tolerated policy difference is an adopted pin
+        # advancement, proven against the published policy history.
+        necessity_repair_validation().historical_policy(sys.modules[__name__], state, policy)
+    instruction_path = necessity_private_destination(args.owner_instruction,
+                                                     "retirement owner instruction")
+    reference = {"path": str(instruction_path), "digest": args.owner_instruction_digest}
+    require_digest(reference["digest"], "retirement owner instruction")
+    necessity_retirement_instruction(state, reference)
+    counters = necessity_retirement_eligibility(state)
+    unsettled_claim = necessity_unsettled_dispatch_claim(state, path)
+    if unsettled_claim is not None:
+        raise StateError(
+            "retirement refuses while a bound native dispatch claim is unsettled: "
+            + unsettled_claim)
+    journal = Path(state["journal"]["path"])
+    if journal.stat().st_size > 64 * 1024 * 1024:
+        raise StateError("retirement journal exceeds its enumeration bound")
+    lines = journal.read_bytes().splitlines()
+    if len(lines) != state["journal"]["event_count"] + 1:
+        raise StateError("retirement journal enumeration differs from the folded ledger")
+    kind_counts: dict[str, int] = {}
+    for raw in lines[1:]:
+        parsed = cloud_json(raw)
+        kind = parsed.get("event_type") if isinstance(parsed, dict) else None
+        if kind not in RETIREMENT_BENIGN_EVENT_KINDS:
+            raise StateError("retirement requires only route or elapsed observations")
+        kind_counts[kind] = kind_counts.get(kind, 0) + 1
+    recorded = state.get("candidate_lifecycle_path")
+    supplied = getattr(args, "lifecycle_state", None)
+    if recorded is not None:
+        verified = recorded_lifecycle_path(state)
+        if supplied is not None and Path(supplied).resolve() != verified:
+            raise StateError(
+                "candidate lifecycle identity mismatch")
+        lifecycle_evidence: dict[str, Any] = {"state": "verified", "path": recorded}
+    elif supplied is not None:
+        candidate = Path(supplied)
+        if lifecycle_identity_digest(state["run_id"], candidate) \
+                != state["candidate_lifecycle_identity_digest"]:
+            raise StateError(
+                "supplied lifecycle path does not verify against the bound lifecycle identity")
+        lifecycle_evidence = {"state": "verified", "path": str(candidate.resolve())}
+    else:
+        lifecycle_evidence = {"state": "unknown", "existence": "unverified", "contents": "unverified"}
+    transition = state["prior_execution"]["transition"]
+    evidence = {
+        "owner_instruction": reference,
+        "retired_genesis_digest": state["genesis_digest"],
+        "retired_event_chain_digest": state["event_chain_digest"],
+        "eligibility": {"rules": RETIREMENT_RULES_ID, "counters": counters,
+                        "current_work_digest": canonical_digest(state["current_work"]),
+                        "writable_attempt_starts": state["writable_attempt_starts"],
+                        "event_kind_counts": kind_counts},
+        "predecessor": {"genesis_digest": state["prior_execution"]["genesis_digest"],
+                        "transition_kind": transition.get("kind"),
+                        "correspondence_digest": necessity_inherited_correspondence_digest(state)},
+        "recorded_pin": state["execution_policy"]["value"]["controller_adoption_commit"],
+        "current_pin": policy["value"]["controller_adoption_commit"],
+        "lifecycle_path": lifecycle_evidence,
+    }
+    event = necessity_new_event(state, args, RETIREMENT_EVENT_KIND, "", evidence)
+    necessity_append(path, state, event)
+    print(json.dumps({"retired": True, "genesis_digest": state["genesis_digest"],
+                      "retirement_event_digest": event["event_digest"]}, sort_keys=True))
+
+
 def necessity_current_work(args: argparse.Namespace) -> None:
     root = repository_root()
     policy_file = root / "docs/agent/delegation-policy.json"
@@ -11853,6 +12281,14 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     sys.pycache_prefix = os.devnull
     os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+    if args.command == "retire-unstarted-fresh":
+        policy = necessity_policy("docs/agent/delegation-policy.json", current_head(repository_root()), adopted=True)
+        necessity_verify_control(policy)
+        with necessity_read_lock(necessity_index(repository_root())) as index_lock, necessity_read_lock(Path(state_path)) as lock:
+            fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            necessity_retire_unstarted_fresh(args, read_state(Path(state_path)), policy)
+        return True
     if args.command == "correct-repair-validation":
         policy = necessity_policy("docs/agent/delegation-policy.json", current_head(repository_root()), adopted=True)
         necessity_verify_control(policy)
@@ -12336,7 +12772,7 @@ def parser() -> argparse.ArgumentParser:
     recover = sub.add_parser("recover-parent-direct-lifecycle")
     recover.add_argument("state")
     recover.add_argument("--run-id", required=True)
-    recover.add_argument("--lifecycle-state", required=True)
+    recover.add_argument("--lifecycle-state")
     recover.add_argument("--continuation-registry", required=True)
     recover.set_defaults(handler=recover_parent_direct_lifecycle)
     init = sub.add_parser("init")
@@ -12382,9 +12818,10 @@ def parser() -> argparse.ArgumentParser:
         for option in (
             "standing-authorization", "epoch-zero-state", "predecessor-state",
             "continuation-registry", "authorization", "receipt", "source-head",
-            "run-id", "plan", "lifecycle-state",
+            "run-id", "plan",
         ):
             derivation.add_argument("--" + option, required=True)
+        derivation.add_argument("--lifecycle-state")
         derivation.add_argument("--epoch-one-state")
         derivation.add_argument("--reviewer-registry")
         derivation.add_argument("--group-permit")
@@ -12450,7 +12887,7 @@ def parser() -> argparse.ArgumentParser:
     record.add_argument("--descope-evidence-file")
     record.add_argument("--continuation-evidence")
     record.add_argument("--candidate-lifecycle-digest")
-    record.add_argument("--lifecycle-state", required=True)
+    record.add_argument("--lifecycle-state")
     record.add_argument("--elapsed-seconds", type=float, default=0.0)
     record.set_defaults(handler=record_event)
     start = sub.add_parser("start")
@@ -12466,7 +12903,7 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument("--root-session-manifest")
     start.add_argument("--reviewer-registry")
     start.add_argument("--prior-candidate-digest")
-    start.add_argument("--lifecycle-state", required=True)
+    start.add_argument("--lifecycle-state")
     start.add_argument("--elapsed-seconds", type=float, default=0.0)
     start.set_defaults(handler=record_writable_attempt_start)
     close = sub.add_parser("close")
@@ -12482,7 +12919,7 @@ def parser() -> argparse.ArgumentParser:
     close.add_argument("--candidate-manifest")
     close.add_argument("--candidate-lifecycle-digest")
     close.add_argument("--accepted-source-head")
-    close.add_argument("--lifecycle-state", required=True)
+    close.add_argument("--lifecycle-state")
     close.add_argument("--elapsed-seconds", type=float, default=0.0)
     close.set_defaults(handler=record_attempt_close)
     check = sub.add_parser("check")
@@ -12528,7 +12965,7 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--reviewer-registry", required=True)
     review.add_argument("--invariant-digest", action="append", required=True)
     review.add_argument("--finding-severity", action="append", choices=("High", "Medium", "Low"))
-    review.add_argument("--lifecycle-state", required=True)
+    review.add_argument("--lifecycle-state")
     review.add_argument("--elapsed-seconds", type=float, default=0.0)
     review.add_argument("--group-state")
     review.add_argument("--integration-session-id")
@@ -12543,7 +12980,7 @@ def parser() -> argparse.ArgumentParser:
     )
     preflight.add_argument("--preflight-evidence", required=True)
     preflight.add_argument("--candidate-manifest")
-    preflight.add_argument("--lifecycle-state", required=True)
+    preflight.add_argument("--lifecycle-state")
     preflight.set_defaults(handler=record_adversarial_preflight)
     prepare = sub.add_parser("prepare-parent-direct")
     prepare.add_argument("state")
@@ -12581,6 +13018,15 @@ def parser() -> argparse.ArgumentParser:
             maintenance.add_argument("--owner-instruction", required=True)
             maintenance.add_argument("--owner-instruction-digest", required=True)
         maintenance.set_defaults(handler=necessity_unsupported_operation)
+    retire = sub.add_parser("retire-unstarted-fresh")
+    retire.add_argument("state")
+    retire.add_argument("--run-id", required=True)
+    retire.add_argument("--event-id", required=True)
+    retire.add_argument("--owner-instruction", required=True)
+    retire.add_argument("--owner-instruction-digest", required=True)
+    retire.add_argument("--lifecycle-state")
+    retire.add_argument("--elapsed-seconds", type=float, default=0.0)
+    retire.set_defaults(handler=necessity_unsupported_operation)
     current_work = sub.add_parser("current-work")
     current_work.add_argument("--state")
     current_work.set_defaults(handler=necessity_current_work)
@@ -12591,10 +13037,58 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+LIFECYCLE_RESOLUTION_COMMANDS = {
+    "record", "start", "close", "review", "preflight",
+    "recover-parent-direct-lifecycle", "derive-authorization", "verify-authorization",
+}
+LIFECYCLE_FILL_COMMANDS = {
+    "check", "cloud-reserve", "cloud-failure", "cloud-result", "cloud-validation",
+}
+
+
+def apply_recorded_lifecycle(args: argparse.Namespace) -> None:
+    """Resolve a legacy lifecycle-bound operation's effective lifecycle path.
+
+    The recorded path and the bound identity digest are genesis-immutable,
+    so resolving them before the handler takes its lock cannot race a
+    legitimate change. A supplied path must equal the recorded path; an
+    omitted path resolves to the recorded path when one exists and
+    verifies. For a retained old-form ledger, an omission on a command
+    whose lifecycle path was historically required refuses, exactly as
+    the previous required argument did.
+    """
+    command = args.command
+    if command not in LIFECYCLE_RESOLUTION_COMMANDS | LIFECYCLE_FILL_COMMANDS:
+        return
+    supplied = getattr(args, "lifecycle_state", None)
+    state_path = getattr(args, "state", None)
+    if not state_path or not Path(state_path).exists():
+        if supplied is None and command in LIFECYCLE_RESOLUTION_COMMANDS:
+            raise StateError("lifecycle-bound operation requires its --lifecycle-state path")
+        return
+    try:
+        _mode, raw = open_read(Path(state_path), EXECUTION_STATE_MAX_BYTES)
+        probe = json.loads(raw)
+    except (OSError, UnicodeError, ValueError, StateError):
+        return
+    if not isinstance(probe, dict) or "candidate_lifecycle_identity_digest" not in probe \
+            or "run_id" not in probe:
+        return
+    resolved = resolve_lifecycle_path(probe, supplied)
+    if resolved is None:
+        if command in LIFECYCLE_RESOLUTION_COMMANDS:
+            raise StateError(
+                "lifecycle-bound operation requires its --lifecycle-state path "
+                "for a ledger without a recorded lifecycle path")
+        return
+    args.lifecycle_state = str(resolved)
+
+
 def main() -> int:
     args = parser().parse_args()
     try:
         if not necessity_dispatch(args):
+            apply_recorded_lifecycle(args)
             args.handler(args)
     except (OSError, UnicodeError, StateError) as exc:
         print(f"plan execution state failed: {exc}", file=os.sys.stderr)
