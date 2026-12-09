@@ -20989,19 +20989,146 @@ except (controller.StateError, OSError):
             arguments += ["--lifecycle-state", self.base / "other-lifecycle.json"]
         return self.cli(*arguments, check=check)
 
-    def admit_retirement_successor(self, label, *, policy_commit=None, check=True):
+    def admit_retirement_successor(self, label, *, policy_commit=None, check=True, advancement=None):
         state_path = self.base / f"{label}.json"
         lifecycle_path = self.base / f"{label}-lifecycle.json"
-        result = self.cli("init", state_path, "--run-id", label, "--plan", "docs/plan/active/001-test.md",
-                          "--plan-digest", digest(self.f.plan.read_bytes()), "--source-head", self.source,
-                          "--primary-invariant-digest", digest("one invariant"),
-                          "--lifecycle-state", lifecycle_path,
-                          "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
-                          "--execution-policy", "docs/agent/delegation-policy.json",
-                          "--execution-policy-commit", policy_commit or self.source, check=check)
+        arguments = ["init", state_path, "--run-id", label, "--plan", "docs/plan/active/001-test.md",
+                     "--plan-digest", digest(self.f.plan.read_bytes()), "--source-head", self.source,
+                     "--primary-invariant-digest", digest("one invariant"),
+                     "--lifecycle-state", lifecycle_path,
+                     "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+                     "--execution-policy", "docs/agent/delegation-policy.json",
+                     "--execution-policy-commit", policy_commit or self.source]
+        if advancement is not None:
+            instruction_path = Path(advancement)
+            arguments += ["--advancement-instruction", str(instruction_path),
+                          "--advancement-instruction-digest", digest(instruction_path.read_bytes())]
+        result = self.cli(*arguments, check=check)
         if check:
             self.state, self.lifecycle, self.run_id = state_path, lifecycle_path, label
         return result
+
+    def retired_timeout_execution(self):
+        """Admit one fresh parent-timeout execution and retire it unstarted."""
+        fixture = self.fresh_timeout_execution()
+        self.retire()
+        return fixture
+
+    def advance_baseline(self, content, *, message="Advance the product baseline"):
+        """Commit an allowed.txt change and publish a policy pin at it.
+
+        Returns the advancement commit, which becomes the successor's
+        advancement anchor once the policy names it.
+        """
+        (self.repo / "allowed.txt").write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", message], cwd=self.repo, check=True)
+        anchor = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        policy_path = self.repo / "docs/agent/delegation-policy.json"
+        policy = json.loads(policy_path.read_text())
+        policy["controller_adoption_commit"] = anchor
+        policy_path.write_text(json.dumps(policy))
+        subprocess.run(["git", "add", "docs/agent/delegation-policy.json"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish the advanced adoption pin"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        return anchor
+
+    def advancement_instruction(self, anchor, retired_head, successor_head, *, label="advancement-instruction",
+                                retired=None, plan_digest=None, digest_value=None):
+        """Write one advancement owner instruction for a retired-to-successor move."""
+        retired = retired if retired is not None else self.snapshot()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            computed = module.advancement_digest(STATE_MODULE, retired_head, successor_head, ["allowed.txt"])
+        value = {
+            "schema_version": 1,
+            "record_type": "retirement_advancement_instruction",
+            "instruction": "Advance the retired execution's product baseline by the digest named here, in the offline fixture only.",
+            "advancement_digest": digest_value or computed,
+            "definition_version": STATE_MODULE.ADVANCEMENT_DIGEST_VERSION,
+            "anchor": anchor,
+            "execution_genesis_digest": retired["genesis_digest"],
+            "plan_digest": plan_digest or retired["plan_digest"],
+        }
+        return self.file(label, value)
+
+    def successor_transition(self, transition, retired, child):
+        """Call the transition verifier in the test repository."""
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            return module.retirement_successor_transition(STATE_MODULE, transition, retired, child)
+
+    def successor_child(self, state, *, source_head=None, pin=None):
+        """Build one successor child record from a retained state snapshot."""
+        policy = json.loads(json.dumps(state["execution_policy"]))
+        if pin is not None:
+            policy["value"]["controller_adoption_commit"] = pin
+        return {
+            "plan_path": state["plan_path"],
+            "primary_invariant_digest": state["primary_invariant_digest"],
+            "source_head": source_head or state["source_head"],
+            "plan_digest": state["plan_digest"],
+            "execution_policy": policy,
+        }
+
+    def successor_transition_record(self, retired):
+        """Build the five-key successor transition for one retired execution."""
+        reference = retired["retirement"]
+        return {
+            "kind": STATE_MODULE.RETIREMENT_TRANSITION_KIND,
+            "predecessor_genesis_digest": retired["genesis_digest"],
+            "retirement_record_digest": reference["event_digest"],
+            "source_genesis_digest": retired["prior_execution"]["genesis_digest"],
+            "correspondence_digest": reference["evidence"]["predecessor"]["correspondence_digest"],
+        }
+
+    def diverged_branch(self, base, *, allowed_content, pin="anchor", plan_head=None, branch="diverged"):
+        """Create a branch from base whose plan matches plan_head.
+
+        The branch holds the plan, index and required specifications copied
+        from plan_head, the given allowed.txt content, and a policy naming
+        the pin (the advancement commit itself when pin is "anchor").
+        Returns the branch head and the anchor.
+        """
+        plan_head = plan_head or self.source
+        plan_bytes = subprocess.check_output(
+            ["git", "show", f"{plan_head}:docs/plan/active/001-test.md"], cwd=self.repo)
+        index_bytes = subprocess.check_output(
+            ["git", "show", f"{plan_head}:docs/plan/plan.md"], cwd=self.repo)
+        agents_bytes = subprocess.check_output(["git", "show", f"{plan_head}:AGENTS.md"], cwd=self.repo)
+        spec_bytes = subprocess.check_output(
+            ["git", "show", f"{plan_head}:docs/agent/SPEC_PLAN_WORKFLOW.md"], cwd=self.repo)
+        policy_bytes = subprocess.check_output(
+            ["git", "show", f"{plan_head}:docs/agent/delegation-policy.json"], cwd=self.repo)
+        subprocess.run(["git", "checkout", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "checkout", "-q", "-b", branch, base], cwd=self.repo, check=True)
+        # The branch carries the controller files from the plan head, so a
+        # branch rooted before the controller was published still names an
+        # anchor the controller can load its published module from. This
+        # covers the root scripts, the template copies, and the routing
+        # file, which the published-module binding reads from the pin.
+        subprocess.run(["git", "checkout", "-q", plan_head, "--", "scripts/",
+                        "template/.project-agent-workflow/scripts/", "docs/agent/spec-index.yaml"],
+                       cwd=self.repo, check=True)
+        (self.repo / "docs/plan/active/001-test.md").write_bytes(plan_bytes)
+        (self.repo / "docs/plan/plan.md").write_bytes(index_bytes)
+        (self.repo / "AGENTS.md").write_bytes(agents_bytes)
+        (self.repo / "docs/agent").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/agent/SPEC_PLAN_WORKFLOW.md").write_bytes(spec_bytes)
+        (self.repo / "allowed.txt").write_text(allowed_content, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/plan/active/001-test.md", "docs/plan/plan.md",
+                        "AGENTS.md", "docs/agent/SPEC_PLAN_WORKFLOW.md", "allowed.txt"],
+                       cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Diverged successor baseline"], cwd=self.repo, check=True)
+        advancement = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        anchor = advancement if pin == "anchor" else pin
+        policy = json.loads(policy_bytes)
+        policy["controller_adoption_commit"] = anchor
+        (self.repo / "docs/agent/delegation-policy.json").write_text(json.dumps(policy))
+        subprocess.run(["git", "add", "docs/agent/delegation-policy.json"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish the diverged adoption pin"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        return self.source, anchor
 
     def fresh_timeout_execution(self):
         fixture = self.parent_timeout_fixture()
@@ -21345,8 +21472,491 @@ except (controller.StateError, OSError):
         self.assertIn("at most once per correspondence", refused.stderr)
         self.assertFalse(self.state.exists())
 
+    def test_retirement_successor_without_advancement_when_baseline_unchanged(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        self.admit_retirement_successor("unchanged-successor")
+        transition = self.snapshot()["prior_execution"]["transition"]
+        self.assertEqual(set(transition), {
+            "kind", "predecessor_genesis_digest", "retirement_record_digest",
+            "source_genesis_digest", "correspondence_digest"})
+        self.assertEqual(transition["kind"], "retired_fresh_successor")
 
+    def test_retirement_successor_advancement_with_retired_ancestor_of_anchor(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        retirement_pin = fresh["execution_policy"]["value"]["controller_adoption_commit"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        self.admit_retirement_successor("advanced-successor", advancement=instruction)
+        successor = self.snapshot()
+        transition = successor["prior_execution"]["transition"]
+        self.assertEqual(transition["kind"], "retired_fresh_successor")
+        advancement = transition["advancement"]
+        self.assertEqual(advancement["anchor"], anchor)
+        self.assertEqual(advancement["merge_base"], retired_head)
+        self.assertEqual(advancement["definition_version"], STATE_MODULE.ADVANCEMENT_DIGEST_VERSION)
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            expected = module.advancement_digest(STATE_MODULE, retired_head, self.source, ["allowed.txt"])
+        self.assertEqual(advancement["advancement_digest"], expected)
+        # The retirement-time pin is an ancestor of the successor's pin.
+        self.assertEqual(
+            subprocess.run(["git", "merge-base", "--is-ancestor", retirement_pin, anchor],
+                           cwd=self.repo).returncode, 0)
+        # Retained-history verification re-walks the chain on a plain read.
+        self.cli("current-work", check=True)
+        # A competing successor through the same retired execution refuses.
+        competing = self.admit_retirement_successor("advanced-competing", check=False)
+        self.assertNotEqual(competing.returncode, 0)
+        self.assertFalse((self.base / "advanced-competing.json").exists())
 
+    def test_retirement_successor_advancement_from_maintenance_resume(self):
+        captured = {}
+        original_transaction = self.maintenance_nested_transaction
+
+        def capturing_transaction(**kwargs):
+            result = original_transaction(**kwargs)
+            captured.update(state=self.state, lifecycle=self.lifecycle,
+                            run_id=self.run_id, repo=self.repo)
+            # Stop the shared exercise here: the later steps consume the
+            # fresh execution, while this test needs it unstarted.
+            _ = result
+            return False
+
+        self.maintenance_nested_transaction = capturing_transaction
+        try:
+            self.exercise_versioned_repair_metadata_composition(
+                generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
+        finally:
+            self.maintenance_nested_transaction = original_transaction
+        self.state, self.lifecycle, self.run_id, self.repo = (
+            captured["state"], captured["lifecycle"], captured["run_id"], captured["repo"])
+        fresh = self.snapshot()
+        self.assertEqual(fresh["prior_execution"]["transition"]["kind"], "accepted_maintenance_resume")
+        retired_head = fresh["source_head"]
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.assertEqual(self.source, retired_head)
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("maintenance-advanced product target\n")
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        plan_path = fresh["plan_path"]
+        self.state, self.lifecycle, self.run_id = (
+            self.base / "maintenance-advancement-successor.json",
+            self.base / "maintenance-advancement-successor-lifecycle.json",
+            "maintenance-advancement-successor")
+        self.cli("init", self.state, "--run-id", self.run_id, "--plan", plan_path,
+                 "--plan-digest", digest((self.repo / plan_path).read_bytes()),
+                 "--source-head", self.source,
+                 "--primary-invariant-digest", fresh["primary_invariant_digest"],
+                 "--lifecycle-state", self.lifecycle, "--implementation-mode", "parent_direct",
+                 "--reviewer-registry", self.f.registry,
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", self.source,
+                 "--advancement-instruction", str(instruction),
+                 "--advancement-instruction-digest", digest(instruction.read_bytes()),
+                 check=True)
+        successor = self.snapshot()
+        transition = successor["prior_execution"]["transition"]
+        self.assertEqual(transition["kind"], "retired_fresh_successor")
+        self.assertEqual(transition["advancement"]["anchor"], anchor)
+        self.assertEqual(transition["advancement"]["merge_base"], retired_head)
+        # Retained-history verification re-walks the chain on a plain read.
+        self.cli("current-work", check=True)
+
+    def test_retirement_successor_refuses_advancement_without_owner_instruction(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        self.advance_baseline("advanced product target\n")
+        refused = self.admit_retirement_successor("uninstructed-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("without an adopted advancement owner instruction", refused.stderr)
+        self.assertFalse((self.base / "uninstructed-successor.json").exists())
+
+    def test_retirement_successor_refuses_stale_advancement_digest(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        # A digest that names no actual baseline move refuses.
+        tampered = self.advancement_instruction(
+            anchor, retired_head, self.source, retired=retired, label="advancement-tampered",
+            digest_value=digest("tampered advancement"))
+        refused = self.admit_retirement_successor("tampered-successor", advancement=tampered, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("advancement digest does not match recomputation", refused.stderr)
+        self.assertFalse((self.base / "tampered-successor.json").exists())
+        # A difference that changed after the instruction was written refuses.
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        (self.repo / "allowed.txt").write_text("changed after the instruction\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change the baseline after the instruction"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("stale-successor", advancement=instruction, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("does not match its advancement anchor", refused.stderr)
+        self.assertFalse((self.base / "stale-successor.json").exists())
+
+    def test_retirement_successor_refuses_successor_tree_mismatch_with_anchor(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        (self.repo / "allowed.txt").write_text("another product target\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change the baseline beyond the anchor"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        # The digest names the actual successor tree, so only the anchor match fails.
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        refused = self.admit_retirement_successor("mismatched-successor", advancement=instruction, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("does not match its advancement anchor", refused.stderr)
+        self.assertFalse((self.base / "mismatched-successor.json").exists())
+
+    def test_retirement_successor_refused_admission_consumes_nothing(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        wrong = self.advancement_instruction(
+            anchor, retired_head, self.source, retired=retired, label="advancement-wrong",
+            digest_value=digest("wrong advancement"))
+        refused = self.admit_retirement_successor("refused-successor", advancement=wrong, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "refused-successor.json").exists())
+        # The current execution is still the retired one, so a retry can use it.
+        self.assertEqual(self.snapshot()["genesis_digest"], retired["genesis_digest"])
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        self.admit_retirement_successor("retried-successor", advancement=instruction)
+        self.assertEqual(self.snapshot()["prior_execution"]["transition"]["kind"], "retired_fresh_successor")
+
+    def test_retirement_successor_retry_after_refusal_creates_no_second_successor(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        wrong = self.advancement_instruction(
+            anchor, retired_head, self.source, retired=retired, label="advancement-wrong",
+            digest_value=digest("wrong advancement"))
+        refused = self.admit_retirement_successor("first-attempt", advancement=wrong, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "first-attempt.json").exists())
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        self.admit_retirement_successor("retry-successor", advancement=instruction)
+        successor = self.snapshot()
+        self.assertEqual(successor["prior_execution"]["transition"]["kind"], "retired_fresh_successor")
+        # A further attempt through the same retired execution creates no second successor.
+        competing = self.admit_retirement_successor("second-successor", advancement=instruction, check=False)
+        self.assertNotEqual(competing.returncode, 0)
+        self.assertFalse((self.base / "second-successor.json").exists())
+        self.assertEqual(self.snapshot()["genesis_digest"], successor["genesis_digest"])
+
+    def test_retirement_successor_rehearsal_void_after_pin_moves(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        rehearsed = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        # The pin moves again after the rehearsal: the rehearsed instruction is void.
+        later_anchor = self.advance_baseline("later product target\n", message="Advance the product baseline again")
+        refused = self.admit_retirement_successor("void-successor", advancement=rehearsed, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("belongs to another advancement", refused.stderr)
+        self.assertFalse((self.base / "void-successor.json").exists())
+        # A fresh instruction for the moved state admits one successor.
+        fresh_instruction = self.advancement_instruction(later_anchor, retired_head, self.source, retired=retired,
+                                                         label="advancement-fresh")
+        self.admit_retirement_successor("fresh-successor", advancement=fresh_instruction)
+        successor = self.snapshot()
+        # The rehearsed instruction cannot admit a second successor once the pointer moved.
+        competing = self.admit_retirement_successor("rehearsed-competing", advancement=rehearsed, check=False)
+        self.assertNotEqual(competing.returncode, 0)
+        self.assertFalse((self.base / "rehearsed-competing.json").exists())
+        self.assertEqual(self.snapshot()["genesis_digest"], successor["genesis_digest"])
+
+    def test_retirement_successor_completion_and_archive_with_advancement(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        self.admit_retirement_successor("advancing-successor", advancement=instruction)
+        (self.repo / "allowed.txt").write_text("successor product target\n")
+        self.route()
+        # The successor is a new execution, so its review needs its own
+        # reviewer session; the default round session is already bound to
+        # the retired execution's review.
+        self.review(session="advancing-successor-clearing-review")
+        self.record("focused_validation", self.capture("focused_validation"))
+        self.record("authoritative_validation", self.capture("authoritative_validation"))
+        subprocess.run(["git", "add", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Reviewed successor product"], cwd=self.repo, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.record("implementation_accepted", {"accepted_source_head": head})
+        self.gate("archive", check=True)
+        archived = self.snapshot()
+        self.assertEqual(archived["state"], "accepted")
+        self.assertEqual(archived["prior_execution"]["transition"]["advancement"]["anchor"], anchor)
+
+    def test_retirement_successor_refuses_retired_only_change(self):
+        (self.repo / "allowed.txt").write_text("retired baseline target\n")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Retire the baseline target"], cwd=self.repo, check=True)
+        base = self.f.head
+        main_branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=self.repo, text=True).strip()
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        # A side branch from before the retired-only change, merged back with
+        # the retired line so the successor still descends from the retired policy.
+        _head, anchor = self.diverged_branch(base, allowed_content="advanced product target\n",
+                                             plan_head=retired_head, branch="retired-only")
+        merged = subprocess.run(["git", "merge", "--no-ff", main_branch], cwd=self.repo,
+                                capture_output=True, text=True)
+        self.assertNotEqual(merged.returncode, 0)
+        (self.repo / "allowed.txt").write_text("advanced product target\n", encoding="utf-8")
+        policy = json.loads(subprocess.check_output(
+            ["git", "show", f"{retired_head}:docs/agent/delegation-policy.json"], cwd=self.repo))
+        policy["controller_adoption_commit"] = anchor
+        (self.repo / "docs/agent/delegation-policy.json").write_text(json.dumps(policy))
+        subprocess.run(["git", "add", "--", "allowed.txt", "docs/agent/delegation-policy.json"],
+                       cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Merge the retired line back"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        refused = self.admit_retirement_successor("retired-only-successor", advancement=instruction, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("exists only in the retired baseline", refused.stderr)
+        self.assertFalse((self.base / "retired-only-successor.json").exists())
+
+    def test_retirement_successor_refuses_anchor_ancestor_with_retired_only_change(self):
+        # The guard itself is called directly here: an anchor that is an
+        # ancestor of the retired head and predates the retired-only change
+        # cannot be a published adoption pin in the shared fixture, because
+        # the fixture publishes the controller only once, after the change.
+        # The admission wiring for the anchor-ancestor case is the same
+        # advancement_merge_base the admission calls.
+        self.setup_policy()
+        anchor = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=self.repo, text=True).strip()
+        (self.repo / "allowed.txt").write_text("retired baseline target\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Retire the baseline target"], cwd=self.repo, check=True)
+        retired_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            retired_entries = module.advancement_tree_entries(STATE_MODULE, retired_head, ["allowed.txt"])
+            with self.assertRaises(STATE_MODULE.StateError) as caught:
+                module.advancement_merge_base(STATE_MODULE, retired_head, anchor, ["allowed.txt"], retired_entries)
+            self.assertIn("exists only in the retired baseline", str(caught.exception))
+
+    def test_retirement_successor_refuses_advancement_without_merge_base(self):
+        # The admission's own predecessor-ancestry gate refuses an orphan
+        # successor before the advancement check, so the missing merge base
+        # is verified on the guard itself: two histories with no common
+        # ancestor have no unique merge base.
+        self.setup_policy()
+        first = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "checkout", "-q", "--orphan", "orphan-line"], cwd=self.repo, check=True)
+        (self.repo / "allowed.txt").write_text("orphan product target\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Orphan line"], cwd=self.repo, check=True)
+        second = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            retired_entries = module.advancement_tree_entries(STATE_MODULE, first, ["allowed.txt"])
+            with self.assertRaises(STATE_MODULE.StateError) as caught:
+                module.advancement_merge_base(STATE_MODULE, first, second, ["allowed.txt"], retired_entries)
+            self.assertIn("no unique merge base", str(caught.exception))
+
+    def test_retirement_successor_refuses_advancement_with_multiple_merge_bases(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        subprocess.run(["git", "checkout", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "checkout", "-q", "-b", "cross-x"], cwd=self.repo, check=True)
+        (self.repo / "allowed.txt").write_text("cross x target\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Cross branch x"], cwd=self.repo, check=True)
+        branch_x = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "checkout", "-q", "-b", "cross-y", retired_head], cwd=self.repo, check=True)
+        (self.repo / "cross-y.txt").write_text("cross y marker\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "cross-y.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Cross branch y"], cwd=self.repo, check=True)
+        branch_y = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "checkout", "-q", "cross-x"], cwd=self.repo, check=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "cross-y", "-m", "Cross merge one"], cwd=self.repo, check=True)
+        merge_one = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "checkout", "-q", "cross-y"], cwd=self.repo, check=True)
+        # Merge the original branch-x commit, not the cross-x branch (which
+        # now points at merge_one): merging merge_one would be a descendant
+        # merge, not the second arm of the criss-cross.
+        subprocess.run(["git", "merge", "-q", "--no-ff", branch_x, "-m", "Cross merge two"], cwd=self.repo, check=True)
+        (self.repo / "allowed.txt").write_text("cross child target\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Cross child baseline"], cwd=self.repo, check=True)
+        child_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            bases = module.advancement_merge_bases(STATE_MODULE, merge_one, child_head)
+        self.assertEqual(set(bases), {branch_x, branch_y})
+        instruction = self.advancement_instruction(
+            child_head, merge_one, child_head, retired=retired, label="advancement-cross")
+        instruction_value = json.loads(instruction.read_bytes())
+        transition = self.successor_transition_record(retired)
+        transition["advancement"] = {
+            "anchor": child_head,
+            "advancement_digest": instruction_value["advancement_digest"],
+            "definition_version": STATE_MODULE.ADVANCEMENT_DIGEST_VERSION,
+            "owner_instruction": {"path": str(instruction), "digest": digest(instruction.read_bytes())},
+            "merge_base": branch_x,
+        }
+        retired_override = json.loads(json.dumps(retired))
+        retired_override["source_head"] = merge_one
+        child = self.successor_child(retired, source_head=child_head, pin=child_head)
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(transition, retired_override, child)
+        self.assertIn("no unique merge base", str(caught.exception))
+
+    def test_retirement_successor_refuses_advancement_anchor_not_ancestor(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        policy_commit = fresh["execution_policy"]["commit"]
+        self.retire()
+        retired = self.snapshot()
+        # A side line from the retired policy commit: its head is a valid
+        # pin (it descends from the retired pin) but is not an ancestor of
+        # the successor baseline, which descends from the same commit on
+        # the diverged branch.
+        subprocess.run(["git", "checkout", "-q", "-b", "anchor-side-line", policy_commit], cwd=self.repo, check=True)
+        (self.repo / "allowed.txt").write_text("side line target\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Side line pin"], cwd=self.repo, check=True)
+        side = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        head, _anchor = self.diverged_branch(policy_commit, allowed_content="diverged product target\n",
+                                             plan_head=retired_head, branch="anchor-side")
+        # The anchor names the side line, which is not an ancestor of the side branch.
+        instruction = self.advancement_instruction(
+            side, retired_head, head, retired=retired, label="advancement-anchor")
+        instruction_value = json.loads(instruction.read_bytes())
+        transition = self.successor_transition_record(retired)
+        transition["advancement"] = {
+            "anchor": side,
+            "advancement_digest": instruction_value["advancement_digest"],
+            "definition_version": STATE_MODULE.ADVANCEMENT_DIGEST_VERSION,
+            "owner_instruction": {"path": str(instruction), "digest": digest(instruction.read_bytes())},
+            "merge_base": retired_head,
+        }
+        child = self.successor_child(retired, source_head=head, pin=side)
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(transition, retired, child)
+        self.assertIn("anchor is not an ancestor", str(caught.exception))
+
+    def test_retirement_successor_refuses_tampered_advancement_record(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        self.admit_retirement_successor("tamper-successor", advancement=instruction)
+        successor = self.snapshot()
+        transition = successor["prior_execution"]["transition"]
+        child = self.successor_child(successor)
+        # A digest that no longer matches recomputation refuses. The
+        # instruction is rewritten with the same tampered digest, so the
+        # instruction binding passes and only recomputation refuses.
+        tampered_instruction = self.advancement_instruction(
+            anchor, retired_head, self.source, retired=retired, label="advancement-tampered-record",
+            digest_value=digest("tampered advancement"))
+        tampered = json.loads(json.dumps(transition))
+        tampered["advancement"]["advancement_digest"] = digest("tampered advancement")
+        tampered["advancement"]["owner_instruction"] = {
+            "path": str(tampered_instruction), "digest": digest(tampered_instruction.read_bytes())}
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(tampered, retired, child)
+        self.assertIn("advancement digest does not match recomputation", str(caught.exception))
+        # A merge-base base point that no longer matches recomputation refuses.
+        tampered = json.loads(json.dumps(transition))
+        tampered["advancement"]["merge_base"] = anchor
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(tampered, retired, child)
+        self.assertIn("merge base does not match recomputation", str(caught.exception))
+
+    def test_retirement_advancement_digest_is_stable_across_git_config(self):
+        self.setup_policy()
+        (self.repo / "allowed.txt").write_text("changed product target\n")
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change the product target"], cwd=self.repo, check=True)
+        changed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        with chdir(self.repo):
+            module = STATE_MODULE.necessity_repair_validation()
+            baseline = module.advancement_digest(STATE_MODULE, self.f.head, changed, ["allowed.txt"])
+            subprocess.run(["git", "config", "diff.algorithm", "histogram"], cwd=self.repo, check=True)
+            subprocess.run(["git", "config", "diff.renames", "false"], cwd=self.repo, check=True)
+            configured = module.advancement_digest(STATE_MODULE, self.f.head, changed, ["allowed.txt"])
+            with mock.patch.dict(os.environ, {
+                    "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "diff.algorithm",
+                    "GIT_CONFIG_VALUE_0": "patience", "GIT_CONFIG_KEY_1": "diff.renames",
+                    "GIT_CONFIG_VALUE_1": "true"}):
+                environ = module.advancement_digest(STATE_MODULE, self.f.head, changed, ["allowed.txt"])
+        self.assertEqual(configured, baseline)
+        self.assertEqual(environ, baseline)
+
+    def test_retirement_successor_refuses_partial_advancement_record(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        instruction_value = json.loads(instruction.read_bytes())
+        record = {
+            "anchor": anchor,
+            "advancement_digest": instruction_value["advancement_digest"],
+            "definition_version": STATE_MODULE.ADVANCEMENT_DIGEST_VERSION,
+            "owner_instruction": {"path": str(instruction), "digest": digest(instruction.read_bytes())},
+            "merge_base": retired_head,
+        }
+        child = self.successor_child(retired, source_head=self.source, pin=anchor)
+        # A record missing one key refuses.
+        partial = self.successor_transition_record(retired)
+        partial["advancement"] = {key: value for key, value in record.items() if key != "owner_instruction"}
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(partial, retired, child)
+        self.assertIn("retirement successor advancement", str(caught.exception))
+        # A record with an unknown key refuses.
+        unknown = self.successor_transition_record(retired)
+        unknown["advancement"] = dict(record, unknown_key="unexpected")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.successor_transition(unknown, retired, child)
+        # A transition in the no-advancement shape refuses when the recomputed difference is not empty.
+        bare = self.successor_transition_record(retired)
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(bare, retired, child)
+        self.assertIn("changed the retired execution's in-scope product baseline", str(caught.exception))
 
 
 
