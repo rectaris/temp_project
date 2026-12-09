@@ -21904,6 +21904,32 @@ except (controller.StateError, OSError):
             self.successor_transition(tampered, retired, child)
         self.assertIn("merge base does not match recomputation", str(caught.exception))
 
+    def test_retirement_successor_refuses_advancement_anchor_not_adopted_pin(self):
+        # The bot's reproduction: rebind the recorded anchor to the
+        # successor's source HEAD with a correspondingly bound owner
+        # instruction. Every other check still passes, but the anchor is
+        # not the successor's adopted pin, so verification must refuse.
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        retired_head = fresh["source_head"]
+        self.retire()
+        retired = self.snapshot()
+        anchor = self.advance_baseline("advanced product target\n")
+        instruction = self.advancement_instruction(anchor, retired_head, self.source, retired=retired)
+        self.admit_retirement_successor("advancing-successor", advancement=instruction)
+        successor = self.snapshot()
+        successor_head = successor["source_head"]
+        rebound = self.advancement_instruction(
+            successor_head, retired_head, successor_head, retired=retired, label="advancement-rebound")
+        transition = json.loads(json.dumps(successor["prior_execution"]["transition"]))
+        transition["advancement"]["anchor"] = successor_head
+        transition["advancement"]["owner_instruction"] = {
+            "path": str(rebound), "digest": digest(rebound.read_bytes())}
+        child = self.successor_child(retired, source_head=successor_head, pin=anchor)
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            self.successor_transition(transition, retired, child)
+        self.assertIn("anchor is not the successor's adopted pin", str(caught.exception))
+
     def test_retirement_advancement_digest_is_stable_across_git_config(self):
         self.setup_policy()
         (self.repo / "allowed.txt").write_text("changed product target\n")

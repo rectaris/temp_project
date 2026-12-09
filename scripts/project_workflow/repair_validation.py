@@ -2665,6 +2665,8 @@ def verify_retirement_advancement(api: ModuleType, advancement: Any, retired: di
     anchor = record["anchor"]
     if not isinstance(anchor, str) or not re.fullmatch(r"[0-9a-f]{40}", anchor):
         raise api.StateError("retirement successor advancement has no exact anchor commit")
+    if anchor != child["execution_policy"]["value"]["controller_adoption_commit"]:
+        raise api.StateError("retirement successor advancement anchor is not the successor's adopted pin")
     if record["definition_version"] != api.ADVANCEMENT_DIGEST_VERSION:
         raise api.StateError("retirement successor advancement uses an unsupported definition version")
     merge_base = record["merge_base"]
