@@ -21271,7 +21271,10 @@ except (controller.StateError, OSError):
         self.assertEqual(transition["source_genesis_digest"], fresh["prior_execution"]["genesis_digest"])
         # The pair is permitted at most once per correspondence: retiring the
         # successor is recorded, but a second successor through it refuses.
-        self.retire()
+        # The second instruction needs its own retained file: the lineage
+        # validation re-reads the first instruction when it walks the chain.
+        self.retire(instruction=self.retirement_instruction(
+            successor, label="retirement-instruction-successor"))
         self.state, self.lifecycle, self.run_id = (
             self.base / "correspondence-second.json",
             self.base / "correspondence-second-lifecycle.json", "correspondence-second")
