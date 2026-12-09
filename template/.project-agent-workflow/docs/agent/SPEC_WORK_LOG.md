@@ -5,7 +5,7 @@ This specification governs how development work in this project is recorded: an 
 It is the standard recording workflow for new development work in this project.
 It replaces new numbered plans as the record of development work.
 Numbered plans are the pre-migration record: existing plan files keep their lifecycle under `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`, and they stay readable as history.
-A project that still holds plan files adopts this workflow by freezing those plans and converting open work to Issues.
+A project that still holds plan files adopts this workflow by freezing those plans and converting open work to Issues; the migration guide shipped with this template (`.project-agent-workflow/docs/agent/WORK_LOG_MIGRATION.md`) describes that procedure.
 
 ## Purpose
 
