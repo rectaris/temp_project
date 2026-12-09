@@ -60,6 +60,7 @@ SOURCE_REQUIRED = [
     "scripts/ci-classify.py",
     "scripts/ci-gate.py",
     "scripts/check-agent-log-manifest.py",
+    "scripts/check-pr-body.py",
     "scripts/check-codex-toml.py",
     "scripts/check-yaml.py",
     "scripts/check-text-hygiene.py",
