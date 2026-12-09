@@ -8887,13 +8887,15 @@ def recorded_lifecycle_path(state: dict[str, Any]) -> Path | None:
     after the canonical destination checks pass and the lifecycle identity
     digest recomputed from the run identifier and the resolved string equals
     the digest currently bound in the ledger. A retained old-form record
-    has no field and returns None. A field that is malformed or unsafe
-    refuses as a corrupted record. A well-formed field whose digest no
-    longer matches the current binding returns None instead: the finite
-    cloud-addition continuation legitimately rebinds the lifecycle identity
-    to a new path while keeping the source ledger's genesis record, so a
-    stale genesis record is not corruption, and resolution falls back to
-    the supplied path under the handlers' own digest verification.
+    has no field and returns None. A field that is malformed, unsafe, or
+    fails the digest check refuses as a corrupted record, with one verified
+    exception: the finite cloud-addition continuation legitimately rebinds
+    the lifecycle identity to a new path while keeping the source ledger's
+    genesis record. That exception applies only when an admitted
+    cloud-addition event is present and the recorded path is exactly the
+    record retained in that event's fold-verified source bytes;
+    the stale record then returns None and resolution falls back to the
+    supplied path under the handlers' own digest verification.
     """
     value = state.get("candidate_lifecycle_path")
     if value is None:
@@ -8905,11 +8907,28 @@ def recorded_lifecycle_path(state: dict[str, Any]) -> Path | None:
         raise StateError("recorded lifecycle path is not canonical")
     require_outside_repository(path, "recorded candidate lifecycle state")
     reject_symlink_ancestors(path, include_target=True)
-    if lifecycle_identity_digest(state["run_id"], path) != execution_value(
+    recorded_digest = lifecycle_identity_digest(state["run_id"], path)
+    if recorded_digest == execution_value(
         state, "candidate_lifecycle_identity_digest"
     ):
-        return None
-    return path
+        return path
+    event = cloud_addition(state)
+    if event is not None:
+        # The stale record is genuine only if it is the exact record the
+        # admission carried forward: the event's retained source bytes are
+        # pinned by the fold (which verified the destination's prefix equals
+        # that source), so a record equal to the source's record, under the
+        # same genesis, was not rewritten after the rebinding.
+        try:
+            original = cloud_json(event["cloud_evidence"]["source_bytes"].encode())
+        except (KeyError, TypeError, ValueError, StateError):
+            original = None
+        if (isinstance(original, dict)
+                and original.get("genesis_digest") == state["genesis_digest"]
+                and original.get("candidate_lifecycle_path") == value):
+            return None
+    raise StateError(
+        "recorded lifecycle path does not verify against the bound lifecycle identity")
 
 
 def resolve_lifecycle_path(state: dict[str, Any], supplied: str | None) -> Path | None:

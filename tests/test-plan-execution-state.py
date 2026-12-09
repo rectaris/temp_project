@@ -8567,6 +8567,22 @@ class PlanExecutionStateTest(unittest.TestCase):
         )
         self.assertNotEqual(mismatched.returncode, 0)
         self.assertIn("candidate lifecycle identity mismatch", mismatched.stderr)
+        # A recorded path rewritten to another canonical destination is a
+        # corrupted record outside the cloud-addition lineage: resolution
+        # refuses even when the caller supplies the original path.
+        payload = json.loads(state.read_text(encoding="utf-8"))
+        payload["candidate_lifecycle_path"] = str(other)
+        state.write_text(json.dumps(payload), encoding="utf-8")
+        corrupted = self.run_cli(
+            "record", str(state), "--run-id", run_id,
+            "--event-id", "corrupted-recorded-validation",
+            "--event-type", "focused_validation",
+            "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+            "--lifecycle-state", str(lifecycle),
+        )
+        self.assertNotEqual(corrupted.returncode, 0)
+        self.assertIn("recorded lifecycle path does not verify", corrupted.stderr)
         # An old-form ledger without the record keeps the previous route:
         # omission refuses and the supplied path proceeds.
         payload = json.loads(state.read_text(encoding="utf-8"))
