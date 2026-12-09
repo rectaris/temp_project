@@ -2530,3 +2530,87 @@ def stopped_context(api: ModuleType, state: dict[str, Any], *, target: bool) -> 
     if target and result is None:
         raise api.StateError("stopped target needs its adopted immutable validation correction first")
     return result["event"]["target_digest"] if target else ""
+
+
+def retirement_record(api: ModuleType, retired: dict[str, Any]) -> dict[str, Any]:
+    """Return the retirement reference folded into a retired ledger."""
+    reference = retired.get("retirement")
+    if reference is None:
+        raise api.StateError("execution carries no retirement record")
+    api.validate_retirement_reference(reference)
+    return reference
+
+
+def retirement_correspondence_digest(api: ModuleType, retired: dict[str, Any]) -> str | None:
+    """The correspondence a retired execution inherited, if it carried one."""
+    link = retired.get("prior_execution")
+    transition = link.get("transition") if isinstance(link, dict) else None
+    if isinstance(transition, dict) and transition.get("kind") == "accepted_maintenance_resume":
+        return api.canonical_digest(transition["correspondence"])
+    return None
+
+
+def retirement_successor_transition(api: ModuleType, transition: Any, retired: dict[str, Any],
+                                    child: dict[str, Any]) -> dict[str, Any]:
+    """Verify one retirement-successor link against its retained predecessor.
+
+    The successor inherits the accepted maintenance correspondence through
+    the retired execution's genesis, never re-presented from outside the
+    chain. Pin handling follows the accepted-maintenance advancement rules:
+    the two policies may differ only in their adoption pin, and the pin
+    current at retirement must be an ancestor of the successor's pin.
+    """
+    api.cloud_exact(transition, {"kind", "predecessor_genesis_digest", "retirement_record_digest",
+                                 "source_genesis_digest", "correspondence_digest"},
+                    "retirement successor transition")
+    reference = retirement_record(api, retired)
+    evidence = reference["evidence"]
+    if (transition["kind"] != api.RETIREMENT_TRANSITION_KIND
+            or transition["predecessor_genesis_digest"] != retired["genesis_digest"]
+            or transition["retirement_record_digest"] != reference["event_digest"]
+            or not retired.get("prior_execution")
+            or transition["source_genesis_digest"] != retired["prior_execution"]["genesis_digest"]
+            or transition["correspondence_digest"] != evidence["predecessor"]["correspondence_digest"]
+            or transition["correspondence_digest"] != retirement_correspondence_digest(api, retired)):
+        raise api.StateError("retirement successor does not bind its exact retired predecessor")
+    api.necessity_retirement_instruction(retired, evidence["owner_instruction"])
+    if (child["plan_path"] != retired["plan_path"]
+            or child["primary_invariant_digest"] != retired["primary_invariant_digest"]):
+        raise api.StateError("retirement successor changed the retired execution's plan or invariant")
+    published_policy(api, retired["execution_policy"], child["execution_policy"])
+    current_pin = evidence["current_pin"]
+    child_pin = child["execution_policy"]["value"]["controller_adoption_commit"]
+    if not isinstance(current_pin, str) or not isinstance(child_pin, str):
+        raise api.StateError("retirement succession cannot bind its exact adoption pins")
+    api.require_predecessor_ancestry(current_pin, child_pin)
+    return transition
+
+
+def retirement_successor_admission(api: ModuleType, retired: dict[str, Any],
+                                   child: dict[str, Any]) -> dict[str, Any]:
+    """Build and verify the one successor transition for a retired execution.
+
+    The retirement and successor-admission pair is permitted at most once
+    per accepted correspondence. The pairs form a strictly linear chain, so
+    a retired execution whose own genesis transition is already a
+    retirement succession for the same correspondence has consumed the
+    pair; admitting another successor through it refuses.
+    """
+    reference = retirement_record(api, retired)
+    evidence = reference["evidence"]
+    correspondence_digest = retirement_correspondence_digest(api, retired)
+    if evidence["predecessor"]["correspondence_digest"] != correspondence_digest:
+        raise api.StateError("retirement record changed its inherited correspondence binding")
+    own = retired["prior_execution"]["transition"] if retired.get("prior_execution") else None
+    if (correspondence_digest is not None and isinstance(own, dict)
+            and own.get("kind") == api.RETIREMENT_TRANSITION_KIND
+            and own.get("correspondence_digest") == correspondence_digest):
+        raise api.StateError(
+            "retirement and successor admission is permitted at most once per correspondence")
+    transition = {"kind": api.RETIREMENT_TRANSITION_KIND,
+                  "predecessor_genesis_digest": retired["genesis_digest"],
+                  "retirement_record_digest": reference["event_digest"],
+                  "source_genesis_digest": retired["prior_execution"]["genesis_digest"],
+                  "correspondence_digest": correspondence_digest}
+    retirement_successor_transition(api, transition, retired, child)
+    return transition
