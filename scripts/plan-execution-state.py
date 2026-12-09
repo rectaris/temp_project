@@ -11929,6 +11929,36 @@ def necessity_retirement_instruction(state: dict[str, Any], reference: Any) -> d
     return record
 
 
+def necessity_unsettled_dispatch_claim(state: dict[str, Any], state_path: Path) -> str | None:
+    """Name a bound native dispatch claim whose effect is not yet recorded.
+
+    A dispatch claim is an undecided authority record held outside the
+    journal: while it is unsettled, the native process it authorized may
+    still start or already be running, and its result could no longer be
+    recorded after retirement. A route claim is settled only when the
+    recorded route check binds its exact packet; a claim that cannot be
+    read or attributed to another execution fails closed.
+    """
+    for claim_path in sorted(state_path.parent.glob("native-dispatch-*.json")):
+        try:
+            claim = cloud_json(necessity_private_read(claim_path))
+        except (OSError, StateError, ValueError):
+            return claim_path.name
+        if not isinstance(claim, dict) or claim.get("record_type") != "native_dispatch_claim":
+            return claim_path.name
+        if claim.get("execution_genesis_digest") != state["genesis_digest"]:
+            continue
+        recorded_path = claim.get("state_path")
+        if not isinstance(recorded_path, str) or Path(recorded_path).resolve() != state_path.resolve():
+            continue
+        if claim.get("purpose") == "route":
+            route = state["current_work"]["route"]
+            if route and route["evidence"]["probe_packet_digest"] == claim.get("packet_digest"):
+                continue
+        return claim_path.name
+    return None
+
+
 def necessity_retire_unstarted_fresh(args: argparse.Namespace, state: dict[str, Any],
                                      policy: dict[str, Any]) -> None:
     """Retire one unstarted fresh execution as an append-only journal record.
@@ -11960,6 +11990,11 @@ def necessity_retire_unstarted_fresh(args: argparse.Namespace, state: dict[str, 
     require_digest(reference["digest"], "retirement owner instruction")
     necessity_retirement_instruction(state, reference)
     counters = necessity_retirement_eligibility(state)
+    unsettled_claim = necessity_unsettled_dispatch_claim(state, path)
+    if unsettled_claim is not None:
+        raise StateError(
+            "retirement refuses while a bound native dispatch claim is unsettled: "
+            + unsettled_claim)
     journal = Path(state["journal"]["path"])
     if journal.stat().st_size > 64 * 1024 * 1024:
         raise StateError("retirement journal exceeds its enumeration bound")

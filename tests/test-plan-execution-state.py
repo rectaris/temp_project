@@ -21068,6 +21068,20 @@ except (controller.StateError, OSError):
         fresh = self.snapshot()
         self.assertEqual(fresh["candidate_lifecycle_path"], str(Path(self.lifecycle).resolve()))
         self.route()
+        routed = self.snapshot()
+        settled_claim = {"schema_version": 1, "record_type": "native_dispatch_claim",
+                         "route_packet_digest": routed["current_work"]["route"]["evidence"]["probe_packet_digest"],
+                         "execution_genesis_digest": routed["genesis_digest"],
+                         "state_path": str(self.state), "run_id": self.run_id, "purpose": "route",
+                         "native_run_id": "native-claim-settled",
+                         "evidence_directory": str(self.base / "native-claim-settled-evidence"),
+                         "packet_digest": routed["current_work"]["route"]["evidence"]["probe_packet_digest"],
+                         "request_digest": digest("settled route request"),
+                         "preparation_digest": digest("settled route preparation"),
+                         "runtime": {}}
+        settled_path = self.base / ("native-dispatch-" + digest("settled claim key")[7:] + ".json")
+        settled_path.write_text(json.dumps(settled_claim))
+        settled_path.chmod(0o600)
         with chdir(self.repo):
             pointer = STATE_MODULE.necessity_index(self.repo)
         pointer_before = pointer.read_bytes()
@@ -21107,6 +21121,31 @@ except (controller.StateError, OSError):
         competing = self.admit_retirement_successor("retirement-competitor", check=False)
         self.assertNotEqual(competing.returncode, 0)
         self.assertFalse((self.base / "retirement-competitor.json").exists())
+
+    def test_retirement_refuses_unsettled_native_dispatch_claim(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        claim = {"schema_version": 1, "record_type": "native_dispatch_claim",
+                 "route_packet_digest": digest("unsettled route packet"),
+                 "execution_genesis_digest": fresh["genesis_digest"],
+                 "state_path": str(self.state), "run_id": self.run_id, "purpose": "route",
+                 "native_run_id": "native-claim-fixture",
+                 "evidence_directory": str(self.base / "native-claim-evidence"),
+                 "packet_digest": digest("unsettled route packet"),
+                 "request_digest": digest("unsettled route request"),
+                 "preparation_digest": digest("unsettled route preparation"),
+                 "runtime": {}}
+        claim_path = self.base / ("native-dispatch-" + digest("claim key")[7:] + ".json")
+        claim_path.write_text(json.dumps(claim))
+        claim_path.chmod(0o600)
+        refused = self.retire(check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("bound native dispatch claim is unsettled", refused.stderr)
+        # A claim bound to another execution does not block this retirement.
+        claim["execution_genesis_digest"] = digest("another execution")
+        claim_path.write_text(json.dumps(claim))
+        self.retire()
+        self.assertIn("retirement", self.snapshot())
 
     def test_retirement_refusals(self):
         self.fresh_timeout_execution()
