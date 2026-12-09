@@ -9586,6 +9586,12 @@ RETIREMENT_EVENT_KIND = "execution_retired"
 RETIREMENT_TRANSITION_KIND = "retired_fresh_successor"
 RETIREMENT_RULES_ID = "unstarted_fresh_retirement_v1"
 RETIREMENT_INSTRUCTION_TYPE = "unstarted_fresh_retirement_instruction"
+ADVANCEMENT_DIGEST_VERSION = 1
+ADVANCEMENT_INSTRUCTION_TYPE = "retirement_advancement_instruction"
+NECESSITY_ADVANCEMENT_INSTRUCTION_KEYS = {
+    "schema_version", "record_type", "instruction", "advancement_digest",
+    "definition_version", "anchor", "execution_genesis_digest", "plan_digest",
+}
 RETIREMENT_EVIDENCE_KEYS = {
     "owner_instruction", "retired_genesis_digest", "retired_event_chain_digest",
     "eligibility", "predecessor", "recorded_pin", "current_pin", "lifecycle_path",
@@ -11496,8 +11502,14 @@ def necessity_init(args: argparse.Namespace) -> None:
         elif "retirement" in previous_state:
             if timeout_input or independent_input:
                 raise StateError("retired execution admits only its retirement successor")
+            advancement = None
+            if getattr(args, "advancement_instruction", None) or getattr(args, "advancement_instruction_digest", None):
+                if not getattr(args, "advancement_instruction", None) or not getattr(args, "advancement_instruction_digest", None):
+                    raise StateError("advancement owner instruction needs both its path and digest")
+                advancement = {"path": args.advancement_instruction,
+                               "digest": args.advancement_instruction_digest}
             transition = necessity_repair_validation().retirement_successor_admission(
-                sys.modules[__name__], previous_state, state)
+                sys.modules[__name__], previous_state, state, advancement)
         elif resumed:
             if previous_state["state"] != "accepted":
                 raise StateError("ancestor resumption cannot abandon the current unfinished execution")
@@ -11946,6 +11958,43 @@ def necessity_retirement_instruction(state: dict[str, Any], reference: Any) -> d
         raise StateError("retirement owner instruction belongs to another execution or plan")
     cloud_text(record["instruction"], "retirement owner instruction", 400)
     return record
+
+
+def necessity_advancement_instruction_value(reference: Any) -> dict[str, Any]:
+    """Read one advancement owner instruction and check its own shape."""
+    cloud_exact(reference, {"path", "digest"}, "advancement owner instruction")
+    require_digest(reference["digest"], "advancement owner instruction")
+    path = necessity_private_destination(reference["path"], "advancement owner instruction")
+    raw = necessity_private_read(path)
+    if digest(raw) != reference["digest"]:
+        raise StateError("advancement owner instruction differs from its bound digest")
+    record = cloud_exact(cloud_json(raw), NECESSITY_ADVANCEMENT_INSTRUCTION_KEYS,
+                         "advancement owner instruction")
+    if (type(record["schema_version"]) is not int or record["schema_version"] != 1
+            or record["record_type"] != ADVANCEMENT_INSTRUCTION_TYPE
+            or type(record["definition_version"]) is not int
+            or record["definition_version"] != ADVANCEMENT_DIGEST_VERSION
+            or not isinstance(record["anchor"], str)
+            or not re.fullmatch(r"[0-9a-f]{40}", record["anchor"])):
+        raise StateError("advancement owner instruction has an unsupported shape")
+    require_digest(record["advancement_digest"], "advancement owner instruction")
+    require_digest(record["execution_genesis_digest"], "advancement owner instruction")
+    require_digest(record["plan_digest"], "advancement owner instruction")
+    cloud_text(record["instruction"], "advancement owner instruction", 400)
+    return record
+
+
+def necessity_advancement_instruction(record: dict[str, Any], retired: dict[str, Any],
+                                      child: dict[str, Any]) -> dict[str, Any]:
+    """Verify one advancement owner instruction against its recorded bindings."""
+    value = necessity_advancement_instruction_value(record["owner_instruction"])
+    if (value["advancement_digest"] != record["advancement_digest"]
+            or value["definition_version"] != record["definition_version"]
+            or value["anchor"] != record["anchor"]
+            or value["execution_genesis_digest"] != retired["genesis_digest"]
+            or value["plan_digest"] != child["plan_digest"]):
+        raise StateError("advancement owner instruction belongs to another advancement or plan")
+    return value
 
 
 def necessity_unsettled_dispatch_claim(state: dict[str, Any], state_path: Path) -> str | None:
@@ -12800,6 +12849,8 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--parent-timeout-evidence")
     init.add_argument("--maintenance-correspondence")
     init.add_argument("--maintenance-correspondence-digest")
+    init.add_argument("--advancement-instruction")
+    init.add_argument("--advancement-instruction-digest")
     init.set_defaults(handler=init_state)
     standing = sub.add_parser("standing-authorization")
     standing.add_argument("state")
