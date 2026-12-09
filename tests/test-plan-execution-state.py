@@ -14045,7 +14045,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         return claim.parent / ("maintenance-native-supersession-" + canonical_digest(identity)[7:] + ".json")
 
     def maintenance_supersession_flow(self, *, failed_repair, originals, destination, claim, actual_claim,
-                                      binary, protected, assert_source_held):
+                                      binary, protected, assert_source_held, expected_pins=None):
         """A no-verdict dispatch is superseded once and recovered by a fresh dispatch."""
         refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
         self.assertNotEqual(refusal.returncode, 0)
@@ -14072,6 +14072,9 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         record = json.loads(supersession_path.read_bytes())
         self.assertEqual(record["superseded_claim"]["digest"], digest(actual_claim))
         self.assertEqual(record["owner_instruction"], instruction)
+        if expected_pins is not None:
+            self.assertEqual(record["predecessor_adopted_control_commit"], expected_pins[0])
+            self.assertEqual(record["successor_adopted_control_commit"], expected_pins[1])
         self.assertEqual(claim.read_bytes(), actual_claim)
         repeated = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
             "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
@@ -14310,7 +14313,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             self.assertFalse(claim.exists())
             self.assertEqual({path: path.read_bytes() for path in protected}, protected)
         config = {"scenario": mode, "session": "nested-repair-independent-diagnosis" if mode == "reuse-session" else None}
-        if mode == "supersede":
+        if mode in ("supersede", "supersede-pin-advance"):
             config["scenario"] = "no-verdict"
         elif mode == "supersede-verdict":
             config["scenario"] = "verdict-high"
@@ -14360,7 +14363,50 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
                 assert_source_held=assert_source_held)
             return False
-        if mode == "supersede":
+        if mode == "supersede-pin-advance":
+            def advance_adoption_pin(label):
+                adoption, adoption_record = prepare(label, label + "-owner", direct=True)
+                subprocess.run(["git", "commit", "--allow-empty", "-qm",
+                                "Advance only the offline maintenance adoption target"],
+                               cwd=adoption, check=True, capture_output=True)
+                target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=adoption, text=True).strip()
+                advanced_path = adoption / "docs/agent/delegation-policy.json"
+                advanced_policy = json.loads(advanced_path.read_bytes())
+                advanced_policy["controller_adoption_commit"] = target
+                advanced_path.write_text(json.dumps(advanced_policy))
+                commit(adoption, "Publish only the advanced offline maintenance adoption pin")
+                publish(label, label + "-owner", adoption, adoption_record, direct=True)
+                return target
+            predecessor_pin = json.loads(actual_claim)["packet"]["adopted_control_commit"]
+            successor_pin = advance_adoption_pin("maintenance-adoption-advance-one")
+            self.assertNotEqual(successor_pin, predecessor_pin)
+            # Rewriting the retained packet's pin to the advanced value
+            # breaks the claim's packet-digest binding, so supersession
+            # refuses and writes no record; the original claim is restored
+            # byte for byte before the genuine supersession below.
+            forged = json.loads(actual_claim)
+            forged["packet"]["adopted_control_commit"] = successor_pin
+            claim.write_bytes((json.dumps(forged, sort_keys=True, indent=2) + "\n").encode())
+            try:
+                instruction = self.maintenance_supersession_instruction(
+                    failed_repair, label="maintenance-supersession-forged-claim-instruction")
+                refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+                    "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+                    "--owner-instruction-digest", instruction["digest"], check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
+            finally:
+                claim.write_bytes(actual_claim)
+            destination = self.maintenance_supersession_flow(
+                failed_repair=failed_repair, originals=originals, destination=destination,
+                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                assert_source_held=assert_source_held,
+                expected_pins=(predecessor_pin, successor_pin))
+            # Adoption advances once more after the superseding dispatch;
+            # the acceptance below still verifies the second generation
+            # under its own recorded pin (the symmetric substitution).
+            advance_adoption_pin("maintenance-adoption-advance-two")
+        elif mode == "supersede":
             destination = self.maintenance_supersession_flow(
                 failed_repair=failed_repair, originals=originals, destination=destination,
                 claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
@@ -14384,7 +14430,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
         correspondence = json.loads(Path(accepted["path"]).read_bytes())
         self.assertEqual(correspondence["core"]["observed_counts"],
-                         {"review_requests": 2 if mode == "supersede" else 1, "formal_reviews": 1})
+                         {"review_requests": 2 if mode in ("supersede", "supersede-pin-advance") else 1,
+                          "formal_reviews": 1})
         entry = registry["reviewers"][correspondence["core"]["reviewer_session_digest"]]
         self.assertEqual(entry["record_type"], "accepted_maintenance_review_admission")
         self.assertNotIn("execution_genesis_digest", entry)
@@ -18148,6 +18195,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.exercise_versioned_repair_metadata_composition(
             generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede")
 
+    def test_accepted_maintenance_supersession_recovers_across_adoption_advancement(self):
+        self.exercise_versioned_repair_metadata_composition(
+            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-pin-advance")
+
     def test_accepted_maintenance_supersession_refuses_stated_verdict(self):
         self.exercise_versioned_repair_metadata_composition(
             generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-verdict")
@@ -18800,6 +18851,95 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertIn("stderr.txt", basis["evidence_files"])
         self.assertIn("stdout.jsonl", basis["evidence_files"])
         self.assertIn("process.json", basis["evidence_files"])
+
+    def test_maintenance_adoption_pin_advancement_proof(self):
+        helper = self.load_repair_validation_module()
+        api = STATE_MODULE
+        root = Path(tempfile.mkdtemp(prefix="maintenance-pin-advancement-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=root, check=True)
+        policy = root / "docs/agent/delegation-policy.json"
+        policy.parent.mkdir(parents=True)
+
+        def commit(message, pin, marker=None):
+            policy.write_text(json.dumps({"controller_adoption_commit": pin}))
+            if marker is not None:
+                (root / marker).write_text("unrelated fixture change\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+        first = commit("Publish the policy before any adoption", None)
+        second = commit("Publish the first adoption value", first)
+        unpublished = commit("Advance the head without publishing a new adoption value",
+                             first, marker="unrelated.txt")
+        self.assertNotEqual(unpublished, second)
+        third = commit("Publish the second adoption value", second)
+        fourth = commit("Publish the third adoption value", third)
+        tree = subprocess.check_output(["git", "rev-parse", fourth + "^{tree}"], cwd=root, text=True).strip()
+        side = subprocess.check_output(["git", "commit-tree", tree, "-m", "Unreachable side commit"],
+                                       cwd=root, text=True).strip()
+        registry = api.read_reviewer_registry(self.f.registry)
+        reference = api.reviewer_registry_reference(registry)
+
+        def packet(pin):
+            return {"schema_version": 1, "purpose": "accepted_maintenance_correspondence",
+                    "source_genesis_digest": digest("source genesis"),
+                    "source_plan_digest": digest("source plan"),
+                    "failure_digest": digest("failure"), "diagnosis_digest": digest("diagnosis"),
+                    "classification_digest": digest("classification"),
+                    "maintenance_originals_digest": digest("originals"),
+                    "maintenance_product_commit": "a" * 40,
+                    "maintenance_product_digest": digest("product"),
+                    "adopted_control_commit": pin, "reviewer_registry": reference}
+
+        with chdir(root):
+            # The scan reports exactly the values the policy actually
+            # published, in publication order; a head commit that never
+            # carried a new value publishes nothing.
+            self.assertEqual(helper.maintenance_published_adoption_values(api),
+                             [first, second, third])
+            # Each generation's recorded pin proves under its own value,
+            # including the current pin itself.
+            helper.maintenance_prove_recorded_pin(api, first, third)
+            helper.maintenance_prove_recorded_pin(api, second, third)
+            helper.maintenance_prove_recorded_pin(api, third, third)
+            # An ancestor commit that was never a published adoption value
+            # does not prove, and neither does a commit that is not an
+            # ancestor of the current pin at all.
+            for recorded in (unpublished, side, fourth, "not-a-commit"):
+                with self.assertRaises(api.StateError, msg=recorded):
+                    helper.maintenance_prove_recorded_pin(api, recorded, third)
+            predecessor = {"packet": packet(second)}
+            record = {"predecessor_adopted_control_commit": second,
+                      "successor_adopted_control_commit": third}
+            # A genuine advancement along the record's binding matches.
+            helper.maintenance_packet_matches_predecessor(api, predecessor, packet(third), registry, record)
+            # The record's predecessor pin must be the predecessor packet's
+            # own pin.
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(
+                    api, predecessor, packet(third), registry,
+                    {**record, "predecessor_adopted_control_commit": first})
+            # A successor pin that is not a descendant of the predecessor pin
+            # (a backward move) refuses.
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(
+                    api, {"packet": packet(third)}, packet(first), registry,
+                    {"predecessor_adopted_control_commit": third,
+                     "successor_adopted_control_commit": first})
+            # A superseding packet whose pin is not the record's successor
+            # pin refuses (an adoption intervened after supersession).
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(
+                    api, predecessor, packet(second), registry, record)
+            # Every other packet field stays exact-match across generations.
+            altered = packet(third)
+            altered["failure_digest"] = digest("another failure")
+            with self.assertRaises(api.StateError):
+                helper.maintenance_packet_matches_predecessor(api, predecessor, altered, registry, record)
 
     def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
         helper = self.load_repair_validation_module()
