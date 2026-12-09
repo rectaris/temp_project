@@ -8536,6 +8536,97 @@ class PlanExecutionStateTest(unittest.TestCase):
     def source_path_for_runner(self) -> str:
         return self.plan.relative_to(self.repo).as_posix()
 
+    def test_recorded_lifecycle_path_supports_omitted_argument(self) -> None:
+        state, lifecycle, run_id = self.initialize_execution(
+            "recorded-lifecycle-omission", mode="parent_direct"
+        )
+        payload = json.loads(state.read_text(encoding="utf-8"))
+        self.assertEqual(payload["candidate_lifecycle_path"], str(lifecycle.resolve()))
+        (self.repo / "allowed.txt").write_text(
+            "recorded lifecycle omission\n", encoding="utf-8"
+        )
+        lifecycle.write_text("recorded opaque lifecycle\n", encoding="utf-8")
+        recorded = self.run_cli(
+            "record", str(state), "--run-id", run_id,
+            "--event-id", "recorded-omitted-validation",
+            "--event-type", "focused_validation",
+            "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+        )
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        # A supplied path that differs from the recorded path still refuses.
+        other = self.base / "recorded-other-lifecycle.json"
+        other.write_bytes(lifecycle.read_bytes())
+        mismatched = self.run_cli(
+            "record", str(state), "--run-id", run_id,
+            "--event-id", "recorded-mismatched-validation",
+            "--event-type", "focused_validation",
+            "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+            "--lifecycle-state", str(other),
+        )
+        self.assertNotEqual(mismatched.returncode, 0)
+        self.assertIn("candidate lifecycle identity mismatch", mismatched.stderr)
+        # A recorded path rewritten to another canonical destination is a
+        # corrupted record outside the cloud-addition lineage: resolution
+        # refuses even when the caller supplies the original path.
+        payload = json.loads(state.read_text(encoding="utf-8"))
+        payload["candidate_lifecycle_path"] = str(other)
+        state.write_text(json.dumps(payload), encoding="utf-8")
+        corrupted = self.run_cli(
+            "record", str(state), "--run-id", run_id,
+            "--event-id", "corrupted-recorded-validation",
+            "--event-type", "focused_validation",
+            "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+            "--lifecycle-state", str(lifecycle),
+        )
+        self.assertNotEqual(corrupted.returncode, 0)
+        self.assertIn("recorded lifecycle path does not verify", corrupted.stderr)
+        # An old-form ledger without the record keeps the previous route:
+        # omission refuses and the supplied path proceeds.
+        payload = json.loads(state.read_text(encoding="utf-8"))
+        del payload["candidate_lifecycle_path"]
+        state.write_text(json.dumps(payload), encoding="utf-8")
+        refused = self.run_cli(
+            "record", str(state), "--run-id", run_id,
+            "--event-id", "old-form-omitted-validation",
+            "--event-type", "focused_validation",
+            "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+        )
+        self.assertNotEqual(refused.returncode, 0)
+        supplied = self.run_cli(
+            "record", str(state), "--run-id", run_id,
+            "--event-id", "old-form-supplied-validation",
+            "--event-type", "focused_validation",
+            "--implementation-mode", "parent_direct",
+            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
+            "--lifecycle-state", str(lifecycle),
+        )
+        self.assertEqual(supplied.returncode, 0, supplied.stderr)
+
+    def test_continuation_derivation_records_lifecycle_path(self) -> None:
+        fixture = self.standing_fixture("continuation-recording")
+        self.staged_parent_review_fixture(
+            fixture["origin"], fixture["lifecycle"], "continuation-recording-stop", medium=True)
+        arguments = self.standing_arguments(fixture, fixture["origin"], 1)
+        self.run_cli(*arguments, check=True)
+        child = self.continue_standing(arguments, 1)
+        epoch_state = json.loads(child.read_text(encoding="utf-8"))
+        self.assertEqual(
+            epoch_state["candidate_lifecycle_path"],
+            str((self.base / "standing-lifecycle-1.json").resolve()),
+        )
+        # verify-authorization resolves the recorded path when omitted.
+        omitted = ["verify-authorization", arguments[1]]
+        index = 2
+        while index < len(arguments):
+            if arguments[index] != "--lifecycle-state":
+                omitted.extend(arguments[index:index + 2])
+            index += 2
+        self.run_cli(*omitted, check=True)
+
 
 class ParallelPlanGroupTest(unittest.TestCase):
     """Group description admission and parent-owned parallel execution authority."""
@@ -20875,6 +20966,384 @@ except (controller.StateError, OSError):
 
     def test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit(self):
         self.exercise_parent_timeout_explicit_published_context(generated=True)
+
+    # --- Issue #117: recorded lifecycle paths and unstarted-fresh retirement ---
+
+    def retirement_instruction(self, state, *, label="retirement-instruction", genesis=None):
+        return self.file(label, {
+            "schema_version": 1, "record_type": "unstarted_fresh_retirement_instruction",
+            "instruction": "Retire this exact unstarted fresh execution in the offline fixture only.",
+            "execution_genesis_digest": genesis or state["genesis_digest"],
+            "plan_digest": state["plan_digest"]})
+
+    def retire(self, *, instruction=None, instruction_digest=None, lifecycle="recorded", check=True):
+        state = self.snapshot()
+        instruction = instruction or self.retirement_instruction(state)
+        arguments = ["retire-unstarted-fresh", self.state, "--run-id", self.run_id,
+                     "--event-id", "retire-1", "--owner-instruction", instruction,
+                     "--owner-instruction-digest",
+                     instruction_digest or digest(instruction.read_bytes())]
+        if lifecycle == "recorded":
+            arguments += ["--lifecycle-state", self.lifecycle]
+        elif lifecycle == "other":
+            arguments += ["--lifecycle-state", self.base / "other-lifecycle.json"]
+        return self.cli(*arguments, check=check)
+
+    def admit_retirement_successor(self, label, *, policy_commit=None, check=True):
+        state_path = self.base / f"{label}.json"
+        lifecycle_path = self.base / f"{label}-lifecycle.json"
+        result = self.cli("init", state_path, "--run-id", label, "--plan", "docs/plan/active/001-test.md",
+                          "--plan-digest", digest(self.f.plan.read_bytes()), "--source-head", self.source,
+                          "--primary-invariant-digest", digest("one invariant"),
+                          "--lifecycle-state", lifecycle_path,
+                          "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
+                          "--execution-policy", "docs/agent/delegation-policy.json",
+                          "--execution-policy-commit", policy_commit or self.source, check=check)
+        if check:
+            self.state, self.lifecycle, self.run_id = state_path, lifecycle_path, label
+        return result
+
+    def fresh_timeout_execution(self):
+        fixture = self.parent_timeout_fixture()
+        self.parent_timeout_start(fixture)
+        return fixture
+
+    def strip_recorded_lifecycle_path(self):
+        """Rewrite this execution as an old-form ledger without the record.
+
+        Both the stored projection and the retained journal genesis lose
+        the field, exactly as a ledger written before the recording rule.
+        """
+        payload = json.loads(self.state.read_text())
+        del payload["candidate_lifecycle_path"]
+        self.state.write_bytes(STATE_MODULE.necessity_bytes(payload))
+        journal = Path(payload["journal"]["path"])
+        lines = journal.read_bytes().splitlines(keepends=True)
+        header = json.loads(lines[0])
+        del header["genesis"]["candidate_lifecycle_path"]
+        lines[0] = STATE_MODULE.necessity_bytes(header)
+        journal.write_bytes(b"".join(lines))
+
+    def test_necessity_lifecycle_path_recorded_and_omission_resolves(self):
+        self.setup_policy()
+        self.initialize()
+        state = self.snapshot()
+        self.assertEqual(state["candidate_lifecycle_path"], str(Path(self.lifecycle).resolve()))
+        (self.repo / "allowed.txt").write_text("first product target\n")
+        self.serial += 1
+        omitted = self.cli("record", self.state, "--run-id", self.run_id,
+                           "--event-id", f"event-{self.serial}", "--event-type", "elapsed_checkpoint",
+                           "--implementation-mode", "parent_direct", check=False)
+        self.assertEqual(omitted.returncode, 0, omitted.stderr)
+        other = self.base / "necessity-other-lifecycle.json"
+        other.write_text("other lifecycle\n")
+        self.serial += 1
+        mismatched = self.cli("record", self.state, "--run-id", self.run_id,
+                              "--event-id", f"event-{self.serial}", "--event-type", "elapsed_checkpoint",
+                              "--implementation-mode", "parent_direct", "--lifecycle-state", other,
+                              check=False)
+        self.assertNotEqual(mismatched.returncode, 0)
+        self.assertIn("candidate lifecycle identity mismatch", mismatched.stderr)
+
+    def test_necessity_old_form_ledger_keeps_previous_lifecycle_route(self):
+        self.setup_policy()
+        self.initialize()
+        (self.repo / "allowed.txt").write_text("first product target\n")
+        self.strip_recorded_lifecycle_path()
+        self.assertNotIn("candidate_lifecycle_path", self.snapshot())
+        self.serial += 1
+        refused = self.cli("record", self.state, "--run-id", self.run_id,
+                           "--event-id", f"event-{self.serial}", "--event-type", "elapsed_checkpoint",
+                           "--implementation-mode", "parent_direct", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("requires its lifecycle path", refused.stderr)
+        self.serial += 1
+        supplied = self.cli("record", self.state, "--run-id", self.run_id,
+                            "--event-id", f"event-{self.serial}", "--event-type", "elapsed_checkpoint",
+                            "--implementation-mode", "parent_direct", "--lifecycle-state", self.lifecycle,
+                            check=False)
+        self.assertEqual(supplied.returncode, 0, supplied.stderr)
+
+    def test_necessity_tampered_recorded_lifecycle_path_refuses(self):
+        self.setup_policy()
+        self.initialize()
+        payload = json.loads(self.state.read_text())
+        payload["candidate_lifecycle_path"] = str(self.base / "tampered-lifecycle.json")
+        self.state.write_text(json.dumps(payload))
+        self.serial += 1
+        refused = self.cli("record", self.state, "--run-id", self.run_id,
+                           "--event-id", f"event-{self.serial}", "--event-type", "elapsed_checkpoint",
+                           "--implementation-mode", "parent_direct", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("diverged from its retained journal prefix", refused.stderr)
+        gate = self.gate("execution")
+        self.assertNotEqual(gate.returncode, 0)
+
+    def test_retirement_and_successor_admission_end_to_end(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        self.assertEqual(fresh["candidate_lifecycle_path"], str(Path(self.lifecycle).resolve()))
+        self.route()
+        routed = self.snapshot()
+        settled_claim = {"schema_version": 1, "record_type": "native_dispatch_claim",
+                         "route_packet_digest": routed["current_work"]["route"]["evidence"]["probe_packet_digest"],
+                         "execution_genesis_digest": routed["genesis_digest"],
+                         "state_path": str(self.state), "run_id": self.run_id, "purpose": "route",
+                         "native_run_id": "native-claim-settled",
+                         "evidence_directory": str(self.base / "native-claim-settled-evidence"),
+                         "packet_digest": routed["current_work"]["route"]["evidence"]["probe_packet_digest"],
+                         "request_digest": digest("settled route request"),
+                         "preparation_digest": digest("settled route preparation"),
+                         "runtime": {}}
+        settled_path = self.base / ("native-dispatch-" + digest("settled claim key")[7:] + ".json")
+        settled_path.write_text(json.dumps(settled_claim))
+        settled_path.chmod(0o600)
+        with chdir(self.repo):
+            pointer = STATE_MODULE.necessity_index(self.repo)
+        pointer_before = pointer.read_bytes()
+        retired = self.retire(lifecycle="omit")
+        self.assertIn('"retired": true', retired.stdout)
+        state = self.snapshot()
+        self.assertEqual(state["state"], "active")
+        self.assertEqual(state["retirement"]["evidence"]["lifecycle_path"],
+                         {"state": "verified", "path": str(Path(self.lifecycle).resolve())})
+        self.assertEqual(state["retirement"]["evidence"]["predecessor"]["transition_kind"],
+                         "parent_validation_timeout")
+        self.assertEqual(pointer.read_bytes(), pointer_before)
+        self.serial += 1
+        refused = self.cli("record", self.state, "--run-id", self.run_id,
+                           "--event-id", f"event-{self.serial}", "--event-type", "elapsed_checkpoint",
+                           "--implementation-mode", "parent_direct", "--lifecycle-state", self.lifecycle,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("retired execution is terminal", refused.stderr)
+        check = self.cli("check", self.state, "--run-id", self.run_id,
+                         "--operation", "execution", check=False)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("retired execution is terminal", check.stderr)
+        with chdir(self.repo):
+            with self.assertRaisesRegex(STATE_MODULE.StateError, "retired execution is terminal"):
+                STATE_MODULE.necessity_context(state, runnable=True)
+            STATE_MODULE.necessity_context(state)
+        self.admit_retirement_successor("retirement-successor")
+        successor = self.snapshot()
+        transition = successor["prior_execution"]["transition"]
+        self.assertEqual(transition["kind"], "retired_fresh_successor")
+        self.assertEqual(transition["predecessor_genesis_digest"], fresh["genesis_digest"])
+        self.assertEqual(transition["source_genesis_digest"], fresh["prior_execution"]["genesis_digest"])
+        self.assertIsNone(transition["correspondence_digest"])
+        self.route()
+        self.assertEqual(self.gate("execution").returncode, 0)
+        competing = self.admit_retirement_successor("retirement-competitor", check=False)
+        self.assertNotEqual(competing.returncode, 0)
+        self.assertFalse((self.base / "retirement-competitor.json").exists())
+
+    def test_retirement_refuses_unsettled_native_dispatch_claim(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        claim = {"schema_version": 1, "record_type": "native_dispatch_claim",
+                 "route_packet_digest": digest("unsettled route packet"),
+                 "execution_genesis_digest": fresh["genesis_digest"],
+                 "state_path": str(self.state), "run_id": self.run_id, "purpose": "route",
+                 "native_run_id": "native-claim-fixture",
+                 "evidence_directory": str(self.base / "native-claim-evidence"),
+                 "packet_digest": digest("unsettled route packet"),
+                 "request_digest": digest("unsettled route request"),
+                 "preparation_digest": digest("unsettled route preparation"),
+                 "runtime": {}}
+        claim_path = self.base / ("native-dispatch-" + digest("claim key")[7:] + ".json")
+        claim_path.write_text(json.dumps(claim))
+        claim_path.chmod(0o600)
+        refused = self.retire(check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("bound native dispatch claim is unsettled", refused.stderr)
+        # A claim bound to another execution does not block this retirement.
+        claim["execution_genesis_digest"] = digest("another execution")
+        claim_path.write_text(json.dumps(claim))
+        self.retire()
+        self.assertIn("retirement", self.snapshot())
+
+    def test_retirement_refusals(self):
+        self.fresh_timeout_execution()
+        wrong_digest = self.retire(instruction_digest=digest("another instruction"), check=False)
+        self.assertNotEqual(wrong_digest.returncode, 0)
+        self.assertNotIn("retirement", self.snapshot())
+        foreign = self.retirement_instruction(self.snapshot(), label="foreign-instruction",
+                                              genesis=digest("another execution"))
+        refused = self.retire(instruction=foreign, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn("retirement", self.snapshot())
+        self.assess()
+        product = self.retire(check=False)
+        self.assertNotEqual(product.returncode, 0)
+        self.assertNotIn("retirement", self.snapshot())
+
+    def test_retirement_refuses_open_review(self):
+        self.fresh_timeout_execution()
+        self.route()
+        self.reserve_review()
+        refused = self.retire(check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn("retirement", self.snapshot())
+
+    def test_retirement_refuses_unrecognized_journal_record(self):
+        self.fresh_timeout_execution()
+        with chdir(self.repo):
+            state = STATE_MODULE.read_state(self.state)
+            event = STATE_MODULE.necessity_new_event(
+                state, STATE_MODULE.argparse.Namespace(event_id="observed-scope-drift"),
+                "scope_drift", "", {"cause": "Observed fixture drift outside the retirement rules.",
+                                    "evidence_digest": digest("fixture drift evidence")})
+            STATE_MODULE.necessity_append(self.state, state, event)
+        refused = self.retire(check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn("retirement", self.snapshot())
+
+    def test_retirement_with_unknown_lifecycle_path_and_successor(self):
+        self.fresh_timeout_execution()
+        self.strip_recorded_lifecycle_path()
+        retired = self.retire(lifecycle="omit")
+        self.assertIn('"retired": true', retired.stdout)
+        state = self.snapshot()
+        self.assertEqual(state["retirement"]["evidence"]["lifecycle_path"],
+                         {"state": "unknown", "existence": "unverified", "contents": "unverified"})
+        self.admit_retirement_successor("unknown-path-successor")
+        self.assertEqual(self.snapshot()["prior_execution"]["transition"]["kind"],
+                         "retired_fresh_successor")
+
+    def test_retirement_successor_refuses_protected_plan_drift(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        plan_bytes = self.f.plan.read_bytes()
+        changed = plan_bytes.replace(b"acceptance:\n", b"acceptance:\n  - Replace an original requirement without owner authority.\n", 1)
+        self.assertNotEqual(changed, plan_bytes)
+        self.f.plan.write_bytes(changed)
+        subprocess.run(["git", "add", "--", "docs/plan/active/001-test.md"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change protected plan contents after retirement"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("plan-drift-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("protected plan contents", refused.stderr)
+        self.assertFalse((self.base / "plan-drift-successor.json").exists())
+
+    def test_retirement_successor_refuses_committed_unaccepted_candidate(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Commit the retained unaccepted candidate after retirement"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("baseline-drift-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("product baseline", refused.stderr)
+        self.assertFalse((self.base / "baseline-drift-successor.json").exists())
+
+    def test_retirement_successor_refuses_required_spec_drift(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        agents = self.repo / "AGENTS.md"
+        agents.write_text(agents.read_text() + "\nChanged protected specification contents after retirement.\n")
+        subprocess.run(["git", "add", "--", "AGENTS.md"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change a required specification after retirement"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("spec-drift-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("protected required specification", refused.stderr)
+        self.assertFalse((self.base / "spec-drift-successor.json").exists())
+
+    def test_retirement_pin_advancement_and_stale_pin_refusal(self):
+        self.fresh_timeout_execution()
+        fresh = self.snapshot()
+        original_pin = fresh["execution_policy"]["value"]["controller_adoption_commit"]
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "Advance adoption boundary"],
+                       cwd=self.repo, check=True)
+        advanced = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.policy["controller_adoption_commit"] = advanced
+        self.policy_file.write_text(json.dumps(self.policy))
+        subprocess.run(["git", "add", "docs/agent/delegation-policy.json"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Publish advanced adoption pin"], cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.retire()
+        evidence = self.snapshot()["retirement"]["evidence"]
+        self.assertEqual(evidence["recorded_pin"], original_pin)
+        self.assertEqual(evidence["current_pin"], advanced)
+        stale = self.admit_retirement_successor("stale-pin-successor",
+                                                policy_commit=fresh["source_head"], check=False)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertFalse((self.base / "stale-pin-successor.json").exists())
+        self.admit_retirement_successor("advanced-pin-successor")
+        self.assertEqual(self.snapshot()["prior_execution"]["transition"]["kind"],
+                         "retired_fresh_successor")
+
+    def test_retirement_successor_inherits_maintenance_correspondence(self):
+        captured = {}
+        original_transaction = self.maintenance_nested_transaction
+
+        def capturing_transaction(**kwargs):
+            result = original_transaction(**kwargs)
+            captured.update(state=self.state, lifecycle=self.lifecycle,
+                            run_id=self.run_id, repo=self.repo)
+            # Stop the shared exercise here: the later steps consume the
+            # fresh execution, while this test needs it unstarted.
+            _ = result
+            return False
+
+        self.maintenance_nested_transaction = capturing_transaction
+        try:
+            self.exercise_versioned_repair_metadata_composition(
+                generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
+        finally:
+            self.maintenance_nested_transaction = original_transaction
+        self.state, self.lifecycle, self.run_id, self.repo = (
+            captured["state"], captured["lifecycle"], captured["run_id"], captured["repo"])
+        fresh = self.snapshot()
+        self.assertEqual(fresh["prior_execution"]["transition"]["kind"], "accepted_maintenance_resume")
+        correspondence_digest = STATE_MODULE.canonical_digest(
+            fresh["prior_execution"]["transition"]["correspondence"])
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.retire()
+        retired = self.snapshot()
+        self.assertEqual(retired["retirement"]["evidence"]["predecessor"]["correspondence_digest"],
+                         correspondence_digest)
+        plan_path = fresh["plan_path"]
+        self.state, self.lifecycle, self.run_id = (
+            self.base / "correspondence-successor.json",
+            self.base / "correspondence-successor-lifecycle.json", "correspondence-successor")
+        self.cli("init", self.state, "--run-id", self.run_id, "--plan", plan_path,
+                 "--plan-digest", digest((self.repo / plan_path).read_bytes()),
+                 "--source-head", self.source,
+                 "--primary-invariant-digest", fresh["primary_invariant_digest"],
+                 "--lifecycle-state", self.lifecycle, "--implementation-mode", "parent_direct",
+                 "--reviewer-registry", self.f.registry,
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", self.source)
+        successor = self.snapshot()
+        transition = successor["prior_execution"]["transition"]
+        self.assertEqual(transition["kind"], "retired_fresh_successor")
+        self.assertEqual(transition["correspondence_digest"], correspondence_digest)
+        self.assertEqual(transition["source_genesis_digest"], fresh["prior_execution"]["genesis_digest"])
+        # The pair is permitted at most once per correspondence: retiring the
+        # successor is recorded, but a second successor through it refuses.
+        # The second instruction needs its own retained file: the lineage
+        # validation re-reads the first instruction when it walks the chain.
+        self.retire(instruction=self.retirement_instruction(
+            successor, label="retirement-instruction-successor"))
+        self.state, self.lifecycle, self.run_id = (
+            self.base / "correspondence-second.json",
+            self.base / "correspondence-second-lifecycle.json", "correspondence-second")
+        refused = self.cli("init", self.state, "--run-id", self.run_id, "--plan", plan_path,
+                           "--plan-digest", digest((self.repo / plan_path).read_bytes()),
+                           "--source-head", self.source,
+                           "--primary-invariant-digest", fresh["primary_invariant_digest"],
+                           "--lifecycle-state", self.lifecycle, "--implementation-mode", "parent_direct",
+                           "--reviewer-registry", self.f.registry,
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", self.source, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("at most once per correspondence", refused.stderr)
+        self.assertFalse(self.state.exists())
 
 
 
