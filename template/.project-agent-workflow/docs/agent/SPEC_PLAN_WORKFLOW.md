@@ -1,5 +1,12 @@
 # Plan Workflow
 
+## Development Recording
+
+- New development work in a generated project is not recorded as a numbered plan. Record it as an Issue, a pull request, and a completion record under `docs/work-log/`, following `.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md`.
+- The plan workflow in the rest of this specification governs existing plan files (active, backlog, checked, replanned, and shelved), which are the pre-migration record. Do not create new numbered plans as the standard entrance for new work.
+- Existing active plans keep their lifecycle until they finish, stop, or are converted to an Issue. A converted plan is frozen: its state and remaining work are tracked in the corresponding Issue, and no new execution starts from the plan file.
+- Tier classification (Implementation Tiers) still applies to new work for the small-work exception in `.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md` and for review depth; it no longer creates a plan artifact for new work.
+
 ## Files
 
 - `docs/plan/plan.md`: short active-work index.

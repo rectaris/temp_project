@@ -2,6 +2,12 @@
 
 ## 未リリース
 
+- 配布先プロジェクトでも、開発作業の記録を Issue + プルリクエスト + 完了記録で行うための部品をテンプレートへ追加し、標準の進め方を切り替えた（配布先への Issue + PR 管理の展開の段階A・B）。
+  テンプレートに、進め方の仕様（`.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md`）、完了記録の置き場所とひな形（`docs/work-log/TEMPLATE.md` と索引 `docs/work-log/index.md`）、プルリクエスト本文の形式を確認するワークフロー（`.github/workflows/pr-body-check.yml` と確認スクリプト `.project-agent-workflow/scripts/check-pr-body.py`）を追加し、Copier の所有インベントリへ登録した。プルリクエスト本文チェックは必須チェックにはしていない。失敗してもマージは止まらず、結果が見えるだけである。
+  Issue テンプレート（作業用・テーマ用）とプルリクエスト テンプレートは既に配布済みで、テーマ用テンプレートの転記先の案内を、生成先の完了記録（docs/work-log/）へそろえた。
+  テンプレート側の進め方の仕様（`.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`、`.project-agent-workflow/docs/agent/SPEC_DEVELOPMENT_FLOW.md`、生成される AGENTS.md の案内、計画文書の人間向け README）を、Issue + プルリクエスト + 完了記録を標準とする書き方へ改めた。番号付き plan は移行前の記録として扱い、既存の plan ファイルのライフサイクルは変えていない。
+  plan の作成・実行の部品は、まだ削除していない。配布先の移行が済んだ段階で削除する（段階D）。
+
 - 配布先向けの移行手順書（`.project-agent-workflow/docs/agent/WORK_LOG_MIGRATION.md`）をテンプレートへ追加した（配布先への Issue + PR 管理の展開の段階C）。
   既存の番号付き plan を持つプロジェクトが、テンプレート更新の取り込み時に、plan を凍結してテーマ単位で Issue 化し、完了記録（docs/work-log/）を始めるまでの手順を定めた。既存の plan ファイルは書き換えず、進行中の plan は従来の手順を終えるまでそのまま扱う。
   プルリクエスト本文チェックは、取り込み直後は必須にせず、助言の期間（目安は1か月）の失敗実績を見てから必須化を判断する旨も、手順書に明記した。
