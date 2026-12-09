@@ -21219,8 +21219,26 @@ except (controller.StateError, OSError):
                          "retired_fresh_successor")
 
     def test_retirement_successor_inherits_maintenance_correspondence(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
+        captured = {}
+        original_transaction = self.maintenance_nested_transaction
+
+        def capturing_transaction(**kwargs):
+            result = original_transaction(**kwargs)
+            captured.update(state=self.state, lifecycle=self.lifecycle,
+                            run_id=self.run_id, repo=self.repo)
+            # Stop the shared exercise here: the later steps consume the
+            # fresh execution, while this test needs it unstarted.
+            _ = result
+            return False
+
+        self.maintenance_nested_transaction = capturing_transaction
+        try:
+            self.exercise_versioned_repair_metadata_composition(
+                generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
+        finally:
+            self.maintenance_nested_transaction = original_transaction
+        self.state, self.lifecycle, self.run_id, self.repo = (
+            captured["state"], captured["lifecycle"], captured["run_id"], captured["repo"])
         fresh = self.snapshot()
         self.assertEqual(fresh["prior_execution"]["transition"]["kind"], "accepted_maintenance_resume")
         correspondence_digest = STATE_MODULE.canonical_digest(
