@@ -21168,6 +21168,32 @@ except (controller.StateError, OSError):
         self.assertIn("protected plan contents", refused.stderr)
         self.assertFalse((self.base / "plan-drift-successor.json").exists())
 
+    def test_retirement_successor_refuses_committed_unaccepted_candidate(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        subprocess.run(["git", "add", "--", "allowed.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Commit the retained unaccepted candidate after retirement"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("baseline-drift-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("product baseline", refused.stderr)
+        self.assertFalse((self.base / "baseline-drift-successor.json").exists())
+
+    def test_retirement_successor_refuses_required_spec_drift(self):
+        self.fresh_timeout_execution()
+        self.retire()
+        agents = self.repo / "AGENTS.md"
+        agents.write_text(agents.read_text() + "\nChanged protected specification contents after retirement.\n")
+        subprocess.run(["git", "add", "--", "AGENTS.md"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Change a required specification after retirement"],
+                       cwd=self.repo, check=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        refused = self.admit_retirement_successor("spec-drift-successor", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("protected required specification", refused.stderr)
+        self.assertFalse((self.base / "spec-drift-successor.json").exists())
+
     def test_retirement_pin_advancement_and_stale_pin_refusal(self):
         self.fresh_timeout_execution()
         fresh = self.snapshot()

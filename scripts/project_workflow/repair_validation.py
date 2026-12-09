@@ -2605,6 +2605,26 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
                                                   "retirement successor")
     except module.RestructureError as exc:
         raise api.StateError(str(exc)) from exc
+    root = api.repository_root()
+    scope = module.items(after, "write_scope")
+    if scope and api.git_output(root, "diff", "--binary", "--full-index",
+                                retired["source_head"], child["source_head"], "--", *scope):
+        raise api.StateError(
+            "retirement successor changed the retired execution's in-scope product baseline")
+    specifications = module.items(before, "required_specs")
+    workflow = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+                else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    if workflow not in specifications:
+        specifications.append(workflow)
+    adopted = child["execution_policy"]["value"]["controller_adoption_commit"]
+    for relative in specifications:
+        old = api.git_output(root, "show", f"{retired['source_head']}:{relative}")
+        new = api.git_output(root, "show", f"{child['source_head']}:{relative}")
+        if old != new and (relative not in {"docs/agent/SPEC_PLAN_WORKFLOW.md",
+                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"}
+                or api.git_output(root, "show", f"{adopted}:{relative}") != new):
+            raise api.StateError(
+                "retirement successor changed a protected required specification: " + relative)
     published_policy(api, retired["execution_policy"], child["execution_policy"])
     current_pin = evidence["current_pin"]
     child_pin = child["execution_policy"]["value"]["controller_adoption_commit"]
