@@ -2563,6 +2563,134 @@ def retirement_correspondence_digest(api: ModuleType, retired: dict[str, Any]) -
     return None
 
 
+ADVANCEMENT_RECORD_KEYS = {
+    "anchor", "advancement_digest", "definition_version", "owner_instruction", "merge_base",
+}
+
+
+def advancement_tree_entries(api: ModuleType, commit: str, scope: list[str]) -> dict[str, tuple[str, str, str]]:
+    """Return every write_scope tree entry at one commit.
+
+    Each entry is the (mode, kind, object identity) triple from a recursive
+    listing, so the encoding never depends on diff rendering settings.
+    """
+    root = api.repository_root()
+    raw = api.git_output(root, "ls-tree", "-r", "-z", commit, "--", *scope)
+    entries: dict[str, tuple[str, str, str]] = {}
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        metadata, separator, name = record.partition(b"\t")
+        fields = metadata.split()
+        if not separator or len(fields) != 3:
+            raise api.StateError("advancement tree entry has an unexpected shape")
+        entries[name.decode()] = (fields[0].decode(), fields[1].decode(), fields[2].decode())
+    return entries
+
+
+def advancement_digest(api: ModuleType, retired_head: str, successor_head: str, scope: list[str]) -> str:
+    """Compute the advancement digest for one retired-to-successor baseline move.
+
+    The digest is the sha256 of the concatenation, over the write_scope paths
+    in byte order, of a fixed normalized encoding of each path's tree entry at
+    both heads: the path, then the retired entry, then the successor entry,
+    each entry its existence, kind, mode and object identity. The definition
+    version is bound in the transition and the owner instruction, not in the
+    digest input.
+    """
+    retired_entries = advancement_tree_entries(api, retired_head, scope)
+    successor_entries = advancement_tree_entries(api, successor_head, scope)
+    encoded = []
+    for path in sorted(set(retired_entries) | set(successor_entries), key=lambda value: value.encode()):
+        retired_text = "absent" if path not in retired_entries else " ".join(retired_entries[path])
+        successor_text = "absent" if path not in successor_entries else " ".join(successor_entries[path])
+        encoded.append(f"{path}\0{retired_text}\0{successor_text}\n")
+    return api.digest("".join(encoded))
+
+
+def advancement_is_ancestor(api: ModuleType, older: str, newer: str) -> bool:
+    """Whether one commit is an ancestor of another, without refusing."""
+    try:
+        api.require_predecessor_ancestry(older, newer)
+    except api.StateError:
+        return False
+    return True
+
+
+def advancement_merge_bases(api: ModuleType, first: str, second: str) -> list[str]:
+    """List every merge base of two commits; an empty list means there is none."""
+    root = api.repository_root()
+    try:
+        raw = api.git_output(root, "merge-base", "--all", first, second)
+    except api.StateError as exc:
+        if str(exc) == f"git merge-base --all {first} {second} failed":
+            return []
+        raise
+    return [line.strip() for line in raw.decode().splitlines() if line.strip()]
+
+
+def advancement_merge_base(api: ModuleType, retired_head: str, anchor: str, scope: list[str],
+                           retired_entries: dict[str, tuple[str, str, str]]) -> str:
+    """Return the base point the merge-base guard used, or refuse.
+
+    When the retired head is an ancestor of the anchor, the advancement is an
+    ordinary advance along history and the guard does not apply; the retired
+    head itself is recorded as the base point. Otherwise the guard requires
+    the merge base's write_scope tree entries to be identical to the retired
+    execution's, so an in-scope change existing only in the retired baseline
+    refuses instead of being silently dropped.
+    """
+    if advancement_is_ancestor(api, retired_head, anchor):
+        return retired_head
+    if advancement_is_ancestor(api, anchor, retired_head):
+        anchor_entries = advancement_tree_entries(api, anchor, scope)
+        if anchor_entries != retired_entries:
+            raise api.StateError(
+                "retirement successor advancement drops an in-scope change that exists only in the retired baseline")
+        return anchor
+    bases = advancement_merge_bases(api, retired_head, anchor)
+    if len(bases) != 1:
+        raise api.StateError("retirement successor advancement has no unique merge base")
+    base_entries = advancement_tree_entries(api, bases[0], scope)
+    if base_entries != retired_entries:
+        raise api.StateError(
+            "retirement successor advancement drops an in-scope change that exists only in the retired baseline")
+    return bases[0]
+
+
+def verify_retirement_advancement(api: ModuleType, advancement: Any, retired: dict[str, Any],
+                                  child: dict[str, Any], scope: list[str]) -> dict[str, Any]:
+    """Verify one adopted advancement of the retirement-successor baseline."""
+    record = api.cloud_exact(advancement, ADVANCEMENT_RECORD_KEYS, "retirement successor advancement")
+    anchor = record["anchor"]
+    if not isinstance(anchor, str) or not re.fullmatch(r"[0-9a-f]{40}", anchor):
+        raise api.StateError("retirement successor advancement has no exact anchor commit")
+    if anchor != child["execution_policy"]["value"]["controller_adoption_commit"]:
+        raise api.StateError("retirement successor advancement anchor is not the successor's adopted pin")
+    if record["definition_version"] != api.ADVANCEMENT_DIGEST_VERSION:
+        raise api.StateError("retirement successor advancement uses an unsupported definition version")
+    merge_base = record["merge_base"]
+    if not isinstance(merge_base, str) or not re.fullmatch(r"[0-9a-f]{40}", merge_base):
+        raise api.StateError("retirement successor advancement has no exact merge-base base point")
+    if api.git_output(api.repository_root(), "cat-file", "-t", anchor).strip() != b"commit":
+        raise api.StateError("retirement successor advancement anchor is not a commit")
+    if not advancement_is_ancestor(api, anchor, child["source_head"]):
+        raise api.StateError("retirement successor advancement anchor is not an ancestor of the successor baseline")
+    retired_entries = advancement_tree_entries(api, retired["source_head"], scope)
+    successor_entries = advancement_tree_entries(api, child["source_head"], scope)
+    anchor_entries = advancement_tree_entries(api, anchor, scope)
+    if successor_entries != anchor_entries:
+        raise api.StateError("retirement successor baseline does not match its advancement anchor")
+    base = advancement_merge_base(api, retired["source_head"], anchor, scope, retired_entries)
+    if record["merge_base"] != base:
+        raise api.StateError("retirement successor advancement merge base does not match recomputation")
+    api.necessity_advancement_instruction(record, retired, child)
+    expected = advancement_digest(api, retired["source_head"], child["source_head"], scope)
+    if record["advancement_digest"] != expected:
+        raise api.StateError("retirement successor advancement digest does not match recomputation")
+    return record
+
+
 def retirement_successor_transition(api: ModuleType, transition: Any, retired: dict[str, Any],
                                     child: dict[str, Any]) -> dict[str, Any]:
     """Verify one retirement-successor link against its retained predecessor.
@@ -2572,10 +2700,22 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
     chain. Pin handling follows the accepted-maintenance advancement rules:
     the two policies may differ only in their adoption pin, and the pin
     current at retirement must be an ancestor of the successor's pin.
+
+    The transition has exactly two admitted shapes: without an advancement,
+    valid only when the recomputed baseline difference is actually empty,
+    and with an advancement record, valid only when every recorded value
+    reproduces under recomputation.
     """
-    api.cloud_exact(transition, {"kind", "predecessor_genesis_digest", "retirement_record_digest",
-                                 "source_genesis_digest", "correspondence_digest"},
-                    "retirement successor transition")
+    if not isinstance(transition, dict):
+        raise api.StateError("retirement successor transition is not a record")
+    base_keys = {"kind", "predecessor_genesis_digest", "retirement_record_digest",
+                 "source_genesis_digest", "correspondence_digest"}
+    if set(transition) == base_keys:
+        advancement = None
+    elif set(transition) == base_keys | {"advancement"}:
+        advancement = transition["advancement"]
+    else:
+        raise api.StateError("retirement successor transition has an unknown shape")
     reference = retirement_record(api, retired)
     evidence = reference["evidence"]
     if (transition["kind"] != api.RETIREMENT_TRANSITION_KIND
@@ -2607,10 +2747,17 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
         raise api.StateError(str(exc)) from exc
     root = api.repository_root()
     scope = module.items(after, "write_scope")
-    if scope and api.git_output(root, "diff", "--binary", "--full-index",
-                                retired["source_head"], child["source_head"], "--", *scope):
-        raise api.StateError(
-            "retirement successor changed the retired execution's in-scope product baseline")
+    difference = bool(scope and api.git_output(root, "diff", "--binary", "--full-index",
+                                               retired["source_head"], child["source_head"], "--", *scope))
+    if advancement is None:
+        if difference:
+            raise api.StateError(
+                "retirement successor changed the retired execution's in-scope product baseline")
+    else:
+        if not difference:
+            raise api.StateError(
+                "retirement successor records an adopted advancement for an unchanged product baseline")
+        verify_retirement_advancement(api, advancement, retired, child, scope)
     specifications = module.items(before, "required_specs")
     workflow = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
                 else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
@@ -2635,7 +2782,7 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
 
 
 def retirement_successor_admission(api: ModuleType, retired: dict[str, Any],
-                                   child: dict[str, Any]) -> dict[str, Any]:
+                                   child: dict[str, Any], advancement_reference: Any = None) -> dict[str, Any]:
     """Build and verify the one successor transition for a retired execution.
 
     The retirement and successor-admission pair is permitted at most once
@@ -2643,6 +2790,11 @@ def retirement_successor_admission(api: ModuleType, retired: dict[str, Any],
     a retired execution whose own genesis transition is already a
     retirement succession for the same correspondence has consumed the
     pair; admitting another successor through it refuses.
+
+    The advancement owner-instruction reference is supplied only at
+    admission time: when the baseline moved, it names the instruction that
+    binds the advancement digest; when the baseline is unchanged, no
+    instruction is accepted. A refused admission writes no record.
     """
     reference = retirement_record(api, retired)
     evidence = reference["evidence"]
@@ -2660,5 +2812,32 @@ def retirement_successor_admission(api: ModuleType, retired: dict[str, Any],
                   "retirement_record_digest": reference["event_digest"],
                   "source_genesis_digest": retired["prior_execution"]["genesis_digest"],
                   "correspondence_digest": correspondence_digest}
+    module = api.necessity_reconstruction_module()
+    before = module.parse_manifest(maintenance_git_file(api, retired["source_head"], retired["plan_path"])[1].decode())
+    scope = module.items(before, "write_scope")
+    difference = bool(scope and api.git_output(api.repository_root(), "diff", "--binary", "--full-index",
+                                               retired["source_head"], child["source_head"], "--", *scope))
+    if difference:
+        if advancement_reference is None:
+            raise api.StateError(
+                "retirement successor changed the retired execution's in-scope product baseline without an adopted advancement owner instruction")
+        anchor = child["execution_policy"]["value"]["controller_adoption_commit"]
+        if not isinstance(anchor, str) or not re.fullmatch(r"[0-9a-f]{40}", anchor):
+            raise api.StateError("retirement successor advancement has no exact anchor commit")
+        instruction = api.necessity_advancement_instruction_value(advancement_reference)
+        if not advancement_is_ancestor(api, anchor, child["source_head"]):
+            raise api.StateError(
+                "retirement successor advancement anchor is not an ancestor of the successor baseline")
+        retired_entries = advancement_tree_entries(api, retired["source_head"], scope)
+        transition["advancement"] = {
+            "anchor": anchor,
+            "advancement_digest": instruction["advancement_digest"],
+            "definition_version": instruction["definition_version"],
+            "owner_instruction": advancement_reference,
+            "merge_base": advancement_merge_base(api, retired["source_head"], anchor, scope, retired_entries),
+        }
+    elif advancement_reference is not None:
+        raise api.StateError(
+            "retirement successor presents an advancement owner instruction for an unchanged product baseline")
     retirement_successor_transition(api, transition, retired, child)
     return transition
