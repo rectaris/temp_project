@@ -1604,7 +1604,7 @@ def check_git_retirement_policy() -> None:
     expected_root_config = {
         "version": 1,
         "enabled": True,
-        "merge_target_refs": ["refs/heads/dev"],
+        "merge_target_refs": ["refs/heads/main", "refs/heads/dev"],
         "protected_local_branch_refs": ["refs/heads/main", "refs/heads/dev"],
     }
     expected_generated_config = {
