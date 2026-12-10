@@ -434,3 +434,4 @@ id	path
 581	docs/plan/checked/2026/11/16-31/581-bound-required-specification-reads-during-group-startup.md
 583	docs/plan/checked/2026/11/16-31/583-make-public-startup-capture-fixture-mask-independent.md
 582	docs/plan/checked/2026/11/16-31/582-bind-accepted-maintenance-to-retained-repair-source.md
+574	docs/plan/checked/2026/12/01-15/574-confine-immutable-guard-startup-to-adopted-file-edits.md
