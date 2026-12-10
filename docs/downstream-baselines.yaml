@@ -36,8 +36,8 @@ baselines:
   - id: curiretas-gakumas-portal
     path: curiretas-gakumas-portal
     remote: git@github.com:rectaris/curiretas-gakumas-portal.git
-    baseline_ref: dev
-    template_commit: v1.4.1
+    baseline_ref: main
+    template_commit: v1.4.9-805-g0bde03dd
     # npm run verify runs check:types, test and build, all of which need installed
     # dependencies that the isolated clone does not carry.
     validation_commands: []
@@ -45,8 +45,8 @@ baselines:
   - id: gakumasu-timeline
     path: gakumasu-timeline
     remote: git@github.com:rectaris/gakumasu-timeline.git
-    baseline_ref: dev
-    template_commit: v1.4.1-19-gf6d071e
+    baseline_ref: main
+    template_commit: v1.4.9-807-g9787d2a5
     # npm run verify runs validate:data, verify:tests and build, and its type checks
     # call wrangler, so none of it runs in the isolated clone.
     validation_commands: []
@@ -55,8 +55,8 @@ baselines:
   - id: supportcard-status
     path: supportcard-status
     remote: git@github.com:rectaris/calc-sapo.git
-    baseline_ref: dev
-    template_commit: v1.4.1
+    baseline_ref: main
+    template_commit: v1.4.9-807-g9787d2a5
     # npm run verify runs build, vitest, a structure check and a security scan, all of
     # which need installed dependencies.
     validation_commands: []
