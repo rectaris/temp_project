@@ -11158,7 +11158,13 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
                 or reference["event_chain_digest"] != previous["event_chain_digest"]
                 or reference["plan"] != previous["plan_path"] or reference["state"] != previous["state"]):
             raise StateError("retained continuation identity, policy or history changed")
-        require_predecessor_ancestry(previous["source_head"], child["source_head"])
+        transition = reference["transition"]
+        # A retirement link replaces predecessor ancestry with the
+        # retirement transition validation below (manifest identity and
+        # the merge-base in-scope guard); every other link must descend
+        # from the accepted predecessor source.
+        if not (isinstance(transition, dict) and transition.get("kind") == RETIREMENT_TRANSITION_KIND):
+            require_predecessor_ancestry(previous["source_head"], child["source_head"])
         if previous["reviewer_registry_path"] != child["reviewer_registry_path"]:
             raise StateError("retained execution replaced the canonical reviewer registry")
         validate_reviewer_registry_reference(previous["reviewer_registry"], registry, exact=False)
@@ -11167,7 +11173,6 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
             validate_reviewer_registry_reference(latest["evidence"]["registry_reference"], registry, exact=False)
         expected = {key: previous["current_work"][key] + (previous["prior_execution"]["cumulative_known"][key]
                     if previous["prior_execution"] else 0) for key in NECESSITY_COUNTERS}
-        transition = reference["transition"]
         changed_policy = ({key: value for key, value in previous["execution_policy"].items() if key != "commit"}
                           != {key: value for key, value in child["execution_policy"].items() if key != "commit"})
         independent = isinstance(transition, dict) and transition.get("kind") == "independent_work"
