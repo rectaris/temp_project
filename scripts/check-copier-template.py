@@ -1420,6 +1420,7 @@ def require_git_retirement_alignment() -> None:
         "version: 1\n"
         "enabled: true\n"
         "merge_target_refs:\n"
+        "  - refs/heads/main\n"
         "  - refs/heads/dev\n"
         "protected_local_branch_refs:\n"
         "  - refs/heads/main\n"
