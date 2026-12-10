@@ -1,7 +1,7 @@
 # v1.6.0 リリース
 
 - Issue: [#128](https://github.com/rectaris/temp_project/issues/128)
-- プルリクエスト: [#129](https://github.com/rectaris/temp_project/pull/129)（リリース準備）、[#130](https://github.com/rectaris/temp_project/pull/130)（配布先ベースライン記録の修正）
+- プルリクエスト: [#129](https://github.com/rectaris/temp_project/pull/129)（リリース準備）、[#130](https://github.com/rectaris/temp_project/pull/130)（配布先ベースライン記録の修正）、[#132](https://github.com/rectaris/temp_project/pull/132)（この記録の追加）
 - 完了日: 2026-12-10
 - 結果: 完了
 - 記録の種別: 通常
