@@ -21514,6 +21514,70 @@ except (controller.StateError, OSError):
         self.assertNotEqual(competing.returncode, 0)
         self.assertFalse((self.base / "advanced-competing.json").exists())
 
+    def test_issue133_diverged_advancement_walker_repro(self):
+        # Issue #133 regression. Geometry, mirroring the documented
+        # recovery case: the retired execution's policy was published at
+        # commit S, its own source_head R is a later local commit
+        # descending from S that changes no in-scope path, and the
+        # successor is based on the adopted anchor line descending from
+        # S, so R is not an ancestor of the successor head while the
+        # merge-base guard is satisfied. retirement_successor_transition
+        # accepts this exact move in isolation, and the successor
+        # admission must accept it too: for a retirement link the
+        # lineage walker defers to that transition validation instead of
+        # unconditionally requiring the retired source_head to be an
+        # ancestor of the successor source_head.
+        fixture = self.parent_timeout_fixture()
+        published = self.source
+        (self.repo / "notes.txt").write_text("local-only successor-era note\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "notes.txt"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Local-only commit above the published policy"], cwd=self.repo, check=True)
+        retired_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.source = retired_head
+        authorization = dict(fixture["authorization"], new_source_head=retired_head)
+        fixture["path"].write_text(json.dumps(authorization))
+        self.cli("init", self.state, "--run-id", self.run_id, "--plan", "docs/plan/active/001-test.md",
+                 "--plan-digest", digest(self.f.plan.read_bytes()), "--source-head", retired_head,
+                 "--primary-invariant-digest", digest("one invariant"),
+                 "--lifecycle-state", self.lifecycle, "--implementation-mode", "parent_direct",
+                 "--reviewer-registry", self.f.registry,
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", published,
+                 "--parent-timeout-evidence", fixture["path"])
+        fresh = self.snapshot()
+        self.assertEqual(fresh["source_head"], retired_head)
+        self.assertEqual(fresh["execution_policy"]["commit"], published)
+        self.retire()
+        retired = self.snapshot()
+        head, anchor = self.diverged_branch(published, allowed_content="advanced product target\n",
+                                            plan_head=retired_head, branch="issue133-diverged")
+        self.assertNotEqual(
+            subprocess.run(["git", "merge-base", "--is-ancestor", retired_head, head],
+                           cwd=self.repo).returncode, 0)
+        instruction = self.advancement_instruction(anchor, retired_head, head, retired=retired,
+                                                   label="advancement-issue133")
+        instruction_value = json.loads(instruction.read_bytes())
+        transition = self.successor_transition_record(retired)
+        transition["advancement"] = {
+            "anchor": anchor,
+            "advancement_digest": instruction_value["advancement_digest"],
+            "definition_version": STATE_MODULE.ADVANCEMENT_DIGEST_VERSION,
+            "owner_instruction": {"path": str(instruction), "digest": digest(instruction.read_bytes())},
+            "merge_base": published,
+        }
+        child = self.successor_child(retired, source_head=head, pin=anchor)
+        accepted = self.successor_transition(transition, retired, child)
+        self.assertEqual(accepted["kind"], "retired_fresh_successor")
+        refused = self.admit_retirement_successor("issue133-successor", advancement=instruction, check=False)
+        self.assertEqual(refused.returncode, 0, refused.stderr)
+        self.assertTrue((self.base / "issue133-successor.json").exists())
+        self.state, self.lifecycle, self.run_id = (
+            self.base / "issue133-successor.json",
+            self.base / "issue133-successor-lifecycle.json", "issue133-successor")
+        # Retained-history verification re-walks the chain on a plain read.
+        self.cli("current-work", check=True)
+
+
     def test_retirement_successor_advancement_from_maintenance_resume(self):
         captured = {}
         original_transaction = self.maintenance_nested_transaction
