@@ -4366,14 +4366,23 @@ class PlanRestructureTest(unittest.TestCase):
         managed_scripts.mkdir(parents=True)
         source_scripts = ROOT / "template/.project-agent-workflow/scripts"
         for name in (
-            "complete-plan.sh",
-            "finalize-active-plan.sh",
             "lint-plan-docs.py",
             "parallel-plan-state.py",
             "plan_validation_commands.py",
             "planlib.py",
         ):
             shutil.copy2(source_scripts / name, managed_scripts / name)
+        # Stage D-3 (#136) removed the generated lifecycle entrypoints from
+        # the template; the retained root entrypoints drive this fixture's
+        # completion transition, with their repository-layout support files.
+        for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+            shutil.copy2(ROOT / "scripts" / name, managed_scripts / name)
+        root_authority = self.repo / "scripts/parallel-plan-state.py"
+        root_authority.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/parallel-plan-state.py", root_authority)
+        shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
+        shared_planlib.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_scripts / "planlib.py", shared_planlib)
         managed_docs = self.repo / ".project-agent-workflow/docs/agent"
         managed_docs.mkdir(parents=True)
         (managed_docs / "spec-index.yaml").write_text(

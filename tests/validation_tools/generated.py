@@ -565,11 +565,10 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             )
 
     def test_generated_lifecycle_gates_consult_the_live_evidence_verifier(self) -> None:
-        for name in (
-            "complete-plan.sh",
-            "finalize-active-plan.sh",
-            "check-agent-completion.sh",
-        ):
+        # Stage D-3 (#136) removed the generated complete/finalize
+        # entrypoints; the completion gate is the surviving generated
+        # lifecycle gate.
+        for name in ("check-agent-completion.sh",):
             text = (ROOT / "template/.project-agent-workflow/scripts" / name).read_text(
                 encoding="utf-8"
             )
@@ -646,7 +645,9 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         self.assertIn('git diff --check "$EMPTY_TREE" "$HEAD_SHA"', root_workflow)
         self.assertIn('name: Project agent workflow', workflow)
         self.assertIn('      - ".project-agent-workflow/**"', workflow)
-        self.assertIn('python3 .project-agent-workflow/scripts/lint-plan-docs.py', workflow)
+        # Stage D-3 (#136) removed the plan steps from the generated
+        # validate job; plan documents are no longer linted there.
+        self.assertNotIn('lint-plan-docs.py', workflow)
         self.assertIn('python3 -I .project-agent-workflow/scripts/lint-python.py', workflow)
         self.assertIn(
             'python3 -m pip install -r .project-agent-workflow/tools/python-quality/requirements.txt',
@@ -935,9 +936,9 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         workflow = (
             ROOT / "template/.github/workflows/project-agent-workflow.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn(
-            "sh .project-agent-workflow/scripts/check-agent-completion.sh --plans-only", workflow
-        )
+        # Stage D-3 (#136) removed the plan-step invocation from the
+        # generated workflow; the root CI keeps running the gate.
+        self.assertNotIn("check-agent-completion.sh --plans-only", workflow)
         self.assertEqual(workflow.count('      - ".githooks/**"'), 2)
         self.assertEqual(workflow.count('      - ".github/hooks/**"'), 2)
         self.assertNotIn("core.hooksPath", workflow)

@@ -14660,6 +14660,18 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                             self.repo / prefix, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             self.driver = self.repo / prefix / "plan-execution-state.py"
+            if not INSTALLED_SCRIPTS:
+                # Stage D-3 (#136) removed the generated lifecycle
+                # entrypoints from the template; the fixture's completion
+                # transitions run the retained root entrypoints, and the
+                # canonical plan library path they resolve is installed
+                # alongside.
+                for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+                    shutil.copy2(ROOT / "scripts" / name, self.repo / prefix / name)
+                shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
+                shared_planlib.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "template/.project-agent-workflow/scripts/planlib.py",
+                             shared_planlib)
             if INSTALLED_SCRIPTS:
                 shutil.copytree(source_specs, self.repo / ".project-agent-workflow/docs/agent", dirs_exist_ok=True)
                 shutil.copy2(INSTALLED_SCRIPTS.parent.parent / "docs/agent/PROJECT_POLICY.md",
@@ -17172,18 +17184,28 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 implementation_instructions=["Repair the value and run its exact focused diagnostic."],
                 required_specs=sorted(self.generated_planlib.required_specs_for(document["task_types"],
                     self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml")))
-        authoring = self.repo / (".project-agent-workflow/scripts/create-plan.sh" if generated else "scripts/create-root-plan.py")
+        authoring = self.repo / (".project-agent-workflow/scripts/plan_authoring.py" if generated else "scripts/create-root-plan.py")
         source = self.file("corrected-repair-authoring", document)
         environment = os.environ | {"PYTHONDONTWRITEBYTECODE": "1"}
         def author(*arguments):
-            command = [str(authoring)] if generated else [sys.executable, str(authoring), "--root", str(self.repo)]
+            command = [sys.executable, str(authoring)] if generated else [sys.executable, str(authoring), "--root", str(self.repo)]
             result = subprocess.run([*command, *map(str, arguments)],
                                     cwd=self.repo, text=True, capture_output=True, env=environment)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout.strip()
         if generated:
-            author("--check", "--input", source)
-            repair_path = author("--input", source).splitlines()[-1]
+            # The generated create-plan.sh entrypoint was removed in stage
+            # D-3 (#136); author through the retained library's checked
+            # flow directly (check, digest-bound write, admission lint).
+            author("check", "--profile", "generated", "--input", source)
+            checked = author("check", "--profile", "generated", "--input", source, "--print-digest")
+            repair_path = author("write", "--profile", "generated", "--input", source,
+                                 "--expect-input-sha256", checked).splitlines()[-1]
+            admission = subprocess.run(
+                [sys.executable, str(self.driver.with_name("lint-plan-docs.py")),
+                 "--check-admission", repair_path],
+                cwd=self.repo, text=True, capture_output=True, env=environment)
+            self.assertEqual(admission.returncode, 0, admission.stderr)
         else:
             checked = author("check", "--input", source, "--print-digest")
             repair_path = author("write", "--input", source, "--expect-input-sha256", checked)

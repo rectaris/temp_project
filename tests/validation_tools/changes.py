@@ -884,38 +884,6 @@ class ValidateChangesTest(unittest.TestCase):
                     self.assertNotEqual(0, gate.returncode, gate.stdout)
                     self.assertIn("active plan index", gate.stderr)
 
-    def test_the_plan_formatter_never_repairs_a_malformed_active_index(self) -> None:
-        formatter = ROOT / "template/.project-agent-workflow/scripts/format-plan-docs.py"
-        malformed = {
-            "trailing blank line": "# Active Plan\n\nNo active development items.\n\n",
-            "missing trailing newline": "# Active Plan\n\nNo active development items.",
-            "four columns": (
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                "281\tdocs/plan/active/281-a.md\tin_progress\t\n"
-            ),
-        }
-        for case, index_text in malformed.items():
-            with self.subTest(preserved=case), tempfile.TemporaryDirectory() as tmp:
-                repo = Path(tmp)
-                plan_index = repo / "docs/plan/plan.md"
-                (repo / "docs/plan/active").mkdir(parents=True)
-                plan_index.write_text(index_text, encoding="utf-8")
-                other = repo / "docs/plan/active/281-a.md"
-                other.write_text("# Plan   \n\nstatus: in_progress   \n", encoding="utf-8")
-                result = subprocess.run(
-                    [sys.executable, "-B", str(formatter)],
-                    cwd=repo,
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(plan_index.read_text(encoding="utf-8"), index_text)
-                self.assertEqual(
-                    other.read_text(encoding="utf-8"), "# Plan\n\nstatus: in_progress\n"
-                )
-
     def test_template_selects_external_service_policy_check(self) -> None:
         dependency = load_module(PLAN_COMMAND_MODULES[1], "plan_validation_commands")
         sys.modules["plan_validation_commands"] = dependency

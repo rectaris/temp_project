@@ -673,6 +673,23 @@ Decompose the coupled reconstruction requirement into these seven clauses. The u
 - `historical_preservation`: existing contract bytes, acceptance items, write scopes, and validation authority stay unchanged for every affected and unaffected plan.
 - `predecessor_graph_preservation`: the complete active predecessor graph stays resolvable, acyclic, and free of stale, cross-id, or dangling edges after the transaction.
 
+## Lifecycle Commands
+
+- Next plan id: `python3 .project-agent-workflow/scripts/lint-plan-docs.py --next-id`
+- Completion gate: `.project-agent-workflow/scripts/check-agent-completion.sh`
+- Select minimal active-plan context: `.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`
+- Machine-readable validation selection: `python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json`
+- Machine-readable workflow status: `.project-agent-workflow/scripts/workflow-status.sh --json`
+- Linear sync dry-run: `.project-agent-workflow/scripts/sync-plan-to-linear.sh docs/plan/active/NNN-slug.md --dry-run`
+- Preview handoff cleanup: `.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`
+- Apply handoff cleanup after durable records are saved: `.project-agent-workflow/scripts/clean-handoffs.sh --apply`
+- Single-plan manifest check: `python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-manifest docs/plan/active/NNN-slug.md`
+- Plan lint wrapper: `.project-agent-workflow/scripts/lint-plan-docs.sh`
+
+These scripts are local-only. External service sync belongs to `SPEC_EXTERNAL_SERVICES.md`.
+
+`.project-agent-workflow/scripts/sync-plan-to-linear.sh` is a generic policy gate. It can render a local dry-run draft without external reads or writes, but read-capable and write-capable modes require `docs/agent/external-services.yaml` plus a project-specific adapter before side effects are possible.
+
 ## Owner-Selected Delegated Cloud Review
 
 `delegated_cloud` is a separate review acceptance mode for a parent that directly captures a different cloud task's fixed public review result. Default and legacy ledgers remain `native`. Only an explicit owner selection in a new genesis enables cloud mode; changing an existing ledger's mode, stopped history, source baseline or spent budget is forbidden. A new mode never grants external sending, model inference, OS, authentication or publication authority.

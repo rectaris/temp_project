@@ -1451,19 +1451,6 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertEqual("sha256:" + hashlib.sha256(before).hexdigest() + "\n", result.stdout)
                 self.assertEqual(before, source.read_bytes())
                 self.assertEqual([], list((root / "docs/plan/active").iterdir()))
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            _, source = self.scope_fixture(root, "src/observed.py", "generated")
-            before = source.read_bytes()
-            result = subprocess.run(
-                ["sh", str(ROOT / "template/.project-agent-workflow/scripts/create-plan.sh"),
-                 "--input", str(source), "--scope-candidates"],
-                cwd=root, capture_output=True, text=True,
-            )
-            self.assertEqual(2, result.returncode)
-            self.assertEqual("", result.stdout)
-            self.assertEqual(before, source.read_bytes())
-            self.assertEqual([], list((root / "docs/plan/active").iterdir()))
 
     def test_scope_refuses_future_runtime_import_and_external_runtime_observes_it(self):
         for profile, script in (
@@ -1751,7 +1738,7 @@ class PlanAuthoringTest(unittest.TestCase):
             )
             scripts = root / ".project-agent-workflow/scripts"
             for name in ("plan_authoring.py", "plan_scope_candidates.py",
-                         "plan_validation_commands.py", "create-plan.sh"):
+                         "plan_validation_commands.py"):
                 shutil.copyfile(ROOT / "template/.project-agent-workflow/scripts" / name, scripts / name)
             (root / ".gitignore").write_text("__pycache__/\n*.pyc\n")
             before = {str(path.relative_to(root)): (
@@ -1762,7 +1749,8 @@ class PlanAuthoringTest(unittest.TestCase):
                 environment.pop(key, None)
             environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment.get("PATH", "")
             result = subprocess.run(
-                ["sh", str(scripts / "create-plan.sh"), "--check", "--scope-candidates",
+                [sys.executable, "-B", str(scripts / "plan_authoring.py"), "check",
+                 "--profile", "generated", "--scope-candidates",
                  "--input", str(source)],
                 cwd=root, env=environment, capture_output=True, text=True,
             )

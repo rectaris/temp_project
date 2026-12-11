@@ -3016,92 +3016,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
             self.assertNotEqual(refused_run.returncode, 0)
             self.assertIn("plan id 281 names multiple plan files", refused_run.stderr)
 
-    SHELVE_SPEC_INDEX = (
-        "version: 1\n"
-        "\n"
-        "default_reads:\n"
-        "  - docs/agent/PROJECT_POLICY.md\n"
-        "\n"
-        "task_types:\n"
-        "  planning_docs:\n"
-        "    required:\n"
-        "      - docs/agent/PROJECT_POLICY.md\n"
-    )
-    SHELVE_BACKLOG_PLAN = (
-        "# Example backlog plan\n"
-        "\n"
-        "status: backlog\n"
-        "task_types:\n"
-        "  - planning_docs\n"
-        "review_class: B\n"
-        "human_design_required: no\n"
-        "human_approval_status: not_required\n"
-        "write_scope:\n"
-        "  - docs/agent/PROJECT_POLICY.md\n"
-        "context_files:\n"
-        "  - AGENTS.md\n"
-        "required_specs:\n"
-        "  - docs/agent/PROJECT_POLICY.md\n"
-        "validation:\n"
-        "  - git diff --check\n"
-        "acceptance:\n"
-        "  - The generated lint accepts this plan after it is shelved.\n"
-        "checked_summary_ja: 見送り記録の例。\n"
-        "\n## Tasks\n\n- [ ] work\n"
-    )
-
-    def build_generated_shelve_fixture(self, root: Path) -> Path:
-        """Install the generated shelve command and lint beside one backlog plan."""
-
-        scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-        shelve = scripts / "shelve-plan.sh"
-        shelve.write_bytes(
-            (ROOT / "template/.project-agent-workflow/scripts/shelve-plan.sh").read_bytes()
-        )
-        shelve.chmod(0o755)
-        specs = root / ".project-agent-workflow/docs/agent"
-        specs.mkdir(parents=True)
-        (specs / "spec-index.yaml").write_text(self.SHELVE_SPEC_INDEX, encoding="utf-8")
-        (root / "docs/agent").mkdir(parents=True)
-        (root / "docs/agent/PROJECT_POLICY.md").write_text("policy\n", encoding="utf-8")
-        (root / "AGENTS.md").write_text("agents\n", encoding="utf-8")
-        (root / "docs/plan/backlog").mkdir(parents=True)
-        (root / "docs/plan/backlog/282-shelf.md").write_text(
-            self.SHELVE_BACKLOG_PLAN, encoding="utf-8"
-        )
-        return scripts
-
-    def test_generated_lint_accepts_a_plan_the_generated_shelve_command_wrote(self) -> None:
-        """The shelve command writes the exact fields the lint requires it to write."""
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_shelve_fixture(root)
-            completed = subprocess.run(
-                [
-                    "sh",
-                    str(scripts / "shelve-plan.sh"),
-                    "docs/plan/backlog/282-shelf.md",
-                    "superseded by another approach",
-                ],
-                cwd=root,
-                env={
-                    key: value
-                    for key, value in os.environ.items()
-                    if key not in {"GIT_DIR", "GIT_WORK_TREE"}
-                }
-                | {"GIT_CEILING_DIRECTORIES": str(root.parent)},
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(0, completed.returncode, completed.stderr)
-            shelved = root / "docs/plan/shelved/282-shelf.md"
-            self.assertTrue(shelved.is_file())
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "shelved_plan_lint"
-            )
-            module.lint_manifest(shelved)
-
     def test_generated_lint_accepts_exactly_one_replan_source_shape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -4548,8 +4462,12 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             "install": ".project-agent-workflow/scripts",
             "linted": True,
             "rejects_extra_arguments": True,
-            "ready_returncode": 0,
-            "ready_message": "plan is already ready_to_archive",
+            # Stage D-3 (#136) removed the generated lifecycle entrypoints
+            # from the template; the generated variant installs the
+            # retained root completer, so its already-ready refusal is the
+            # root completer's.
+            "ready_returncode": 1,
+            "ready_message": "cannot mark plan ready from status: ready_to_archive",
         },
     )
 
@@ -4579,6 +4497,23 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             f"\n## Tasks\n\n{tasks}\n\n## Validation Notes\n\n{notes}\n"
         )
 
+    @staticmethod
+    def lifecycle_script_bytes(variant: dict[str, object], name: str) -> bytes:
+        """Bytes for one script installed into a completion-gate fixture.
+
+        Stage D-3 (#136) removed the generated lifecycle entrypoints from
+        the template, so under the generated variant the retained root
+        completer/finalizer is installed; the gate under test still comes
+        from the variant's own source.
+        """
+
+        if variant["name"] == "generated" and name in (
+            "complete-plan.sh",
+            "finalize-active-plan.sh",
+        ):
+            return (ROOT / "scripts" / name).read_bytes()
+        return (ROOT / str(variant["source"]) / name).read_bytes()
+
     def build_completion_repo(
         self,
         repo: Path,
@@ -4600,9 +4535,20 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             names += ["lint-plan-docs.py", "planlib.py", "plan_validation_commands.py"]
         for name in names:
             target = install / name
-            target.write_bytes((ROOT / str(variant["source"]) / name).read_bytes())
+            target.write_bytes(self.lifecycle_script_bytes(variant, name))
             target.chmod(0o755)
         if not variant["linted"]:
+            shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_bytes(PLANLIB.read_bytes())
+        if variant["name"] == "generated":
+            # The retained root completer resolves its group authority and
+            # its canonical plan library from the repository layout, so the
+            # generated fixture installs those two support files as well.
+            authority = repo / "scripts/parallel-plan-state.py"
+            authority.parent.mkdir(parents=True, exist_ok=True)
+            authority.write_bytes((ROOT / "scripts/parallel-plan-state.py").read_bytes())
+            authority.chmod(0o755)
             shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
             shared.parent.mkdir(parents=True, exist_ok=True)
             shared.write_bytes(PLANLIB.read_bytes())
@@ -4867,7 +4813,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                         ))
                         finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
                         (repo / finalizer).write_bytes(
-                            (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                            self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
                         )
                         (repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
                         before = self.repository_state(repo)
@@ -4890,8 +4836,10 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     with tempfile.TemporaryDirectory() as tmp:
                         repo = Path(tmp)
                         self.build_completion_repo(repo, variant)
-                        shared = repo / (".project-agent-workflow/scripts/planlib.py" if variant["linted"]
-                                         else "template/.project-agent-workflow/scripts/planlib.py")
+                        # Both variants now run the retained root completer
+                        # (stage D-3, #136), which resolves its canonical
+                        # plan library from the template layout path.
+                        shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
                         shared.unlink()  # The old minimal probe did not install this dependency.
                         legacy = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
                         self.assertEqual(legacy.returncode, 0, legacy.stderr)
@@ -5093,7 +5041,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     )
                     finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
                     (repo / finalizer).write_bytes(
-                        (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                        self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
                     )
                     (repo / "docs/plan/checked.md").write_text(
                         "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
@@ -5119,7 +5067,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     )
                     finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
                     (repo / finalizer).write_bytes(
-                        (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                        self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
                     )
                     (repo / "docs/plan/checked.md").write_text(
                         "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"

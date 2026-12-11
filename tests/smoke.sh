@@ -1609,7 +1609,6 @@ grep -q 'fast_scoped_worker.*predetermined validation' "$tmp/typescript/.project
 grep -q 'evidence_synthesizer.*multiple evidence sources' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Use xhigh through `evidence_synthesizer`' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'gpt-5.6-sol.*high reasoning.*change_reviewer' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-grep -q 'Do not redefine it here as a custom candidate' "$tmp/typescript/docs/plan/sub-agents/custom-agents.md"
 grep -q 'Name tmux sessions descriptively' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'docs/agent/external-services.yaml' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
 grep -q 'MCP=`documented`' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
@@ -1658,7 +1657,6 @@ test -f "$tmp/typescript/.project-agent-workflow/skills/mcp-ops/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/linear-ops/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/graph-memory/SKILL.md"
-test -f "$tmp/typescript/.project-agent-workflow/skills/plan-archive/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/implementation-guidelines/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml"
@@ -1694,12 +1692,6 @@ grep -q 'Bind provider authentication to each exact call' "$tmp/typescript/.proj
 grep -q 'provider, command execution boundary, and credential source' "$tmp/typescript/.project-agent-workflow/skills/mcp-ops/references/provider-call-execution-context.md"
 grep -q 'name: linear-ops' "$tmp/typescript/.project-agent-workflow/skills/linear-ops/SKILL.md"
 grep -q 'name: graph-memory' "$tmp/typescript/.project-agent-workflow/skills/graph-memory/SKILL.md"
-grep -q 'name: plan-archive' "$tmp/typescript/.project-agent-workflow/skills/plan-archive/SKILL.md"
-awk '
-  /Run `.project-agent-workflow\/scripts\/complete-plan.sh/ { complete=NR }
-  /Run `.project-agent-workflow\/scripts\/finalize-active-plan.sh/ { finalize=NR }
-  END { exit(complete && finalize && complete < finalize ? 0 : 1) }
-' "$tmp/typescript/.project-agent-workflow/skills/plan-archive/SKILL.md"
 grep -q 'name: implementation-guidelines' "$tmp/typescript/.project-agent-workflow/skills/implementation-guidelines/SKILL.md"
 grep -q 'name: sequential-plan-orchestrator' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -q 'name: write-for-reader' "$tmp/typescript/.project-agent-workflow/skills/write-for-reader/SKILL.md"
@@ -1895,7 +1887,6 @@ grep -q 'Run decision audit before creating or materially updating active plans'
 grep -q 'Full decision-audit output does not belong in `docs/plan/active`' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/plan_validation_commands.py"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/plan_authoring.py"
-grep -q 'Checked Authoring Input' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
 authoring_input="$tmp/typescript-authoring-input.json"
 cat > "$authoring_input" <<'JSON'
 {
@@ -1985,7 +1976,6 @@ mkdir -p "$tmp/typescript/$(dirname "$sample_archive_path")"
 sed 's/^status: in_progress$/status: checked/' "$tmp/typescript/$sample_source" >"$tmp/typescript/$sample_archive_path"
 rm "$tmp/typescript/$sample_source"
 printf '%s\t%s\n' "$sample_id" "$sample_archive_path" >>"$tmp/typescript/docs/plan/checked.md"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
 (cd "$tmp/typescript" && .project-agent-workflow/scripts/sync-plan-to-linear.sh "$sample_archive_path" --dry-run | grep -q 'Desired status: Done')
 (cd "$tmp/broad" && create_admitted_plan active broad-linear --summary "Exercise the Linear version 2 gate." --summary-ja "Linear version 2 ゲートを検証する。" >/dev/null)
 if (cd "$tmp/broad" && .project-agent-workflow/scripts/sync-plan-to-linear.sh docs/plan/active/001-broad-linear.md --ensure-issue 2>"$tmp/broad-linear.err"); then
