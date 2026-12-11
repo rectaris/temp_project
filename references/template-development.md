@@ -145,7 +145,7 @@ Repository-owned:
 
 The post-render profile task may insert only an absent `model` or `model_reasoning_effort` in seeded helper-agent definitions, and may replace only a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`.
 
-That replacement keeps a declared `model_reasoning_effort` and supplies `medium` only when the field is absent. It leaves the exact v1.2.1 workspace-write `sequential_plan_worker.toml` for the v1.4.2 migration, which replaces that whole profile with the read-only Terra profile.
+That replacement keeps a declared `model_reasoning_effort` and supplies `medium` only when the field is absent.
 
 It must preserve every other declared model field, instructions, and every unrelated project-owned field.
 

@@ -1,5 +1,4 @@
 copier.yml
-scripts/migrate-sequential-plan-worker.py
 scripts/snapshot-validation-witness-provenance.py
 scripts/update_agent_model_profiles.py
 scripts/normalize_generated_modes.py
@@ -43,7 +42,6 @@ template/.project-agent-workflow/docs/agent/SPEC_JAPANESE_TECH_WRITING.md
 template/.project-agent-workflow/docs/agent/SPEC_SKILL_AUTHORING.md
 template/.project-agent-workflow/scripts/run-copier-update.sh
 template/.project-agent-workflow/scripts/update-from-copier.sh
-template/.project-agent-workflow/scripts/migrate-sequential-plan-worker.py
 template/.project-agent-workflow/scripts/validate-copier-update.py
 template/.project-agent-workflow/docs/agent/SPEC_SECURITY.md
 template/.project-agent-workflow/scripts/check-external-service-policy.py
@@ -89,7 +87,6 @@ template/.project-agent-workflow/skills/verify-copier-update/SKILL.md
 template/.project-agent-workflow/skills/verify-copier-update/agents/openai.yaml
 template/.project-agent-workflow/skills/verify-copier-update/references/verification-contract.md
 template/.project-agent-workflow/skills/verify-copier-update/scripts/verify-copier-update.py
-template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md
 template/.project-agent-workflow/skills/graph-memory/SKILL.md
 template/.project-agent-workflow/skills/linear-ops/SKILL.md
 template/.project-agent-workflow/skills/mcp-ops/SKILL.md

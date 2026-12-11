@@ -128,8 +128,6 @@ REQUIRED_ROOT_FILES = [
     ".codex/skills/mcp-ops/SKILL.md",
     ".codex/skills/mcp-ops/agents/openai.yaml",
     ".codex/skills/mcp-ops/references/provider-call-execution-context.md",
-    ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-    ".codex/skills/sequential-plan-orchestrator/agents/openai.yaml",
     ".codex/skills/write-for-reader/SKILL.md",
     ".codex/skills/write-for-reader/agents/openai.yaml",
     ".codex/skills/browser-ops/SKILL.md",
@@ -142,7 +140,6 @@ REQUIRED_ROOT_FILES = [
     ".codex/skills/natural-japanese/scripts/check-japanese-prose.py",
     ".codex/skills/natural-japanese/LICENSE",
     ".agents/skills/natural-japanese/SKILL.md",
-    ".codex/agents/sequential_plan_worker.toml",
     "docs/agent/spec-index.yaml",
     "docs/agent/SPEC_GIT_RETIREMENT.md",
     "docs/agent/git-retirement.yaml",
@@ -161,7 +158,6 @@ REQUIRED_ROOT_FILES = [
     "scripts/check-codex-toml.py",
     "scripts/complete-plan.sh",
     "scripts/context-compress.sh",
-    "scripts/migrate-sequential-plan-worker.py",
     "scripts/plan_validation_commands.py",
     "scripts/referent-contract.py",
     "scripts/run-sandboxed-plan-worker.py",
@@ -193,7 +189,6 @@ REUSABLE_SKILLS = (
     "linear-ops",
     "mcp-ops",
     "natural-japanese",
-    "sequential-plan-orchestrator",
     "write-for-reader",
 )
 
@@ -794,13 +789,6 @@ def check_agent_model_profiles() -> None:
             'name = "scoped_worker"',
             "Do not commit changes",
         ),
-        ".codex/agents/sequential_plan_worker.toml": (
-            "gpt-5.6-terra",
-            "medium",
-            'name = "sequential_plan_worker"',
-            "Do not process the next active plan",
-            "Do not commit changes",
-        ),
     }
     for relative, (model, effort, *role_markers) in contracts.items():
         text = read(relative)
@@ -896,7 +884,6 @@ def check_sandboxed_worker_fallback() -> None:
     for relative in (
         "AGENTS.md",
         "references/orchestration.md",
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
         for marker in (
@@ -919,7 +906,6 @@ def check_sandboxed_worker_fallback() -> None:
                 fail(f"{relative} missing candidate review identity marker: {marker}")
     for relative in (
         "references/orchestration.md",
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
         for marker in (
@@ -2773,8 +2759,6 @@ def check_owner_resolution_boundary() -> None:
         "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
         "references/orchestration.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         policy = read(relative)
         for marker in (

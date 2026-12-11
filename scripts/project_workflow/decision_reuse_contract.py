@@ -78,11 +78,6 @@ DECISION_REUSE_SKILL_INSTRUCTIONS = {
         "- After a formal validation failure, reproduce the exact failure as described in"
         " `{reference}` before proposing a repair.",
     ),
-    ".codex/skills/sequential-plan-orchestrator/SKILL.md": (
-        "   Read `{reference}` before classifying a repair, before reopening a settled"
-        " decision, and before asking for approval that the unchanged authorization"
-        " already covers.",
-    ),
 }
 
 ASSUMPTION_CASE_EXPECTATIONS = {

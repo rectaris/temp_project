@@ -8,7 +8,6 @@ copier_managed:
   - .agents/skills/implementation-guidelines/SKILL.md
   - .agents/skills/linear-ops/SKILL.md
   - .agents/skills/mcp-ops/SKILL.md
-  - .agents/skills/sequential-plan-orchestrator/SKILL.md
   - .agents/skills/write-for-reader/SKILL.md
   - .agents/skills/browser-ops/SKILL.md
   - .agents/skills/verify-copier-update/SKILL.md

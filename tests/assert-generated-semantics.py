@@ -246,7 +246,6 @@ def main() -> int:
         "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
         "repo_explorer": ("gpt-5.6-luna", "low"),
         "scoped_worker": ("gpt-5.6-terra", "medium"),
-        "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
     }
     for name, (model, effort) in expected_profiles.items():
         text = (root / ".codex" / "agents" / f"{name}.toml").read_text(encoding="utf-8")

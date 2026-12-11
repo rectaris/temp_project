@@ -34,6 +34,15 @@ ALLOWED_TRACKED_DELETIONS = {
     # legacy-bridge verification requires the managed formatter to exist
     # for v0-adopted projects with preserved open plans.
     ".agents/skills/plan-archive/SKILL.md",
+    # Managed sequential plan-execution chain retired in stage D-4
+    # (#136): the worker profile, its migration script, and the
+    # orchestrator skill are deleted from generated projects by a
+    # Copier update to this template.
+    ".agents/skills/sequential-plan-orchestrator/SKILL.md",
+    ".codex/agents/sequential_plan_worker.toml",
+    ".project-agent-workflow/scripts/migrate-sequential-plan-worker.py",
+    ".project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
+    ".project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml",
     ".project-agent-workflow/scripts/create-plan.sh",
     ".project-agent-workflow/scripts/next-plan-id.sh",
     ".project-agent-workflow/scripts/plan_overview.py",
@@ -138,7 +147,7 @@ FILESYSTEM_BOUNDARY_SUFFIX = (
     b"(GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
 )
 OWNERSHIP_PATH = ".project-agent-workflow/ownership.yaml"
-CURRENT_OWNERSHIP_SHA256 = "d1636ee986e7f2f1272a3462c6661603a006b38ab6e61f3fdeaa7ab56c505208"
+CURRENT_OWNERSHIP_SHA256 = "1d01dd5a4de0abc922dec1df13fdb9c9ba2d7820356ce9a50e72c220d20feaec"
 OWNERSHIP_MAX_BYTES = 64 * 1024
 JAPANESE_ROUTING_PATH = ".agents/skills/natural-japanese/SKILL.md"
 JAPANESE_ROUTING_LINES = frozenset(
@@ -175,8 +184,6 @@ def markdown_indentation(line: str) -> tuple[int, str]:
         )
         index += 1
     return columns, line[index:]
-LEGACY_SEQUENTIAL_WORKER_SHA256 = "744ed4f634e13ec1de27076dfa9f12411a8b01ff56ba27cfbc5151086fbe1ccb"
-READ_ONLY_SEQUENTIAL_WORKER_SHA256 = "f4d370f20e5fc622ff5067674a8d2f06e57ccb72f7f5701a657b21509e6edef7"
 SEEDED_AGENT_PROFILES = {
     "change_reviewer": ("gpt-5.6-sol", "high"),
     "docs_researcher": ("gpt-5.6-luna", "medium"),
@@ -184,7 +191,6 @@ SEEDED_AGENT_PROFILES = {
     "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
     "repo_explorer": ("gpt-5.6-luna", "low"),
     "scoped_worker": ("gpt-5.6-terra", "medium"),
-    "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
 }
 # A declared retired model is not a project choice. Its successor may replace
 # it, a declared reasoning effort must survive, and an absent effort may appear
@@ -606,14 +612,6 @@ def validate_agent_profile_bytes(
 
 
 def validate_agent_profile_transition(path: str, before: bytes, after: bytes) -> None:
-    if path == ".codex/agents/sequential_plan_worker.toml":
-        before_digest = hashlib.sha256(before).hexdigest()
-        after_digest = hashlib.sha256(after).hexdigest()
-        if (
-            before_digest == LEGACY_SEQUENTIAL_WORKER_SHA256
-            and after_digest == READ_ONLY_SEQUENTIAL_WORKER_SHA256
-        ):
-            return
     try:
         before_text = before.decode("utf-8")
         after_text = after.decode("utf-8")

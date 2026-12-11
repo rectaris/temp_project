@@ -21,7 +21,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATOR = ROOT / "scripts/migrate-to-namespaced-layout.py"
-WORKER_MIGRATOR = ROOT / "scripts/migrate-sequential-plan-worker.py"
 VALIDATOR_PATH = ROOT / "scripts/validate-copier-update.py"
 PROFILE_UPDATER_PATH = ROOT / "scripts/update_agent_model_profiles.py"
 WITNESS_PROVENANCE_SNAPSHOTTER = ROOT / "scripts/snapshot-validation-witness-provenance.py"
@@ -144,71 +143,6 @@ class NamespacedLayoutMigrationTest(unittest.TestCase):
                 ).stdout,
                 "",
             )
-
-
-class SequentialPlanWorkerMigrationTest(unittest.TestCase):
-    def run_migration(self, destination: Path) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["python3", str(WORKER_MIGRATOR), "--destination", str(destination)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-
-    def test_replaces_only_the_exact_v121_generated_profile_and_is_idempotent(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            destination = Path(tmp)
-            target = destination / ".codex/agents/sequential_plan_worker.toml"
-            target.parent.mkdir(parents=True)
-            target.write_text(LEGACY_SEQUENTIAL_WORKER, encoding="utf-8")
-
-            first = self.run_migration(destination)
-            self.assertEqual(first.returncode, 0, first.stderr)
-            expected = (ROOT / "template/.codex/agents/sequential_plan_worker.toml").read_text(
-                encoding="utf-8"
-            )
-            self.assertEqual(target.read_text(encoding="utf-8"), expected)
-            self.assertIn("migrated", first.stdout)
-
-            second = self.run_migration(destination)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertEqual(target.read_text(encoding="utf-8"), expected)
-            self.assertIn("already read-only", second.stdout)
-
-    def test_refuses_customized_workspace_write_profile_without_changing_it(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            destination = Path(tmp)
-            target = destination / ".codex/agents/sequential_plan_worker.toml"
-            target.parent.mkdir(parents=True)
-            customized = LEGACY_SEQUENTIAL_WORKER.replace(
-                "Read the assigned plan and its required specs before editing.",
-                "Preserve this project-owned instruction.",
-            )
-            target.write_text(customized, encoding="utf-8")
-
-            result = self.run_migration(destination)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("customized workspace-write", result.stderr)
-            self.assertEqual(target.read_text(encoding="utf-8"), customized)
-
-    def test_preserves_a_custom_read_only_profile(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            destination = Path(tmp)
-            target = destination / ".codex/agents/sequential_plan_worker.toml"
-            target.parent.mkdir(parents=True)
-            customized = '''name = "sequential_plan_worker"
-description = "Project-owned read-only worker."
-model = "gpt-5.3-codex-spark"
-model_reasoning_effort = "medium"
-sandbox_mode = "read-only"
-developer_instructions = """Preserve this instruction."""
-'''
-            target.write_text(customized, encoding="utf-8")
-
-            result = self.run_migration(destination)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(target.read_text(encoding="utf-8"), customized)
 
 
 class ValidationWitnessProvenanceMigrationTest(unittest.TestCase):
@@ -1309,7 +1243,7 @@ developer_instructions = """Preserve this instruction."""
         ):
             VALIDATOR.validate(repository)
 
-    def test_rejects_agent_instruction_changes_but_allows_exact_worker_transition(self) -> None:
+    def test_rejects_agent_instruction_changes(self) -> None:
         temporary, repository = self.make_repository()
         self.addCleanup(temporary.cleanup)
         agent = repository / ".codex/agents/repo_explorer.toml"
@@ -1319,12 +1253,6 @@ developer_instructions = """Preserve this instruction."""
             VALIDATOR.validate(repository)
         agent.write_text(original, encoding="utf-8")
 
-        worker = repository / ".codex/agents/sequential_plan_worker.toml"
-        worker.write_text(
-            (ROOT / "template/.codex/agents/sequential_plan_worker.toml").read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
-        VALIDATOR.validate(repository)
 
     def test_model_like_instruction_lines_remain_project_owned(self) -> None:
         temporary, repository = self.make_repository()
@@ -1399,38 +1327,6 @@ class RetiredAgentModelTransitionTest(unittest.TestCase):
         with self.assertRaisesRegex(PROFILE_UPDATER.ProfileError, "cannot be replaced in place"):
             PROFILE_UPDATER.render_profile(escaped, *PROFILE_UPDATER.PROFILES["fast_scoped_worker"])
 
-    def test_profile_task_leaves_the_exact_legacy_worker_for_its_migration(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            destination = Path(tmp)
-            agents = destination / ".codex/agents"
-            agents.mkdir(parents=True)
-            for name in PROFILE_UPDATER.PROFILES:
-                (agents / f"{name}.toml").write_bytes(
-                    (ROOT / "template/.codex/agents" / f"{name}.toml").read_bytes()
-                )
-            (agents / "sequential_plan_worker.toml").write_text(LEGACY_SEQUENTIAL_WORKER, encoding="utf-8")
-            (agents / "fast_scoped_worker.toml").write_text(SPARK_FAST_WORKER, encoding="utf-8")
-
-            changed = PROFILE_UPDATER.normalize_destination(destination)
-            self.assertEqual(changed, [Path(".codex/agents/fast_scoped_worker.toml")])
-            self.assertEqual(
-                (agents / "sequential_plan_worker.toml").read_text(encoding="utf-8"),
-                LEGACY_SEQUENTIAL_WORKER,
-            )
-            migrated = subprocess.run(
-                ["python3", str(WORKER_MIGRATOR), "--destination", str(destination)],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-            self.assertEqual(migrated.returncode, 0, migrated.stderr)
-            self.assertEqual(
-                (agents / "sequential_plan_worker.toml").read_bytes(),
-                (ROOT / "template/.codex/agents/sequential_plan_worker.toml").read_bytes(),
-            )
-            self.assertEqual(PROFILE_UPDATER.normalize_destination(destination, check=True), [])
-
     def test_validator_admits_only_the_retired_model_replacement(self) -> None:
         temporary, repository = self.make_repository()
         self.addCleanup(temporary.cleanup)
@@ -1497,19 +1393,6 @@ class RetiredAgentModelTransitionTest(unittest.TestCase):
         with self.assertRaisesRegex(VALIDATOR.UpdateValidationError, "unexpected default"):
             VALIDATOR.validate(repository)
 
-    def test_validator_refuses_the_legacy_worker_becoming_the_former_spark_profile(self) -> None:
-        temporary, repository = self.make_repository()
-        self.addCleanup(temporary.cleanup)
-        worker = repository / ".codex/agents/sequential_plan_worker.toml"
-        terra_profile = (ROOT / "template/.codex/agents/sequential_plan_worker.toml").read_text(
-            encoding="utf-8"
-        )
-        worker.write_text(terra_profile.replace("gpt-5.6-terra", "gpt-5.3-codex-spark"), encoding="utf-8")
-        with self.assertRaisesRegex(VALIDATOR.UpdateValidationError, "outside fixed model fields"):
-            VALIDATOR.validate(repository)
-        worker.write_text(terra_profile, encoding="utf-8")
-        VALIDATOR.validate(repository)
-
     def test_updater_output_after_a_final_line_without_newline_passes_validation(self) -> None:
         temporary, repository = self.make_repository()
         self.addCleanup(temporary.cleanup)
@@ -1549,11 +1432,9 @@ class RetiredAgentModelTransitionTest(unittest.TestCase):
             for name in PROFILE_UPDATER.PROFILES:
                 (agents / f"{name}.toml").write_text(f'name = "{name}"\n', encoding="utf-8")
             refused = SPARK_FAST_WORKER.replace("gpt-5.3-codex-spark", "gpt-5.3-codex-spar\\u006b")
-            (agents / "sequential_plan_worker.toml").write_text(
-                refused.replace("fast_scoped_worker", "sequential_plan_worker"), encoding="utf-8"
-            )
+            (agents / "fast_scoped_worker.toml").write_text(refused, encoding="utf-8")
             before = {path.name: path.read_bytes() for path in agents.iterdir()}
-            with self.assertRaisesRegex(PROFILE_UPDATER.ProfileError, "sequential_plan_worker"):
+            with self.assertRaisesRegex(PROFILE_UPDATER.ProfileError, "fast_scoped_worker"):
                 PROFILE_UPDATER.normalize_destination(destination)
             self.assertEqual({path.name: path.read_bytes() for path in agents.iterdir()}, before)
 

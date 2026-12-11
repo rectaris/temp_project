@@ -293,8 +293,7 @@
     ],
     "linking_skills": [
       ".codex/skills/decision-audit/SKILL.md",
-      ".codex/skills/implementation-guidelines/SKILL.md",
-      ".codex/skills/sequential-plan-orchestrator/SKILL.md"
+      ".codex/skills/implementation-guidelines/SKILL.md"
     ]
   }
 }

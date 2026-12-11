@@ -110,23 +110,6 @@ def normalized_template_core(path: str) -> str:
     )
 
 
-def require_sequential_worker() -> None:
-    path = ROOT / "template/.codex/agents/sequential_plan_worker.toml"
-    text = path.read_text(encoding="utf-8")
-    required = (
-        'name = "sequential_plan_worker"',
-        'model = "gpt-5.6-terra"',
-        'model_reasoning_effort = "medium"',
-        'sandbox_mode = "read-only"',
-        "Do not process the next active plan",
-        "Do not spawn descendant agents",
-        "Do not edit the assigned plan's status",
-        "Do not commit changes",
-        ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py run <plan>",
-    )
-    for marker in required:
-        if marker not in text:
-            fail(f"sequential worker missing required contract: {marker}")
 
 
 def require_spark_named_only_as_retired(relative: str, text: str) -> None:
@@ -146,7 +129,6 @@ def require_agent_model_profiles() -> None:
         "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
         "repo_explorer": ("gpt-5.6-luna", "low"),
         "scoped_worker": ("gpt-5.6-terra", "medium"),
-        "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
     }
     for name, (model, effort) in expected.items():
         text = read(f"template/.codex/agents/{name}.toml")
@@ -1900,18 +1882,6 @@ def require_plan_admission_alignment() -> None:
     if (seed["owner_instruction"] is not None or seed["owner_source"] is not None
             or seed["controller_adoption_commit"] is not None or seed["historical_references"] != []):
         fail("generated execution policy must carry no foreign owner authorization or history")
-    for relative in (
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
-    ):
-        skill = read(relative).lower()
-        for marker in (
-            "at most two independent review events",
-            "one bounded rereview",
-            "after one rejected correction",
-        ):
-            if marker not in skill:
-                fail(f"{relative} missing review-limit marker: {marker}")
 
 
 def require_sandboxed_plan_worker_alignment() -> None:
@@ -1993,20 +1963,9 @@ def require_sandboxed_plan_worker_alignment() -> None:
     ):
         if marker not in template_runner:
             fail(f"sandboxed plan worker missing model fallback marker: {marker}")
-    pairs = (
-        (
-            ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-            "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
-        ),
-    )
-    for root_path, template_path in pairs:
-        template_text = normalized_template_core(template_path)
-        if read(root_path) != template_text:
-            fail(f"sandboxed plan worker orchestration text differs: {root_path} != {template_path}")
     for relative in (
         "template/.project-agent-workflow/AGENTS.md.jinja",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
         for marker in (
@@ -2293,7 +2252,6 @@ def require_update_boundaries(copier_yml: str) -> None:
         "version: v1.2.2",
         "scripts/validate-copier-update.py",
         "version: v1.4.2",
-        "scripts/migrate-sequential-plan-worker.py",
         'when: "[[ _stage == \'before\' ]]"',
         'when: "[[ _stage == \'after\' ]]"',
     )
@@ -2979,7 +2937,6 @@ def require_plan_standing_authorization_alignment() -> None:
         "template/.project-agent-workflow/AGENTS.md.jinja",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
         "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative)
         for marker in ("`standing_continuation_authorization`", "verbatim words", "infer"):
@@ -3149,12 +3106,11 @@ def load_script_module(name: str, path: Path) -> Any:
     return module
 
 
-def require_retired_model_transition_alignment(validator_path: Path, migration_path: Path) -> None:
+def require_retired_model_transition_alignment(validator_path: Path) -> None:
     validator = load_script_module("copier_template_update_validator", validator_path)
     updater = load_script_module(
         "copier_template_profile_updater", ROOT / "scripts/update_agent_model_profiles.py"
     )
-    migration = load_script_module("copier_template_worker_migration", migration_path)
     if validator.SEEDED_AGENT_PROFILES != updater.PROFILES:
         fail("Copier update validator seeded profiles differ from the profile updater")
     if (validator.RETIRED_AGENT_MODEL, validator.RETIRED_AGENT_MODEL_REPLACEMENT) != (
@@ -3166,18 +3122,6 @@ def require_retired_model_transition_alignment(validator_path: Path, migration_p
         fail("retired model line form differs between the updater and the validator")
     if any(model == updater.RETIRED_MODEL for model, _ in updater.PROFILES.values()):
         fail("a seeded agent profile still selects the retired model")
-    legacy_digest = hashlib.sha256(migration.LEGACY_PROFILE.encode("utf-8")).hexdigest()
-    read_only_digest = hashlib.sha256(migration.READ_ONLY_PROFILE.encode("utf-8")).hexdigest()
-    if not (
-        validator.LEGACY_SEQUENTIAL_WORKER_SHA256
-        == updater.LEGACY_SEQUENTIAL_WORKER_SHA256
-        == legacy_digest
-    ):
-        fail("legacy sequential worker digest differs from the migration input")
-    if validator.READ_ONLY_SEQUENTIAL_WORKER_SHA256 != read_only_digest:
-        fail("read-only sequential worker digest differs from the migration output")
-    if migration.READ_ONLY_PROFILE != read("template/.codex/agents/sequential_plan_worker.toml"):
-        fail("sequential worker migration output differs from the seeded read-only profile")
 
 
 def require_copier_documentation_contract() -> None:
@@ -3235,7 +3179,6 @@ def require_copier_documentation_contract() -> None:
             "the template supplies those two fields only when they are absent",
             "may replace only a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`",
             "keeps a declared `model_reasoning_effort` and supplies `medium` only when the field is absent",
-            "leaves the exact v1.2.1 workspace-write `sequential_plan_worker.toml` for the v1.4.2 migration",
             "preserve every other declared model field, instructions, and every unrelated project-owned field",
         ),
         "template/.project-agent-workflow/docs/agent/SPEC_COPIER_ADOPTION.md": (
@@ -3281,16 +3224,6 @@ def require_copier_documentation_contract() -> None:
         not in source_validator.read_text(encoding="utf-8")
     ):
         fail("Copier update validator ownership digest differs from the current inventory")
-    source_worker_migration = ROOT / "scripts/migrate-sequential-plan-worker.py"
-    generated_worker_migration = (
-        ROOT / "template/.project-agent-workflow/scripts/migrate-sequential-plan-worker.py"
-    )
-    if source_worker_migration.read_bytes() != generated_worker_migration.read_bytes():
-        fail("source and generated sequential worker migrations must be byte-identical")
-    if (source_worker_migration.stat().st_mode & 0o777) != (
-        generated_worker_migration.stat().st_mode & 0o777
-    ):
-        fail("source and generated sequential worker migration modes differ")
 
     wrapper = read("template/.project-agent-workflow/scripts/update-from-copier.sh")
     for marker in (
@@ -3325,7 +3258,7 @@ def require_copier_documentation_contract() -> None:
         if marker not in update_helper:
             fail(f"generated Copier update helper missing marker: {marker}")
 
-    require_retired_model_transition_alignment(source_validator, source_worker_migration)
+    require_retired_model_transition_alignment(source_validator)
 
 
 def workflow_job(text: str, job_name: str) -> str:
@@ -4304,7 +4237,6 @@ def main() -> int:
     if "_copier_answers|to_nice_yaml" not in answers_template:
         fail("answers template must persist _copier_answers for future updates")
 
-    require_sequential_worker()
     require_agent_model_profiles()
     require_fast_scoped_worker()
     require_evidence_synthesizer()
