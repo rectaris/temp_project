@@ -565,6 +565,18 @@ CLOUD_ADDITION_RENAMED_PATHS = (
      "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
 )
 
+# Executable dependencies of pinned inventory members that did not
+# exist when the frozen inventory was accepted: the sandbox runtime
+# the pinned worker loads (extracted in stage D-4 B1x, #136) and the
+# real worktree manager the pinned root entrypoint forwards to (stage
+# D-4 B4). Like the extracted core, they join the effective inventory
+# only for control commits whose tree actually publishes them.
+CLOUD_ADDITION_DERIVED_PATHS = (
+    "scripts/project_workflow/sandbox_runtime.py",
+    "template/.project-agent-workflow/scripts/sandbox_runtime.py",
+    "scripts/manage-task-worktrees.py",
+)
+
 
 def addition_control_paths(root: Path, commit: str) -> set[str]:
     """The finite-cloud control inventory for one accepted control commit.
@@ -579,10 +591,16 @@ def addition_control_paths(root: Path, commit: str) -> set[str]:
     covers the stage D-4 worktree-manager rename: a control commit
     whose tree publishes only the current manager name is pinned under
     that name, while a tree that still publishes the historical name
-    (or neither) keeps the frozen entry unchanged.
+    (or neither) keeps the frozen entry unchanged. Executable
+    dependencies that pinned members acquired after the inventory was
+    accepted (CLOUD_ADDITION_DERIVED_PATHS) join the same way, only
+    for trees that publish them.
     """
     paths = set(CLOUD_ADDITION_CONTROL_PATHS)
     for relative in CLOUD_ADDITION_CORE_PATHS:
+        if addition_git_entry(root, commit, relative):
+            paths.add(relative)
+    for relative in CLOUD_ADDITION_DERIVED_PATHS:
         if addition_git_entry(root, commit, relative):
             paths.add(relative)
     for historical, current in CLOUD_ADDITION_RENAMED_PATHS:

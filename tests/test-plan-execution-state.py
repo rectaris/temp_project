@@ -13276,8 +13276,12 @@ class FiniteCloudAdditionTest(unittest.TestCase):
         # core, so the finite runtime verifier must pin it (stage D-2).
         # It likewise publishes the worktree manager under the name
         # stage D-4 gave it, so the verifier pins that path instead of
-        # the frozen inventory's historical one.
-        for path in (*STATE_MODULE.CLOUD_ADDITION_CORE_PATHS, *renamed.values()):
+        # the frozen inventory's historical one, and it publishes the
+        # executable dependencies the pinned members acquired in
+        # stage D-4 (the sandbox runtime and the real manager).
+        for path in (*STATE_MODULE.CLOUD_ADDITION_CORE_PATHS,
+                     *STATE_MODULE.CLOUD_ADDITION_DERIVED_PATHS,
+                     *renamed.values()):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
