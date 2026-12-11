@@ -312,6 +312,20 @@ def exact_object(value: Any, keys: set[str], label: str) -> dict[str, Any]:
     return value
 
 
+def resolve_specification_path(root: Path, relative: str) -> Path:
+    # SPEC_PLAN_WORKFLOW.md is a permanent alias of SPEC_PRESERVED_PLANS.md
+    # (#136 D-4 B5): a preserved plan declares the name its era shipped,
+    # while the tree carries the current name. Only this pair resolves,
+    # and only when the declared spelling is absent from the tree; the
+    # declared spelling stays the record key, so digest-bound historical
+    # plans are never rewritten.
+    candidate = root / relative
+    if candidate.is_file() or Path(relative).name != "SPEC_PLAN_WORKFLOW.md":
+        return candidate
+    renamed = root / (relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md")
+    return renamed if renamed.is_file() else candidate
+
+
 def read_bounded_bytes(path: Path, label: str, maximum: int = MAX_BYTES) -> bytes:
     reject_symlink_ancestors(path, include_target=True)
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -2268,7 +2282,8 @@ def group_init(args: argparse.Namespace) -> None:
                 raise GroupError("session group initialization requires two live plans")
             specifications = {
                 relative: digest(read_bounded_bytes(
-                    root / relative, "required specification", MAX_BYTES * 8))
+                    resolve_specification_path(root, relative),
+                    "required specification", MAX_BYTES * 8))
                 for relative in manifest["required_specs"] if relative != "none"
             }
             member["session_binding"] = None

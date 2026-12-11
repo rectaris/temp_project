@@ -53,7 +53,16 @@ class MemberSnapshotsTest(unittest.TestCase):
             plan = self.planlib.parse_manifest_text(raw.decode())
             self.plans[number] = (path, raw, plan)
             for relative in plan["required_specs"]:
-                self.write(relative, (ROOT / relative).read_bytes())
+                # The historical plans declare the workflow spec by its
+                # pre-rename name; the repository now ships it as
+                # SPEC_PRESERVED_PLANS.md (#136 D-4 B5). Resolve the
+                # source lookup only — the fixture keeps the declared
+                # path, plan bytes, and digests untouched.
+                source = ROOT / relative
+                if not source.exists() and Path(relative).name == "SPEC_PLAN_WORKFLOW.md":
+                    source = ROOT / (relative[: -len("SPEC_PLAN_WORKFLOW.md")]
+                                     + "SPEC_PRESERVED_PLANS.md")
+                self.write(relative, source.read_bytes())
             for relative in plan["write_scope"]:
                 if not (self.repo / relative).exists():
                     self.write(relative, b"offline product fixture\n")
