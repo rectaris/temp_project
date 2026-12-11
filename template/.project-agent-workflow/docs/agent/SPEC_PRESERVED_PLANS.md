@@ -537,12 +537,15 @@ Decompose the coupled reconstruction requirement into these seven clauses. The u
 - Select minimal active-plan context: `.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`
 - Machine-readable validation selection: `python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json`
 - Machine-readable workflow status: `.project-agent-workflow/scripts/workflow-status.sh --json`
+- Linear sync dry-run: `.project-agent-workflow/scripts/sync-plan-to-linear.sh docs/plan/active/NNN-slug.md --dry-run`
 - Preview handoff cleanup: `.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`
 - Apply handoff cleanup after durable records are saved: `.project-agent-workflow/scripts/clean-handoffs.sh --apply`
 - Single-plan manifest check: `python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-manifest docs/plan/active/NNN-slug.md`
 - Plan lint wrapper: `.project-agent-workflow/scripts/lint-plan-docs.sh`
 
 These scripts are local-only. External service sync belongs to `SPEC_EXTERNAL_SERVICES.md`.
+
+`.project-agent-workflow/scripts/sync-plan-to-linear.sh` is a generic policy gate. It can render a local dry-run draft without external reads or writes, but read-capable and write-capable modes require `docs/agent/external-services.yaml` plus a project-specific adapter before side effects are possible.
 
 ## One finite admission for preserved425 history
 
