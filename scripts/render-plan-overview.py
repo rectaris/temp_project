@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 if __name__ == "__main__":
-    module_path = Path(__file__).resolve().parents[1] / "template" / ".project-agent-workflow" / "scripts" / "plan_overview.py"
+    module_path = Path(__file__).resolve().parent / "project_workflow" / "plan_overview.py"
     spec = importlib.util.spec_from_file_location("plan_overview_shared", module_path)
     if spec is None or spec.loader is None:
         raise SystemExit("plan overview implementation is missing: %s" % module_path)

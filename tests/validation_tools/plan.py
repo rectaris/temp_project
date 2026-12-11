@@ -5650,7 +5650,6 @@ class PlanOverviewTest(unittest.TestCase):
     """Behavioral tests for the read-only plan overview entrypoints."""
 
     ROOT_ENTRYPOINT = ROOT / "scripts/render-plan-overview.py"
-    GENERATED_ENTRYPOINT = ROOT / "template/.project-agent-workflow/scripts/render-plan-overview.py"
     PLAN_MANIFEST = "status: {status}\nprimary_invariant: example\n"
 
     def setUp(self) -> None:
@@ -5708,10 +5707,10 @@ class PlanOverviewTest(unittest.TestCase):
         return True
 
     def assert_refused(self, *arguments: str) -> None:
-        """Require both entrypoints to refuse without output or a rewrite."""
+        """Require the entrypoint to refuse without output or a rewrite."""
 
         before = self.snapshot()
-        for entrypoint in (self.ROOT_ENTRYPOINT, self.GENERATED_ENTRYPOINT):
+        for entrypoint in (self.ROOT_ENTRYPOINT,):
             with self.subTest(entrypoint=entrypoint.name):
                 result = self.run_overview(*arguments, entrypoint=entrypoint)
                 self.assertNotEqual(result.returncode, 0)
@@ -5722,7 +5721,7 @@ class PlanOverviewTest(unittest.TestCase):
     def assert_accepted(self, *arguments: str) -> str:
         before = self.snapshot()
         outputs = set()
-        for entrypoint in (self.ROOT_ENTRYPOINT, self.GENERATED_ENTRYPOINT):
+        for entrypoint in (self.ROOT_ENTRYPOINT,):
             with self.subTest(entrypoint=entrypoint.name):
                 result = self.run_overview(*arguments, entrypoint=entrypoint)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -5852,7 +5851,7 @@ class PlanOverviewTest(unittest.TestCase):
         )
 
     def test_the_overview_no_longer_carries_its_own_index_grammar(self) -> None:
-        source = (ROOT / "template/.project-agent-workflow/scripts/plan_overview.py").read_text(
+        source = (ROOT / "scripts/project_workflow/plan_overview.py").read_text(
             encoding="utf-8"
         )
         self.assertNotIn("No active development items.", source)

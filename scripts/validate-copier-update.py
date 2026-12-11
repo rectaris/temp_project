@@ -18,6 +18,24 @@ from types import ModuleType
 ALLOWED_TRACKED_DELETIONS = {
     ".github/workflows/codex-ci-autofix.yml",
     "scripts/skillspector-scan.sh",
+    # Managed plan-document files retired by the template in stage D-3
+    # (#136): a Copier update deletes them from generated projects.
+    # Project-owned plan history under docs/plan/ is not listed here and
+    # stays protected by copier.yml's _skip_if_exists.
+    ".agents/skills/plan-archive/SKILL.md",
+    ".project-agent-workflow/scripts/complete-plan.sh",
+    ".project-agent-workflow/scripts/create-plan.sh",
+    ".project-agent-workflow/scripts/finalize-active-plan.sh",
+    ".project-agent-workflow/scripts/format-plan-docs.py",
+    ".project-agent-workflow/scripts/format-plan-docs.sh",
+    ".project-agent-workflow/scripts/next-plan-id.sh",
+    ".project-agent-workflow/scripts/plan_overview.py",
+    ".project-agent-workflow/scripts/promote-plan.sh",
+    ".project-agent-workflow/scripts/render-plan-overview.py",
+    ".project-agent-workflow/scripts/search-plan-archive.py",
+    ".project-agent-workflow/scripts/shelve-plan.sh",
+    ".project-agent-workflow/skills/plan-archive/SKILL.md",
+    ".project-agent-workflow/skills/plan-archive/agents/openai.yaml",
 }
 NON_REPOSITORY_DIAGNOSIS = (
     b"fatal: not a git repository (or any of the parent directories): .git\n"

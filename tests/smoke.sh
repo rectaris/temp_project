@@ -22,13 +22,78 @@ explicit_source_head=
 explicit_source_status=
 explicit_source_refs=
 
+seed_plan_indexes() {
+  # Generated projects no longer ship the docs/plan scaffold (stage D-3,
+  # #136), so a smoke section that exercises the retained plan machinery
+  # seeds the minimal plan indexes its fixtures need.
+  mkdir -p docs/plan/active docs/plan/backlog
+  if [ ! -f docs/plan/plan.md ]; then
+    printf '# Active Plan\n\nNo active development items.\n' >docs/plan/plan.md
+  fi
+  if [ ! -f docs/plan/checked.md ]; then
+    printf '# Checked Plan Index\n\nid\tpath\n' >docs/plan/checked.md
+  fi
+  if [ ! -f docs/plan/replanned.md ]; then
+    printf '# Replanned Plan Index\n\nid\tpath\tcontract\n' >docs/plan/replanned.md
+  fi
+}
+
 create_admitted_plan() {
-  .project-agent-workflow/scripts/create-plan.sh "$@" \
-    --purpose implementation \
-    --write-scope "${SMOKE_WRITE_SCOPE:-src/smoke-target.ts}" \
-    --feasibility 'existing_mechanism:The generated project already ships this workflow command.' \
-    --completion 'Keep the generated smoke target behaviour unchanged.' \
-    --witness 'npm run lint'
+  # The generated create-plan.sh entrypoint was removed in stage D-3
+  # (#136); smoke creates admitted plans through the retained authoring
+  # library directly, mirroring the removed entrypoint's checked flow.
+  admitted_kind=$1
+  admitted_slug=$2
+  shift 2
+  admitted_summary="Planned work."
+  admitted_summary_ja="作業計画を作成する。"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --summary) admitted_summary=$2; shift 2 ;;
+      --summary-ja) admitted_summary_ja=$2; shift 2 ;;
+      *) echo "create_admitted_plan: unsupported argument: $1" >&2; return 2 ;;
+    esac
+  done
+  seed_plan_indexes
+  admitted_input=$(mktemp "${TMPDIR:-/tmp}/plan-authoring-input.XXXXXX")
+  PLAN_AUTHORING_LIFECYCLE="$admitted_kind" \
+  PLAN_AUTHORING_SLUG="$admitted_slug" \
+  PLAN_AUTHORING_SUMMARY="$admitted_summary" \
+  PLAN_AUTHORING_SUMMARY_JA="$admitted_summary_ja" \
+  PLAN_ADMISSION_PURPOSE="implementation" \
+  PLAN_ADMISSION_WRITE_SCOPE="${SMOKE_WRITE_SCOPE:-src/smoke-target.ts}
+" \
+  PLAN_ADMISSION_FEASIBILITY="existing_mechanism:The generated project already ships this workflow command.
+" \
+  PLAN_ADMISSION_COMPLETIONS="Keep the generated smoke target behaviour unchanged.
+" \
+  PLAN_ADMISSION_WITNESSES="npm run lint
+" \
+  PLAN_AUTHORING_LIGHT_TIER_1="0" \
+  PLAN_ADMISSION_FOCUSED_VALIDATION="" \
+  PLAN_ADMISSION_ACCEPTANCE="" \
+  PLAN_AUTHORING_PRIMARY_INVARIANT="" \
+    python3 .project-agent-workflow/scripts/plan_authoring.py legacy-input \
+      --profile generated --output "$admitted_input" || { rm -f "$admitted_input"; return 1; }
+  admitted_digest=$(python3 .project-agent-workflow/scripts/plan_authoring.py check \
+    --profile generated --input "$admitted_input" \
+    --authoring-interface legacy_arguments --print-digest) || { rm -f "$admitted_input"; return 1; }
+  admitted_path=$(python3 .project-agent-workflow/scripts/plan_authoring.py write \
+    --profile generated --input "$admitted_input" \
+    --authoring-interface legacy_arguments \
+    --expect-input-sha256 "$admitted_digest") || { rm -f "$admitted_input"; return 1; }
+  rm -f "$admitted_input"
+  if ! python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-admission "$admitted_path"; then
+    rm -f "$admitted_path"
+    case "$admitted_path" in
+      docs/plan/active/*)
+        python3 .project-agent-workflow/scripts/lint-plan-docs.py \
+          --remove-active "$(basename "$admitted_path" | cut -c1-3)" >/dev/null 2>&1 || true
+        ;;
+    esac
+    return 1
+  fi
+  printf '%s\n' "$admitted_path"
 }
 
 strip_admission_record() {
@@ -410,64 +475,7 @@ EOF_CONTEXT_PRODUCER_FAILURE
   fi
 }
 
-run_plan_lifecycle_smoke() {
-  out=$1
-  (cd "$out" && create_admitted_plan active sample --summary "Sample work." --summary-ja "サンプル作業を行う。" >/dev/null)
-  (cd "$out" && test -f docs/plan/active/001-sample.md)
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  assert_generated_task_context "$out" docs/plan/active/001-sample.md
-  if grep -q '^expected_output:' "$out/docs/plan/active/001-sample.md"; then
-    echo "create-plan emitted removed expected_output field" >&2
-    exit 1
-  fi
-  (cd "$out" && .project-agent-workflow/scripts/clean-handoffs.sh --dry-run >/dev/null)
-  sed -i 's/^- \[ \] TBD$/- [x] TBD/' "$out/docs/plan/active/001-sample.md"
-  printf 'smoke validation passed\n' >>"$out/docs/plan/active/001-sample.md"
-  (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh docs/plan/active/001-sample.md >/dev/null)
-  archive_path=$(cd "$out" && .project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/001-sample.md)
-  case "$archive_path" in
-    docs/plan/checked/[0-9][0-9][0-9][0-9]/[0-9][0-9]/01-15/001-sample.md) ;;
-    docs/plan/checked/[0-9][0-9][0-9][0-9]/[0-9][0-9]/16-31/001-sample.md) ;;
-    *) echo "unexpected checked archive path: $archive_path" >&2; exit 1 ;;
-  esac
-  test -f "$out/$archive_path"
-  grep -q '^status: checked$' "$out/$archive_path"
-  printf '%s\n' "$archive_path" >"$out/.sample-archive-path"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-}
 
-run_plan_archive_compatibility_smoke() {
-  out=$1
-  archive_path=$(cat "$out/.sample-archive-path")
-  original="$out/.sample-archive-original.md"
-  cp "$out/$archive_path" "$original"
-
-  sed -i \
-    -e '0,/  - git diff --check/s//  - historical-validation-record/' \
-    -e '0,/  - environment_data_flow/s//  - historical_removed_route/' \
-    -e '0,/  - \.project-agent-workflow\/docs\/agent\/SPEC_VALIDATION\.md/s//  - docs\/agent\/HISTORICAL_VALIDATION.md/' \
-    "$out/$archive_path"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  if (cd "$out" && python3 .project-agent-workflow/scripts/plan_validation_commands.py check-plan "$archive_path" >/dev/null 2>&1); then
-    echo "explicit plan validation accepted a historical non-allowlisted command" >&2
-    exit 1
-  fi
-
-  sed -i '/^task_types:/a\  - historical_removed_route' "$out/$archive_path"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted duplicate historical task types" >&2
-    exit 1
-  fi
-  cp "$original" "$out/$archive_path"
-  sed -i '/^checked_summary_ja:/d' "$out/$archive_path"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted a checked archive with a missing required field" >&2
-    exit 1
-  fi
-  cp "$original" "$out/$archive_path"
-  rm "$original"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-}
 
 assert_witness_plan_rejected() {
   out=$1
@@ -485,6 +493,7 @@ assert_witness_plan_rejected() {
 # command would already prove the same acceptance item.
 run_validation_witness_map_smoke() {
   out=$1
+  (cd "$out" && seed_plan_indexes)
   plan=docs/plan/active/900-witness-lane.md
   accepted="Prove the generated witness map names the earliest parent-owned witness."
   digest=$(printf '%s' "$accepted" | python3 -c 'import hashlib,sys; print("sha256:" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
@@ -573,6 +582,7 @@ EOF_LEGACY_LINT_BRIDGE
 
 run_pre_v1_plan_compatibility_smoke() {
   out=$1
+  (cd "$out" && seed_plan_indexes)
   mkdir -p "$out/docs/agent"
   cat >"$out/docs/agent/spec-index.yaml" <<'EOF_LEGACY_SPEC_INDEX'
 version: 1
@@ -674,218 +684,6 @@ EOF_ADOPTION_MANIFEST
   (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
 }
 
-run_plan_fail_closed_smoke() {
-  out=$1
-
-  evidence_plan=$(cd "$out" && create_admitted_plan active evidence-gate --summary "Evidence gate." --summary-ja "完了根拠を確認する。")
-  sed -i 's/^- \[ \] TBD$/-  [ ] TBD/' "$out/$evidence_plan"
-  evidence_base=$(basename "$evidence_plan")
-  evidence_id=${evidence_base%%-*}
-  if (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh "$evidence_plan" >/dev/null 2>&1); then
-    echo "complete-plan accepted unchecked tasks" >&2
-    exit 1
-  fi
-  grep -q '^status: in_progress$' "$out/$evidence_plan"
-  grep -q "^$evidence_id[[:space:]]$evidence_plan[[:space:]]in_progress$" "$out/docs/plan/plan.md"
-  sed -i 's/^-  \[ \] TBD$/- [x] TBD/' "$out/$evidence_plan"
-  printf '%s\n' '1. Pending validation.' >>"$out/$evidence_plan"
-  if (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh "$evidence_plan" >/dev/null 2>&1); then
-    echo "complete-plan accepted pending Validation Notes" >&2
-    exit 1
-  fi
-  grep -q '^status: in_progress$' "$out/$evidence_plan"
-  grep -q "^$evidence_id[[:space:]]$evidence_plan[[:space:]]in_progress$" "$out/docs/plan/plan.md"
-  sed -i 's/^1\. Pending validation\.$/- focused validation passed/' "$out/$evidence_plan"
-  (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh "$evidence_plan" >/dev/null)
-  evidence_archive=$(cd "$out" && .project-agent-workflow/scripts/finalize-active-plan.sh "$evidence_plan")
-  grep -q '^status: checked$' "$out/$evidence_archive"
-  sed -i 's/^status: checked$/status: ready_to_archive/' "$out/$evidence_archive"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  sed -i 's/^status: ready_to_archive$/status: checked/' "$out/$evidence_archive"
-
-  archive_plan=$(cd "$out" && create_admitted_plan active archive-preflight --summary "Archive preflight." --summary-ja "アーカイブ前提条件を確認する。")
-  archive_base=$(basename "$archive_plan")
-  archive_id=${archive_base%%-*}
-  sed -i 's/^- \[ \] TBD$/- [x] TBD/' "$out/$archive_plan"
-  printf 'archive preflight validation passed\n' >>"$out/$archive_plan"
-  (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh "$archive_plan" >/dev/null)
-  sed -i "s/^$archive_id\t\(.*\)\tready_to_archive$/$archive_id\t\1\tin_progress/" "$out/docs/plan/plan.md"
-  if (cd "$out" && .project-agent-workflow/scripts/finalize-active-plan.sh "$archive_plan" >/dev/null 2>&1); then
-    echo "finalize-active-plan accepted a mismatched active index" >&2
-    exit 1
-  fi
-  test -f "$out/$archive_plan"
-  sed -i "s/^$archive_id\t\(.*\)\tin_progress$/$archive_id\t\1\tready_to_archive/" "$out/docs/plan/plan.md"
-  archive_year=$(date +%Y)
-  archive_month=$(date +%m)
-  archive_day=$(date +%d)
-  case "$archive_day" in 0[1-9]|1[0-5]) archive_half=01-15 ;; *) archive_half=16-31 ;; esac
-  collision_dst="docs/plan/checked/$archive_year/$archive_month/$archive_half/$archive_base"
-  mkdir -p "$out/docs/plan/checked/$archive_year/$archive_month/$archive_half"
-  printf 'existing archive\n' >"$out/$collision_dst"
-  if (cd "$out" && .project-agent-workflow/scripts/finalize-active-plan.sh "$archive_plan" >/dev/null 2>&1); then
-    echo "finalize-active-plan overwrote an existing archive" >&2
-    exit 1
-  fi
-  test -f "$out/$archive_plan"
-  rm "$out/$collision_dst"
-  archive_result=$(cd "$out" && .project-agent-workflow/scripts/finalize-active-plan.sh "$archive_plan")
-  grep -q '^status: checked$' "$out/$archive_result"
-
-  destination_plan=$(cd "$out" && create_admitted_plan backlog promotion-destination --summary "Promotion destination." --summary-ja "昇格先の競合を確認する。")
-  destination_base=$(basename "$destination_plan")
-  cp "$out/$destination_plan" "$out/docs/plan/active/$destination_base"
-  if (cd "$out" && .project-agent-workflow/scripts/promote-plan.sh "$destination_plan" >/dev/null 2>&1); then
-    echo "promote-plan overwrote an existing destination" >&2
-    exit 1
-  fi
-  test -f "$out/$destination_plan"
-  rm "$out/docs/plan/active/$destination_base"
-
-  id_plan=$(cd "$out" && create_admitted_plan backlog promotion-id --summary "Promotion id." --summary-ja "計画 ID の競合を確認する。")
-  id_base=$(basename "$id_plan")
-  id_value=${id_base%%-*}
-  mkdir -p "$out/docs/plan/checked/2000/01/01-15"
-  legacy_path="docs/plan/checked/2000/01/01-15/$id_value-legacy.md"
-  sed 's/^status: .*/status: checked/' "$out/$id_plan" >"$out/$legacy_path"
-  if (cd "$out" && .project-agent-workflow/scripts/promote-plan.sh "$id_plan" >/dev/null 2>&1); then
-    echo "promote-plan accepted a duplicate plan id" >&2
-    exit 1
-  fi
-  test -f "$out/$id_plan"
-  rm "$out/$legacy_path"
-
-  index_plan=$(cd "$out" && create_admitted_plan backlog promotion-index --summary "Promotion index." --summary-ja "索引の競合を確認する。")
-  index_base=$(basename "$index_plan")
-  index_id=${index_base%%-*}
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --add-active "$index_id" "docs/plan/active/$index_base")
-  if (cd "$out" && .project-agent-workflow/scripts/promote-plan.sh "$index_plan" >/dev/null 2>&1); then
-    echo "promote-plan accepted a conflicting active index mapping" >&2
-    exit 1
-  fi
-  test -f "$out/$index_plan"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$index_id")
-
-  legacy_admission=$(cd "$out" && create_admitted_plan backlog legacy-admission --summary "Legacy admission." --summary-ja "受け入れ条件のない旧計画を確認する。")
-  legacy_admission_base=$(basename "$legacy_admission")
-  legacy_admission_id=${legacy_admission_base%%-*}
-  strip_admission_record "$out/$legacy_admission"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-manifest "$legacy_admission" >/dev/null)
-  legacy_plan_count=$(find "$out/docs/plan" -name '[0-9][0-9][0-9]-*.md' | wc -l)
-  if (cd "$out" && .project-agent-workflow/scripts/promote-plan.sh "$legacy_admission" \
-      >/dev/null 2>"$out/legacy-admission.err"); then
-    echo "promote-plan accepted a backlog plan without an admission record" >&2
-    exit 1
-  fi
-  grep -q 'revise the plan in place' "$out/legacy-admission.err"
-  grep -q 'do not create another plan' "$out/legacy-admission.err"
-  test -f "$out/$legacy_admission"
-  test ! -f "$out/docs/plan/active/$legacy_admission_base"
-  test "$(find "$out/docs/plan" -name '[0-9][0-9][0-9]-*.md' | wc -l)" -eq "$legacy_plan_count"
-  grep -q '^status: backlog$' "$out/$legacy_admission"
-  rm "$out/legacy-admission.err" "$out/$legacy_admission"
-
-  legacy_active=$(cd "$out" && create_admitted_plan active legacy-active-admission --summary "Legacy active admission." --summary-ja "更新前から続く進行中計画を確認する。")
-  legacy_active_base=$(basename "$legacy_active")
-  legacy_active_id=${legacy_active_base%%-*}
-  strip_admission_record "$out/$legacy_active"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-admission "$legacy_active" >/dev/null 2>&1); then
-    echo "lint-plan-docs admitted an active plan without an admission record" >&2
-    exit 1
-  fi
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$legacy_active_id")
-  rm "$out/$legacy_active"
-
-  mapping_plan=$(cd "$out" && create_admitted_plan active index-id-mapping --summary "Index ID mapping." --summary-ja "索引 ID を確認する。")
-  mapping_base=$(basename "$mapping_plan")
-  mapping_id=${mapping_base%%-*}
-  sed -i "s/^$mapping_id\t/999\t/" "$out/docs/plan/plan.md"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted an index ID that differs from the filename" >&2
-    exit 1
-  fi
-  sed -i "s/^999\t/$mapping_id\t/" "$out/docs/plan/plan.md"
-
-  concurrent_dst=docs/plan/active/998-concurrent-destination.md
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --copy-status-exclusive "$mapping_plan" "$concurrent_dst" in_progress >/dev/null 2>&1) &
-  copy_pid_one=$!
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --copy-status-exclusive "$mapping_plan" "$concurrent_dst" in_progress >/dev/null 2>&1) &
-  copy_pid_two=$!
-  copy_successes=0
-  if wait "$copy_pid_one"; then copy_successes=$((copy_successes + 1)); fi
-  if wait "$copy_pid_two"; then copy_successes=$((copy_successes + 1)); fi
-  [ "$copy_successes" -eq 1 ] || { echo "exclusive plan copy expected one successful writer" >&2; exit 1; }
-  test -f "$out/$concurrent_dst"
-  rm "$out/$concurrent_dst"
-
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$mapping_id")
-  rm "$out/$mapping_plan"
-
-  unsafe_validation=$(cd "$out" && create_admitted_plan active unsafe-validation --summary "Unsafe validation." --summary-ja "危険な検証コマンドを拒否する。")
-  unsafe_base=$(basename "$unsafe_validation")
-  unsafe_id=${unsafe_base%%-*}
-  sed -i 's|  - git diff --check|  - rm -rf .|' "$out/$unsafe_validation"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-manifest "$unsafe_validation" >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted an unsafe validation command" >&2
-    exit 1
-  fi
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$unsafe_id")
-  rm "$out/$unsafe_validation"
-
-  deferred_plan=$(cd "$out" && create_admitted_plan active deferred-work --summary "Deferred work." --summary-ja "延期状態を確認する。")
-  deferred_base=$(basename "$deferred_plan")
-  deferred_id=${deferred_base%%-*}
-  sed -i 's/^status: in_progress$/status: deferred/; /^checked_summary_ja:/a completion_deferred_reason: Waiting for an external prerequisite.' "$out/$deferred_plan"
-  sed -i "s/^$deferred_id\t\(.*\)\tin_progress$/$deferred_id\t\1\tdeferred/" "$out/docs/plan/plan.md"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  if (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh "$deferred_plan" >/dev/null 2>&1); then
-    echo "complete-plan archived deferred work" >&2
-    exit 1
-  fi
-  grep -q '^status: deferred$' "$out/$deferred_plan"
-  grep -q "^$deferred_id[[:space:]]$deferred_plan[[:space:]]deferred$" "$out/docs/plan/plan.md"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$deferred_id")
-  rm "$out/$deferred_plan"
-
-  replan_plan=$(cd "$out" && create_admitted_plan active replan-required --summary "Replan required." --summary-ja "再構成停止状態を確認する。")
-  replan_base=$(basename "$replan_plan")
-  replan_id=${replan_base%%-*}
-  sed -i 's/^status: in_progress$/status: replan_required/; /^checked_summary_ja:/a replan_reason_codes:\n  - multiple_independent_invariants' "$out/$replan_plan"
-  sed -i "s/^$replan_id\t\(.*\)\tin_progress$/$replan_id\t\1\treplan_required/" "$out/docs/plan/plan.md"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  if (cd "$out" && .project-agent-workflow/scripts/complete-plan.sh "$replan_plan" >/dev/null 2>&1); then
-    echo "complete-plan archived replan-required work" >&2
-    exit 1
-  fi
-  sed -i 's/multiple_independent_invariants/unbounded_custom_reason/' "$out/$replan_plan"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted an unknown replan reason" >&2
-    exit 1
-  fi
-  sed -i 's/unbounded_custom_reason/multiple_independent_invariants/' "$out/$replan_plan"
-  replanned_path="docs/plan/replanned/2000/01/01-15/$replan_base"
-  mkdir -p "$out/docs/plan/replanned/2000/01/01-15"
-  sed \
-    -e 's/^status: replan_required$/status: replanned/' \
-    -e '/^replan_reason_codes:/i primary_invariant: preserve the source acceptance baseline\nreplan_source: docs/plan/active/001-source.md\nreplan_contract: docs/plan/replanned/contracts/001-source.json\nintegration_gates:\n  - combined source acceptance\nsuccessor_plans:\n  - docs/plan/active/002-successor.md\ninherited_acceptance_digests:\n  - sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
-    "$out/$replan_plan" >"$out/$replanned_path"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  sed -i '/^replan_contract:/d' "$out/$replanned_path"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted a replanned record with incomplete lineage" >&2
-    exit 1
-  fi
-  sed -i '/^replan_source:/a replan_contract: docs/plan/replanned/contracts/001-source.json' "$out/$replanned_path"
-  sed -i '/^successor_plans:/d; /^  - docs\/plan\/active\/002-successor.md$/d' "$out/$replanned_path"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted replanned lineage without a successor" >&2
-    exit 1
-  fi
-  rm "$out/$replanned_path"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$replan_id")
-  rm "$out/$replan_plan"
-}
 
 assert_generated_referent_diff() {
   referent_diff_dir=$1
@@ -951,9 +749,9 @@ report = {
     "facts": [
         {
             "label": "Plan policy",
-            "value": "The generated plan README is present.",
+            "value": "The generated work-log index is present.",
             "certainty": "confirmed",
-            "source": "docs/plan/README.md",
+            "source": "docs/work-log/index.md",
         }
     ],
     "decisions": [
@@ -980,7 +778,7 @@ report = {
         "contains_raw_logs": False,
         "contains_unredacted_sensitive_data": False,
     },
-    "sources": ["docs/plan/README.md"],
+    "sources": ["docs/work-log/index.md"],
 }
 Path(sys.argv[1]).write_text(json.dumps(report), encoding="utf-8")
 PY
@@ -989,7 +787,7 @@ PY
   test "$output" = ".agent-artifacts/human-reports/smoke-decision/index.html"
   test -f "$out/$output"
   grep -q '&lt;report&gt;' "$out/$output"
-  grep -q 'docs/plan/README.md' "$out/$output"
+  grep -q 'docs/work-log/index.md' "$out/$output"
   git -C "$out" check-ignore "$output" >/dev/null
   rm "$out/$input"
 }
@@ -1188,7 +986,7 @@ run_shared_human_report_smoke() {
   clone="$out-shared-clone"
   config=.project-agent-workflow/human-report.json
   input=shared-human-report.json
-  source_path=docs/plan/README.md
+  source_path=docs/work-log/index.md
   rm -rf "$shared" "$clone"
   cp -a "$out" "$shared"
   grep -q '"shared_mode": "explicit_publish"' "$shared/$config"
@@ -1207,7 +1005,7 @@ report = {
     "facts": [
         {
             "label": "Plan policy",
-            "value": "The generated plan README is present.",
+            "value": "The generated work-log index is present.",
             "certainty": "confirmed",
             "source": sys.argv[2],
         }
@@ -1440,8 +1238,6 @@ for fixture in "$root"/tests/fixtures/*.answers.yml; do
   git -C "$out" diff --check
   git -C "$out" check-ignore .agent-logs/sample/manifest.json >/dev/null
   git -C "$out" check-ignore .agent-artifacts/sample/output.txt >/dev/null
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-  (cd "$out" && python3 .project-agent-workflow/scripts/format-plan-docs.py --check)
   (cd "$out" && python3 .project-agent-workflow/scripts/structure-map.py --check >/dev/null)
 done
 
@@ -1544,11 +1340,8 @@ assert_rejected_input multiline-purpose project_purpose "$multiline_purpose"
 
 run_context_producer_failure_smoke
 run_referent_producer_failure_smoke
-run_plan_lifecycle_smoke "$tmp/typescript"
 run_validation_witness_map_smoke "$tmp/typescript"
-run_plan_archive_compatibility_smoke "$tmp/typescript"
 run_pre_v1_plan_compatibility_smoke "$tmp/typescript"
-run_plan_fail_closed_smoke "$tmp/typescript"
 run_referent_contract_smoke "$tmp/typescript"
 run_human_report_smoke "$tmp/typescript"
 run_template_feedback_smoke "$tmp/typescript"
@@ -1574,17 +1367,9 @@ rm "$tmp/typescript/$bad_design"
 class_c=$(cd "$tmp/typescript" && create_admitted_plan backlog class-c-approval --summary "Class C approval." --summary-ja "承認待ち計画を確認する。")
 sed -i 's/^review_class: .*/review_class: C/; s/^human_design_required: .*/human_design_required: yes/; s/^human_approval_status: .*/human_approval_status: pending/' "$tmp/typescript/$class_c"
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-if (cd "$tmp/typescript" && .project-agent-workflow/scripts/promote-plan.sh "$class_c" >/dev/null 2>&1); then
-  echo "promote-plan accepted an unapproved class C plan" >&2
-  exit 1
-fi
 sed -i 's/^human_approval_status: .*/human_approval_status: approved/' "$tmp/typescript/$class_c"
-class_c_active=$(cd "$tmp/typescript" && .project-agent-workflow/scripts/promote-plan.sh "$class_c")
-grep -q '^status: in_progress$' "$tmp/typescript/$class_c_active"
-sed -i 's/^- \[ \] TBD$/- [x] TBD/' "$tmp/typescript/$class_c_active"
-printf 'class C lifecycle validation passed\n' >>"$tmp/typescript/$class_c_active"
-(cd "$tmp/typescript" && .project-agent-workflow/scripts/complete-plan.sh "$class_c_active" >/dev/null)
-(cd "$tmp/typescript" && .project-agent-workflow/scripts/finalize-active-plan.sh "$class_c_active" >/dev/null)
+(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
+rm "$tmp/typescript/$class_c"
 
 route_union=$(cd "$tmp/typescript" && create_admitted_plan active route-union --summary "Route union." --summary-ja "複数ルートを確認する。")
 sed -i '/^review_class:/i\  - security' "$tmp/typescript/$route_union"
@@ -1609,8 +1394,6 @@ good_plan=$(cd "$tmp/typescript" && create_admitted_plan active final-decisions 
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
 sed -i 's/^- \[ \] TBD$/- [x] TBD/' "$tmp/typescript/$good_plan"
 printf 'smoke validation passed\n' >>"$tmp/typescript/$good_plan"
-(cd "$tmp/typescript" && .project-agent-workflow/scripts/complete-plan.sh "$good_plan" >/dev/null)
-(cd "$tmp/typescript" && .project-agent-workflow/scripts/finalize-active-plan.sh "$good_plan" >/dev/null)
 
 bad_plan=$(cd "$tmp/typescript" && create_admitted_plan active recommendation-matrix --summary "Recommendation matrix." --summary-ja "推奨案を比較する。" )
 cat >>"$tmp/typescript/$bad_plan" <<'EOF_BAD_PLAN'
@@ -2160,11 +1943,13 @@ cat > "$authoring_input" <<'JSON'
   "tasks": ["Add the validation.", "Add the regression test."]
 }
 JSON
-(cd "$tmp/typescript" && .project-agent-workflow/scripts/create-plan.sh --check --input "$authoring_input" > "$tmp/authoring-check.txt")
+(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/plan_authoring.py check --profile generated --input "$authoring_input" > "$tmp/authoring-check.txt")
 grep -q 'repository-writes-performed: 0' "$tmp/authoring-check.txt"
 grep -q 'semantic-review-required:' "$tmp/authoring-check.txt"
 grep -q 'requirement 1 \[req-reject\]' "$tmp/authoring-check.txt"
-authoring_plan=$(cd "$tmp/typescript" && .project-agent-workflow/scripts/create-plan.sh --input "$authoring_input")
+authoring_plan=$(cd "$tmp/typescript" && \
+  authoring_digest=$(python3 .project-agent-workflow/scripts/plan_authoring.py check --profile generated --input "$authoring_input" --print-digest) && \
+  python3 .project-agent-workflow/scripts/plan_authoring.py write --profile generated --input "$authoring_input" --expect-input-sha256 "$authoring_digest")
 test -f "$tmp/typescript/$authoring_plan"
 grep -q 'validation_witness_schema: 1' "$tmp/typescript/$authoring_plan"
 grep -q '^status: backlog$' "$tmp/typescript/$authoring_plan"
@@ -2182,10 +1967,25 @@ test -f "$tmp/typescript/.project-agent-workflow/scripts/sync-plan-to-linear.sh"
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/check-codex-toml.py >/dev/null)
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/validate-changes.py --print-only >/dev/null)
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json | python3 -m json.tool >/dev/null)
-(cd "$tmp/typescript" && .project-agent-workflow/scripts/search-plan-archive.py --text sample --json | python3 -m json.tool | grep -q '"count":')
 (cd "$tmp/typescript" && .project-agent-workflow/scripts/workflow-status.sh --json | python3 -m json.tool | grep -q '"git_status"')
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/plan_validation_commands.py check-commands "python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json")
-sample_archive_path=$(cat "$tmp/typescript/.sample-archive-path")
+# The lifecycle smoke that produced a checked archive through the removed
+# finalize entrypoint is gone (stage D-3, #136); synthesize the same
+# checked-archive fixture directly for the retained Linear sync dry-run.
+sample_source=$(cd "$tmp/typescript" && create_admitted_plan active sample-archive --summary "Sample archive." --summary-ja "サンプルアーカイブを確認する。")
+sample_id=$(basename "$sample_source" | cut -c1-3)
+sample_day=$(date +%d)
+sample_half=01-15
+if [ "$sample_day" -gt 15 ]; then
+  sample_half=16-31
+fi
+sample_archive_path="docs/plan/checked/$(date +%Y)/$(date +%m)/$sample_half/$(basename "$sample_source")"
+mkdir -p "$tmp/typescript/$(dirname "$sample_archive_path")"
+(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$sample_id")
+sed 's/^status: in_progress$/status: checked/' "$tmp/typescript/$sample_source" >"$tmp/typescript/$sample_archive_path"
+rm "$tmp/typescript/$sample_source"
+printf '%s\t%s\n' "$sample_id" "$sample_archive_path" >>"$tmp/typescript/docs/plan/checked.md"
+(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
 (cd "$tmp/typescript" && .project-agent-workflow/scripts/sync-plan-to-linear.sh "$sample_archive_path" --dry-run | grep -q 'Desired status: Done')
 (cd "$tmp/broad" && create_admitted_plan active broad-linear --summary "Exercise the Linear version 2 gate." --summary-ja "Linear version 2 ゲートを検証する。" >/dev/null)
 if (cd "$tmp/broad" && .project-agent-workflow/scripts/sync-plan-to-linear.sh docs/plan/active/001-broad-linear.md --ensure-issue 2>"$tmp/broad-linear.err"); then
@@ -2232,7 +2032,7 @@ for parallel_tool in run-parallel-plans.py verify-parallel-plan-sessions.py; do
   test -f "$tmp/typescript/.project-agent-workflow/scripts/$parallel_tool"
   test -x "$tmp/typescript/.project-agent-workflow/scripts/$parallel_tool"
 done
-for parallel_gate in complete-plan.sh finalize-active-plan.sh check-agent-completion.sh; do
+for parallel_gate in check-agent-completion.sh; do
   grep -q '\.project-agent-workflow/scripts/verify-parallel-plan-sessions\.py' \
     "$tmp/typescript/.project-agent-workflow/scripts/$parallel_gate"
 done
@@ -2349,18 +2149,6 @@ git -C "$group_project" add -A
 git -C "$group_project" -c user.email=ci@example.invalid -c user.name=CI \
   commit -qm "generated execution group"
 (cd "$group_project" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-execution-groups >/dev/null)
-if (cd "$group_project" && .project-agent-workflow/scripts/complete-plan.sh "$group_alpha" \
-    >/dev/null 2>"$tmp/generated-group-complete.err"); then
-  echo "generated complete-plan accepted an enrolled execution group member" >&2
-  exit 1
-fi
-grep -q 'enrolled in execution group' "$tmp/generated-group-complete.err"
-if (cd "$group_project" && .project-agent-workflow/scripts/finalize-active-plan.sh "$group_beta" \
-    >/dev/null 2>"$tmp/generated-group-finalize.err"); then
-  echo "generated finalize-active-plan accepted an enrolled execution group member" >&2
-  exit 1
-fi
-grep -q 'enrolled in execution group' "$tmp/generated-group-finalize.err"
 test -f "$group_project/docs/plan/execution-groups/smoke.json"
 git -C "$group_project" diff --quiet -- docs/plan/execution-groups/smoke.json
 

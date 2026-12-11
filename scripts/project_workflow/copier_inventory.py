@@ -103,6 +103,7 @@ SOURCE_REQUIRED = [
     "scripts/project_workflow/opencode_go_transport.py",
     "scripts/project_workflow/cgroup_resources.py",
     "scripts/project_workflow/plan_authoring.py",
+    "scripts/project_workflow/plan_overview.py",
     "scripts/project_workflow/plan_scope_candidates.py",
     "scripts/project_workflow/repair_validation.py",
     "scripts/project_workflow/worktree_guard.py",
