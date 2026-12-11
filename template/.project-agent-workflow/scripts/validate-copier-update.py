@@ -25,10 +25,12 @@ ALLOWED_TRACKED_DELETIONS = {
     # below, because a project may have adopted one as a working index.
     # Project-owned plan history under docs/plan/ is not listed here and
     # stays protected by copier.yml's _skip_if_exists.
+    # complete-plan.sh and finalize-active-plan.sh are not listed either:
+    # batch D3-B5 restored them to the template as the preserved-plan
+    # transitions the completion gate directs to, so an update to this
+    # template no longer deletes them from generated projects.
     ".agents/skills/plan-archive/SKILL.md",
-    ".project-agent-workflow/scripts/complete-plan.sh",
     ".project-agent-workflow/scripts/create-plan.sh",
-    ".project-agent-workflow/scripts/finalize-active-plan.sh",
     ".project-agent-workflow/scripts/format-plan-docs.py",
     ".project-agent-workflow/scripts/format-plan-docs.sh",
     ".project-agent-workflow/scripts/next-plan-id.sh",

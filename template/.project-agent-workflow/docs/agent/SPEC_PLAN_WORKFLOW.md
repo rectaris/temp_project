@@ -677,6 +677,8 @@ Decompose the coupled reconstruction requirement into these seven clauses. The u
 
 - Next plan id: `python3 .project-agent-workflow/scripts/lint-plan-docs.py --next-id`
 - Completion gate: `.project-agent-workflow/scripts/check-agent-completion.sh`
+- Complete a preserved active plan (mark it ready_to_archive): `.project-agent-workflow/scripts/complete-plan.sh docs/plan/active/NNN-slug.md`
+- Archive a preserved ready_to_archive plan: `.project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`
 - Select minimal active-plan context: `.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`
 - Machine-readable validation selection: `python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json`
 - Machine-readable workflow status: `.project-agent-workflow/scripts/workflow-status.sh --json`

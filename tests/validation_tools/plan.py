@@ -4462,12 +4462,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             "install": ".project-agent-workflow/scripts",
             "linted": True,
             "rejects_extra_arguments": True,
-            # Stage D-3 (#136) removed the generated lifecycle entrypoints
-            # from the template; the generated variant installs the
-            # retained root completer, so its already-ready refusal is the
-            # root completer's.
-            "ready_returncode": 1,
-            "ready_message": "cannot mark plan ready from status: ready_to_archive",
+            # The generated variant installs the template's own completer
+            # (restored by stage D-3 batch B5, #136), so its already-ready
+            # answer is the template completer's.
+            "ready_returncode": 0,
+            "ready_message": "plan is already ready_to_archive",
         },
     )
 
@@ -4501,17 +4500,12 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def lifecycle_script_bytes(variant: dict[str, object], name: str) -> bytes:
         """Bytes for one script installed into a completion-gate fixture.
 
-        Stage D-3 (#136) removed the generated lifecycle entrypoints from
-        the template, so under the generated variant the retained root
-        completer/finalizer is installed; the gate under test still comes
-        from the variant's own source.
+        Each variant installs its own source's scripts: the generated
+        variant exercises the template's shipped completer/finalizer,
+        which stage D-3 batch B5 (#136) restored as the preserved-plan
+        transitions the completion gate directs to.
         """
 
-        if variant["name"] == "generated" and name in (
-            "complete-plan.sh",
-            "finalize-active-plan.sh",
-        ):
-            return (ROOT / "scripts" / name).read_bytes()
         return (ROOT / str(variant["source"]) / name).read_bytes()
 
     def build_completion_repo(
@@ -4543,17 +4537,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             target.write_bytes(self.lifecycle_script_bytes(variant, name))
             target.chmod(0o755)
         if not variant["linted"]:
-            shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
-            shared.parent.mkdir(parents=True, exist_ok=True)
-            shared.write_bytes(PLANLIB.read_bytes())
-        if variant["name"] == "generated":
-            # The retained root completer resolves its group authority and
-            # its canonical plan library from the repository layout, so the
-            # generated fixture installs those two support files as well.
-            authority = repo / "scripts/parallel-plan-state.py"
-            authority.parent.mkdir(parents=True, exist_ok=True)
-            authority.write_bytes((ROOT / "scripts/parallel-plan-state.py").read_bytes())
-            authority.chmod(0o755)
             shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
             shared.parent.mkdir(parents=True, exist_ok=True)
             shared.write_bytes(PLANLIB.read_bytes())
@@ -4887,10 +4870,13 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     with tempfile.TemporaryDirectory() as tmp:
                         repo = Path(tmp)
                         self.build_completion_repo(repo, variant)
-                        # Both variants now run the retained root completer
-                        # (stage D-3, #136), which resolves its canonical
-                        # plan library from the template layout path.
-                        shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
+                        # Each variant's completer resolves its canonical
+                        # plan library from its own layout: the generated
+                        # completer (restored by stage D-3 batch B5, #136)
+                        # reads the installed library, the root completer
+                        # reads the template layout path.
+                        shared = repo / (".project-agent-workflow/scripts/planlib.py" if variant["linted"]
+                                         else "template/.project-agent-workflow/scripts/planlib.py")
                         shared.unlink()  # The old minimal probe did not install this dependency.
                         legacy = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
                         self.assertEqual(legacy.returncode, 0, legacy.stderr)
