@@ -35,11 +35,12 @@ ALLOWED_TRACKED_DELETIONS = {
     # for v0-adopted projects with preserved open plans.
     ".agents/skills/plan-archive/SKILL.md",
     # Managed sequential plan-execution chain retired in stage D-4
-    # (#136): the worker profile, its migration script, and the
-    # orchestrator skill are deleted from generated projects by a
-    # Copier update to this template.
+    # (#136): its migration script and the orchestrator skill are
+    # deleted from generated projects by a Copier update to this
+    # template. The worker profile is not listed here: agent profiles
+    # are project-customizable, so its deletion is classified by
+    # pre-update content in RETIRED_AGENT_PROFILE_DELETIONS below.
     ".agents/skills/sequential-plan-orchestrator/SKILL.md",
-    ".codex/agents/sequential_plan_worker.toml",
     ".project-agent-workflow/scripts/migrate-sequential-plan-worker.py",
     ".project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ".project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml",
@@ -135,6 +136,36 @@ RETIRED_SCAFFOLD_DELETIONS = {
             "9f553bd13e0a1decf675920d5387201e7bcff3c0d4931b9dcd2ff2ceb5d1c0a6",
         }
     ),
+}
+
+# Retired agent profile (stage D-4, #136): the template shipped
+# sequential_plan_worker.toml until stage D-4 removed it, and a Copier
+# update deletes the file from generated projects even though agent
+# profiles are project-customizable content (copier.yml's
+# _skip_if_exists does not stop the deletion). An exact-path allowlist
+# would bless the loss of a customized profile, so — like the retired
+# scaffolds above — a tracked deletion at this path is accepted only
+# when the pre-update HEAD blob hashes to one of the known shipped
+# contents (SHA-256 over the blob bytes, enumerated mechanically from
+# every release tag that shipped the file). Any other content,
+# customized or updater-transformed, is rejected as unrecognized, and
+# an unreadable HEAD blob fails closed.
+RETIRED_AGENT_PROFILE_DELETIONS = {
+    ".codex/agents/sequential_plan_worker.toml": frozenset(
+        {
+            "6011c848311f59e18a37f511af8620cc025e8cad72a54fc767a83dd8da7837d1",
+            "744ed4f634e13ec1de27076dfa9f12411a8b01ff56ba27cfbc5151086fbe1ccb",
+            "dc6538bcdb23421a76adc6d59b8f3d699eec50a28a8997368a695568025603b9",
+            "f4d370f20e5fc622ff5067674a8d2f06e57ccb72f7f5701a657b21509e6edef7",
+        }
+    ),
+}
+
+# Every deletion classified by pre-update content rather than by path
+# alone: the retired plan scaffolds and the retired agent profile.
+CONTENT_CLASSIFIED_DELETIONS = {
+    **RETIRED_SCAFFOLD_DELETIONS,
+    **RETIRED_AGENT_PROFILE_DELETIONS,
 }
 NON_REPOSITORY_DIAGNOSIS = (
     b"fatal: not a git repository (or any of the parent directories): .git\n"
@@ -294,8 +325,8 @@ def _inspect_git_root(repository: Path, *, initial_copy: bool = False) -> bool:
     return True
 
 
-def retired_scaffold_deletion_is_known(repository: Path, path: str) -> bool:
-    """Whether a deleted scaffold's pre-update bytes are a shipped variant.
+def content_classified_deletion_is_known(repository: Path, path: str) -> bool:
+    """Whether a content-classified deletion's pre-update bytes are shipped.
 
     The update wrapper requires a clean worktree before Copier starts, so
     the committed HEAD blob is the pre-update content. A blob that cannot
@@ -306,10 +337,10 @@ def retired_scaffold_deletion_is_known(repository: Path, path: str) -> bool:
     if blob.returncode != 0:
         diagnosis = blob.stderr.decode("utf-8", errors="replace").strip()
         raise UpdateValidationError(
-            f"could not read the pre-update content of retired scaffold {path}: "
+            f"could not read the pre-update content of retired file {path}: "
             + (diagnosis or f"git exited {blob.returncode}")
         )
-    return hashlib.sha256(blob.stdout).hexdigest() in RETIRED_SCAFFOLD_DELETIONS[path]
+    return hashlib.sha256(blob.stdout).hexdigest() in CONTENT_CLASSIFIED_DELETIONS[path]
 
 
 def classify_tracked_deletion(repository: Path, path: str) -> bool:
@@ -317,8 +348,8 @@ def classify_tracked_deletion(repository: Path, path: str) -> bool:
 
     if path in ALLOWED_TRACKED_DELETIONS:
         return True
-    if path in RETIRED_SCAFFOLD_DELETIONS:
-        return retired_scaffold_deletion_is_known(repository, path)
+    if path in CONTENT_CLASSIFIED_DELETIONS:
+        return content_classified_deletion_is_known(repository, path)
     return False
 
 
@@ -358,15 +389,15 @@ def inspect_git(repository: Path, *, initial_copy: bool = False) -> bool:
     for path in sorted(deleted):
         if path in ALLOWED_TRACKED_DELETIONS:
             continue
-        if path in RETIRED_SCAFFOLD_DELETIONS:
-            if retired_scaffold_deletion_is_known(repository, path):
+        if path in CONTENT_CLASSIFIED_DELETIONS:
+            if content_classified_deletion_is_known(repository, path):
                 continue
             unrecognized.append(path)
             continue
         unclassified.append(path)
     if unrecognized:
         raise UpdateValidationError(
-            "Copier update deleted retired plan scaffold paths whose "
+            "Copier update deleted retired paths whose "
             "pre-update content is not a known shipped variant: "
             + ", ".join(unrecognized)
             + ". The content is unrecognized, so the validator cannot prove "

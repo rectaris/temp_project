@@ -411,6 +411,9 @@ fi
 # gpt-5.3-codex-spark is retired, so an update replaces exactly that declared
 # model with gpt-5.6-terra in place. A declared non-medium reasoning effort
 # survives, and every other project-owned byte stays as committed.
+# Stage D-4 (#136) retired the sequential plan worker profile itself: the
+# synthetic v1.4.2 tag is built from the current template, which no longer
+# ships it, so this same update deletes the profile from the project.
 retired_model_out="$tmp/v141-to-current-retired-model"
 run_copier copy -q -f --trust --defaults --vcs-ref v1.4.1 \
   --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$retired_model_out" >/dev/null
@@ -429,13 +432,13 @@ grep -q '^model = "gpt-5.3-codex-spark"$' "$retired_sequential_worker"
 grep -q '^sandbox_mode = "read-only"$' "$retired_sequential_worker"
 retired_fast_expected="$tmp/v141-retired-fast-scoped-worker.toml"
 sed 's/^model = "gpt-5.3-codex-spark"$/model = "gpt-5.6-terra"/' "$retired_fast_worker" >"$retired_fast_expected"
-retired_sequential_expected="$tmp/v141-retired-sequential-worker.toml"
-sed 's/^model = "gpt-5.3-codex-spark"$/model = "gpt-5.6-terra"/' "$retired_sequential_worker" >"$retired_sequential_expected"
 run_copier update -q --trust --defaults --vcs-ref v1.4.2 "$retired_model_out" >/dev/null
 grep -q '^_commit: v1.4.2$' "$retired_model_out/.copier-answers.yml"
 cmp "$retired_fast_expected" "$retired_fast_worker"
-cmp "$retired_sequential_expected" "$retired_sequential_worker"
-cmp "$root/template/.codex/agents/sequential_plan_worker.toml" "$retired_sequential_worker"
+if [ -e "$retired_sequential_worker" ]; then
+  echo "retired-model update kept the retired sequential plan worker profile" >&2
+  exit 1
+fi
 retired_changed_profiles=$(fixture_git "$retired_model_out" diff --name-only HEAD -- .codex/agents)
 if [ "$retired_changed_profiles" != "$(printf '%s\n%s' \
   .codex/agents/fast_scoped_worker.toml .codex/agents/sequential_plan_worker.toml)" ]; then
