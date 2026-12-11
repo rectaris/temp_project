@@ -22561,5 +22561,51 @@ class RetainedEvidenceStatusTest(unittest.TestCase):
             self.assertFalse(root["report_grants_authority"])
 
 
+class SpecificationAliasTest(unittest.TestCase):
+    """Every reader resolves the renamed workflow specification (#136 D-4).
+
+    A preserved plan declares SPEC_PLAN_WORKFLOW.md; an updated project
+    carries only SPEC_PRESERVED_PLANS.md. The execution-state core and
+    the parallel group authority must both resolve the alias, leave a
+    declared spelling that exists untouched, and pass non-pair paths
+    through unchanged.
+    """
+
+    def load_group_module(self):
+        spec = importlib.util.spec_from_file_location("alias_group_state", GROUP_SCRIPT)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("could not load parallel plan state module")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_core_and_group_resolvers(self) -> None:
+        state = load_state_module()
+        group = self.load_group_module()
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "docs" / "agent").mkdir(parents=True)
+            (root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md").write_text(
+                "# preserved plans\n", encoding="utf-8")
+            (root / "docs" / "agent" / "SPEC_VALIDATION.md").write_text(
+                "# validation\n", encoding="utf-8")
+            declared = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            self.assertEqual(state.resolve_specification_path(root, declared),
+                             "docs/agent/SPEC_PRESERVED_PLANS.md")
+            self.assertEqual(group.resolve_specification_path(root, declared),
+                             root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md")
+            unchanged = "docs/agent/SPEC_VALIDATION.md"
+            self.assertEqual(state.resolve_specification_path(root, unchanged), unchanged)
+            self.assertEqual(group.resolve_specification_path(root, unchanged),
+                             root / "docs" / "agent" / "SPEC_VALIDATION.md")
+            (root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md").write_text(
+                "# historical spelling present\n", encoding="utf-8")
+            self.assertEqual(state.resolve_specification_path(root, declared), declared)
+            self.assertEqual(group.resolve_specification_path(root, declared),
+                             root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md")
+
+
 if __name__ == "__main__":
     unittest.main()

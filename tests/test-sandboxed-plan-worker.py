@@ -1113,6 +1113,42 @@ class SandboxedPlanWorkerTests(unittest.TestCase):
         git(repo, "commit", "-qm", "baseline")
         return temporary, repo, "docs/plan/active/001-sandboxed.md"
 
+    def test_worker_contract_resolves_the_renamed_workflow_specification(self) -> None:
+        # A preserved plan declares the workflow specification by its
+        # pre-rename name (SPEC_PLAN_WORKFLOW.md, #136 D-4 B5); in an
+        # updated project only SPEC_PRESERVED_PLANS.md exists, and the
+        # contract derivation must resolve the alias instead of
+        # refusing the plan. The plan bytes are never rewritten.
+        temporary, repo, plan_rel = self.make_repo(["allowed.txt"])
+        plan = repo / plan_rel
+        old_spec = repo / "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        new_spec = repo / "docs/agent/SPEC_PRESERVED_PLANS.md"
+        new_spec.write_bytes(old_spec.read_bytes())
+        old_spec.unlink()
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "rename the workflow specification")
+        values = RUNNER.load_planlib().parse_manifest(plan)
+        contract = RUNNER.derive_worker_contract(
+            repo_root=repo,
+            git_bin="git",
+            head=git(repo, "rev-parse", "HEAD").stdout.strip(),
+            plan_path=plan,
+            plan_rel=plan_rel,
+            plan_digest=RUNNER.hash_file(plan),
+            values=values,
+            normalized_scope=RUNNER.parse_write_scope(values["write_scope"]),
+            run_id="run-alias-fixture",
+            plan_execution_attempt_id="attempt-alias-fixture",
+            lineage={"attempt_kind": "initial", "correction_round": 0,
+                     "attempt_label": "primary"},
+        )
+        parsed = json.loads(contract)
+        self.assertEqual(parsed["required_specs"],
+                         ["docs/agent/SPEC_PRESERVED_PLANS.md"])
+        self.assertIn("docs/agent/SPEC_PLAN_WORKFLOW.md",
+                      plan.read_text(encoding="utf-8"))
+        temporary.cleanup()
+
     def run_with_worker(
         self,
         repo: Path,
