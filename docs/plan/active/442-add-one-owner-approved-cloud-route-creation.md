@@ -52,7 +52,7 @@ preservation_scope:
 context_files:
   - scripts/AGENTS.md
   - tests/AGENTS.md
-  - scripts/manage-plan-worktrees.py
+  - scripts/manage-task-worktrees.py
   - scripts/project_workflow/worktree_guard.py
   - scripts/project_workflow/plan_authoring.py
   - scripts/plan_validation_commands.py

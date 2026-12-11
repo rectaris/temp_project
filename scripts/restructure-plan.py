@@ -1305,7 +1305,16 @@ def validate_current_plan_rules(manifest: dict[str, str | list[str]], label: str
     expected_specs = set(default_reads)
     for task_type in task_types:
         expected_specs.update(routes[task_type])
-    missing_specs = sorted(expected_specs - set(required_specs))
+    # Preserved manifests written before the D-4 specification split
+    # declare SPEC_PLAN_WORKFLOW.md; that name is a permanent alias of
+    # SPEC_PRESERVED_PLANS.md for route checking, so a successor
+    # manifest bound by a historical contract satisfies the renamed
+    # route entry by its old name.
+    declared_specs = {
+        spec.replace("SPEC_PLAN_WORKFLOW.md", "SPEC_PRESERVED_PLANS.md")
+        for spec in required_specs
+    }
+    missing_specs = sorted(expected_specs - declared_specs)
     if missing_specs:
         raise RestructureError(f"{label} required_specs is missing: {', '.join(missing_specs)}")
     overlap = sorted((set(write_scope) - {"none"}) & (set(context_files) - {"none"}))
