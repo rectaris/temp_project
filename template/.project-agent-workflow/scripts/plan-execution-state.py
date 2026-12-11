@@ -551,6 +551,23 @@ def addition_git_entry(root: Path, commit: str, path: str) -> bytes:
     return git_output(root, "ls-tree", "-z", commit, "--", path)
 
 
+def addition_commit_spelling(root: Path, commit: str, relative: str) -> str:
+    # The workflow specification was renamed in #136 D-4 B5
+    # (SPEC_PLAN_WORKFLOW.md -> SPEC_PRESERVED_PLANS.md). A preserved
+    # plan declares the spelling of its era; resolve the entry to the
+    # spelling the given commit actually contains, never rewriting the
+    # plan bytes. Any other entry, and a declared spelling the commit
+    # does contain, passes through unchanged.
+    if Path(relative).name != "SPEC_PLAN_WORKFLOW.md":
+        return relative
+    if addition_git_entry(root, commit, relative):
+        return relative
+    renamed = relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md"
+    if addition_git_entry(root, commit, renamed):
+        return renamed
+    return relative
+
+
 CLOUD_ADDITION_CORE_PATHS = (
     "scripts/execution-state-core.py",
     "template/.project-agent-workflow/scripts/execution-state-core.py",
@@ -666,8 +683,10 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
     # Pin the actual executable and every fixed runtime/validation dependency.
     # Candidate bytes or an unaccepted dependency cannot self-certify admission.
     paths = set(control_paths)
-    paths.update(path for path in addition_plan_list(accepted_plan, "context_files") if path != source["plan_path"])
-    paths.update(path for path in addition_plan_list(accepted_plan, "required_specs") if path != "references/orchestration.md")
+    paths.update(addition_commit_spelling(root, commit, path)
+                 for path in addition_plan_list(accepted_plan, "context_files") if path != source["plan_path"])
+    paths.update(addition_commit_spelling(root, commit, path)
+                 for path in addition_plan_list(accepted_plan, "required_specs") if path != "references/orchestration.md")
     # The workflow specification was renamed in #136 D-4 B5; pin the
     # spelling the control commit actually contains.
     paths.update(("AGENTS.md", "references/orchestration.md",
@@ -894,7 +913,8 @@ def require_addition_runtime_control(state: dict[str, Any], proof: dict[str, Any
                   if addition_git_entry(root, proof["accepted_control"]["commit"],
                                         "docs/agent/SPEC_PRESERVED_PLANS.md")
                   else "docs/agent/SPEC_PLAN_WORKFLOW.md"})
-    paths.update(path for path in plan_list_field(state, "required_specs") if path not in CLOUD_ADDITION_PRODUCT_PATHS)
+    paths.update(addition_commit_spelling(root, proof["accepted_control"]["commit"], path)
+                 for path in plan_list_field(state, "required_specs") if path not in CLOUD_ADDITION_PRODUCT_PATHS)
     entries = git_output(root, "ls-tree", "-r", "-z", proof["accepted_control"]["commit"], "--", *sorted(paths))
     expected = {}
     for entry in entries.split(b"\0"):

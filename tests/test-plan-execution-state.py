@@ -22606,6 +22606,41 @@ class SpecificationAliasTest(unittest.TestCase):
             self.assertEqual(group.resolve_specification_path(root, declared),
                              root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md")
 
+    def test_addition_commit_spelling(self) -> None:
+        # The finite-admission routes pin a preserved plan's declared
+        # spec entries against the accepted control commit, whose tree
+        # carries the renamed spelling; the declared entry must resolve
+        # to the spelling that commit contains (Amendment P).
+        state = load_state_module()
+
+        def git(root: Path, *args: str) -> str:
+            return subprocess.run(["git", "-C", str(root), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.email", "test@example.invalid")
+            git(root, "config", "user.name", "Test")
+            (root / "docs" / "agent").mkdir(parents=True)
+            (root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md").write_text(
+                "# preserved plans\n", encoding="utf-8")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "renamed tree")
+            commit = git(root, "rev-parse", "HEAD")
+            declared = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            self.assertEqual(state.addition_commit_spelling(root, commit, declared),
+                             "docs/agent/SPEC_PRESERVED_PLANS.md")
+            self.assertEqual(
+                state.addition_commit_spelling(root, commit, "docs/agent/SPEC_VALIDATION.md"),
+                "docs/agent/SPEC_VALIDATION.md")
+            (root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md").write_text(
+                "# historical spelling present\n", encoding="utf-8")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "both spellings")
+            commit = git(root, "rev-parse", "HEAD")
+            self.assertEqual(state.addition_commit_spelling(root, commit, declared), declared)
+
 
 if __name__ == "__main__":
     unittest.main()
