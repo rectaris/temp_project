@@ -480,6 +480,29 @@ def historical_contract_snapshot(
 ) -> list[dict[str, Any]]:
     index_relative = "docs/plan/replanned.md"
     index_path = ROOT / index_relative
+    if not index_path.is_file():
+        # An intentionally absent index (batch D3-B8) snapshots as empty
+        # history, but committed replanned history must never vanish
+        # silently: if HEAD still carries non-empty rows, refuse.
+        if rows:
+            raise RestructureError(
+                "replanned plan index is missing but verification carries rows"
+            )
+        committed_absent = committed_file_bytes(index_relative)
+        if committed_absent is not None:
+            try:
+                committed_rows_absent = replanned_rows(
+                    committed_absent.decode("utf-8")
+                )
+            except UnicodeDecodeError as exc:
+                raise RestructureError(
+                    "committed replanned plan index is not UTF-8"
+                ) from exc
+            if committed_rows_absent:
+                raise RestructureError(
+                    "replanned plan index rewrites committed history"
+                )
+        return []
     index_data = read_regular_file(index_path, index_relative)
     try:
         index_text = index_data.decode("utf-8")
@@ -5364,7 +5387,11 @@ def validate_schema_three_spec(
         )
         expected_dirty = dirty_product_paths()
         active_text, rows, _ = current_active_records()
-        replanned_text = REPLANNED_INDEX.read_text(encoding="utf-8")
+        replanned_text = (
+            REPLANNED_INDEX.read_text(encoding="utf-8")
+            if REPLANNED_INDEX.exists()
+            else "# Replanned Plan Index\n\nid\tpath\tcontract\n"
+        )
         return {
             "operation": "rebind",
             "pending_standing_adoption": adoption,
@@ -10250,9 +10277,14 @@ def verify_repository_contracts(
     validate_active_plan_context_files()
     validate_live_plan_archived_context_references()
     validate_live_plan_reference_targets()
-    if not REPLANNED_INDEX.is_file():
-        raise RestructureError("missing docs/plan/replanned.md")
-    rows = replanned_rows(REPLANNED_INDEX.read_text(encoding="utf-8"))
+    # Stage D-3 (#136) retired the shipped replanned index, and the update
+    # validator classifies its deletion as safe: an absent index is an
+    # empty index, not a defect (batch D3-B8).
+    rows = (
+        replanned_rows(REPLANNED_INDEX.read_text(encoding="utf-8"))
+        if REPLANNED_INDEX.is_file()
+        else []
+    )
     immutable_history = historical_contract_snapshot(rows)
     baseline_content = rebind_baseline_content()
     rebind_records = load_rebind_baseline()

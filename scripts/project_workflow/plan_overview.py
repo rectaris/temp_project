@@ -25,17 +25,23 @@ _PLANLIB: ModuleType | None = None
 
 
 def planlib_module() -> ModuleType:
-    """Load the canonical plan library that sits beside this implementation.
+    """Load the canonical plan library shipped in the template scripts.
 
-    The overview is reached through two entrypoints and may be loaded from any
-    working directory, so the library is resolved from this file's own
-    directory rather than from the import path.
+    The overview is a root-only tool since stage D-3 (#136) removed the
+    generated entrypoint, so the library is resolved from this file's
+    repository root rather than from the import path.
     """
 
     global _PLANLIB
     if _PLANLIB is not None:
         return _PLANLIB
-    module_path = Path(__file__).resolve().with_name("planlib.py")
+    module_path = (
+        Path(__file__).resolve().parents[2]
+        / "template"
+        / ".project-agent-workflow"
+        / "scripts"
+        / "planlib.py"
+    )
     if not module_path.is_file():
         raise OverviewError(f"canonical plan index parser is missing: {module_path}")
     spec = importlib.util.spec_from_file_location("plan_overview_planlib", module_path)

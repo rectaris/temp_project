@@ -64,13 +64,6 @@ def require_plan_authoring_entrypoint_alignment(
     for marker in ("plan_authoring", "PROFILE_ROOT"):
         if marker not in root_plan_entry:
             fail(f"root plan authoring command missing marker: {marker}")
-    create_plan = read("template/.project-agent-workflow/scripts/create-plan.sh")
-    for marker in (
-        "plan_authoring.py", "--expect-input-sha256", "--print-digest",
-        "legacy-input", "--check-admission",
-    ):
-        if marker not in create_plan:
-            fail(f"generated plan creation must route through the checked input: {marker}")
 
 
 def require_plan_execution_state_alignment(

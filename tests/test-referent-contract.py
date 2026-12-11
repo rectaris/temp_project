@@ -458,7 +458,19 @@ class ReferentContractTest(unittest.TestCase):
                 helper.build_completion_repo(cwd, variant)
                 install = cwd / str(variant["install"])
                 for name in ("referent-contract.py", "finalize-active-plan.sh"):
-                    (install / name).write_bytes((ROOT / str(variant["source"]) / name).read_bytes())
+                    (install / name).write_bytes(
+                        helper.lifecycle_script_bytes(variant, name)
+                        if name == "finalize-active-plan.sh"
+                        else (ROOT / str(variant["source"]) / name).read_bytes()
+                    )
+                if variant["name"] == "generated":
+                    # The retained root lifecycle entrypoints resolve the
+                    # referent contract from the repository layout.
+                    contract_cli = cwd / "scripts/referent-contract.py"
+                    contract_cli.parent.mkdir(parents=True, exist_ok=True)
+                    contract_cli.write_bytes(
+                        (ROOT / str(variant["source"]) / "referent-contract.py").read_bytes()
+                    )
                 (cwd / "docs/plan/checked.md").write_text("# Checked Plan\n\nid\tpath\n")
                 contract = self.registered_draft(cwd, source=helper.COMPLETION_PLAN)
                 before = contract.read_bytes()

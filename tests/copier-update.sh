@@ -442,8 +442,20 @@ if [ "$retired_changed_profiles" != "$(printf '%s\n%s' \
   echo "retired-model update changed an unexpected agent profile: $retired_changed_profiles" >&2
   exit 1
 fi
-if ! fixture_git "$retired_model_out" diff --quiet HEAD -- AGENTS.md README.md docs; then
-  echo "retired-model update changed project-owned policy bytes" >&2
+retired_policy_changes=$(fixture_git "$retired_model_out" diff --name-only HEAD -- AGENTS.md README.md docs)
+# Stage D-3 (#136) retired the plan scaffolds, so the classified scaffold
+# deletions are the only permitted changes under these paths. Every other
+# project-owned byte stays as committed.
+if [ "$retired_policy_changes" != "$(printf '%s\n' \
+  docs/plan/README.md \
+  docs/plan/backlog/README.md \
+  docs/plan/checked.md \
+  docs/plan/handoffs/README.md \
+  docs/plan/plan.md \
+  docs/plan/replanned.md \
+  docs/plan/sub-agents/custom-agents.md \
+  docs/plan/sub-agents/helper-prompts.md)" ]; then
+  echo "retired-model update changed project-owned policy bytes: $retired_policy_changes" >&2
   exit 1
 fi
 python3 "$validator" --destination "$retired_model_out" >/dev/null
@@ -1778,7 +1790,8 @@ sed -i '1s/^{/{\n  "_project_owned_marker": true,/' "$future_out/.codex/hooks.js
 printf '\nProject environment marker.\n' >>"$future_out/docs/agent/PROJECT_ENVIRONMENT.md"
 printf '\nProject policy marker.\n' >>"$future_out/docs/agent/PROJECT_POLICY.md"
 printf '\n# project external-service marker\n' >>"$future_out/docs/agent/external-services.yaml"
-printf '\nProject plan marker.\n' >>"$future_out/docs/plan/README.md"
+mkdir -p "$future_out/docs/plan"
+printf '# Project plan records\n\nProject plan marker.\n' >"$future_out/docs/plan/README.md"
 cat >"$future_out/docs/agent/SPEC_PRODUCT.md" <<'EOF_FUTURE_SPEC'
 # Product Policy
 
@@ -2221,8 +2234,16 @@ for path, expected in before["files"].items():
         raise SystemExit(f"Python lint update changed project-owned bytes: {path}")
 workflow = (project / ".github/workflows/project-agent-workflow.yml").read_text()
 commands = [line.strip() for line in workflow.splitlines()]
+# Stage D-3 (#136) retired the plan steps from the generated workflow, so
+# exactly these three commands may disappear in this update. Every other
+# validation command the v1.4.5 workflow ran must survive.
+retired_plan_steps = {
+    "python3 .project-agent-workflow/scripts/lint-plan-docs.py",
+    "python3 .project-agent-workflow/scripts/format-plan-docs.py --check",
+    "sh .project-agent-workflow/scripts/check-agent-completion.sh --plans-only",
+}
 for command in before["commands"]:
-    if command not in commands:
+    if command not in commands and command not in retired_plan_steps:
         raise SystemExit(f"Python lint update removed required validation: {command}")
 if "python3 -I .project-agent-workflow/scripts/lint-python.py" not in commands:
     raise SystemExit("Python lint update omitted the managed CI check")
@@ -2236,8 +2257,31 @@ if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$python_lint_out" --exclude-dir=.
   echo "Python lint update produced inline conflict markers" >&2
   exit 1
 fi
-if [ -n "$(fixture_git "$python_lint_out" diff --diff-filter=D --name-only)" ]; then
-  echo "Python lint update deleted tracked project files" >&2
+python_lint_deleted=$(fixture_git "$python_lint_out" diff --diff-filter=D --name-only)
+# Stage D-3 (#136) retired the plan entrypoints, the plan-archive skill,
+# and the plan scaffolds, so exactly the classified v1.4.5 set below may
+# be deleted. Any other tracked deletion still fails this scenario.
+if [ "$python_lint_deleted" != "$(printf '%s\n' \
+  .agents/skills/plan-archive/SKILL.md \
+  .project-agent-workflow/scripts/create-plan.sh \
+  .project-agent-workflow/scripts/next-plan-id.sh \
+  .project-agent-workflow/scripts/plan_overview.py \
+  .project-agent-workflow/scripts/promote-plan.sh \
+  .project-agent-workflow/scripts/render-plan-overview.py \
+  .project-agent-workflow/scripts/search-plan-archive.py \
+  .project-agent-workflow/scripts/shelve-plan.sh \
+  .project-agent-workflow/skills/plan-archive/SKILL.md \
+  .project-agent-workflow/skills/plan-archive/agents/openai.yaml \
+  docs/plan/README.md \
+  docs/plan/backlog/README.md \
+  docs/plan/checked.md \
+  docs/plan/handoffs/README.md \
+  docs/plan/plan.md \
+  docs/plan/replanned.md \
+  docs/plan/shelved/README.md \
+  docs/plan/sub-agents/custom-agents.md \
+  docs/plan/sub-agents/helper-prompts.md)" ]; then
+  echo "Python lint update deleted tracked project files: $python_lint_deleted" >&2
   exit 1
 fi
 fixture_git "$python_lint_out" diff --check

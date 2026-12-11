@@ -1044,6 +1044,50 @@ def spec_index_route(index_path: str, name: str) -> dict:
         fail(f"{index_path} must contain the {name} route")
     return routes[name]
 
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader variant that refuses duplicate mapping keys.
+
+    PyYAML otherwise keeps only the last value of a repeated key, so an edit
+    that repeats a key (for example a second `conditional:` list) parses
+    cleanly while silently dropping the earlier entries.
+    """
+
+
+def _unique_key_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode) -> dict:
+    keys: set = set()
+    for key_node, _value_node in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        if key in keys:
+            raise ValueError(
+                f"duplicate key {key!r} at line {key_node.start_mark.line + 1}"
+            )
+        keys.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_key_mapping
+)
+
+
+def require_spec_index_unique_keys() -> None:
+    """Refuse duplicate keys in both spec indexes (stage D-3, #136).
+
+    A repeated `conditional:` key in the template index once dropped the
+    plan-lifecycle route silently; parse both indexes with a loader that
+    rejects duplicates so the hazard fails here instead of at runtime.
+    """
+
+    for index_path in (
+        "docs/agent/spec-index.yaml",
+        "template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja",
+    ):
+        try:
+            yaml.load(read(index_path), Loader=_UniqueKeyLoader)
+        except (yaml.YAMLError, ValueError) as exc:
+            fail(f"{index_path} must parse without duplicate keys: {exc}")
+
 def require_template_feedback_alignment() -> None:
     """Keep improvement-record policy, command, routing, and data ownership aligned."""
 
@@ -1628,7 +1672,6 @@ def require_shared_human_report_boundary() -> None:
 
 
 PLAN_WORKFLOW_ALIGNED_SECTIONS = (
-    "Active Plan Index",
     "Plan Admission Contract",
     "Implementation Tiers",
     "Parallel Execution Groups",
@@ -1806,12 +1849,6 @@ def require_plan_admission_alignment() -> None:
     for marker in ("--check-admission", "--render-admission"):
         if marker not in lint:
             fail(f"generated plan lint missing admission option: {marker}")
-    for source in (
-        "template/.project-agent-workflow/scripts/create-plan.sh",
-        "template/.project-agent-workflow/scripts/promote-plan.sh",
-    ):
-        if "--check-admission" not in read(source):
-            fail(f"{source} must enforce the plan admission contract")
     restructure = read("scripts/restructure-plan.py")
     for marker in (
         "OWNER_CONTINUATION_SCHEMA_VERSIONS = {4}",
@@ -3447,30 +3484,17 @@ def require_namespaced_reference_paths() -> None:
 
     planning = read("references/planning.md")
     planning_required = (
-        "`.project-agent-workflow/scripts/create-plan.sh active <slug>`",
-        "`.project-agent-workflow/scripts/create-plan.sh backlog <slug>`",
-        "`.project-agent-workflow/scripts/promote-plan.sh docs/plan/backlog/NNN-slug.md`",
-        "`.project-agent-workflow/scripts/complete-plan.sh docs/plan/active/NNN-slug.md`",
-        "`.project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`",
         "`.project-agent-workflow/scripts/check-agent-completion.sh`",
         "`.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`",
         "`.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`",
         "`.project-agent-workflow/scripts/lint-plan-docs.py`",
         "`.project-agent-workflow/scripts/lint-plan-docs.sh`",
-        "`.project-agent-workflow/scripts/format-plan-docs.py`",
-        "`.project-agent-workflow/scripts/format-plan-docs.sh --check`",
-        "`.project-agent-workflow/scripts/search-plan-archive.py --text <term>`",
     )
     for marker in planning_required:
         if marker not in planning:
             fail(f"references/planning.md missing managed path marker: {marker}")
 
     planning_forbidden = (
-        "`scripts/create-plan.sh active <slug>`",
-        "`scripts/create-plan.sh backlog <slug>`",
-        "`scripts/promote-plan.sh docs/plan/backlog/NNN-slug.md`",
-        "`scripts/complete-plan.sh docs/plan/active/NNN-slug.md`",
-        "`scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`",
         "`scripts/check-agent-completion.sh`",
         "`scripts/select-task-context.sh docs/plan/active/NNN-slug.md`",
         "`scripts/clean-handoffs.sh --dry-run`",
@@ -3488,7 +3512,6 @@ def require_namespaced_reference_paths() -> None:
         "`.project-agent-workflow/scripts/security-static-check.py`: scans common high-signal static risks.",
         "`.project-agent-workflow/scripts/skillspector-scan.sh`: optional NVIDIA SkillSpector wrapper for AI agent skill scans.",
         "`.project-agent-workflow/scripts/structure-map.py --check`: verifies basic agent workflow structure.",
-        "`.project-agent-workflow/scripts/format-plan-docs.py --check`: verifies plan Markdown whitespace.",
     )
     for marker in validation_required:
         if marker not in validation:
@@ -3499,7 +3522,6 @@ def require_namespaced_reference_paths() -> None:
         "`scripts/security-static-check.py`: scans common high-signal static risks.",
         "`scripts/skillspector-scan.sh`: optional NVIDIA SkillSpector wrapper for AI agent skill scans.",
         "`scripts/structure-map.py --check`: verifies basic agent workflow structure.",
-        "`scripts/format-plan-docs.py --check`: verifies plan Markdown whitespace.",
     )
     for marker in validation_forbidden:
         if marker in validation:
@@ -3997,7 +4019,6 @@ def require_completion_gate_distribution() -> None:
     for marker in (
         '      - ".githooks/**"',
         '      - ".github/hooks/**"',
-        "sh .project-agent-workflow/scripts/check-agent-completion.sh --plans-only",
     ):
         if marker not in generated_workflow:
             fail(f"generated workflow missing completion-gate marker: {marker}")
@@ -4312,6 +4333,7 @@ def main() -> int:
     require_orchestration_policy_markers()
     require_shared_human_report_boundary()
     require_completion_gate_distribution()
+    require_spec_index_unique_keys()
     require_template_manifest_complete()
 
     fixture_answers: list[dict[str, str]] = []

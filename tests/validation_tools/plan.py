@@ -2928,6 +2928,28 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             module.lint_plan_index()
 
+    def test_generated_lint_treats_absent_plan_indexes_as_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+            module = self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", "index_lint_absent"
+            )
+            # Stage D-3 (#136) retired the shipped plan indexes, and the
+            # update validator classifies their deletion as safe, so the
+            # retained linter must treat an absent index as an empty one.
+            (root / "docs/plan/checked.md").unlink()
+            module.lint_checked_index()
+            module.lint_replanned_index()
+            (root / "docs/plan/plan.md").unlink()
+            module.lint_plan_index()
+            # A present index keeps full validation.
+            (root / "docs/plan/checked.md").write_text(
+                "not a checked index\n", encoding="utf-8"
+            )
+            with self.assertRaises(SystemExit):
+                module.lint_checked_index()
+
     def test_generated_lint_rejects_duplicate_plan_ids(self) -> None:
         def build(root: Path, extra_paths: list[str], module_name: str):
             scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
@@ -3015,92 +3037,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
             refused_run = run_flag()
             self.assertNotEqual(refused_run.returncode, 0)
             self.assertIn("plan id 281 names multiple plan files", refused_run.stderr)
-
-    SHELVE_SPEC_INDEX = (
-        "version: 1\n"
-        "\n"
-        "default_reads:\n"
-        "  - docs/agent/PROJECT_POLICY.md\n"
-        "\n"
-        "task_types:\n"
-        "  planning_docs:\n"
-        "    required:\n"
-        "      - docs/agent/PROJECT_POLICY.md\n"
-    )
-    SHELVE_BACKLOG_PLAN = (
-        "# Example backlog plan\n"
-        "\n"
-        "status: backlog\n"
-        "task_types:\n"
-        "  - planning_docs\n"
-        "review_class: B\n"
-        "human_design_required: no\n"
-        "human_approval_status: not_required\n"
-        "write_scope:\n"
-        "  - docs/agent/PROJECT_POLICY.md\n"
-        "context_files:\n"
-        "  - AGENTS.md\n"
-        "required_specs:\n"
-        "  - docs/agent/PROJECT_POLICY.md\n"
-        "validation:\n"
-        "  - git diff --check\n"
-        "acceptance:\n"
-        "  - The generated lint accepts this plan after it is shelved.\n"
-        "checked_summary_ja: 見送り記録の例。\n"
-        "\n## Tasks\n\n- [ ] work\n"
-    )
-
-    def build_generated_shelve_fixture(self, root: Path) -> Path:
-        """Install the generated shelve command and lint beside one backlog plan."""
-
-        scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-        shelve = scripts / "shelve-plan.sh"
-        shelve.write_bytes(
-            (ROOT / "template/.project-agent-workflow/scripts/shelve-plan.sh").read_bytes()
-        )
-        shelve.chmod(0o755)
-        specs = root / ".project-agent-workflow/docs/agent"
-        specs.mkdir(parents=True)
-        (specs / "spec-index.yaml").write_text(self.SHELVE_SPEC_INDEX, encoding="utf-8")
-        (root / "docs/agent").mkdir(parents=True)
-        (root / "docs/agent/PROJECT_POLICY.md").write_text("policy\n", encoding="utf-8")
-        (root / "AGENTS.md").write_text("agents\n", encoding="utf-8")
-        (root / "docs/plan/backlog").mkdir(parents=True)
-        (root / "docs/plan/backlog/282-shelf.md").write_text(
-            self.SHELVE_BACKLOG_PLAN, encoding="utf-8"
-        )
-        return scripts
-
-    def test_generated_lint_accepts_a_plan_the_generated_shelve_command_wrote(self) -> None:
-        """The shelve command writes the exact fields the lint requires it to write."""
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_shelve_fixture(root)
-            completed = subprocess.run(
-                [
-                    "sh",
-                    str(scripts / "shelve-plan.sh"),
-                    "docs/plan/backlog/282-shelf.md",
-                    "superseded by another approach",
-                ],
-                cwd=root,
-                env={
-                    key: value
-                    for key, value in os.environ.items()
-                    if key not in {"GIT_DIR", "GIT_WORK_TREE"}
-                }
-                | {"GIT_CEILING_DIRECTORIES": str(root.parent)},
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(0, completed.returncode, completed.stderr)
-            shelved = root / "docs/plan/shelved/282-shelf.md"
-            self.assertTrue(shelved.is_file())
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "shelved_plan_lint"
-            )
-            module.lint_manifest(shelved)
 
     def test_generated_lint_accepts_exactly_one_replan_source_shape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -4505,6 +4441,47 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     legacy_bridge_root=repo,
                 )
 
+    def test_template_validation_command_tables_name_only_installed_helpers(self) -> None:
+        module = load_module(PLAN_COMMAND_MODULES[1], "template_command_table_targets")
+        template_scripts = ROOT / "template/.project-agent-workflow/scripts"
+        managed_tables = (
+            module.PYTHON_SCRIPT_ARGUMENTS,
+            module.PYTHON_ISOLATED_SCRIPT_ARGUMENTS,
+            module.SHELL_SCRIPT_ARGUMENTS,
+            module.DIRECT_SCRIPT_ARGUMENTS,
+        )
+        for table in managed_tables:
+            for managed in table:
+                if not managed.startswith(".project-agent-workflow/"):
+                    continue
+                with self.subTest(managed=managed):
+                    self.assertTrue((ROOT / "template" / managed).is_file(), managed)
+        # A verified legacy bridge also requires the managed counterpart of
+        # every bridgeable alias to exist in the template (batch D3-B6).
+        legacy_tables = (
+            module.LEGACY_PYTHON_SCRIPT_ARGUMENTS,
+            module.LEGACY_SHELL_SCRIPT_ARGUMENTS,
+            module.LEGACY_DIRECT_SCRIPT_ARGUMENTS,
+        )
+        for table in legacy_tables:
+            for legacy in table:
+                with self.subTest(legacy=legacy):
+                    self.assertTrue(
+                        (template_scripts / Path(legacy).name).is_file(), legacy
+                    )
+
+    def test_template_planning_docs_route_keeps_the_parent_required_specs(self) -> None:
+        index = (
+            ROOT / "template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja"
+        ).read_text(encoding="utf-8")
+        block = index.split("  planning_docs:\n", 1)[1].split("\n  work_log:", 1)[0]
+        required = block.split("    required:\n", 1)[1].split("    conditional:", 1)[0]
+        # Existing plan manifests enumerate the parent revision's required
+        # specifications; the route must not retroactively require a spec
+        # they could not have listed (batch D3-B6).
+        self.assertIn("SPEC_PLAN_WORKFLOW.md", required)
+        self.assertNotIn("SPEC_WORK_LOG.md", required)
+
     def test_run_plan_rejects_checked_archive_before_execution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -4548,6 +4525,9 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             "install": ".project-agent-workflow/scripts",
             "linted": True,
             "rejects_extra_arguments": True,
+            # The generated variant installs the template's own completer
+            # (restored by stage D-3 batch B5, #136), so its already-ready
+            # answer is the template completer's.
             "ready_returncode": 0,
             "ready_message": "plan is already ready_to_archive",
         },
@@ -4579,6 +4559,18 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             f"\n## Tasks\n\n{tasks}\n\n## Validation Notes\n\n{notes}\n"
         )
 
+    @staticmethod
+    def lifecycle_script_bytes(variant: dict[str, object], name: str) -> bytes:
+        """Bytes for one script installed into a completion-gate fixture.
+
+        Each variant installs its own source's scripts: the generated
+        variant exercises the template's shipped completer/finalizer,
+        which stage D-3 batch B5 (#136) restored as the preserved-plan
+        transitions the completion gate directs to.
+        """
+
+        return (ROOT / str(variant["source"]) / name).read_bytes()
+
     def build_completion_repo(
         self,
         repo: Path,
@@ -4598,9 +4590,14 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         names = ["check-agent-completion.sh", "complete-plan.sh", "parallel-plan-state.py"]
         if variant["linted"]:
             names += ["lint-plan-docs.py", "planlib.py", "plan_validation_commands.py"]
+        if variant["name"] == "generated":
+            # The generated gate probes completion evidence through the
+            # surviving template probe (stage D-3 follow-up, #136); the root
+            # gate keeps using the retained root completer's read-only mode.
+            names += ["check-completion-evidence.sh"]
         for name in names:
             target = install / name
-            target.write_bytes((ROOT / str(variant["source"]) / name).read_bytes())
+            target.write_bytes(self.lifecycle_script_bytes(variant, name))
             target.chmod(0o755)
         if not variant["linted"]:
             shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
@@ -4844,6 +4841,52 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, "agent completion gate passed\n")
 
+    def test_generated_gate_refuses_a_missing_or_unusable_probe(self) -> None:
+        # Stage D-3 (#136) relocated the evidence probe out of the retired
+        # completer. Inside the branch that consults it (index row and plan
+        # file both in_progress) a missing or non-executable probe is a named
+        # blocking error, never "no evidence"; outside that branch the
+        # probe's absence changes nothing. The root gate is unchanged: its
+        # completer is retained, so only the generated variant has a probe.
+        variant = next(v for v in self.COMPLETION_GATE_VARIANTS if v["name"] == "generated")
+        probe = Path(str(variant["install"])) / "check-completion-evidence.sh"
+
+        def commit_removal(repo: Path) -> None:
+            for args in (
+                ("add", "-A"),
+                ("-c", "commit.gpgsign=false", "commit", "-qm", "remove the probe"),
+            ):
+                subprocess.run(["git", *args], cwd=repo, check=True)
+
+        for case, mutate in (
+            ("missing probe", lambda path: path.unlink()),
+            ("non-executable probe", lambda path: path.chmod(0o644)),
+        ):
+            with self.subTest(probe=case):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo = Path(tmp)
+                    self.build_completion_repo(repo, variant)
+                    mutate(repo / probe)
+                    commit_removal(repo)
+                    result = self.run_completion_gate(repo, variant)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(
+                        "completion-evidence probe is missing or not executable",
+                        result.stderr,
+                    )
+                    self.assertIn("check-completion-evidence.sh", result.stderr)
+
+        with self.subTest(probe="missing probe without an in-progress row"):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                self.build_completion_repo(repo, variant, index_rows=False)
+                (repo / probe).unlink()
+                commit_removal(repo)
+                result = self.run_completion_gate(repo, variant)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "agent completion gate passed\n")
+                self.assertEqual(result.stderr, "")
+
     def test_pending_verification_refuses_completion_and_finalization_without_effects(self) -> None:
         # Completed checkboxes and a passing offline note cannot discharge an
         # explicitly unassigned acceptance method, even after a forged ready status.
@@ -4867,7 +4910,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                         ))
                         finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
                         (repo / finalizer).write_bytes(
-                            (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                            self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
                         )
                         (repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
                         before = self.repository_state(repo)
@@ -4890,6 +4933,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     with tempfile.TemporaryDirectory() as tmp:
                         repo = Path(tmp)
                         self.build_completion_repo(repo, variant)
+                        # Each variant's completer resolves its canonical
+                        # plan library from its own layout: the generated
+                        # completer (restored by stage D-3 batch B5, #136)
+                        # reads the installed library, the root completer
+                        # reads the template layout path.
                         shared = repo / (".project-agent-workflow/scripts/planlib.py" if variant["linted"]
                                          else "template/.project-agent-workflow/scripts/planlib.py")
                         shared.unlink()  # The old minimal probe did not install this dependency.
@@ -5093,7 +5141,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     )
                     finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
                     (repo / finalizer).write_bytes(
-                        (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                        self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
                     )
                     (repo / "docs/plan/checked.md").write_text(
                         "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
@@ -5119,7 +5167,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     )
                     finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
                     (repo / finalizer).write_bytes(
-                        (ROOT / str(variant["source"]) / "finalize-active-plan.sh").read_bytes()
+                        self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
                     )
                     (repo / "docs/plan/checked.md").write_text(
                         "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
@@ -5650,7 +5698,6 @@ class PlanOverviewTest(unittest.TestCase):
     """Behavioral tests for the read-only plan overview entrypoints."""
 
     ROOT_ENTRYPOINT = ROOT / "scripts/render-plan-overview.py"
-    GENERATED_ENTRYPOINT = ROOT / "template/.project-agent-workflow/scripts/render-plan-overview.py"
     PLAN_MANIFEST = "status: {status}\nprimary_invariant: example\n"
 
     def setUp(self) -> None:
@@ -5708,10 +5755,10 @@ class PlanOverviewTest(unittest.TestCase):
         return True
 
     def assert_refused(self, *arguments: str) -> None:
-        """Require both entrypoints to refuse without output or a rewrite."""
+        """Require the entrypoint to refuse without output or a rewrite."""
 
         before = self.snapshot()
-        for entrypoint in (self.ROOT_ENTRYPOINT, self.GENERATED_ENTRYPOINT):
+        for entrypoint in (self.ROOT_ENTRYPOINT,):
             with self.subTest(entrypoint=entrypoint.name):
                 result = self.run_overview(*arguments, entrypoint=entrypoint)
                 self.assertNotEqual(result.returncode, 0)
@@ -5722,7 +5769,7 @@ class PlanOverviewTest(unittest.TestCase):
     def assert_accepted(self, *arguments: str) -> str:
         before = self.snapshot()
         outputs = set()
-        for entrypoint in (self.ROOT_ENTRYPOINT, self.GENERATED_ENTRYPOINT):
+        for entrypoint in (self.ROOT_ENTRYPOINT,):
             with self.subTest(entrypoint=entrypoint.name):
                 result = self.run_overview(*arguments, entrypoint=entrypoint)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -5852,7 +5899,7 @@ class PlanOverviewTest(unittest.TestCase):
         )
 
     def test_the_overview_no_longer_carries_its_own_index_grammar(self) -> None:
-        source = (ROOT / "template/.project-agent-workflow/scripts/plan_overview.py").read_text(
+        source = (ROOT / "scripts/project_workflow/plan_overview.py").read_text(
             encoding="utf-8"
         )
         self.assertNotIn("No active development items.", source)

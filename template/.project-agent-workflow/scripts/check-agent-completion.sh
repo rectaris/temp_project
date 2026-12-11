@@ -148,7 +148,13 @@ PY
     fi
     [ "$status" = "in_progress" ] || continue
     [ "$lifecycle" = "in_progress" ] || continue
-    if sh .project-agent-workflow/scripts/complete-plan.sh --check-completion-evidence "$plan" </dev/null; then
+    if [ ! -x .project-agent-workflow/scripts/check-completion-evidence.sh ]; then
+      blocked=1
+      echo "completion-evidence probe is missing or not executable: .project-agent-workflow/scripts/check-completion-evidence.sh" >&2
+      echo "Next: restore .project-agent-workflow/scripts/check-completion-evidence.sh from the template; without it this gate cannot verify completion evidence." >&2
+      continue
+    fi
+    if sh .project-agent-workflow/scripts/check-completion-evidence.sh "$plan" </dev/null; then
       live_contract=$(awk -F': ' '$1 == "live_evidence_contract" { print $2; exit }' "$plan")
       if [ ! -f .project-agent-workflow/scripts/verify-parallel-plan-sessions.py ] && [ -n "$live_contract" ]; then
         blocked=1

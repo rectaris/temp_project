@@ -216,6 +216,40 @@ class PlanRestructureTest(unittest.TestCase):
         self.assertNotEqual(verified.returncode, 0)
         self.assertIn("active plan index", verified.stderr)
 
+    def test_absent_replanned_index_verifies_and_restructures(self) -> None:
+        # Stage D-3 (#136) retired the shipped replanned index and the
+        # update validator classifies its deletion as safe, so the first
+        # preserved-plan restructure must work with the index absent
+        # (batch D3-B8).
+        index = self.repo / "docs/plan/replanned.md"
+        index.unlink()
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "update deletes the empty replanned index")
+        self.spec["source"]["head"] = git(self.repo, "rev-parse", "HEAD")  # type: ignore[index]
+        self.write_spec()
+        verified = self.run_verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        result = self.run_command()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The restructure recreates the index with its first row.
+        self.assertIn("001\t", index.read_text(encoding="utf-8"))
+        self.assertEqual(self.run_verify().returncode, 0)
+
+    def test_absent_replanned_index_cannot_erase_committed_history(self) -> None:
+        index = self.repo / "docs/plan/replanned.md"
+        index.write_text(
+            "# Replanned Plan Index\n\nid\tpath\tcontract\n"
+            "001\tdocs/plan/replanned/2026/01/01-15/001-source.md"
+            "\tdocs/plan/replanned/contracts/001-source.json\n",
+            encoding="utf-8",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "committed replanned history")
+        index.unlink()
+        verified = self.run_verify()
+        self.assertNotEqual(verified.returncode, 0)
+        self.assertIn("committed history", verified.stderr)
+
     def test_empty_contract_repository_does_not_require_companion(self) -> None:
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nNo active development items.\n",
@@ -4366,14 +4400,23 @@ class PlanRestructureTest(unittest.TestCase):
         managed_scripts.mkdir(parents=True)
         source_scripts = ROOT / "template/.project-agent-workflow/scripts"
         for name in (
-            "complete-plan.sh",
-            "finalize-active-plan.sh",
             "lint-plan-docs.py",
             "parallel-plan-state.py",
             "plan_validation_commands.py",
             "planlib.py",
         ):
             shutil.copy2(source_scripts / name, managed_scripts / name)
+        # Stage D-3 (#136) removed the generated lifecycle entrypoints from
+        # the template; the retained root entrypoints drive this fixture's
+        # completion transition, with their repository-layout support files.
+        for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+            shutil.copy2(ROOT / "scripts" / name, managed_scripts / name)
+        root_authority = self.repo / "scripts/parallel-plan-state.py"
+        root_authority.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/parallel-plan-state.py", root_authority)
+        shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
+        shared_planlib.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_scripts / "planlib.py", shared_planlib)
         managed_docs = self.repo / ".project-agent-workflow/docs/agent"
         managed_docs.mkdir(parents=True)
         (managed_docs / "spec-index.yaml").write_text(

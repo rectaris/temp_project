@@ -7,6 +7,9 @@ It replaces new numbered plans as the record of development work.
 Numbered plans are the pre-migration record: existing plan files keep their lifecycle under `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`, and they stay readable as history.
 A project that still holds plan files adopts this workflow by freezing those plans and converting open work to Issues; the migration guide shipped with this template (`.project-agent-workflow/docs/agent/WORK_LOG_MIGRATION.md`) describes that procedure.
 
+Tier classification (Implementation Tiers in `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`) still applies to new work for the small-work exception in this specification and for review depth; it no longer creates a plan artifact for new work.
+An existing active plan converted to an Issue is frozen: its state and remaining work are tracked in the corresponding Issue, and no new execution starts from the plan file.
+
 ## Purpose
 
 The numbered plans existed to keep the complete development process log inside the repository.

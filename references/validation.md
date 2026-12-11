@@ -111,7 +111,6 @@ Generated repositories may include:
 - `.project-agent-workflow/scripts/security-static-check.py`: scans common high-signal static risks.
 - `.project-agent-workflow/scripts/skillspector-scan.sh`: optional NVIDIA SkillSpector wrapper for AI agent skill scans.
 - `.project-agent-workflow/scripts/structure-map.py --check`: verifies basic agent workflow structure.
-- `.project-agent-workflow/scripts/format-plan-docs.py --check`: verifies plan Markdown whitespace.
 - Codex hook Python should compile with `python3 -m py_compile`.
 - `.codex/config.toml` and `.codex/agents/*.toml` should parse as TOML.
 
