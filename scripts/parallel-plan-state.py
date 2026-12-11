@@ -92,10 +92,11 @@ SESSION_SERIAL_PATHS = (
     "hooks", "scripts/project_workflow/__init__.py",
     "scripts/project_workflow/worktree_guard.py",
     "scripts/project_workflow/plan_authoring.py",
+    "scripts/project_workflow/sandbox_runtime.py",
 )
 SESSION_SERIAL_COMMANDS = (
     "parallel-plan-state.py", "plan-execution-state.py", "execution-state-core.py", "run-parallel-plans.py",
-    "run-sandboxed-plan-worker.py", "manage-plan-worktrees.py", "worktree_guard.py",
+    "run-sandboxed-plan-worker.py", "sandbox_runtime.py", "manage-plan-worktrees.py", "worktree_guard.py",
     "plan_validation_commands.py", "complete-plan.sh", "finalize-active-plan.sh",
     "check-agent-completion.sh", "check-root-agent-policy.py", "planlib.py",
     "lint-plan-docs.py", "lint-project-workflow.sh", "check-copier-template.py",
