@@ -45,7 +45,15 @@ def _load_sandbox_runtime() -> ModuleType:
             break
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        # The sandbox module is loaded unconditionally at import time, but
+        # read-only operations (prepare-native-review) must not change the
+        # checkout: suppress the bytecode cache write for this load.
+        previous = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.dont_write_bytecode = previous
         return module
     raise RuntimeError("could not locate managed sandbox_runtime.py")
 
