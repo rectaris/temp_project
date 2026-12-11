@@ -13275,7 +13275,7 @@ class FiniteCloudAdditionTest(unittest.TestCase):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
-        for path in ("references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md",
+        for path in ("references/orchestration.md", "docs/agent/SPEC_PRESERVED_PLANS.md",
                      "scripts/complete-plan.sh", "scripts/finalize-active-plan.sh"):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -14644,7 +14644,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2((INSTALLED_SCRIPTS or ROOT / "scripts") / name, destination)
         (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
-        for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PLAN_WORKFLOW.md"):
+        for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PRESERVED_PLANS.md"):
             destination = self.repo / "docs/agent" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             source_specs = (INSTALLED_SCRIPTS.parent / "docs/agent" if INSTALLED_SCRIPTS else
@@ -15549,7 +15549,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 text = text.replace(
                     "required_specs:\n  - AGENTS.md\n",
                     "required_specs:\n  - AGENTS.md\n"
-                    "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n", 1)
+                    "  - docs/agent/SPEC_PRESERVED_PLANS.md\n", 1)
             plan.write_text(text)
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nid\tpath\tstatus\n"
@@ -15608,8 +15608,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             if member["plan_id"] == "001":
                 ownership = paths["record"]
         workflow = self.repo / (
-            ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md" if managed
-            else "docs/agent/SPEC_PLAN_WORKFLOW.md")
+            ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md" if managed
+            else "docs/agent/SPEC_PRESERVED_PLANS.md")
         workflow_before = workflow.read_bytes(), stat.S_IMODE(workflow.stat().st_mode)
         description_before = description.read_bytes()
         source_target = self.repo / "allowed.txt"
@@ -20198,7 +20198,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.setup_policy(generated=generated, validation=["git diff --check"])
         if workflow_required and not generated:
             self.f.plan.write_text(self.f.plan.read_text().replace("required_specs:\n  - AGENTS.md\n",
-                "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"))
+                "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PRESERVED_PLANS.md\n"))
             self.source = self.commit("Declare the canonical workflow as a protected source specification")
         self.initialize()
         if large_history:
@@ -20587,7 +20587,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def exercise_timeout_adopted_workflow(self, *, generated=False):
         fixture = self.parent_timeout_fixture(generated=generated, workflow_required=True)
-        relative = (".project-agent-workflow/" if generated else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        relative = (".project-agent-workflow/" if generated else "") + "docs/agent/SPEC_PRESERVED_PLANS.md"
         spec = self.repo / relative
         spec.write_text(spec.read_text() + "\nOffline separately adopted timeout-control procedure.\n")
         subprocess.run(["git", "add", "--", relative], cwd=self.repo, check=True)
@@ -21125,7 +21125,7 @@ except (controller.StateError, OSError):
             ["git", "show", f"{plan_head}:docs/plan/plan.md"], cwd=self.repo)
         agents_bytes = subprocess.check_output(["git", "show", f"{plan_head}:AGENTS.md"], cwd=self.repo)
         spec_bytes = subprocess.check_output(
-            ["git", "show", f"{plan_head}:docs/agent/SPEC_PLAN_WORKFLOW.md"], cwd=self.repo)
+            ["git", "show", f"{plan_head}:docs/agent/SPEC_PRESERVED_PLANS.md"], cwd=self.repo)
         policy_bytes = subprocess.check_output(
             ["git", "show", f"{plan_head}:docs/agent/delegation-policy.json"], cwd=self.repo)
         subprocess.run(["git", "checkout", "--", "allowed.txt"], cwd=self.repo, check=True)
@@ -21142,10 +21142,10 @@ except (controller.StateError, OSError):
         (self.repo / "docs/plan/plan.md").write_bytes(index_bytes)
         (self.repo / "AGENTS.md").write_bytes(agents_bytes)
         (self.repo / "docs/agent").mkdir(parents=True, exist_ok=True)
-        (self.repo / "docs/agent/SPEC_PLAN_WORKFLOW.md").write_bytes(spec_bytes)
+        (self.repo / "docs/agent/SPEC_PRESERVED_PLANS.md").write_bytes(spec_bytes)
         (self.repo / "allowed.txt").write_text(allowed_content, encoding="utf-8")
         subprocess.run(["git", "add", "--", "docs/plan/active/001-test.md", "docs/plan/plan.md",
-                        "AGENTS.md", "docs/agent/SPEC_PLAN_WORKFLOW.md", "allowed.txt"],
+                        "AGENTS.md", "docs/agent/SPEC_PRESERVED_PLANS.md", "allowed.txt"],
                        cwd=self.repo, check=True)
         subprocess.run(["git", "commit", "-qm", "Diverged successor baseline"], cwd=self.repo, check=True)
         advancement = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
