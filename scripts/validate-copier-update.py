@@ -43,6 +43,7 @@ ALLOWED_TRACKED_DELETIONS = {
     ".agents/skills/sequential-plan-orchestrator/SKILL.md",
     ".project-agent-workflow/scripts/migrate-sequential-plan-worker.py",
     ".project-agent-workflow/scripts/orca-coordinator.py",
+    ".github/hooks/plan-lifecycle.json",
     ".project-agent-workflow/scripts/manage-plan-worktrees.py",
     ".project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ".project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml",
@@ -163,11 +164,37 @@ RETIRED_AGENT_PROFILE_DELETIONS = {
     ),
 }
 
+# The pre-split workflow specification, retired by the D-4 split into
+# SPEC_PRESERVED_PLANS.md. The B5 update rehearsal showed that Copier
+# deletes a locally modified copy without a conflict, so — like the
+# retired scaffolds and profile above — the deletion is accepted only
+# when the pre-update HEAD blob hashes to one of the known shipped
+# contents (SHA-256 over the blob bytes, enumerated mechanically from
+# every release tag that shipped the file). A downstream project that
+# customized its workflow specification is rejected instead of losing
+# its customizations silently, and an unreadable HEAD blob fails
+# closed.
+RETIRED_SPEC_DELETIONS = {
+    ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md": frozenset(
+        {
+            "0220ebe884ad05d91fdbec977e3a970bd29ccf014bde2a71480a3005973606b5",
+            "221e8089b6ee3816b38f8dd396adfafdf40e1a10e7de03f3c4e34526bb9d46c6",
+            "36e903ba5308b3d23a890de5524615ab109e1251922b7cbd3b5f16d048f35a46",
+            "79cc3743cca15b2409bf74625dd17ce6ecd5a8f10e9fa43ac6047c117d8f9012",
+            "9578925dcc97fddbee2ae1327c0b9c05981e127b5004ff5aa6ab5e91d4d18c26",
+            "9bf0ecc2911e6e9e29c71f30d85829dbe452040ce9178adb396dc1ec3419ce87",
+            "ba083eeef42d9be2a851df6dcd25cf95156736a10272d822c431123f2e36f4e3",
+            "e935d6cac1e3abe29a896a9395e95dd863cf7b2eb93fadf539c822636adc0edb",
+        }
+    ),
+}
 # Every deletion classified by pre-update content rather than by path
-# alone: the retired plan scaffolds and the retired agent profile.
+# alone: the retired plan scaffolds, the retired agent profile,
+# and the retired workflow specification.
 CONTENT_CLASSIFIED_DELETIONS = {
     **RETIRED_SCAFFOLD_DELETIONS,
     **RETIRED_AGENT_PROFILE_DELETIONS,
+    **RETIRED_SPEC_DELETIONS,
 }
 NON_REPOSITORY_DIAGNOSIS = (
     b"fatal: not a git repository (or any of the parent directories): .git\n"
@@ -180,7 +207,7 @@ FILESYSTEM_BOUNDARY_SUFFIX = (
     b"(GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
 )
 OWNERSHIP_PATH = ".project-agent-workflow/ownership.yaml"
-CURRENT_OWNERSHIP_SHA256 = "1d01dd5a4de0abc922dec1df13fdb9c9ba2d7820356ce9a50e72c220d20feaec"
+CURRENT_OWNERSHIP_SHA256 = "b874598cfab61eb7d5b830d5432d7a708e0be1e41d07c255900292c19f3c9275"
 OWNERSHIP_MAX_BYTES = 64 * 1024
 JAPANESE_ROUTING_PATH = ".agents/skills/natural-japanese/SKILL.md"
 JAPANESE_ROUTING_LINES = frozenset(

@@ -17,7 +17,7 @@ docs/agent/harness-instructions.json
 template/AGENTS.md.jinja
 template/README.md.jinja
 template/.githooks/pre-commit
-template/.github/hooks/plan-lifecycle.json
+template/.github/hooks/stop-review-gate.json
 template/.github/workflows/project-agent-workflow.yml
 template/.project-agent-workflow/scripts/lint-python.py
 template/.project-agent-workflow/scripts/compare-harness-runs.py
@@ -28,7 +28,7 @@ template/.project-agent-workflow/scripts/manage-task-worktrees.py
 template/docs/agent/delegation-policy.json.jinja
 template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py
 template/.project-agent-workflow/hooks/semantic_guard_advisory.py
-template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
+template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md
 template/.project-agent-workflow/docs/agent/SPEC_HARNESS_EVALUATION.md
 template/.project-agent-workflow/docs/agent/harness-instructions.json
 template/.project-agent-workflow/tools/python-quality/requirements.txt

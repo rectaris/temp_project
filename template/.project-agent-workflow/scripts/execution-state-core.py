@@ -5559,7 +5559,9 @@ def necessity_parent_timeout_reference(
         old = git_output(root, "show", f"{source['source_head']}:{relative}")
         new = git_output(root, "show", f"{child['source_head']}:{relative}")
         if old != new and (relative not in {"docs/agent/SPEC_PLAN_WORKFLOW.md",
-                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"}
+                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+                "docs/agent/SPEC_PRESERVED_PLANS.md",
+                ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"}
                 or git_output(root, "show", f"{adopted}:{relative}") != new):
             raise StateError("parent timeout changed a protected required specification: " + relative)
     return value

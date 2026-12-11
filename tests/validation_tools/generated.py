@@ -25,8 +25,8 @@ from .support import (
 
 ROOT_HOOK = ROOT / ".githooks/pre-commit"
 TEMPLATE_HOOK = ROOT / "template/.githooks/pre-commit"
-ROOT_COPILOT_HOOKS = ROOT / ".github/hooks/plan-lifecycle.json"
-TEMPLATE_COPILOT_HOOKS = ROOT / "template/.github/hooks/plan-lifecycle.json"
+ROOT_COPILOT_HOOKS = ROOT / ".github/hooks/stop-review-gate.json"
+TEMPLATE_COPILOT_HOOKS = ROOT / "template/.github/hooks/stop-review-gate.json"
 GATE_PLAN_BODY = (
     "# Fixture plan\n\n"
     "status: {lifecycle}\n"
@@ -616,7 +616,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
     def test_generated_policy_documents_the_obligation_transfer(self) -> None:
         workflow = (
             ROOT
-            / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ).read_text(encoding="utf-8")
         self.assertIn(
             ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py transfer",
@@ -949,13 +949,13 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         )
         for path in (
             ".githooks/pre-commit",
-            ".github/hooks/plan-lifecycle.json",
+            ".github/hooks/stop-review-gate.json",
             "template/.githooks/pre-commit",
-            "template/.github/hooks/plan-lifecycle.json",
+            "template/.github/hooks/stop-review-gate.json",
         ):
             with self.subTest(path=path):
                 self.assertIn(path, inventory.SOURCE_REQUIRED)
-        for path in (".githooks/pre-commit", ".github/hooks/plan-lifecycle.json"):
+        for path in (".githooks/pre-commit", ".github/hooks/stop-review-gate.json"):
             with self.subTest(path=path):
                 self.assertIn(path, inventory.GENERATED_REQUIRED)
         self.assertIn(".githooks/pre-commit", inventory.SOURCE_SHELL_LINT)
@@ -976,7 +976,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             ROOT / "template/.project-agent-workflow/ownership.yaml"
         ).read_text(encoding="utf-8")
         self.assertIn("  - .githooks/pre-commit", ownership)
-        self.assertIn("  - .github/hooks/plan-lifecycle.json", ownership)
+        self.assertIn("  - .github/hooks/stop-review-gate.json", ownership)
         inventory = load_module(
             ROOT / "scripts/project_workflow/copier_inventory.py", "gate_inventory_detector"
         )

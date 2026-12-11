@@ -35,8 +35,8 @@ ROOT_STOP_REVIEW = ROOT / ".project-agent-workflow/hooks/stop_review_gate.py"
 LEGACY_STOP_BRIDGE = ROOT / "template/.codex/hooks/stop_review_gate.py"
 SEMANTIC_GUARD = ROOT / "template/.project-agent-workflow/hooks/semantic_guard_advisory.py"
 CODEX_HOOK_CONFIG = ROOT / ".codex/hooks.json"
-COPILOT_HOOK_CONFIG = ROOT / ".github/hooks/plan-lifecycle.json"
-TEMPLATE_COPILOT_HOOK_CONFIG = ROOT / "template/.github/hooks/plan-lifecycle.json"
+COPILOT_HOOK_CONFIG = ROOT / ".github/hooks/stop-review-gate.json"
+TEMPLATE_COPILOT_HOOK_CONFIG = ROOT / "template/.github/hooks/stop-review-gate.json"
 
 
 def init_gate_repository(repo: Path, gate: str | None = "#!/bin/sh\nexit 0\n") -> Path:

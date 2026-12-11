@@ -46,7 +46,7 @@ LEGACY_FILES = (
     "docs/agent/SPEC_GIT_WORKFLOW.md",
     "docs/agent/SPEC_JAPANESE_TECH_WRITING.md",
     "docs/agent/SPEC_ORCHESTRATION.md",
-    "docs/agent/SPEC_PLAN_WORKFLOW.md",
+    "docs/agent/SPEC_PRESERVED_PLANS.md",
     "docs/agent/SPEC_REFERENT_FIRST.md",
     "docs/agent/SPEC_SECURITY.md",
     "docs/agent/SPEC_SKILL_AUTHORING.md",

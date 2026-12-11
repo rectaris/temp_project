@@ -2774,7 +2774,9 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
         old = api.git_output(root, "show", f"{retired['source_head']}:{relative}")
         new = api.git_output(root, "show", f"{child['source_head']}:{relative}")
         if old != new and (relative not in {"docs/agent/SPEC_PLAN_WORKFLOW.md",
-                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"}
+                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+                "docs/agent/SPEC_PRESERVED_PLANS.md",
+                ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"}
                 or api.git_output(root, "show", f"{adopted}:{relative}") != new):
             raise api.StateError(
                 "retirement successor changed a protected required specification: " + relative)

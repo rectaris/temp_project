@@ -365,7 +365,7 @@ class PlanRestructureTest(unittest.TestCase):
             "# Deferred referrer\n\n"
             "status: backlog\n"
             "write_scope:\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "context_files:\n"
             f"  - {pending}\n",
             encoding="utf-8",
@@ -393,7 +393,7 @@ class PlanRestructureTest(unittest.TestCase):
             "",
             "status: backlog",
             "write_scope:",
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md",
         ]
         for key in ("context_files", "integration_gates"):
             if key not in fields:
@@ -471,7 +471,7 @@ class PlanRestructureTest(unittest.TestCase):
             "shelved_reason: The owner stopped pursuing this work.\n"
             "shelved_at: 2026-08-20\n"
             "write_scope:\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             f"context_files:\n  - {missing}\n",
             encoding="utf-8",
         )
@@ -497,7 +497,7 @@ class PlanRestructureTest(unittest.TestCase):
             "# Deferred referrer\n\n"
             "status: backlog\n"
             "write_scope:\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "context_files:\n"
             f"  - {self.source_path}\n",
             encoding="utf-8",
@@ -532,7 +532,7 @@ class PlanRestructureTest(unittest.TestCase):
             "status: ready_to_archive\n"
             "checked_summary_ja: 参照つきの計画を完了する。\n"
             "write_scope:\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "context_files:\n"
             "  - none\n"
             "\n"
@@ -547,7 +547,7 @@ class PlanRestructureTest(unittest.TestCase):
             "# Deferred referrer\n\n"
             "status: backlog\n"
             "write_scope:\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "context_files:\n"
             f"  - {source}\n"
             "predecessor_plans:\n"
@@ -559,7 +559,7 @@ class PlanRestructureTest(unittest.TestCase):
             "# Loose referrer\n\n"
             "status: backlog\n"
             "write_scope:\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "context_files:\n"
             f"  -   {source}\n",
             encoding="utf-8",
@@ -1251,7 +1251,7 @@ class PlanRestructureTest(unittest.TestCase):
             "required_specs:\n"
             "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
             "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "validation:\n  - git diff --check\n"
             f"acceptance:\n{accepted}\n"
             "replan_reason_codes:\n  - multiple_independent_invariants\n"
@@ -1297,7 +1297,7 @@ class PlanRestructureTest(unittest.TestCase):
             "required_specs:\n"
             "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
             "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "focused_validation:\n  - git diff --check\n"
             "validation:\n  - git diff --check\n"
             f"acceptance:\n{acceptance_lines}\n"
@@ -1536,7 +1536,7 @@ class PlanRestructureTest(unittest.TestCase):
             "required_specs:\n"
             "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
             "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "focused_validation:\n  - git diff --check\n"
             "validation:\n  - git diff --check\n"
             f"acceptance:\n{acceptance_lines}\n"
@@ -1572,7 +1572,7 @@ class PlanRestructureTest(unittest.TestCase):
             "required_specs:\n"
             "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
             "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "focused_validation:\n  - git diff --check\n"
             "validation:\n  - git diff --check\n"
             f"acceptance:\n  - {acceptance}\n"
@@ -1626,7 +1626,7 @@ class PlanRestructureTest(unittest.TestCase):
             "required_specs:\n"
             "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
             "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
-            "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
             "focused_validation:\n  - git diff --check\n"
             "validation:\n  - git diff --check\n"
             f"acceptance:\n{acceptance_lines}\n"
@@ -4427,12 +4427,12 @@ class PlanRestructureTest(unittest.TestCase):
             "task_types:\n"
             "  planning_docs:\n"
             "    required:\n"
-            "      - docs/agent/SPEC_PLAN_WORKFLOW.md\n",
+            "      - docs/agent/SPEC_PRESERVED_PLANS.md\n",
             encoding="utf-8",
         )
         for name in (
             "SPEC_JAPANESE_TECH_WRITING.md",
-            "SPEC_PLAN_WORKFLOW.md",
+            "SPEC_PRESERVED_PLANS.md",
             "SPEC_USER_COMMUNICATION.md",
         ):
             shutil.copy2(ROOT / "docs/agent" / name, self.repo / "docs/agent" / name)
@@ -9711,8 +9711,8 @@ COUPLED_ACCEPTANCE_CLAUSES: tuple[dict[str, object], ...] = (
 
 CLAUSE_POLICY_HEADING = "#### Acceptance Clauses"
 CLAUSE_POLICY_FILES = (
-    ROOT / "docs/agent/SPEC_PLAN_WORKFLOW.md",
-    ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+    ROOT / "docs/agent/SPEC_PRESERVED_PLANS.md",
+    ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
 )
 
 

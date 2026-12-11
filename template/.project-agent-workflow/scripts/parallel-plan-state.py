@@ -106,7 +106,7 @@ SESSION_SERIAL_COMMANDS = (
     "check-agent-log-manifest.py", "agent_log_manifest.py", "lint-python.py",
 )
 SESSION_SERIAL_SPECS = (
-    "SPEC_PLAN_WORKFLOW.md", "SPEC_SECURITY.md", "SPEC_GIT_RETIREMENT.md",
+    "SPEC_PLAN_WORKFLOW.md", "SPEC_PRESERVED_PLANS.md", "SPEC_SECURITY.md", "SPEC_GIT_RETIREMENT.md",
     "SPEC_ORCHESTRATION.md", "SPEC_AGENT_LOGGING.md", "spec-index.yaml",
 )
 SESSION_BINDING_KEYS = {

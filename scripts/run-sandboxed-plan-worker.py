@@ -5763,7 +5763,7 @@ def init_self_test_repo(repo_root: Path, git_bin: str) -> str:
     (repo_root / "docs/plan/active").mkdir(parents=True, exist_ok=True)
     (repo_root / "docs/agent").mkdir(parents=True, exist_ok=True)
     (repo_root / "docs/agent/SPEC_USER_COMMUNICATION.md").write_text("self-test\n", encoding="utf-8")
-    (repo_root / "docs/agent/SPEC_PLAN_WORKFLOW.md").write_text("self-test\n", encoding="utf-8")
+    (repo_root / "docs/agent/SPEC_PRESERVED_PLANS.md").write_text("self-test\n", encoding="utf-8")
     (repo_root / "docs/plan/plan.md").write_text(
         "# Active Plan\n\nid\tpath\tstatus\n001\tdocs/plan/active/001-self-test.md\tin_progress\n",
         encoding="utf-8",
@@ -5792,7 +5792,7 @@ def init_self_test_repo(repo_root: Path, git_bin: str) -> str:
             context_files:
               - docs/agent/SPEC_USER_COMMUNICATION.md
             required_specs:
-              - docs/agent/SPEC_PLAN_WORKFLOW.md
+              - docs/agent/SPEC_PRESERVED_PLANS.md
             validation:
               - git diff --check
             acceptance:

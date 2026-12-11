@@ -388,8 +388,8 @@ class PlanValidationCommandsTest(unittest.TestCase):
             module.parse_validation_command("python3 -m py_compile")
 
     TIER_ZERO_SPECS = (
-        "docs/agent/SPEC_PLAN_WORKFLOW.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     )
 
     def build_tier_zero_fixture(self, directory: Path) -> None:
@@ -714,7 +714,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                 "human_design_required: no\n"
                 "human_approval_status: not_required\n"
                 "target_files:\n  - docs/plan/\n"
-                "required_specs:\n  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"
+                "required_specs:\n  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
                 "validation:\n  - git diff --check\n"
                 "acceptance:\n  - Preserve the legacy archive.\n"
                 "expected_output: Historical record.\n"
@@ -1026,7 +1026,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
 
     def test_owner_return_conditions_refuse_ambiguous_sources(self) -> None:
         original = (
-            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ).read_text(encoding="utf-8")
         start = "<!-- owner-return-conditions:start -->"
         end = "<!-- owner-return-conditions:end -->"
@@ -1039,7 +1039,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-            relative = ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            relative = ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
             source = root / relative
             source.parent.mkdir(parents=True)
             source.write_text(original, encoding="utf-8")
@@ -1103,7 +1103,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     self.assertEqual(self.snapshot_fixture(root), before)
 
     def test_owner_return_reference_requires_operative_section(self) -> None:
-        source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        source = "docs/agent/SPEC_PRESERVED_PLANS.md"
         heading = "Accepted Decision Reuse"
         instruction = f"Use `{source}` section `Owner-approved development boundaries`."
         document = f"# Guide\n\n## {heading}\n\n{instruction}\n\n## Other\n\nOther prose.\n"
@@ -2261,7 +2261,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             "status": "in_progress",
             "validation_witness_schema": "1",
             "integration_gates": ["the context input is resolved"],
-            "context_files": ["docs/agent/SPEC_PLAN_WORKFLOW.md"],
+            "context_files": ["docs/agent/SPEC_PRESERVED_PLANS.md"],
             "acceptance": [acceptance],
             "focused_validation": ["python3 -m pytest tests/focused.py"],
             "validation": ["python3 -m pytest tests/focused.py", "git diff --check"],
@@ -2272,7 +2272,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             plan_path = root / "docs/plan/active/991-integration.md"
             plan_path.parent.mkdir(parents=True)
             plan_path.write_text("status: in_progress\n", encoding="utf-8")
-            context = root / "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            context = root / "docs/agent/SPEC_PRESERVED_PLANS.md"
             context.parent.mkdir(parents=True)
             context.write_text("policy\n", encoding="utf-8")
             return plan_path
@@ -2286,11 +2286,11 @@ class PlanValidationCommandsTest(unittest.TestCase):
 
         rejected = (
             ("missing file", ["docs/agent/DOES_NOT_EXIST.md"]),
-            ("traversal", ["docs/agent/../agent/SPEC_PLAN_WORKFLOW.md"]),
+            ("traversal", ["docs/agent/../agent/SPEC_PRESERVED_PLANS.md"]),
             ("absolute path", ["/etc/passwd"]),
             (
                 "duplicate path",
-                ["docs/agent/SPEC_PLAN_WORKFLOW.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"],
+                ["docs/agent/SPEC_PRESERVED_PLANS.md", "docs/agent/SPEC_PRESERVED_PLANS.md"],
             ),
         )
         for label, context_files in rejected:
@@ -2311,7 +2311,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     module.validate_validation_witness_map(
                         dict(
                             values,
-                            context_files=["docs/linked-agent/SPEC_PLAN_WORKFLOW.md"],
+                            context_files=["docs/linked-agent/SPEC_PRESERVED_PLANS.md"],
                         ),
                         plan_path=plan_path,
                     )
@@ -2333,7 +2333,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                     module.validate_validation_witness_map(
                         dict(
                             values,
-                            context_files=["none", "docs/agent/SPEC_PLAN_WORKFLOW.md"],
+                            context_files=["none", "docs/agent/SPEC_PRESERVED_PLANS.md"],
                         ),
                         plan_path=plan_path,
                     )
@@ -2345,7 +2345,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             plan_path = root / "docs/plan/active/991-integration.md"
             plan_path.parent.mkdir(parents=True)
             plan_path.write_text("status: in_progress\n", encoding="utf-8")
-            context = root / "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            context = root / "docs/agent/SPEC_PRESERVED_PLANS.md"
             context.parent.mkdir(parents=True)
             context.write_text("policy\n", encoding="utf-8")
             acceptance = "Use resolved context files."
@@ -2358,7 +2358,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                 "status": "in_progress",
                 "validation_witness_schema": "1",
                 "integration_gates": ["the context input is resolved"],
-                "context_files": ["docs/agent/SPEC_PLAN_WORKFLOW.md"],
+                "context_files": ["docs/agent/SPEC_PRESERVED_PLANS.md"],
                 "acceptance": [acceptance],
                 "focused_validation": [],
                 "validation": ["git diff --check"],
@@ -2377,7 +2377,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             record["witness"] = "resolved-context-files"
             invalid_contexts = (
                 ["docs/agent/DOES_NOT_EXIST.md"],
-                ["docs/agent/../agent/SPEC_PLAN_WORKFLOW.md"],
+                ["docs/agent/../agent/SPEC_PRESERVED_PLANS.md"],
             )
             for context_files in invalid_contexts:
                 with self.subTest(context_files=context_files):
@@ -2405,7 +2405,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
 
             linked_parent = root / "docs/linked-agent"
             linked_parent.symlink_to(context.parent, target_is_directory=True)
-            values["context_files"] = ["docs/linked-agent/SPEC_PLAN_WORKFLOW.md"]
+            values["context_files"] = ["docs/linked-agent/SPEC_PRESERVED_PLANS.md"]
             with self.assertRaises(module.PlanError):
                 module.validate_validation_witness_map(values, plan_path=plan_path)
 
@@ -4479,7 +4479,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         # Existing plan manifests enumerate the parent revision's required
         # specifications; the route must not retroactively require a spec
         # they could not have listed (batch D3-B6).
-        self.assertIn("SPEC_PLAN_WORKFLOW.md", required)
+        self.assertIn("SPEC_PRESERVED_PLANS.md", required)
         self.assertNotIn("SPEC_WORK_LOG.md", required)
 
     def test_run_plan_rejects_checked_archive_before_execution(self) -> None:
@@ -4508,7 +4508,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             self.assertIn("run-plan requires a numbered active plan path", result.stderr)
 
     COMPLETION_PLAN = "docs/plan/active/900-example.md"
-    COMPLETION_SPEC = ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+    COMPLETION_SPEC = ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
     COMPLETION_GATE_VARIANTS = (
         {
             "name": "root",

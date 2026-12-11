@@ -176,7 +176,7 @@ def require_evidence_synthesizer() -> None:
 def require_orchestration_policy_markers() -> None:
     template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md").lower()
     template_agents = read("template/.project-agent-workflow/AGENTS.md.jinja").lower()
-    template_plan_workflow = read("template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md").lower()
+    template_plan_workflow = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md").lower()
     root_orchestration = read("references/orchestration.md").lower()
     shared_markers = (
         "per-task user instruction",
@@ -344,7 +344,7 @@ def require_orchestration_policy_markers() -> None:
         "owner_continuation_authorization",
     ):
         if marker not in template_plan_workflow:
-            fail(f"template SPEC_PLAN_WORKFLOW missing independent-repair marker: {marker}")
+            fail(f"template SPEC_PRESERVED_PLANS missing independent-repair marker: {marker}")
     for marker in (
         "per-task user instruction",
         "without waiting for a per-task user instruction",
@@ -1654,9 +1654,6 @@ def require_shared_human_report_boundary() -> None:
 
 
 PLAN_WORKFLOW_ALIGNED_SECTIONS = (
-    "Plan Admission Contract",
-    "Implementation Tiers",
-    "Parallel Execution Groups",
     "Bounded Descope",
     "Review-Finding Budgets",
     "Successor Backlog Deferral",
@@ -1775,8 +1772,8 @@ def plan_workflow_section(text: str, heading: str, source: str) -> str:
 
 
 def require_plan_workflow_alignment() -> None:
-    root_spec = read("docs/agent/SPEC_PLAN_WORKFLOW.md")
-    template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md")
+    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
+    template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
     for heading in PLAN_WORKFLOW_ALIGNED_SECTIONS:
         root_section = plan_workflow_section(root_spec, heading, "root plan-workflow specification")
         template_section = plan_workflow_section(
@@ -2900,7 +2897,7 @@ def require_plan_standing_authorization_alignment() -> None:
     for relative in (
         "template/.project-agent-workflow/AGENTS.md.jinja",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     ):
         text = read(relative)
         for marker in ("`standing_continuation_authorization`", "verbatim words", "infer"):
@@ -2921,7 +2918,7 @@ def require_plan_standing_authorization_alignment() -> None:
         if marker not in read(relative):
             fail(f"{relative} missing plan-recorded standing authorization support: {marker}")
     for relative in (
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
     ):
         for marker in (
@@ -3819,7 +3816,7 @@ def require_completion_gate_distribution() -> None:
 
     for root_path, template_path in (
         (".githooks/pre-commit", "template/.githooks/pre-commit"),
-        (".github/hooks/plan-lifecycle.json", "template/.github/hooks/plan-lifecycle.json"),
+        (".github/hooks/stop-review-gate.json", "template/.github/hooks/stop-review-gate.json"),
     ):
         root_file = ROOT / root_path
         template_file = ROOT / template_path
@@ -3857,7 +3854,7 @@ def require_completion_gate_distribution() -> None:
         if forbidden in hook:
             fail(f"Git pre-commit hook must not perform: {forbidden}")
 
-    copilot_text = read(".github/hooks/plan-lifecycle.json")
+    copilot_text = read(".github/hooks/stop-review-gate.json")
     copilot = json.loads(copilot_text)
     if copilot.get("version") != 1:
         fail("Copilot hook configuration must declare version 1")
@@ -3931,19 +3928,19 @@ def require_completion_gate_distribution() -> None:
         fail("copier.yml must document the manual Git hook activation command after copy")
 
     ownership = read("template/.project-agent-workflow/ownership.yaml")
-    for marker in ("  - .githooks/pre-commit", "  - .github/hooks/plan-lifecycle.json"):
+    for marker in ("  - .githooks/pre-commit", "  - .github/hooks/stop-review-gate.json"):
         if marker not in ownership:
             fail(f"Copier ownership does not reserve the completion-gate surface: {marker.strip()}")
 
-    root_spec = read("docs/agent/SPEC_PLAN_WORKFLOW.md")
-    generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md")
+    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
+    generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
     for marker in (
         "## Completion Gate Boundaries",
         "## Separate Sessions",
         "Ending a conversation turn is not a completion claim",
         "git config core.hooksPath .githooks",
         "git commit --no-verify",
-        "`.github/hooks/plan-lifecycle.json`",
+        "`.github/hooks/stop-review-gate.json`",
         "`subagentStop`",
     ):
         if marker not in root_spec:

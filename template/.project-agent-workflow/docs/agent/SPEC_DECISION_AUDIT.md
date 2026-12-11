@@ -81,9 +81,9 @@ Do not read it for an ordinary audit that changes nothing.
 
 This document and the routed specifications stay normative. The reference
 records how to apply them; it grants no new authority and never replaces
-`.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md` or `.project-agent-workflow/docs/agent/SPEC_SECURITY.md`.
+`.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md` or `.project-agent-workflow/docs/agent/SPEC_SECURITY.md`.
 
-Use `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md` section `Owner-approved development boundaries`.
+Use `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md` section `Owner-approved development boundaries`.
 
 Resolve the
 actual owner instruction and current task baseline before reusing a decision;

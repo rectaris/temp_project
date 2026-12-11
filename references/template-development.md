@@ -13,13 +13,13 @@
 
 | Responsibility | Helper | Existing specification |
 | --- | --- | --- |
-| Plan restructuring script byte and mode parity | `require_plan_restructuring_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md` |
-| Authoring library byte and mode parity | `require_plan_authoring_library_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
-| Scope-candidate library byte and mode parity | `require_plan_scope_candidates_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
-| Repair-validation library byte and mode parity | `require_plan_repair_validation_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Independent Repair Prerequisite |
-| Authoring library and command markers | `require_plan_authoring_entrypoint_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input |
-| Later execution-state byte, mode and required-marker checks | `require_plan_execution_state_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Independent Repair Prerequisite; `references/orchestration.md`, reviewer registry and checkpoint migration |
-| Generated plan-parser and root/template validation-command witness markers | `require_plan_validation_witness_alignment` | `docs/agent/SPEC_PLAN_WORKFLOW.md`, Checked Authoring Input; `references/orchestration.md`, validation-witness migration guardian |
+| Plan restructuring script byte and mode parity | `require_plan_restructuring_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md` |
+| Authoring library byte and mode parity | `require_plan_authoring_library_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md`, Checked Authoring Input |
+| Scope-candidate library byte and mode parity | `require_plan_scope_candidates_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md`, Checked Authoring Input |
+| Repair-validation library byte and mode parity | `require_plan_repair_validation_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md`, Independent Repair Prerequisite |
+| Authoring library and command markers | `require_plan_authoring_entrypoint_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md`, Checked Authoring Input |
+| Later execution-state byte, mode and required-marker checks | `require_plan_execution_state_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md`, Independent Repair Prerequisite; `references/orchestration.md`, reviewer registry and checkpoint migration |
+| Generated plan-parser and root/template validation-command witness markers | `require_plan_validation_witness_alignment` | `docs/agent/SPEC_PRESERVED_PLANS.md`, Checked Authoring Input; `references/orchestration.md`, validation-witness migration guardian |
 
 The entrypoint calls each helper once at its former position. Byte/mode checks receive the existing root path and failure callback; command-marker checks receive the existing text reader and failure callback. The module has no implicit root, entrypoint import, target-script import or separate I/O implementation. It uses normal package imports and the standard library, not a discovery registry or custom loader.
 
@@ -72,7 +72,7 @@ Both new modules are Root-only `SOURCE_REQUIRED` entries in `scripts/project_wor
 
 | Representative change | Implementation and explicit callers to read | Direct requirements and validation |
 | --- | --- | --- |
-| Change a Markdown carrier or routed-instruction acceptance rule | `decision_reuse_contract.py`: `markdown_*`, `owner_return_reference_present`, instruction declarations/formatter; Root `require_markdown_prose`, `check_owner_return_conditions`, `check_decision_reuse_scenarios`; Copier `require_decision_reuse_alignment` | `docs/agent/SPEC_DECISION_AUDIT.md`, `docs/agent/SPEC_PLAN_WORKFLOW.md` owner-approved boundaries and `.codex/skills/decision-audit/references/implementation-preflight.md`; run `uv run --locked python3 tests/test-validation-tools.py` and the full Root policy command above. |
+| Change a Markdown carrier or routed-instruction acceptance rule | `decision_reuse_contract.py`: `markdown_*`, `owner_return_reference_present`, instruction declarations/formatter; Root `require_markdown_prose`, `check_owner_return_conditions`, `check_decision_reuse_scenarios`; Copier `require_decision_reuse_alignment` | `docs/agent/SPEC_DECISION_AUDIT.md`, `docs/agent/SPEC_PRESERVED_PLANS.md` owner-approved boundaries and `.codex/skills/decision-audit/references/implementation-preflight.md`; run `uv run --locked python3 tests/test-validation-tools.py` and the full Root policy command above. |
 | Add or change an offline MCP condition-to-action case | `mcp_scenarios.py`: identifiers, evaluator, binding predicates/mutations; Root `check_mcp_execution_context`; Copier `require_mcp_execution_context_contract`; `tests/fixtures/mcp-ops/scenarios.json` | `docs/agent/SPEC_EXTERNAL_SERVICES.md` and `.codex/skills/mcp-ops/references/provider-call-execution-context.md`; run the full Root policy command and `uv run --locked python3 scripts/check-copier-template.py`. An evaluator result never authorizes a real provider call. |
 
 These routes identify the relevant definitions, callers, fixture and normative sections without requiring the unrelated lifecycle or worker-check bodies in full. Both sibling-entrypoint effects and the warm-source ownership regressions live in `tests/validation_tools/plan.py`; fixed-owner inert-selection coverage stays in `tests/validation_tools/changes.py`.
@@ -85,7 +85,7 @@ For a cutover, retain matched ordinary CLI success/refusal outputs and check ord
 
 `NecessityExecutionTest.test_checked_repair_resume_restores_after_managed_publication` in `tests/test-plan-execution-state.py` composes the existing real CLI paths: a stopped managed source, a separately accepted checked repair, fresh `checked_repair_resume` in the original task, actual producer publication/retirement, and advisory restoration from another managed task. It preserves the stopped state/journal, original candidate and both accepted records; corrupting the actually selected relocated transcript refuses restoration, while restoring its exact bytes succeeds. The receiver cannot inherit the retired source task's effect custody.
 
-For this boundary, read that method and its short local manager helpers, then the existing `setup_policy`, `governed_checkout`, `confirm_current_repair_failure`, `initialize_plan` and `accept_and_archive` helpers. Follow the existing Independent Repair Prerequisite in `docs/agent/SPEC_PLAN_WORKFLOW.md`, task ownership in `docs/agent/SPEC_GIT_RETIREMENT.md`, and the referenced `current-work`/manager entrypoints rather than the unrelated historical test bodies in full.
+For this boundary, read that method and its short local manager helpers, then the existing `setup_policy`, `governed_checkout`, `confirm_current_repair_failure`, `initialize_plan` and `accept_and_archive` helpers. Follow the existing Independent Repair Prerequisite in `docs/agent/SPEC_PRESERVED_PLANS.md`, task ownership in `docs/agent/SPEC_GIT_RETIREMENT.md`, and the referenced `current-work`/manager entrypoints rather than the unrelated historical test bodies in full.
 
 The receipts are explicitly offline fixture inputs, not live-provider reviews or operational adoption. Metadata authoring and both producer tasks use actual manager publication; the no-change reader uses the existing fixture teardown, not an empty-commit publication. This is one composed consumer boundary, not proof of all lifecycle cases or an investigation-time improvement.
 

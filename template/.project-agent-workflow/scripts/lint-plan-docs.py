@@ -325,8 +325,16 @@ def lint_manifest(path: Path) -> None:
                 plan_validation_commands.check_plan(path)
         except plan_validation_commands.ValidationCommandError as exc:
             fail(f"{path} validation command is invalid: {exc}")
+        # Preserved manifests written before the D-4 specification split
+        # declare SPEC_PLAN_WORKFLOW.md; that name is a permanent alias of
+        # SPEC_PRESERVED_PLANS.md for manifest checking, so a preserved
+        # manifest satisfies the renamed route entry by its old name.
+        declared_specs = {
+            spec.replace("SPEC_PLAN_WORKFLOW.md", "SPEC_PRESERVED_PLANS.md")
+            for spec in required_specs
+        }
         missing_specs = sorted(
-            planlib.required_specs_for(task_types, spec_index) - set(required_specs)
+            planlib.required_specs_for(task_types, spec_index) - declared_specs
         )
         # A light Tier 1 plan names only the specifications its change
         # directly touches, so the route-derived enumeration is not owed.

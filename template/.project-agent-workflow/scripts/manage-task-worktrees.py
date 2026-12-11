@@ -116,7 +116,7 @@ ROOT_PRE_COMMIT_HOOK = PurePosixPath(".githooks/pre-commit")
 SOURCE_TEMPLATE_PRE_COMMIT_HOOK = PurePosixPath("template/.githooks/pre-commit")
 SUPPORTED_PROFILE_MARKERS = (
     PurePosixPath("scripts/check-copier-template.py"),
-    PurePosixPath(".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"),
+    PurePosixPath(".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"),
 )
 
 # A new task worktree of a uv-locked project gets its own environment synced
