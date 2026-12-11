@@ -330,6 +330,7 @@ reject_unassigned_verification = _EXECUTION_STATE_CORE.reject_unassigned_verific
 plan_list_field = _EXECUTION_STATE_CORE.plan_list_field
 plan_write_scope = _EXECUTION_STATE_CORE.plan_write_scope
 applicable_specification_digests = _EXECUTION_STATE_CORE.applicable_specification_digests
+resolve_specification_path = _EXECUTION_STATE_CORE.resolve_specification_path
 review_candidate_identity_digest = _EXECUTION_STATE_CORE.review_candidate_identity_digest
 review_route_manifest_digest = _EXECUTION_STATE_CORE.review_route_manifest_digest
 recorded_lifecycle_path = _EXECUTION_STATE_CORE.recorded_lifecycle_path
@@ -631,7 +632,12 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
     paths = set(control_paths)
     paths.update(path for path in addition_plan_list(accepted_plan, "context_files") if path != source["plan_path"])
     paths.update(path for path in addition_plan_list(accepted_plan, "required_specs") if path != "references/orchestration.md")
-    paths.update(("AGENTS.md", "references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"))
+    # The workflow specification was renamed in #136 D-4 B5; pin the
+    # spelling the control commit actually contains.
+    paths.update(("AGENTS.md", "references/orchestration.md",
+                  "docs/agent/SPEC_PRESERVED_PLANS.md"
+                  if addition_git_entry(root, commit, "docs/agent/SPEC_PRESERVED_PLANS.md")
+                  else "docs/agent/SPEC_PLAN_WORKFLOW.md"))
     script = Path(__file__).resolve()
     if script.read_bytes() != git_output(root, "show", f"{commit}:scripts/plan-execution-state.py"):
         raise StateError("finite admission requires the independently accepted controller bytes")
@@ -845,7 +851,13 @@ def require_addition_runtime_control(state: dict[str, Any], proof: dict[str, Any
     root = repository_root()
     control_paths = addition_control_paths(root, proof["accepted_control"]["commit"])
     paths = control_paths - set(CLOUD_ADDITION_PRODUCT_PATHS)
-    paths.update({"AGENTS.md", "references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"})
+    # The workflow specification was renamed in #136 D-4 B5; pin the
+    # spelling the accepted control commit actually contains.
+    paths.update({"AGENTS.md", "references/orchestration.md",
+                  "docs/agent/SPEC_PRESERVED_PLANS.md"
+                  if addition_git_entry(root, proof["accepted_control"]["commit"],
+                                        "docs/agent/SPEC_PRESERVED_PLANS.md")
+                  else "docs/agent/SPEC_PLAN_WORKFLOW.md"})
     paths.update(path for path in plan_list_field(state, "required_specs") if path not in CLOUD_ADDITION_PRODUCT_PATHS)
     entries = git_output(root, "ls-tree", "-r", "-z", proof["accepted_control"]["commit"], "--", *sorted(paths))
     expected = {}

@@ -2107,6 +2107,25 @@ def write_attempt_completion_receipt(
     return receipt
 
 
+def resolve_renamed_specification(repo_root: Path, relative: str) -> str:
+    """Resolve the pre-rename workflow-spec spelling to the shipped file.
+
+    SPEC_PLAN_WORKFLOW.md is a permanent alias of SPEC_PRESERVED_PLANS.md
+    (#136 D-4 B5): a preserved plan declares the name its era shipped,
+    while the tree carries the current name. Only this pair resolves,
+    and only when the declared spelling is absent while the current
+    spelling is a regular file.
+    """
+    if Path(relative).name != "SPEC_PLAN_WORKFLOW.md":
+        return relative
+    if (repo_root / relative).is_file():
+        return relative
+    renamed = relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md"
+    if (repo_root / renamed).is_file():
+        return renamed
+    return relative
+
+
 def derive_worker_contract(
     *,
     repo_root: Path,
@@ -2123,8 +2142,14 @@ def derive_worker_contract(
 ) -> bytes:
     """Project authoritative plan fields into one bounded, read-only worker input."""
     primary_invariant = require_primary_invariant(plan_path, values)
-    context_files = normalized_contract_paths(values.get("context_files"), label="context_files")
-    required_specs = normalized_contract_paths(values.get("required_specs"), label="required_specs")
+    context_files = [
+        resolve_renamed_specification(repo_root, relative)
+        for relative in normalized_contract_paths(values.get("context_files"), label="context_files")
+    ]
+    required_specs = [
+        resolve_renamed_specification(repo_root, relative)
+        for relative in normalized_contract_paths(values.get("required_specs"), label="required_specs")
+    ]
     acceptance = unique_contract_text_items(values.get("acceptance"), label="acceptance", require_nonempty=True)
     focused_validation = unique_contract_text_items(
         values.get("focused_validation", []), label="focused_validation", require_nonempty=False
