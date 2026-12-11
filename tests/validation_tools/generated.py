@@ -576,6 +576,43 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                 ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py", text, name
             )
 
+    def test_every_command_the_template_gate_names_is_shipped(self) -> None:
+        # Stage D-4 (#136) class guard: the completion gate's remedies
+        # name the commands a preserved plan needs (the evidence probe,
+        # the completer, the finalizer, the live-evidence verifier).
+        # If a future deletion removes one of them, a preserved plan
+        # blocks forever on a "restore the command" remedy that can
+        # never be satisfied, so the gate text and the shipped template
+        # are pinned together here: every script path the template gate
+        # names must exist in the template scripts directory, and shell
+        # commands must be executable there (a fresh generation copies
+        # those bytes and modes verbatim).
+        gate = (
+            ROOT / "template/.project-agent-workflow/scripts/check-agent-completion.sh"
+        ).read_text(encoding="utf-8")
+        named = set(
+            re.findall(r"\.project-agent-workflow/scripts/([A-Za-z0-9._-]+\.(?:sh|py))", gate)
+        )
+        self.assertTrue(
+            {
+                "check-completion-evidence.sh",
+                "complete-plan.sh",
+                "finalize-active-plan.sh",
+                "verify-parallel-plan-sessions.py",
+            }
+            <= named,
+            f"the gate no longer names its preserved-plan commands: {sorted(named)}",
+        )
+        scripts = ROOT / "template/.project-agent-workflow/scripts"
+        for name in sorted(named):
+            candidate = scripts / name
+            self.assertTrue(candidate.is_file(), f"gate-named command not shipped: {name}")
+            if name.endswith(".sh"):
+                self.assertTrue(
+                    candidate.stat().st_mode & 0o111,
+                    f"gate-named shell command not executable: {name}",
+                )
+
     def test_generated_live_evidence_records_stay_outside_the_project(self) -> None:
         """The obligation record is evidence about a project, not project bytes.
 
