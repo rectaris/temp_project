@@ -29,13 +29,13 @@ Reusable policy and configuration must not contain a host-specific absolute work
 
 ## Task Worktree Retirement
 
-A worktree prepared by `.project-agent-workflow/scripts/manage-plan-worktrees.py` for the current task is retired by that manager, not by this workflow.
+A worktree prepared by `.project-agent-workflow/scripts/manage-task-worktrees.py` for the current task is retired by that manager, not by this workflow.
 
-`.project-agent-workflow/scripts/manage-plan-worktrees.py publish` automatically removes the exact successfully published current task worktree and its temporary local branch as the final step of one checked publication transaction. It runs those removals from the pre-existing checkout, so the transaction never depends on the directory it deletes.
+`.project-agent-workflow/scripts/manage-task-worktrees.py publish` automatically removes the exact successfully published current task worktree and its temporary local branch as the final step of one checked publication transaction. It runs those removals from the pre-existing checkout, so the transaction never depends on the directory it deletes.
 
-`.project-agent-workflow/scripts/manage-plan-worktrees.py retire` removes a task worktree this transaction did not publish. It refuses unpublished commits, and `--stopped` removes only an effect-free stopped checkout.
+`.project-agent-workflow/scripts/manage-task-worktrees.py retire` removes a task worktree this transaction did not publish. It refuses unpublished commits, and `--stopped` removes only an effect-free stopped checkout.
 
-`.project-agent-workflow/scripts/manage-plan-worktrees.py retire --integration-authorization <record>` removes a schema-2 parallel-group member worktree whose result integration already published. The authorization is written by the grouped integration publication command from facts it verified itself, and this command rechecks all of them: repository identity, group, plan, member worktree, member branch, frozen member head, frozen result tree, and a published commit reachable from the group target. It replaces the owner lease, because the member session owns that worktree and never releases it, and it replaces ordinary cleanliness, because the published result includes work the member never committed. A member worktree that advanced, changed, or gained untracked work after the freeze is preserved and retirement is refused. Without that verified authorization, member retirement stays closed.
+`.project-agent-workflow/scripts/manage-task-worktrees.py retire --integration-authorization <record>` removes a schema-2 parallel-group member worktree whose result integration already published. The authorization is written by the grouped integration publication command from facts it verified itself, and this command rechecks all of them: repository identity, group, plan, member worktree, member branch, frozen member head, frozen result tree, and a published commit reachable from the group target. It replaces the owner lease, because the member session owns that worktree and never releases it, and it replaces ordinary cleanliness, because the published result includes work the member never committed. A member worktree that advanced, changed, or gained untracked work after the freeze is preserved and retirement is refused. Without that verified authorization, member retirement stays closed.
 
 Every other worktree stays under this specification: retirement remains an explicit operator action for any worktree not proven to be the exact successfully published current task.
 
@@ -133,7 +133,7 @@ Repeated scans and applies must remain deterministic and must not expand the rem
 
 ## Unreachable Ownership Record Retirement
 
-`.project-agent-workflow/scripts/manage-plan-worktrees.py` unlinks the ownership record it owns, and needs the repository that record names to do it.
+`.project-agent-workflow/scripts/manage-task-worktrees.py` unlinks the ownership record it owns, and needs the repository that record names to do it.
 
 A record whose repository no longer exists outlives every command that could reach it, and enough of them push the shared directory past the count at which the guard refuses to read it.
 

@@ -10275,7 +10275,7 @@ class ParallelPlanGroupTest(unittest.TestCase):
                 "stdout=subprocess.PIPE,stderr=subprocess.PIPE)\n"
                 " print(json.dumps({'returncode':result.returncode,"
                 "'stdout':result.stdout,'stderr':result.stderr}),flush=True)\n",
-                str(ROOT / "scripts/manage-plan-worktrees.py"), identity,
+                str(ROOT / "scripts/manage-task-worktrees.py"), identity,
             ],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
@@ -10366,7 +10366,7 @@ class ParallelPlanGroupTest(unittest.TestCase):
         before = self.state.read_bytes()
         for operation in ("prepare", "resume"):
             rejected = subprocess.run([
-                sys.executable, str(ROOT / "scripts/manage-plan-worktrees.py"),
+                sys.executable, str(ROOT / "scripts/manage-task-worktrees.py"),
                 operation, self.alpha_path, "--allowed-root", str(self.managed),
                 "--owner-id", "parent", "--session-id", "different-session",
                 "--session-pid", str(os.getpid()),
@@ -10426,7 +10426,7 @@ class ParallelPlanGroupTest(unittest.TestCase):
         crash = self.base / "interrupt-session-binding.py"
         crash.write_text(
             "import importlib.util,sys\n"
-            f"spec=importlib.util.spec_from_file_location('manager',{str(ROOT / 'scripts/manage-plan-worktrees.py')!r})\n"
+            f"spec=importlib.util.spec_from_file_location('manager',{str(ROOT / 'scripts/manage-task-worktrees.py')!r})\n"
             "manager=importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(manager)\n"
             "original=manager.guard.parallel_group_module\n"
@@ -13418,7 +13418,7 @@ class FiniteCloudAdditionTest(unittest.TestCase):
         return subprocess.run(["git", *map(str, args)], cwd=cwd or self.repository, check=True, capture_output=True, text=True)
 
     def manager(self, *args, check=True):
-        result = subprocess.run([sys.executable, str(ROOT / "scripts/manage-plan-worktrees.py"), *map(str, args)],
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/manage-task-worktrees.py"), *map(str, args)],
                                 cwd=self.repository, capture_output=True, text=True)
         if check:
             detail = result.stderr
@@ -14340,7 +14340,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         transport, transported = prepare("accepted-maintenance-exact-transport", "accepted-maintenance-transport-owner", direct=True)
         advanced = subprocess.run(["git", "merge", "--ff-only", closing], cwd=transport, capture_output=True, text=True)
         self.assertEqual(advanced.returncode, 0, advanced.stderr)
-        declaration = [{"argv": [sys.executable, "-B", str(transport / prefix / "manage-plan-worktrees.py"),
+        declaration = [{"argv": [sys.executable, "-B", str(transport / prefix / "manage-task-worktrees.py"),
             "publish", "--direct-task", "accepted-maintenance-exact-transport", "--owner-id",
             "accepted-maintenance-transport-owner", "--accepted-commit", closing],
             "declared_command": "normal exact-owner offline no-edit publication and transport retirement"}]
@@ -14348,7 +14348,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             declaration, {"owner": transport_owner, "accepted_commit": closing})
         self.assertEqual(publication_result["exit_status"], 0)
         self.assertFalse(transport.exists())
-        declaration = [{"argv": [sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+        declaration = [{"argv": [sys.executable, "-B", str(publication / prefix / "manage-task-worktrees.py"),
             "retire", plan, "--owner-id", "accepted-maintenance-product-owner"],
             "declared_command": "normal original accepted-maintenance implementation retirement"}]
         retirement_capture, retirement_result = self.maintenance_capture_commands("maintenance-normal-retirement", publication,
@@ -14552,7 +14552,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual(subprocess.check_output(["git", "show", retained + ":allowed.txt"], cwd=source_checkout), failed_product)
         advanced = subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source_checkout, capture_output=True, text=True)
         self.assertEqual(advanced.returncode, 0, advanced.stderr)
-        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-plan-worktrees.py"),
+        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-task-worktrees.py"),
             "resume", repair_path, "--owner-id", "versioned-repair-owner"], cwd=source_checkout,
             env=environment, capture_output=True, text=True)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
@@ -15285,7 +15285,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         managed = (self.repo / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
         prefix = Path(".project-agent-workflow/scripts" if managed else "scripts")
         sources = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if managed else "scripts")
-        manager = self.repo / prefix / "manage-plan-worktrees.py"
+        manager = self.repo / prefix / "manage-task-worktrees.py"
         shutil.copy2(sources / manager.name, manager)
         if managed:
             hook = self.repo / ".githooks/pre-commit"
@@ -15773,7 +15773,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def publish_serial_candidate(self, *, environment=None):
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         return subprocess.run(
-            [sys.executable, str(self.driver.with_name("manage-plan-worktrees.py")),
+            [sys.executable, str(self.driver.with_name("manage-task-worktrees.py")),
              "publish", "docs/plan/active/001-test.md",
              "--owner-id", "necessity-fixture-owner", "--accepted-commit", head],
             cwd=self.publication_repo, text=True, capture_output=True,
@@ -16126,7 +16126,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertNotEqual(held.returncode, 0)
         self.assertFalse(self.state.exists())
         self.state, self.lifecycle, self.run_id = old_state, old_lifecycle, old_run
-        published = subprocess.run([sys.executable, str(self.driver.with_name("manage-plan-worktrees.py")),
+        published = subprocess.run([sys.executable, str(self.driver.with_name("manage-task-worktrees.py")),
             "publish", source_path, "--owner-id", "necessity-fixture-owner", "--accepted-commit", transition_tip,
             "--retain-worktree", "--transition-journal", str(journal)],
             cwd=self.repo, text=True, capture_output=True,
@@ -16191,7 +16191,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         subprocess.run(["git", "commit", "-qm", "Publish only second promoted lifecycle", "--only", "--", *operations],
                        cwd=self.repo, check=True)
         tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
-        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-plan-worktrees.py"),
+        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-task-worktrees.py"),
             "publish", context["source_path"], "--owner-id", "necessity-fixture-owner", "--accepted-commit", tip,
             "--retain-worktree", "--transition-journal", str(journal)], cwd=self.repo, text=True, capture_output=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -17663,7 +17663,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
         def prepare(task, owner, *, direct=False):
             selector = ["--direct-task", task] if direct else [task]
-            process = subprocess.run([sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+            process = subprocess.run([sys.executable, "-B", str(publication / prefix / "manage-task-worktrees.py"),
                 "prepare", *selector, "--source-ref", source_ref, "--allowed-root", str(self.base / "managed-tasks"),
                 "--owner-id", owner, "--purpose", "Exercise versioned separate-repair metadata with original stopped evidence."],
                 cwd=publication, text=True, capture_output=True, env=environment)
@@ -17684,7 +17684,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def publish(task, owner, checkout, prepared, *, direct=False):
             tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
             selector = ["--direct-task", task] if direct else [task]
-            process = subprocess.run([sys.executable, "-B", str(checkout / prefix / "manage-plan-worktrees.py"),
+            process = subprocess.run([sys.executable, "-B", str(checkout / prefix / "manage-task-worktrees.py"),
                 "publish", *selector, "--owner-id", owner, "--accepted-commit", tip],
                 cwd=checkout, text=True, capture_output=True, env=environment)
             self.assertEqual(process.returncode, 0, process.stderr)
@@ -17934,7 +17934,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
                 self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
                 subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
-                resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
+                resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-task-worktrees.py"), "resume", repair_path,
                     "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
                 self.assertEqual(resumed.returncode, 0, resumed.stderr)
                 select(repair)
@@ -18140,7 +18140,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source, text=True).strip()
         self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=source), candidate)
         subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source, check=True, capture_output=True)
-        resumed = subprocess.run([sys.executable, str(source / prefix / "manage-plan-worktrees.py"), "resume", task_path,
+        resumed = subprocess.run([sys.executable, str(source / prefix / "manage-task-worktrees.py"), "resume", task_path,
                                   "--owner-id", "necessity-fixture-owner"], cwd=source, text=True, capture_output=True, env=environment)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         select(source)
@@ -19449,7 +19449,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def prepare_task(task, owner, *, direct=False):
             selector = ["--direct-task", task] if direct else [task]
             process = subprocess.run(
-                [sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+                [sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
                  "prepare", *selector, "--source-ref", source_ref,
                  "--allowed-root", str(self.base / "managed-tasks"), "--owner-id", owner,
                  "--purpose", "Exercise the bounded managed checked-repair history fixture."],
@@ -19467,7 +19467,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
             selector = ["--direct-task", task] if direct else [task]
             process = subprocess.run(
-                [sys.executable, "-B", str(worktree / "scripts/manage-plan-worktrees.py"),
+                [sys.executable, "-B", str(worktree / "scripts/manage-task-worktrees.py"),
                  "publish", *selector, "--owner-id", owner, "--accepted-commit", head],
                 cwd=worktree, text=True, capture_output=True, env=environment)
             self.assertEqual(process.returncode, 0, process.stderr)
@@ -19651,7 +19651,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             policy_path.write_text(json.dumps(policy))
             self.source = self.commit("Separately adopt the compatible descendant in this offline fixture")
         if managed:
-            prepared = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+            prepared = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
                 "prepare", child_path, "--allowed-root", str(self.base / "managed-tasks"),
                 "--source-ref", "refs/heads/independent-metadata",
                 "--owner-id", "independent-fixture-owner"], cwd=publication, capture_output=True, text=True,
@@ -19733,7 +19733,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         accepted_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         self.cli("check", self.state, "--run-id", self.run_id, "--operation", "archive")
         accepted_state_bytes = self.state.read_bytes()
-        published = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-plan-worktrees.py"),
+        published = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-task-worktrees.py"),
             "publish", fixture["child"], "--owner-id", "independent-fixture-owner",
             "--accepted-commit", accepted_head], cwd=self.repo, capture_output=True, text=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -19742,7 +19742,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertTrue(publication_result["worktree_removed"])
         self.assertTrue(publication_result["branch_removed"])
         publication = fixture["publication"]
-        fresh = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+        fresh = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
             "prepare", "--direct-task", "independent-read-only-restoration",
             "--purpose", "Read-only restoration of accepted independent work and retained source obligations.",
             "--source-ref", "refs/heads/independent-metadata", "--allowed-root", str(self.base / "managed-tasks"),
@@ -19957,7 +19957,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         source = self.snapshot()
         source_ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"],
                                              cwd=self.repo, text=True).strip()
-        prepared = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-plan-worktrees.py"),
+        prepared = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-task-worktrees.py"),
             "prepare", "docs/plan/active/002-child.md", "--source-ref", source_ref,
             "--allowed-root", str(self.base / "managed-tasks"), "--owner-id", "unrelated-snapshot-owner"],
             cwd=self.repo, capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))

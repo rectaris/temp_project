@@ -5572,7 +5572,7 @@ def evaluate_selected_worker_contract_fixture(
 
 ADAPTER_SCRIPT = ROOT / "scripts/run-parallel-plans.py"
 GROUP_AUTHORITY_SCRIPT = ROOT / "scripts/parallel-plan-state.py"
-WORKTREE_SCRIPT = ROOT / "scripts/manage-plan-worktrees.py"
+WORKTREE_SCRIPT = ROOT / "scripts/manage-task-worktrees.py"
 VERIFIER_SCRIPT = ROOT / "scripts/verify-parallel-plan-sessions.py"
 TEMPLATE_ADAPTER_SCRIPT = (
     ROOT / "template/.project-agent-workflow/scripts/run-parallel-plans.py"
@@ -6644,7 +6644,7 @@ class GroupedExecutionAdapterTests(unittest.TestCase):
 
 
 ROOT_GUARD = ROOT / "scripts/project_workflow/worktree_guard.py"
-ROOT_WORKTREE_MANAGER = ROOT / "scripts/manage-plan-worktrees.py"
+ROOT_WORKTREE_MANAGER = ROOT / "scripts/manage-task-worktrees.py"
 PENDING_RECORDS: set[Path] = set()
 
 
@@ -8866,7 +8866,7 @@ class RunnerTaskWorktreeBoundaryTests(unittest.TestCase):
         package = self.repo / "scripts/project_workflow"
         package.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT_GUARD, package / "worktree_guard.py")
-        shutil.copy2(ROOT_WORKTREE_MANAGER, self.repo / "scripts/manage-plan-worktrees.py")
+        shutil.copy2(ROOT_WORKTREE_MANAGER, self.repo / "scripts/manage-task-worktrees.py")
 
     def commit(self) -> None:
         git(self.repo, "add", "-A")
@@ -8885,7 +8885,7 @@ class RunnerTaskWorktreeBoundaryTests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(self.repo / "scripts/manage-plan-worktrees.py"),
+                str(self.repo / "scripts/manage-task-worktrees.py"),
                 "prepare",
                 selector,
                 "--allowed-root",
@@ -9000,7 +9000,7 @@ class RunnerTaskWorktreeBoundaryTests(unittest.TestCase):
         with self.assertRaises(RUNNER.RunnerError) as raised:
             RUNNER.require_plan_worktree(self.repo, self.PLAN, "running a sandboxed plan worker")
         self.assertIn("must not run in the pre-existing checkout", str(raised.exception))
-        self.assertIn("manage-plan-worktrees.py", str(raised.exception))
+        self.assertIn("manage-task-worktrees.py", str(raised.exception))
 
     def test_bound_plan_worktree_is_accepted(self) -> None:
         self.ship_guard()

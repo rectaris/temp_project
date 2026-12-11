@@ -20,7 +20,7 @@ from pathlib import Path
 from .support import ROOT
 
 
-SCRIPT = ROOT / "scripts/manage-plan-worktrees.py"
+SCRIPT = ROOT / "scripts/manage-task-worktrees.py"
 
 
 def load_worktree_module():
@@ -246,9 +246,9 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
         with self.assertRaisesRegex(group.GroupError, "authority"):
             group.resolve_group_members(self.repository, description, label)
         for path in (
-            "scripts/manage-plan-worktrees.py", ".githooks/pre-commit",
+            "scripts/manage-task-worktrees.py", ".githooks/pre-commit",
             "docs/agent/SPEC_PLAN_WORKFLOW.md", "scripts/plan-execution-state.py",
-            "template/.project-agent-workflow/scripts/manage-plan-worktrees.py",
+            "template/.project-agent-workflow/scripts/manage-task-worktrees.py",
             "template/.project-agent-workflow/scripts/worktree_guard.py",
             "template/.project-agent-workflow/scripts/security_rules.py",
             "template/.project-agent-workflow/scripts/agent_log_manifest.py",
@@ -324,7 +324,7 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
             "def interrupt(*_args):\n"
             "    raise SystemExit(9)\n"
             "module.normalize_required_hook_modes = interrupt\n"
-            "sys.argv = ['manage-plan-worktrees.py'] + sys.argv[2:]\n"
+            "sys.argv = ['manage-task-worktrees.py'] + sys.argv[2:]\n"
             "raise SystemExit(module.main())\n",
             encoding="utf-8",
         )
@@ -1661,8 +1661,8 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
             ),
             (
                 "Members never publish, accept or retire their own result.",
-                ("scripts/manage-plan-worktrees.py",
-                 "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+                ("scripts/manage-task-worktrees.py",
+                 "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
             ),
             (
                 "member-ready",
@@ -1797,7 +1797,7 @@ class TaskWorktreeGuardTest(unittest.TestCase):
         self.prepare_plan()
         with self.assertRaises(GUARD_MODULE.GuardError) as caught:
             GUARD_MODULE.assert_task_worktree(self.repository, plan=self.plan)
-        self.assertIn("manage-plan-worktrees.py prepare " + self.plan, str(caught.exception))
+        self.assertIn("manage-task-worktrees.py prepare " + self.plan, str(caught.exception))
 
     def test_guard_rejects_an_expired_owner_lease(self) -> None:
         created = self.prepare_plan()
@@ -1853,7 +1853,7 @@ class TaskWorktreeGuardTest(unittest.TestCase):
     def test_direct_task_purpose_byte_boundary_is_readable(self) -> None:
         for layout, manager in (
             ("root", SCRIPT),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
         ):
             self.manager_script = manager
             for operation in ("prepare", "create"):
@@ -1890,7 +1890,7 @@ class TaskWorktreeGuardTest(unittest.TestCase):
     def test_invalid_direct_task_purpose_has_no_task_effects(self) -> None:
         for layout, manager in (
             ("root", SCRIPT),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
         ):
             self.manager_script = manager
             for operation in ("prepare", "create"):
@@ -1924,7 +1924,7 @@ class TaskWorktreeGuardTest(unittest.TestCase):
     def test_invalid_direct_task_purpose_preserves_existing_record(self) -> None:
         for layout, manager in (
             ("root", SCRIPT),
-            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"),
+            ("generated", ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
         ):
             self.manager_script = manager
             task_id = f"purpose-existing-{layout}"
@@ -2976,7 +2976,7 @@ class TaskPublicationTest(unittest.TestCase):
             "    if str(path) == record_path:\n"
             "        raise SystemExit(9)\n"
             "module.atomic_write = crashing\n"
-            "sys.argv = ['manage-plan-worktrees.py'] + sys.argv[3:]\n"
+            "sys.argv = ['manage-task-worktrees.py'] + sys.argv[3:]\n"
             "raise SystemExit(module.main())\n",
             encoding="utf-8",
         )
@@ -3659,7 +3659,7 @@ class PlanIdentifierReservationTest(unittest.TestCase):
 
 
 def _installed_accepted_base_case(project: Path) -> None:
-    script = project / ".project-agent-workflow/scripts/manage-plan-worktrees.py"
+    script = project / ".project-agent-workflow/scripts/manage-task-worktrees.py"
     cases = [
         TaskPublicationTest('test_accepted_base_renewal_never_widens_default_history'),
         TaskPublicationTest('test_accepted_base_supported_partial_and_unused_selectors'),

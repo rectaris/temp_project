@@ -96,7 +96,7 @@ SESSION_SERIAL_PATHS = (
 )
 SESSION_SERIAL_COMMANDS = (
     "parallel-plan-state.py", "plan-execution-state.py", "execution-state-core.py", "run-parallel-plans.py",
-    "run-sandboxed-plan-worker.py", "sandbox_runtime.py", "manage-plan-worktrees.py", "worktree_guard.py",
+    "run-sandboxed-plan-worker.py", "sandbox_runtime.py", "manage-task-worktrees.py", "manage-plan-worktrees.py", "worktree_guard.py",
     "plan_validation_commands.py", "complete-plan.sh", "finalize-active-plan.sh",
     "check-agent-completion.sh", "check-root-agent-policy.py", "planlib.py",
     "lint-plan-docs.py", "lint-project-workflow.sh", "check-copier-template.py",
@@ -1537,7 +1537,7 @@ def require_event_chain(state: dict[str, Any]) -> None:
 def worktree_manager():
     name = "parallel_session_worktree_manager"
     if name not in sys.modules:
-        path = Path(__file__).with_name("manage-plan-worktrees.py")
+        path = Path(__file__).with_name("manage-task-worktrees.py")
         spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:
             raise GroupError("managed worktree command is unavailable")

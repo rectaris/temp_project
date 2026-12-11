@@ -782,7 +782,7 @@ class TaskWorktreeGateTest(unittest.TestCase):
             allowed = base / "managed"
             allowed.mkdir(mode=0o700)
             result = subprocess.run([
-                "python3", str(repo / "scripts/manage-plan-worktrees.py"), "prepare", plan,
+                "python3", str(repo / "scripts/manage-task-worktrees.py"), "prepare", plan,
                 "--allowed-root", str(allowed), "--session-id", "member-session",
                 "--session-pid", str(os.getpid()),
             ], cwd=repo, text=True, capture_output=True, check=True)

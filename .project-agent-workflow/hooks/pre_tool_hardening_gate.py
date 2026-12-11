@@ -274,7 +274,7 @@ def _file_edit_guard_module(cwd: Path):
                 for dependency in (
                     relative, group_relative,
                     str(Path(group_relative).with_name("plan_validation_commands.py")),
-                    str(Path(group_relative).with_name("manage-plan-worktrees.py")),
+                    str(Path(group_relative).with_name("manage-task-worktrees.py")),
                 ):
                     expected = object_bytes(source, dependency)
                     actual = group_authority.read_bounded_bytes(

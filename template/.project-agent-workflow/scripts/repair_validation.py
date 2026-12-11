@@ -328,7 +328,13 @@ def maintenance_managed_operation(api: ModuleType, reference: Any) -> tuple[dict
     row = capture["commands"][number - 1]
     argv = row["argv"]
     root = Path(reference["cwd"])
-    scripts = {str(root / "scripts/manage-plan-worktrees.py"): "scripts/manage-plan-worktrees.py",
+    scripts = {str(root / "scripts/manage-task-worktrees.py"): "scripts/manage-task-worktrees.py",
+               str(root / ".project-agent-workflow/scripts/manage-task-worktrees.py"):
+                   ".project-agent-workflow/scripts/manage-task-worktrees.py",
+               # Invocations recorded before the stage D-4 rename name the
+               # manager by its former path; both spellings resolve to the
+               # path the actor commit itself published.
+               str(root / "scripts/manage-plan-worktrees.py"): "scripts/manage-plan-worktrees.py",
                str(root / ".project-agent-workflow/scripts/manage-plan-worktrees.py"):
                    ".project-agent-workflow/scripts/manage-plan-worktrees.py"}
     if (row["exit_status"] != 0 or len(argv) < 6 or argv[1] != "-B"

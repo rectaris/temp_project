@@ -1212,7 +1212,7 @@ def retire_member_worktree(
     write_private_artifact(authorization_path, authorization, mode=0o600)
     command = [
         sys.executable,
-        str(Path(__file__).resolve().with_name("manage-plan-worktrees.py")),
+        str(Path(__file__).resolve().with_name("manage-task-worktrees.py")),
         "retire",
         journal["plan_path"],
         "--owner-id",
@@ -1486,7 +1486,7 @@ def run_member_preparation(args: argparse.Namespace, *, operation: str) -> None:
         raise AdapterError("member has no prior session to resume")
     command = [
         sys.executable,
-        str(Path(__file__).resolve().with_name("manage-plan-worktrees.py")),
+        str(Path(__file__).resolve().with_name("manage-task-worktrees.py")),
         operation,
         args.plan,
         "--session-id",

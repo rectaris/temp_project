@@ -1432,8 +1432,8 @@ def require_git_retirement_alignment() -> None:
         "`scripts/retire-merged-worktrees.py",
         "`.project-agent-workflow/scripts/retire-merged-worktrees.py",
     ).replace(
-        "`scripts/manage-plan-worktrees.py",
-        "`.project-agent-workflow/scripts/manage-plan-worktrees.py",
+        "`scripts/manage-task-worktrees.py",
+        "`.project-agent-workflow/scripts/manage-task-worktrees.py",
     ).replace(
         "`scripts/retire-stale-worktree-records.py",
         "`.project-agent-workflow/scripts/retire-stale-worktree-records.py",
@@ -1492,8 +1492,8 @@ def require_parent_worktree_alignment() -> None:
         fail("root and generated parallel-session authority differ")
     if (root_group.stat().st_mode & 0o777) != (template_group.stat().st_mode & 0o777):
         fail("root and generated parallel-session authority modes differ")
-    root_cli = ROOT / "scripts/manage-plan-worktrees.py"
-    template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"
+    root_cli = ROOT / "scripts/manage-task-worktrees.py"
+    template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"
     if root_cli.read_bytes() != template_cli.read_bytes():
         fail("root and generated parent-worktree CLIs differ")
     if (root_cli.stat().st_mode & 0o777) != (template_cli.stat().st_mode & 0o777):
@@ -1512,7 +1512,7 @@ def require_parent_worktree_alignment() -> None:
         "def prepare",
         "select exactly one of a committed active plan or --direct-task",
     ):
-        if marker not in read("scripts/manage-plan-worktrees.py"):
+        if marker not in read("scripts/manage-task-worktrees.py"):
             fail(f"parent-worktree CLI missing safety marker: {marker}")
     guard_text = read("scripts/project_workflow/worktree_guard.py")
     for marker in (
@@ -1540,12 +1540,12 @@ def require_parent_worktree_alignment() -> None:
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
     )
     for marker in (
-        "manage-plan-worktrees.py create",
-        "manage-plan-worktrees.py inspect",
-        "manage-plan-worktrees.py resume",
-        "manage-plan-worktrees.py prepare",
-        "manage-plan-worktrees.py publish",
-        "manage-plan-worktrees.py retire",
+        "manage-task-worktrees.py create",
+        "manage-task-worktrees.py inspect",
+        "manage-task-worktrees.py resume",
+        "manage-task-worktrees.py prepare",
+        "manage-task-worktrees.py publish",
+        "manage-task-worktrees.py retire",
         "--direct-task",
         "does not sandbox an unrestricted parent process",
         "does not isolate host ports",

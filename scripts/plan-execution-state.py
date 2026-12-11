@@ -30,7 +30,7 @@ def _adopted_core_differs(core_path: Path) -> bool:
     """Whether the filesystem core differs from the adopted controller bytes.
 
     Callers that execute this wrapper from the adoption pin (for example
-    manage-plan-worktrees.py and restructure-plan.py) authenticate the
+    manage-task-worktrees.py and restructure-plan.py) authenticate the
     wrapper's Git bytes before running them, and executing the wrapper
     immediately loads the adjacent core. When this checkout's wrapper is
     byte-identical to the adopted one, the core must be identical to the

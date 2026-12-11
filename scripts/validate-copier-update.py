@@ -43,6 +43,7 @@ ALLOWED_TRACKED_DELETIONS = {
     ".agents/skills/sequential-plan-orchestrator/SKILL.md",
     ".project-agent-workflow/scripts/migrate-sequential-plan-worker.py",
     ".project-agent-workflow/scripts/orca-coordinator.py",
+    ".project-agent-workflow/scripts/manage-plan-worktrees.py",
     ".project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ".project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml",
     ".project-agent-workflow/scripts/create-plan.sh",

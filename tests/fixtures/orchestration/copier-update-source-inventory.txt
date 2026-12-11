@@ -24,7 +24,7 @@ template/.project-agent-workflow/scripts/compare-harness-runs.py
 template/.project-agent-workflow/scripts/import-codex-transcript.py
 template/.project-agent-workflow/scripts/plan-execution-state.py
 template/.project-agent-workflow/scripts/parallel-plan-state.py
-template/.project-agent-workflow/scripts/manage-plan-worktrees.py
+template/.project-agent-workflow/scripts/manage-task-worktrees.py
 template/docs/agent/delegation-policy.json.jinja
 template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py
 template/.project-agent-workflow/hooks/semantic_guard_advisory.py

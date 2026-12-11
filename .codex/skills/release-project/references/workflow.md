@@ -38,8 +38,8 @@ When the history and the current criteria do not point at one version — for ex
 Create the bound checkout before changing anything:
 
 ```sh
-python3 scripts/manage-plan-worktrees.py prepare <plan-path>
-python3 scripts/manage-plan-worktrees.py prepare --direct-task <task-id>
+python3 scripts/manage-task-worktrees.py prepare <plan-path>
+python3 scripts/manage-task-worktrees.py prepare --direct-task <task-id>
 ```
 
 Review what is being released:
@@ -104,8 +104,8 @@ This step is local. It performs no remote operation and needs no external author
 Publish the task worktree so the accepted commit reaches the source branch and the temporary branch and checkout are gone:
 
 ```sh
-python3 scripts/manage-plan-worktrees.py publish <plan-path>
-python3 scripts/manage-plan-worktrees.py publish --direct-task <task-id>
+python3 scripts/manage-task-worktrees.py publish <plan-path>
+python3 scripts/manage-task-worktrees.py publish --direct-task <task-id>
 ```
 
 Preparation ends here. Everything below is publication.
@@ -192,7 +192,7 @@ If it passes and a GitHub Release was requested and authorized in step 7, publis
 
 When a previous attempt's outcome is uncertain, read state before writing. Read both the local task state and the remote release state, because an interruption can leave either one half-finished:
 
-- the task worktree and its temporary branch, through `python3 scripts/manage-plan-worktrees.py inspect <plan-path>` or `python3 scripts/manage-plan-worktrees.py inspect --direct-task <task-id>`, which needs that selector and reports whether a resume is pending;
+- the task worktree and its temporary branch, through `python3 scripts/manage-task-worktrees.py inspect <plan-path>` or `python3 scripts/manage-task-worktrees.py inspect --direct-task <task-id>`, which needs that selector and reports whether a resume is pending;
 - the source branch itself, because a publication interrupted after the commit reached it leaves the worktree gone and the commit present, which `inspect` alone does not show;
 - the plan's own lifecycle state, so a plan is not carried forward as if it were still unstarted;
 - `git ls-remote origin` for the exact branch and tag refs, reading the peeled ref for an annotated tag;

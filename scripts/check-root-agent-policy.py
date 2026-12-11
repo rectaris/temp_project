@@ -1558,8 +1558,8 @@ def check_git_retirement_policy() -> None:
         "`.project-agent-workflow/scripts/retire-merged-worktrees.py",
         "`scripts/retire-merged-worktrees.py",
     ).replace(
-        "`.project-agent-workflow/scripts/manage-plan-worktrees.py",
-        "`scripts/manage-plan-worktrees.py",
+        "`.project-agent-workflow/scripts/manage-task-worktrees.py",
+        "`scripts/manage-task-worktrees.py",
     ).replace(
         "`.project-agent-workflow/scripts/retire-stale-worktree-records.py",
         "`scripts/retire-stale-worktree-records.py",
