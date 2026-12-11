@@ -94,7 +94,7 @@ SESSION_SERIAL_PATHS = (
     "scripts/project_workflow/plan_authoring.py",
 )
 SESSION_SERIAL_COMMANDS = (
-    "parallel-plan-state.py", "plan-execution-state.py", "run-parallel-plans.py",
+    "parallel-plan-state.py", "plan-execution-state.py", "execution-state-core.py", "run-parallel-plans.py",
     "run-sandboxed-plan-worker.py", "manage-plan-worktrees.py", "worktree_guard.py",
     "plan_validation_commands.py", "complete-plan.sh", "finalize-active-plan.sh",
     "check-agent-completion.sh", "check-root-agent-policy.py", "planlib.py",
@@ -151,6 +151,7 @@ GROUP_AUTHORITY_DENY_PATHS = (
     "scripts/lint-project-workflow.sh",
     "scripts/plan_validation_commands.py",
     "scripts/plan-execution-state.py",
+    "scripts/execution-state-core.py",
     "scripts/parallel-plan-state.py",
     "scripts/run-sandboxed-plan-worker.py",
     "scripts/run-parallel-plans.py",
@@ -159,6 +160,7 @@ GROUP_AUTHORITY_DENY_PATHS = (
     ".project-agent-workflow/scripts/lint-project-workflow.sh",
     ".project-agent-workflow/scripts/plan_validation_commands.py",
     ".project-agent-workflow/scripts/plan-execution-state.py",
+    ".project-agent-workflow/scripts/execution-state-core.py",
     ".project-agent-workflow/scripts/parallel-plan-state.py",
     ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
     ".project-agent-workflow/scripts/run-parallel-plans.py",

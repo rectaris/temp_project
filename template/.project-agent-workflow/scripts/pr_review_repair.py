@@ -899,7 +899,7 @@ def _accept_canonical(s, args, request, candidate):
     raw = s.intake.object_value(s.intake.decode(initial, strict_utf8=True), "parent execution")
     # Establish the parent-owned policy before canonical code selects adopted modules.
     _accept_policy(s, repository, raw)
-    api = _load(s.scripts / "plan-execution-state.py", "canonical_acceptance")
+    api = _load(s.scripts / "execution-state-core.py", "canonical_acceptance")
     try:
         with contextlib.chdir(repository):
             state = api.read_state(state_path)

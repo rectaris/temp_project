@@ -1963,6 +1963,19 @@ def canonical_serial_publication(
         raise WorktreeError("publication has no supported physical script layout")
     controller_path = str(PurePosixPath(relative).with_name("plan-execution-state.py"))
     raw = git(checkout, "show", f"{control}:{controller_path}").stdout
+    # Stage D-2 (#136): executing the adopted wrapper immediately loads the
+    # adjacent extracted core, so authenticate the physical core against
+    # the same adoption commit before the wrapper bytes run. A pin that
+    # predates the extraction publishes no core and needs none.
+    core_relative = str(PurePosixPath(relative).with_name("execution-state-core.py"))
+    core_rows = [row for row in git(checkout, "ls-tree", "-z", control, "--", core_relative).stdout.split(b"\0") if row]
+    if core_rows:
+        if len(core_rows) != 1 or core_rows[0].split(b" ", 1)[0] not in {b"100644", b"100755"}:
+            raise WorktreeError("adopted execution state core is not a regular Git file")
+        core_file = target / core_relative
+        if (not core_file.is_file()
+                or core_file.read_bytes() != git(checkout, "show", f"{control}:{core_relative}").stdout):
+            raise WorktreeError("physical execution state core differs from its adopted bytes")
     name = "_task_publication_controller"
     previous_module = sys.modules.get(name)
     previous_bytecode = sys.dont_write_bytecode

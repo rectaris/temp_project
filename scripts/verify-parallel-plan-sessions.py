@@ -832,12 +832,12 @@ def authoritative_ledger(state_path: Path, repo: Path) -> dict[str, Any]:
     """Read one execution ledger through its own authoritative reader.
 
     The ledger schema, its event chain and its stopped state are owned by
-    `plan-execution-state.py`. This reads through that reader rather than
+    `execution-state-core.py`. This reads through that reader rather than
     reimplementing a second, weaker authority, and never writes to the ledger.
     """
 
     require_outside_repository(state_path, "execution ledger", repo)
-    reader = Path(__file__).resolve().parent / "plan-execution-state.py"
+    reader = Path(__file__).resolve().parent / "execution-state-core.py"
     if not reader.is_file():
         raise EvidenceError(
             "the authoritative execution ledger reader is missing: "

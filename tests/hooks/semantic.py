@@ -124,7 +124,7 @@ class SemanticGuardAdvisoryTest(unittest.TestCase):
             held = run_hook(SEMANTIC_GUARD, {"hook_event_name": "SessionStart"}, cwd=context.repo)
             self.assertTrue(held["continue"])
             self.assertIn("grants no authority", held["systemMessage"])
-            (context.repo / "scripts/plan-execution-state.py").unlink()
+            (context.repo / "scripts/execution-state-core.py").unlink()
             missing = run_hook(SEMANTIC_GUARD, {"hook_event_name": "Stop"}, cwd=context.repo)
             self.assertTrue(missing["continue"])
             self.assertIn("controller is missing", missing["systemMessage"])

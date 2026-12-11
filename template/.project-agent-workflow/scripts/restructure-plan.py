@@ -3391,6 +3391,20 @@ def repair_controller(control_worktree: Any = None):
         if (read_regular_file(script, "physical repair controller", max_bytes=MAX_REPAIR_JOURNAL_BYTES) != code
                 or bool(script.stat().st_mode & 0o111) != (mode == b"100755")):
             raise RestructureError("physical repair controller differs from its published adoption")
+        # Stage D-2 (#136): executing the adopted wrapper immediately loads
+        # the adjacent extracted core, so authenticate the physical core
+        # against the same adoption pin before the wrapper bytes run. A
+        # pin that predates the extraction publishes no core and needs none.
+        core_entry = repair_published_file(
+            pin, str(PurePosixPath(relative).with_name("execution-state-core.py")), optional=True)
+        if core_entry is not None:
+            core_mode, core_code = core_entry
+            core_script = script.with_name("execution-state-core.py")
+            reject_filesystem_symlinks(core_script, include_target=True)
+            if (read_regular_file(core_script, "physical execution state core",
+                                  max_bytes=MAX_REPAIR_JOURNAL_BYTES) != core_code
+                    or bool(core_script.stat().st_mode & 0o111) != (core_mode == b"100755")):
+                raise RestructureError("physical execution state core differs from its published adoption")
         name = "restructure_repair_controller_" + sha256(os.fsencode(script))[7:23]
         api = ModuleType(name)
         api.__file__ = str(script)

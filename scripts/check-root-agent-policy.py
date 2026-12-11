@@ -876,7 +876,8 @@ def check_sandboxed_worker_fallback() -> None:
         if marker not in runner:
             fail(f"sandboxed plan worker missing model fallback marker: {marker}")
 
-    execution_state = read("scripts/plan-execution-state.py")
+    execution_state = (read("scripts/plan-execution-state.py")
+                       + read("scripts/execution-state-core.py"))
     for marker in (
         '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
         '"authoritative_failure"', '"failure_diagnosis"',
@@ -1678,8 +1679,10 @@ def check_review_turn_zero_contract() -> None:
             '"inherited_turns"',
         ),
         "scripts/plan-execution-state.py": (
-            "review_turn_zero_from_manifest",
             "--review-resource-manifest",
+        ),
+        "scripts/execution-state-core.py": (
+            "review_turn_zero_from_manifest",
         ),
     }
     for relative, markers in required.items():
@@ -2801,7 +2804,8 @@ def check_owner_resolution_boundary() -> None:
                 if marker not in policy:
                     fail(f"{relative} missing stopped-quotation preservation rule: {marker}")
 
-    source = read("scripts/plan-execution-state.py")
+    source = (read("scripts/plan-execution-state.py")
+              + read("scripts/execution-state-core.py"))
     for marker in (
         "owner resolution admits no formal review",
         "owner resolution admits no review route",
