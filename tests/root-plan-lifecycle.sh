@@ -716,6 +716,7 @@ mkdir -p "$transfer/scripts" "$transfer/docs/plan/active" "$transfer/docs/plan/b
   "$transfer_state"
 cp "$root/scripts/complete-plan.sh" "$root/scripts/finalize-active-plan.sh" \
   "$root/scripts/parallel-plan-state.py" "$root/scripts/plan-execution-state.py" \
+  "$root/scripts/execution-state-core.py" \
   "$root/scripts/verify-parallel-plan-sessions.py" "$transfer/scripts/"
 git -C "$transfer" init -q -b main
 git -C "$transfer" config user.email "test@example.invalid"

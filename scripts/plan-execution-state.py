@@ -85,18 +85,25 @@ def _load_execution_state_core() -> ModuleType:
     path = Path(__file__).with_name("execution-state-core.py")
     if _adopted_core_differs(path):
         raise RuntimeError("execution state core differs from the adopted controller bytes")
-    spec = importlib.util.spec_from_file_location("execution_state_core", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("could not load the execution state core")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    # Execute the exact source bytes read here instead of going through
+    # the spec loader: a __pycache__ entry whose timestamp and size match
+    # the source would otherwise make exec_module run cached bytecode
+    # rather than the bytes the adoption check just verified
+    # (dont_write_bytecode prevents cache writes, not cache reads). This
+    # also preserves the previous boundary, where the combined controller
+    # was always executed from its verified Git bytes.
+    raw = path.read_bytes()
+    module = ModuleType("execution_state_core")
+    module.__file__ = str(path)
+    module.__package__ = ""
+    sys.modules[module.__name__] = module
     # The core is loaded at import time, before dispatch can set its usual
     # bytecode guards; a __pycache__ directory beside the controller would
     # otherwise appear as an undeclared new file in staged-tree checks.
     previous = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
-        spec.loader.exec_module(module)
+        exec(compile(raw, str(path), "exec"), module.__dict__)
     finally:
         sys.dont_write_bytecode = previous
     return module
