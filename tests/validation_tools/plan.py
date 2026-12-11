@@ -2928,6 +2928,28 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             module.lint_plan_index()
 
+    def test_generated_lint_treats_absent_plan_indexes_as_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
+            module = self.load_generated_plan_module(
+                root, scripts, "lint-plan-docs.py", "index_lint_absent"
+            )
+            # Stage D-3 (#136) retired the shipped plan indexes, and the
+            # update validator classifies their deletion as safe, so the
+            # retained linter must treat an absent index as an empty one.
+            (root / "docs/plan/checked.md").unlink()
+            module.lint_checked_index()
+            module.lint_replanned_index()
+            (root / "docs/plan/plan.md").unlink()
+            module.lint_plan_index()
+            # A present index keeps full validation.
+            (root / "docs/plan/checked.md").write_text(
+                "not a checked index\n", encoding="utf-8"
+            )
+            with self.assertRaises(SystemExit):
+                module.lint_checked_index()
+
     def test_generated_lint_rejects_duplicate_plan_ids(self) -> None:
         def build(root: Path, extra_paths: list[str], module_name: str):
             scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
@@ -4418,6 +4440,47 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     "scripts/check-agent-completion.sh",
                     legacy_bridge_root=repo,
                 )
+
+    def test_template_validation_command_tables_name_only_installed_helpers(self) -> None:
+        module = load_module(PLAN_COMMAND_MODULES[1], "template_command_table_targets")
+        template_scripts = ROOT / "template/.project-agent-workflow/scripts"
+        managed_tables = (
+            module.PYTHON_SCRIPT_ARGUMENTS,
+            module.PYTHON_ISOLATED_SCRIPT_ARGUMENTS,
+            module.SHELL_SCRIPT_ARGUMENTS,
+            module.DIRECT_SCRIPT_ARGUMENTS,
+        )
+        for table in managed_tables:
+            for managed in table:
+                if not managed.startswith(".project-agent-workflow/"):
+                    continue
+                with self.subTest(managed=managed):
+                    self.assertTrue((ROOT / "template" / managed).is_file(), managed)
+        # A verified legacy bridge also requires the managed counterpart of
+        # every bridgeable alias to exist in the template (batch D3-B6).
+        legacy_tables = (
+            module.LEGACY_PYTHON_SCRIPT_ARGUMENTS,
+            module.LEGACY_SHELL_SCRIPT_ARGUMENTS,
+            module.LEGACY_DIRECT_SCRIPT_ARGUMENTS,
+        )
+        for table in legacy_tables:
+            for legacy in table:
+                with self.subTest(legacy=legacy):
+                    self.assertTrue(
+                        (template_scripts / Path(legacy).name).is_file(), legacy
+                    )
+
+    def test_template_planning_docs_route_keeps_the_parent_required_specs(self) -> None:
+        index = (
+            ROOT / "template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja"
+        ).read_text(encoding="utf-8")
+        block = index.split("  planning_docs:\n", 1)[1].split("\n  work_log:", 1)[0]
+        required = block.split("    required:\n", 1)[1].split("    conditional:", 1)[0]
+        # Existing plan manifests enumerate the parent revision's required
+        # specifications; the route must not retroactively require a spec
+        # they could not have listed (batch D3-B6).
+        self.assertIn("SPEC_PLAN_WORKFLOW.md", required)
+        self.assertNotIn("SPEC_WORK_LOG.md", required)
 
     def test_run_plan_rejects_checked_archive_before_execution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

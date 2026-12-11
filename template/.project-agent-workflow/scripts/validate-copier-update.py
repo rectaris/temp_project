@@ -29,10 +29,12 @@ ALLOWED_TRACKED_DELETIONS = {
     # batch D3-B5 restored them to the template as the preserved-plan
     # transitions the completion gate directs to, so an update to this
     # template no longer deletes them from generated projects.
+    # format-plan-docs.py and format-plan-docs.sh are not listed either:
+    # batch D3-B6 restored them to the template because the retained
+    # legacy-bridge verification requires the managed formatter to exist
+    # for v0-adopted projects with preserved open plans.
     ".agents/skills/plan-archive/SKILL.md",
     ".project-agent-workflow/scripts/create-plan.sh",
-    ".project-agent-workflow/scripts/format-plan-docs.py",
-    ".project-agent-workflow/scripts/format-plan-docs.sh",
     ".project-agent-workflow/scripts/next-plan-id.sh",
     ".project-agent-workflow/scripts/plan_overview.py",
     ".project-agent-workflow/scripts/promote-plan.sh",

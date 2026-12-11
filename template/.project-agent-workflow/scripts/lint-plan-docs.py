@@ -87,8 +87,10 @@ def next_id() -> str:
 
 
 def lint_plan_index() -> None:
+    # Stage D-3 (#136) retired the shipped plan indexes: an absent index is
+    # an empty index, not a defect. A present index is fully validated.
     if not PLAN.is_file():
-        fail("missing docs/plan/plan.md")
+        return
     try:
         rows = planlib.parse_active_index(planlib.read_active_index(PLAN))
     except planlib.ActiveIndexError as exc:
@@ -108,6 +110,8 @@ def lint_plan_index() -> None:
 
 
 def lint_checked_index() -> None:
+    if not planlib.CHECKED.is_file():
+        return
     try:
         planlib.validate_checked_index(ROOT)
     except planlib.CheckedIndexError as exc:
@@ -116,7 +120,7 @@ def lint_checked_index() -> None:
 
 def lint_replanned_index() -> None:
     if not REPLANNED.is_file():
-        fail("missing docs/plan/replanned.md")
+        return
     text = REPLANNED.read_text(encoding="utf-8")
     if not text.startswith("# Replanned Plan Index\n"):
         fail("docs/plan/replanned.md must start with '# Replanned Plan Index'")

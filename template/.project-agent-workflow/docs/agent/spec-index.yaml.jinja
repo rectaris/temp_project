@@ -39,10 +39,8 @@ task_types:
     summary: Existing plan files kept as pre-migration history (indexes, active tasks, backlog, checked archives, handoff docs, plan README files), or repo instructions. New development work is recorded under the work_log task type, not as a new plan.
     required:
       - .project-agent-workflow/docs/agent/SPEC_DEVELOPMENT_FLOW.md
-      - .project-agent-workflow/docs/agent/SPEC_WORK_LOG.md
+      - .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
     conditional:
-      - path: .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
-        when: an existing plan file's lifecycle is itself in scope.
       - path: .project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md
         when: raw agent logs, run manifests, .agent-logs, .agent-artifacts, or plan-linked run evidence are in scope.
       - path: .project-agent-workflow/docs/agent/SPEC_CONTEXT_COMPRESSION.md
