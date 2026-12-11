@@ -82,7 +82,14 @@ def require_plan_execution_state_alignment(
         fail("plan execution state root/template scripts differ")
     if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
         fail("plan execution state root/template script modes differ")
-    execution_state_text = root_execution_state.read_text(encoding="utf-8")
+    root_core = root / "scripts/execution-state-core.py"
+    template_core = root / "template/.project-agent-workflow/scripts/execution-state-core.py"
+    if root_core.read_bytes() != template_core.read_bytes():
+        fail("execution state core root/template scripts differ")
+    if (root_core.stat().st_mode & 0o777) != (template_core.stat().st_mode & 0o777):
+        fail("execution state core root/template script modes differ")
+    execution_state_text = (root_execution_state.read_text(encoding="utf-8")
+                            + root_core.read_text(encoding="utf-8"))
     for marker in (
         '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
         '"authoritative_failure"', '"failure_diagnosis"',

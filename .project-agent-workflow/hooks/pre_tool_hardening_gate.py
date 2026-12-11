@@ -299,8 +299,18 @@ def _file_edit_guard_module(cwd: Path):
             return guard_module(cwd)
 
     suffix = str(abs(hash(root)))
-    controller_relative = (".project-agent-workflow/scripts/plan-execution-state.py"
-                           if relative.startswith(".project-agent-workflow/") else "scripts/plan-execution-state.py")
+    # The necessity core moved out of the plan controller in stage D-2.
+    # Adoption pins recorded before the move name a commit whose tree has
+    # only the combined controller, so resolve whichever file the pinned
+    # tree actually publishes, preferring the extracted core.
+    controller_relative = next((candidate for candidate in (
+        ".project-agent-workflow/scripts/execution-state-core.py"
+        if relative.startswith(".project-agent-workflow/") else "scripts/execution-state-core.py",
+        ".project-agent-workflow/scripts/plan-execution-state.py"
+        if relative.startswith(".project-agent-workflow/") else "scripts/plan-execution-state.py",
+    ) if object_bytes(pin, candidate, optional=True) is not None), None)
+    if controller_relative is None:
+        raise GuardUnavailable("published file-edit startup controller is missing")
     controller = module_from(pin, controller_relative, "file_edit_startup_controller_" + suffix)
     with chdir(root):
         published = controller.necessity_policy("docs/agent/delegation-policy.json", source, adopted=True)

@@ -80,7 +80,7 @@ def inventory(scripts: Path) -> tuple:
     paths += [common + name for name in ("pr_review_repair.py", "pr_review_intake.py",
               "parent_authority.py", "process_runtime.py", "native_review_execution.py", "worker_backends.py",
               "worktree_guard.py", "repair_validation.py")]
-    paths += [prefix + name for name in ("plan-execution-state.py", "check-agent-log-manifest.py",
+    paths += [prefix + name for name in ("execution-state-core.py", "check-agent-log-manifest.py",
               "plan_validation_commands.py", "restructure-plan.py", "parallel-plan-state.py")]
     paths += ([prefix + "agent_log_manifest.py", ".project-agent-workflow/docs/agent/spec-index.yaml"]
               if installed else ["template/.project-agent-workflow/scripts/agent_log_manifest.py",

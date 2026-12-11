@@ -1823,12 +1823,12 @@ def require_plan_admission_alignment() -> None:
         if marker not in restructure:
             fail(f"plan restructuring missing schema-4 admission marker: {marker}")
     for source in (
-        "scripts/plan-execution-state.py",
+        "scripts/execution-state-core.py",
         "scripts/run-sandboxed-plan-worker.py",
     ):
         if "INDEPENDENT_REVIEW_LIMIT = 2" not in read(source):
             fail(f"{source} must fix the run-wide independent review limit at two")
-    ledger = read("scripts/plan-execution-state.py")
+    ledger = read("scripts/execution-state-core.py")
     for marker in (
         "MAX_CORRECTIONS = INDEPENDENT_REVIEW_LIMIT - 1",
         "MAX_PARENT_REMEDIATIONS = INDEPENDENT_REVIEW_LIMIT - 1",
@@ -1843,8 +1843,11 @@ def require_plan_admission_alignment() -> None:
         fail("sandboxed plan worker must derive its correction budget from the review limit")
     # These finite constants verify historical schemas, not prospective ceilings.
     prospective = read("template/.project-agent-workflow/scripts/plan-execution-state.py")
-    if ledger != prospective:
+    if read("scripts/plan-execution-state.py") != prospective:
         fail("execution controller root/template scripts differ")
+    prospective_core = read("template/.project-agent-workflow/scripts/execution-state-core.py")
+    if ledger != prospective_core:
+        fail("execution state core root/template scripts differ")
     for marker in ("NECESSITY_SCHEMA_VERSION = 8", "def necessity_dispatch", "def necessity_read_state",
                    "def necessity_current_work", "def necessity_require_completion"):
         if marker not in ledger:
@@ -2994,8 +2997,10 @@ def require_review_turn_zero_contract() -> None:
             "ReviewPacketStart",
         ),
         "template/.project-agent-workflow/scripts/plan-execution-state.py": (
-            "review_turn_zero_from_manifest",
             "--review-resource-manifest",
+        ),
+        "template/.project-agent-workflow/scripts/execution-state-core.py": (
+            "review_turn_zero_from_manifest",
         ),
     }
     for relative, markers in required.items():
