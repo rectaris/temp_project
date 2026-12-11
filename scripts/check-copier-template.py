@@ -1628,7 +1628,6 @@ def require_shared_human_report_boundary() -> None:
 
 
 PLAN_WORKFLOW_ALIGNED_SECTIONS = (
-    "Active Plan Index",
     "Plan Admission Contract",
     "Implementation Tiers",
     "Parallel Execution Groups",
@@ -1806,12 +1805,6 @@ def require_plan_admission_alignment() -> None:
     for marker in ("--check-admission", "--render-admission"):
         if marker not in lint:
             fail(f"generated plan lint missing admission option: {marker}")
-    for source in (
-        "template/.project-agent-workflow/scripts/create-plan.sh",
-        "template/.project-agent-workflow/scripts/promote-plan.sh",
-    ):
-        if "--check-admission" not in read(source):
-            fail(f"{source} must enforce the plan admission contract")
     restructure = read("scripts/restructure-plan.py")
     for marker in (
         "OWNER_CONTINUATION_SCHEMA_VERSIONS = {4}",
@@ -3447,30 +3440,17 @@ def require_namespaced_reference_paths() -> None:
 
     planning = read("references/planning.md")
     planning_required = (
-        "`.project-agent-workflow/scripts/create-plan.sh active <slug>`",
-        "`.project-agent-workflow/scripts/create-plan.sh backlog <slug>`",
-        "`.project-agent-workflow/scripts/promote-plan.sh docs/plan/backlog/NNN-slug.md`",
-        "`.project-agent-workflow/scripts/complete-plan.sh docs/plan/active/NNN-slug.md`",
-        "`.project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`",
         "`.project-agent-workflow/scripts/check-agent-completion.sh`",
         "`.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`",
         "`.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`",
         "`.project-agent-workflow/scripts/lint-plan-docs.py`",
         "`.project-agent-workflow/scripts/lint-plan-docs.sh`",
-        "`.project-agent-workflow/scripts/format-plan-docs.py`",
-        "`.project-agent-workflow/scripts/format-plan-docs.sh --check`",
-        "`.project-agent-workflow/scripts/search-plan-archive.py --text <term>`",
     )
     for marker in planning_required:
         if marker not in planning:
             fail(f"references/planning.md missing managed path marker: {marker}")
 
     planning_forbidden = (
-        "`scripts/create-plan.sh active <slug>`",
-        "`scripts/create-plan.sh backlog <slug>`",
-        "`scripts/promote-plan.sh docs/plan/backlog/NNN-slug.md`",
-        "`scripts/complete-plan.sh docs/plan/active/NNN-slug.md`",
-        "`scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`",
         "`scripts/check-agent-completion.sh`",
         "`scripts/select-task-context.sh docs/plan/active/NNN-slug.md`",
         "`scripts/clean-handoffs.sh --dry-run`",
@@ -3488,7 +3468,6 @@ def require_namespaced_reference_paths() -> None:
         "`.project-agent-workflow/scripts/security-static-check.py`: scans common high-signal static risks.",
         "`.project-agent-workflow/scripts/skillspector-scan.sh`: optional NVIDIA SkillSpector wrapper for AI agent skill scans.",
         "`.project-agent-workflow/scripts/structure-map.py --check`: verifies basic agent workflow structure.",
-        "`.project-agent-workflow/scripts/format-plan-docs.py --check`: verifies plan Markdown whitespace.",
     )
     for marker in validation_required:
         if marker not in validation:
@@ -3499,7 +3478,6 @@ def require_namespaced_reference_paths() -> None:
         "`scripts/security-static-check.py`: scans common high-signal static risks.",
         "`scripts/skillspector-scan.sh`: optional NVIDIA SkillSpector wrapper for AI agent skill scans.",
         "`scripts/structure-map.py --check`: verifies basic agent workflow structure.",
-        "`scripts/format-plan-docs.py --check`: verifies plan Markdown whitespace.",
     )
     for marker in validation_forbidden:
         if marker in validation:
@@ -3997,7 +3975,6 @@ def require_completion_gate_distribution() -> None:
     for marker in (
         '      - ".githooks/**"',
         '      - ".github/hooks/**"',
-        "sh .project-agent-workflow/scripts/check-agent-completion.sh --plans-only",
     ):
         if marker not in generated_workflow:
             fail(f"generated workflow missing completion-gate marker: {marker}")

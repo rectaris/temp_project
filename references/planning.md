@@ -71,13 +71,8 @@ Prefer English for manifest values and operational detail so agents can parse pl
 
 ## Lifecycle Scripts
 
-Generated repositories may include local-only plan lifecycle helpers:
+Generated repositories may include local-only plan lifecycle helpers. The plan-document helpers (creation, completion, promotion, shelving, plan-document lint/format, plan overview, and the frozen-archive search) were removed in stage D-3 (#136); new work is recorded as an Issue, a pull request, and a work-log record instead:
 
-- `.project-agent-workflow/scripts/create-plan.sh active <slug>`
-- `.project-agent-workflow/scripts/create-plan.sh backlog <slug>`
-- `.project-agent-workflow/scripts/promote-plan.sh docs/plan/backlog/NNN-slug.md`
-- `.project-agent-workflow/scripts/complete-plan.sh docs/plan/active/NNN-slug.md`
-- `.project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`
 - `.project-agent-workflow/scripts/restructure-plan.py <specification.json>`
 - `.project-agent-workflow/scripts/restructure-plan.py --verify`
 - `.project-agent-workflow/scripts/check-agent-completion.sh`
@@ -85,8 +80,5 @@ Generated repositories may include local-only plan lifecycle helpers:
 - `.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`
 - `.project-agent-workflow/scripts/lint-plan-docs.py`
 - `.project-agent-workflow/scripts/lint-plan-docs.sh`
-- `.project-agent-workflow/scripts/format-plan-docs.py`
-- `.project-agent-workflow/scripts/format-plan-docs.sh --check`
-- `.project-agent-workflow/scripts/search-plan-archive.py --text <term>`
 
 These helpers must remain local-only. External issue or memory sync belongs in an optional module.

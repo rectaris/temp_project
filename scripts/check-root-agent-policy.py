@@ -128,8 +128,6 @@ REQUIRED_ROOT_FILES = [
     ".codex/skills/mcp-ops/SKILL.md",
     ".codex/skills/mcp-ops/agents/openai.yaml",
     ".codex/skills/mcp-ops/references/provider-call-execution-context.md",
-    ".codex/skills/plan-archive/SKILL.md",
-    ".codex/skills/plan-archive/agents/openai.yaml",
     ".codex/skills/sequential-plan-orchestrator/SKILL.md",
     ".codex/skills/sequential-plan-orchestrator/agents/openai.yaml",
     ".codex/skills/write-for-reader/SKILL.md",
@@ -195,7 +193,6 @@ REUSABLE_SKILLS = (
     "linear-ops",
     "mcp-ops",
     "natural-japanese",
-    "plan-archive",
     "sequential-plan-orchestrator",
     "write-for-reader",
 )
@@ -1711,8 +1708,6 @@ def check_namespaced_documentation_targets() -> None:
     planning = read("references/planning.md")
     planning_required = (
         "`.project-agent-workflow/scripts/check-agent-completion.sh`",
-        "`.project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`",
-        "`.project-agent-workflow/scripts/search-plan-archive.py --text <term>`",
     )
     for marker in planning_required:
         if marker not in planning:
@@ -1724,7 +1719,6 @@ def check_namespaced_documentation_targets() -> None:
     validation_required = (
         "`.project-agent-workflow/scripts/validate-changes.py`: selects validation commands from staged or unstaged paths.",
         "`.project-agent-workflow/scripts/security-static-check.py`: scans common high-signal static risks.",
-        "`.project-agent-workflow/scripts/format-plan-docs.py --check`: verifies plan Markdown whitespace.",
     )
     for marker in validation_required:
         if marker not in validation:

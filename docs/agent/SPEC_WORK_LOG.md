@@ -9,6 +9,8 @@ Before that migration, the Issue, pull request, and completion-record practices 
 It does not change the plan workflow that the template ships to generated projects, and it does not change the lifecycle of existing plan files.
 Existing checked plans stay readable as the historical record, and an active plan whose acceptance procedure is already in progress keeps its existing procedure until that procedure ends.
 
+Tier classification (Implementation Tiers in `docs/agent/SPEC_PLAN_WORKFLOW.md`) still applies to new root work for the small-work exception in this specification and for review depth; it no longer creates a plan artifact for new work.
+
 ## Purpose
 
 The numbered plans existed to keep the complete development process log inside the repository.
