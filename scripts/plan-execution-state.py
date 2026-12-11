@@ -26,6 +26,53 @@ from typing import Any
 
 
 
+def _adopted_core_differs(core_path: Path) -> bool:
+    """Whether the filesystem core differs from the adopted controller bytes.
+
+    Callers that execute this wrapper from the adoption pin (for example
+    manage-plan-worktrees.py and restructure-plan.py) authenticate the
+    wrapper's Git bytes before running them, and executing the wrapper
+    immediately loads the adjacent core. When this checkout's wrapper is
+    byte-identical to the adopted one, the core must be identical to the
+    adopted core too, so a modified core cannot run before
+    necessity_verify_control gets a chance to check it. Contexts without
+    an adoption pin, with a pin that predates the extraction, or with a
+    candidate wrapper that differs from the pin keep the previous
+    behaviour; necessity_verify_control remains the gate there.
+    """
+    try:
+        wrapper = Path(__file__)
+        completed = subprocess.run(
+            ["git", "-C", str(wrapper.parent), "rev-parse", "--show-toplevel"],
+            check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if completed.returncode != 0:
+            return False
+        root = Path(completed.stdout.decode("utf-8", "strict").strip()).resolve()
+        policy = json.loads(
+            (root / "docs" / "agent" / "delegation-policy.json").read_text(encoding="utf-8"))
+        if not isinstance(policy, dict):
+            return False
+        pin = policy.get("controller_adoption_commit")
+        if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{40}", pin) is None:
+            return False
+
+        def adopted_blob(relative: str) -> bytes | None:
+            shown = subprocess.run(
+                ["git", "-C", str(root), "show", f"{pin}:{relative}"],
+                check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            return shown.stdout if shown.returncode == 0 else None
+
+        adopted_core = adopted_blob(core_path.resolve().relative_to(root).as_posix())
+        if adopted_core is None:
+            return False
+        adopted_wrapper = adopted_blob(wrapper.resolve().relative_to(root).as_posix())
+        if adopted_wrapper is None or wrapper.read_bytes() != adopted_wrapper:
+            return False
+        return core_path.read_bytes() != adopted_core
+    except Exception:
+        return False
+
+
 def _load_execution_state_core() -> ModuleType:
     """Load the plan-independent execution state core (stage D-2, Issue #136).
 
@@ -36,6 +83,8 @@ def _load_execution_state_core() -> ModuleType:
     as a module keep working unchanged.
     """
     path = Path(__file__).with_name("execution-state-core.py")
+    if _adopted_core_differs(path):
+        raise RuntimeError("execution state core differs from the adopted controller bytes")
     spec = importlib.util.spec_from_file_location("execution_state_core", path)
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load the execution state core")
@@ -361,7 +410,39 @@ main = _EXECUTION_STATE_CORE.main
 for _core_name in vars(_EXECUTION_STATE_CORE):
     if not _core_name.startswith("__") and _core_name not in globals():
         raise RuntimeError(f"execution state core name is not re-exported: {_core_name}")
+_CORE_MODULE = _EXECUTION_STATE_CORE
 del _core_name, _EXECUTION_STATE_CORE
+
+
+class _ReexportingModule(ModuleType):
+    """Mirror assignments to re-exported core names into the core module.
+
+    Before the stage D-2 extraction, every controller function shared one
+    module namespace, so a caller (a test, or a generated actor script)
+    that replaced a controller attribute changed what the internal calls
+    resolved. Core functions now resolve names in the core module's
+    namespace, so an assignment to a name the core also defines is
+    mirrored into the core; internal core calls then observe the same
+    replacement the combined module would have shown them.
+    """
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        core = self.__dict__.get("_CORE_MODULE")
+        if core is not None and name in core.__dict__:
+            setattr(core, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        core = self.__dict__.get("_CORE_MODULE")
+        super().__delattr__(name)
+        if core is not None and name in core.__dict__:
+            delattr(core, name)
+
+
+_own_module = sys.modules.get(__name__)
+if _own_module is not None:
+    _own_module.__class__ = _ReexportingModule
+del _own_module
 SESSION_CHECKPOINT_SCHEMA_VERSION = 2
 CONTINUATION_AUTHORIZATION_SCHEMA_VERSION = 1
 OWNER_RESOLUTION_AUTHORIZATION_SCHEMA_VERSION = 4

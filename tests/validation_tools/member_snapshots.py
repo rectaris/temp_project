@@ -61,7 +61,8 @@ class MemberSnapshotsTest(unittest.TestCase):
                 for token in command.split():
                     if "/" in token and not (self.repo / token).exists():
                         self.write(token, b"# offline reference fixture; never executed\n")
-        for relative in ("scripts/plan-execution-state.py", "scripts/plan_validation_commands.py",
+        for relative in ("scripts/plan-execution-state.py", "scripts/execution-state-core.py",
+                         "scripts/plan_validation_commands.py",
                          "template/.project-agent-workflow/scripts/planlib.py"):
             self.write(relative, (ROOT / relative).read_bytes())
         self.run_git("add", ".")
