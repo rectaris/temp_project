@@ -1668,15 +1668,15 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
                 "member-ready",
                 ("AGENTS.md", "template/AGENTS.md.jinja",
                  "template/.project-agent-workflow/AGENTS.md.jinja",
-                 "docs/agent/SPEC_PLAN_WORKFLOW.md",
-                 "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+                 "docs/agent/SPEC_PRESERVED_PLANS.md",
+                 "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
                  "references/orchestration.md",
                  "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"),
             ),
             (
                 "closes member writing",
-                ("docs/agent/SPEC_PLAN_WORKFLOW.md",
-                 "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"),
+                ("docs/agent/SPEC_PRESERVED_PLANS.md",
+                 "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"),
             ),
         ):
             for source in sources:
