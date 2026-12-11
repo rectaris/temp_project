@@ -1,43 +1,5 @@
 # Plan Workflow
 
-## Development Recording
-
-- New development work in a generated project is not recorded as a numbered plan. Record it as an Issue, a pull request, and a completion record under `docs/work-log/`, following `.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md`.
-- The plan workflow in the rest of this specification governs existing plan files (active, backlog, checked, replanned, and shelved), which are the pre-migration record. Do not create new numbered plans as the standard entrance for new work.
-- Existing active plans keep their lifecycle until they finish, stop, or are converted to an Issue. A converted plan is frozen: its state and remaining work are tracked in the corresponding Issue, and no new execution starts from the plan file.
-- Tier classification (Implementation Tiers) still applies to new work for the small-work exception in `.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md` and for review depth; it no longer creates a plan artifact for new work.
-
-## Files
-
-- `docs/plan/plan.md`: short active-work index.
-- `docs/plan/active/*.md`: open executable tasks, including started tasks that are explicitly deferred while an unresolved condition remains.
-- `docs/plan/backlog/*.md`: future or condition-waiting work.
-- `docs/plan/checked.md`: completed-work index.
-- `docs/plan/checked/YYYY/MM/01-15/*.md`: durable completion records completed in the first half of a month.
-- `docs/plan/checked/YYYY/MM/16-31/*.md`: durable completion records completed in the second half of a month.
-- `docs/plan/replanned/YYYY/MM/01-15/*.md` and `16-31/*.md`: historical records of plans replaced by an accepted restructuring contract; these records are not completion evidence.
-- `docs/plan/replanned/contracts/*.json`: exact requirement-preservation and successor-mapping contracts for restructured plans.
-- `docs/plan/handoffs/`: temporary transfer queue.
-- `docs/plan/README.md`: human-facing plan overview.
-- `docs/plan/backlog/README.md`: human-facing backlog overview.
-- `docs/plan/handoffs/README.md`: human-facing handoff overview.
-
-## Active Plan Index
-
-- Write `docs/plan/plan.md` in exactly one of two representations. The empty index is the `# Active Plan` title, one blank line, and `No active development items.`, closed by one trailing newline. The populated index is the same title, one blank line, the actual-tab `id path status` header, and one or more actual-tab rows, closed by one trailing newline.
-- Treat every other nonempty document as invalid. Literal backslash-t text, a blank file, a header without rows, rows without the header, content before or after the selected representation, repeated empty markers, and an empty marker mixed with a header or a row are rejected, never read as an empty index.
-- Validate each row for a three-digit id, a normalized active plan path, an id that matches its file name, an allowed status, and unique ids and paths. A reader that resolves the repository also requires the referenced plan file and a manifest status equal to the row status.
-- Parse the complete index before the first repository mutation of a create, promotion, status-change, completion, finalization, or restructuring operation. Report the first concrete fault and leave plan, index, archive, and checked-index bytes unchanged.
-- Never auto-repair or partially parse an invalid index. A canonical writer accepts fully parsed rows only and emits the single canonical representation of its row set.
-
-## Agent Log Boundary
-
-- Keep `docs/plan` as the durable summary, decision, validation, and follow-up record.
-- Do not store raw agent logs, full command transcripts, large stdout/stderr captures, or compression transcripts inside plan files.
-- If log evidence matters, record the run id, manifest path, short summary, and relevant excerpt path.
-- Treat `.agent-logs/` runs referenced from `docs/plan` as pinned local evidence.
-- Use `SPEC_AGENT_LOGGING.md` and `SPEC_CONTEXT_COMPRESSION.md` when raw logs, run manifests, or large compressed views are in scope.
-
 ## README Boundary
 
 - Keep README files human-facing.
@@ -53,16 +15,6 @@
 - After the direction is settled, record only final accepted decisions in the active plan.
 - Skip the preflight for small, mechanical, or already-determined changes.
 
-## Active Plan Authoring
-
-- Write active plans as executable instructions for the next agent.
-- Prefer English for operational sections, implementation instructions, task lists, file paths, validation notes, and manifest values.
-- Use Japanese only for user-facing summaries, `checked_summary_ja`, domain terms, quoted user requirements, or tasks whose scope is Japanese prose.
-- Record final accepted decisions in `## Decisions`.
-- Do not store alternatives, recommendation matrices, debate transcripts, or long rationale blocks in active plans.
-- Put detailed option analysis in chat, raw logs, handoff research artifacts, dedicated decision artifacts, or `.agent-artifacts/decision-audits/`.
-- Keep enough context for implementation and validation without preserving the full discussion that produced the plan.
-
 ## Plan Admission Contract
 
 A numbered plan is implementation-start authorization. Admission decides whether that authorization may be granted, and it is checked before the plan becomes an active implementation instruction.
@@ -77,21 +29,6 @@ A numbered plan is implementation-start authorization. Admission decides whether
 - Do not add the admission fields to the globally required manifest field set. Pre-policy active, backlog, checked, replanned, and shelved plans stay readable without a migration, because admission is enforced at the creation, promotion, and reconstruction boundaries instead of by changing historical bytes.
 - Light Tier 1 admission: a numbered Tier 1 plan that satisfies every light-boundary condition in Implementation Tiers is admitted on a reduced field set. It declares `plan_purpose`, `primary_invariant`, `write_scope`, exactly one `acceptance` item, and `focused_validation`, and it omits `feasibility_evidence`, `completion_conditions`, `completion_witness_map`, and `validation_witness_map`. Absence of an omitted field is not an admission defect for such a plan, and no digest or witness map is derived for it. Every other numbered plan keeps the full admission field set above.
 - For a light Tier 1 plan, `required_specs` names only the specifications the change directly touches. The full route-derived enumeration stays required for every other plan.
-
-## Checked Authoring Input
-
-A plan file is a rendering of one authoring input, not a document assembled by hand. The input is a single UTF-8 JSON object of at most 256 KiB that names, with explicit identifiers, every requirement the plan serves, the write paths it may touch, the completion conditions it must establish, the acceptance items it inherits, and the witness command claimed for each condition and each acceptance item. A light Tier 1 input is the one exception: it names no completion conditions and claims no witness command for its single acceptance item, because the plan it renders carries neither; it declares its `focused_validation` commands directly instead of deriving them from witnesses.
-
-- Author a plan with `.project-agent-workflow/scripts/create-plan.sh`. It renders through `.project-agent-workflow/scripts/plan_authoring.py`, the shared library that also serves the template repository, so the two plan schemas differ only in the fields they emit.
-- `check` reads the input, reports the complete requirement-to-scope-to-condition-to-witness correspondence with every derived digest, and performs no repository write. `write` accepts the digest that `check` printed and refuses to render when the input bytes have changed since they were checked, so the rendered plan is always the plan that was reviewed.
-- Every requirement claims at least one write path, at least one completion condition, and at least one acceptance item, and every declared write path, completion condition, and acceptance item is claimed by exactly one requirement. An unclaimed entry and a doubly claimed entry are both refused, so `write_scope`, `focused_validation`, `completion_witness_map`, and `validation_witness_map` are derived from the same coverage rather than restated. For a light Tier 1 input, a requirement claims at least one write path and at least one acceptance item and no completion conditions, every declared write path and acceptance item is claimed by exactly one requirement, and `write_scope` and the declared `focused_validation` are the whole derivation.
-- All digests are derived from the input text. A caller-supplied `condition_sha256` or `acceptance_sha256` is refused, because a plan whose digests can be asserted rather than computed cannot bind its own conditions.
-- The check is deterministic and structural. It proves references, bounds, uniqueness, and derived digests; it never decides whether a witness command establishes the condition it is claimed for. The report states that boundary, and its `claimed-witness-behavior` lines are caller text that still requires human or reviewer judgment. Two inputs that differ only in claim wording therefore reach the same structural decision.
-- Rendering reads the active plan index before it writes, and a malformed index stops the operation with no plan file and no index change. When the index write fails after the plan file exists, the plan file is removed, so a rendered plan and its index row appear together or not at all.
-- The argument interface is preserved as a conversion. The legacy arguments are converted into the same checked input, so the older interface gains the same digest binding and produces the same bytes it produced before. Which interface produced an input is a parameter of the conversion, never a field of the input, so a hand-written input cannot claim the legacy relaxations; only a converted input may carry placeholders, and only in the sections the legacy interface never populated.
-- The conversion narrows the argument interface in two recorded ways, because both previously produced a plan the repository would reject later. A `--write-scope` value that is absolute, repeated, or otherwise not a repository-relative path is refused, and both plan titles are bounded at 400 bytes and stripped of surrounding whitespace rather than rendered into a trailing-whitespace line.
-- A declared write path, context file, or target JSON path whose existing components include a symlink is refused, because the declared path and the path actually written would otherwise be two different locations and the checked scope would not bound the write.
-- Root authoring requires `primary_invariant`. Generated structured input may supply that same explicit bounded single-line value optionally; render it only when supplied and preserve absent-field output. Prospective execution still requires exactly one matching declared invariant. A light Tier 1 input requires `primary_invariant` in either profile, because the invariant is one of the four items a light plan carries. Keep the value in the checked authoring input rather than appending an unrendered field or inferring execution authority from generation.
 
 ## Implementation Tiers
 
@@ -735,38 +672,6 @@ Decompose the coupled reconstruction requirement into these seven clauses. The u
 - `bounded_dependent_rebinding`: a live dependent rebinding changes only exact authorized reference tokens in permitted fields and is appended to the immutable rebind record chain.
 - `historical_preservation`: existing contract bytes, acceptance items, write scopes, and validation authority stay unchanged for every affected and unaffected plan.
 - `predecessor_graph_preservation`: the complete active predecessor graph stays resolvable, acyclic, and free of stale, cross-id, or dangling edges after the transaction.
-
-## Handoff Queue
-
-- Use direct prompts for short-lived helper tasks whose result can be consumed immediately.
-- Use `docs/plan/handoffs/<plan-id>-<slug>/` only for staged transfer, cross-session continuity, write-capable work, or structured review.
-- Each handoff directory should contain `request.md`; use `result.json` for implementation metadata and `findings.md` for review or research output when useful.
-- Assign parallel handoffs only when write scopes do not overlap.
-- Preserve durable decisions, validation outcomes, and fallback impact in the active or checked plan before cleaning handoff directories.
-
-## Lifecycle Commands
-
-- Next plan id: `python3 .project-agent-workflow/scripts/lint-plan-docs.py --next-id`
-- Next plan id wrapper: `.project-agent-workflow/scripts/next-plan-id.sh`
-- Create plan: `.project-agent-workflow/scripts/create-plan.sh active <slug>`
-- Promote backlog: `.project-agent-workflow/scripts/promote-plan.sh docs/plan/backlog/NNN-slug.md`
-- Mark plan ready to archive: `.project-agent-workflow/scripts/complete-plan.sh docs/plan/active/NNN-slug.md`
-- Finalize before final report: `.project-agent-workflow/scripts/finalize-active-plan.sh docs/plan/active/NNN-slug.md`
-- Linear sync dry-run: `.project-agent-workflow/scripts/sync-plan-to-linear.sh docs/plan/active/NNN-slug.md --dry-run`
-- Completion gate: `.project-agent-workflow/scripts/check-agent-completion.sh`
-- Select minimal active-plan context: `.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`
-- Machine-readable validation selection: `python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json`
-- Machine-readable archive search: `.project-agent-workflow/scripts/search-plan-archive.py --text <term> --json`
-- Machine-readable workflow status: `.project-agent-workflow/scripts/workflow-status.sh --json`
-- Preview handoff cleanup: `.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`
-- Apply handoff cleanup after durable records are saved: `.project-agent-workflow/scripts/clean-handoffs.sh --apply`
-- Single-plan manifest check: `python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-manifest docs/plan/active/NNN-slug.md`
-- Plan lint wrapper: `.project-agent-workflow/scripts/lint-plan-docs.sh`
-- Plan format wrapper: `.project-agent-workflow/scripts/format-plan-docs.sh --check`
-
-These scripts are local-only. External service sync belongs to `SPEC_EXTERNAL_SERVICES.md`.
-
-`.project-agent-workflow/scripts/sync-plan-to-linear.sh` is a generic policy gate. It can render a local dry-run draft without external reads or writes, but read-capable and write-capable modes require `docs/agent/external-services.yaml` plus a project-specific adapter before side effects are possible.
 
 ## Owner-Selected Delegated Cloud Review
 

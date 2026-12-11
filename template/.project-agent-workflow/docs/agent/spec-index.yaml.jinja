@@ -4,7 +4,7 @@ project:
   name: [[ project_name | tojson ]]
   slug: [[ project_slug | tojson ]]
   primary_language: "[[ primary_language ]]"
-  planning_style: "active_backlog_checked"
+  planning_style: "issue_pr_work_log"
 
 default_reads:
   - docs/agent/PROJECT_POLICY.md
@@ -36,10 +36,13 @@ task_types:
         when: an explicitly enabled process implementation requires an external inference call.
 
   planning_docs:
-    summary: Plan indexes, active tasks, backlog, checked archives, handoff docs, plan README files, or repo instructions.
+    summary: Existing plan files kept as pre-migration history (indexes, active tasks, backlog, checked archives, handoff docs, plan README files), or repo instructions. New development work is recorded under the work_log task type, not as a new plan.
     required:
       - .project-agent-workflow/docs/agent/SPEC_DEVELOPMENT_FLOW.md
-      - .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
+      - .project-agent-workflow/docs/agent/SPEC_WORK_LOG.md
+    conditional:
+      - path: .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
+        when: an existing plan file's lifecycle is itself in scope.
     conditional:
       - path: .project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md
         when: raw agent logs, run manifests, .agent-logs, .agent-artifacts, or plan-linked run evidence are in scope.

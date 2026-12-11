@@ -1786,7 +1786,7 @@ grep -q 'external_services:' "$tmp/typescript/docs/agent/external-services.yaml"
 grep -q 'state: documented' "$tmp/typescript/docs/agent/external-services.yaml"
 grep -q 'Codex helper agents: installed by default' "$tmp/docs/.project-agent-workflow/AGENTS.md"
 grep -q 'Local workflow modules: installed by default and activated by task routing' "$tmp/docs/.project-agent-workflow/AGENTS.md"
-grep -q 'planning_style: "active_backlog_checked"' "$tmp/docs/.project-agent-workflow/docs/agent/spec-index.yaml"
+grep -q 'planning_style: "issue_pr_work_log"' "$tmp/docs/.project-agent-workflow/docs/agent/spec-index.yaml"
 grep -q 'max_concurrent_threads_per_session = 4' "$tmp/docs/.codex/config.toml"
 if grep -q 'max_threads\|max_depth' "$tmp/docs/.codex/config.toml"; then
   echo "generated project config used legacy or unsupported agent settings" >&2
