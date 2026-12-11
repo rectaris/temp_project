@@ -1992,8 +1992,6 @@ test ! -e "$tmp/typescript/.agent-logs/namespaced-policy"
 # committed execution group description across its own lint and lifecycle paths.
 test -f "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
 test -x "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
-test -f "$tmp/typescript/.project-agent-workflow/scripts/orca-coordinator.py"
-test -x "$tmp/typescript/.project-agent-workflow/scripts/orca-coordinator.py"
 # Integration owns assembly, publication and member retirement, so the adapter
 # and the live-evidence verifier install alongside the group authority and every
 # lifecycle gate consults the verifier rather than the plan's own manifest.
@@ -2007,7 +2005,6 @@ for parallel_gate in check-agent-completion.sh; do
 done
 grep -q 'under an integration authorization' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Parallel Session Evidence' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md"
-grep -q 'optional `.project-agent-workflow/scripts/orca-coordinator.py ensure-worker` bridge' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Parallel Execution Groups' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
 # The obligation the verifier enforces is private evidence about the project,
 # so the generated project resolves it under the account home rather than

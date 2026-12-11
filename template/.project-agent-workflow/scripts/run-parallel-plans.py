@@ -6,8 +6,6 @@ parallel, but only the parent assembles, reviews, validates, and publishes one
 exact result. This adapter separates those responsibilities into distinct
 operations so no model completion callback can reach the source target:
 
-* ``dispatch`` starts one isolated member candidate through the existing
-  sandboxed worker and returns an immutable readiness artifact.
 * ``assemble`` combines one admitted candidate with the *current* target
   commit inside a disposable clone and emits a parent-owned assembly record.
 * ``publish`` performs one serialized, journalled, expected-target
@@ -513,86 +511,6 @@ def require_clean_checkout(worktree: Path) -> None:
 
 def command_adapter_version(args: argparse.Namespace) -> None:
     print(json.dumps({"adapter_version": ADAPTER_VERSION}, sort_keys=True))
-
-
-# ---------------------------------------------------------------------------
-# dispatch
-# ---------------------------------------------------------------------------
-
-
-def command_dispatch(args: argparse.Namespace) -> None:
-    state_path = Path(args.state)
-    permit_path = Path(args.permit)
-    context = verified_member(state_path, permit_path, args.plan, "run")
-    member = context["member"]
-    permit = context["permit"]
-    root = context["root"]
-    worktree = Path(args.worktree).resolve()
-    if not (worktree / ".git").exists():
-        raise AdapterError("member worktree is not a Git working tree")
-    worktree_head = git_text(worktree, "rev-parse", "HEAD")
-    if worktree_head != permit["base_commit"]:
-        raise AdapterError(
-            "member worktree HEAD does not match the permitted member baseline"
-        )
-    require_clean_checkout(worktree)
-    require_member_worktree(worktree, args.plan)
-
-    worker = Path(args.worker_bin) if args.worker_bin else Path(__file__).resolve().with_name(
-        "run-sandboxed-plan-worker.py"
-    )
-    if not worker.is_file():
-        raise AdapterError("the sandboxed plan worker is unavailable")
-    command = [
-        sys.executable,
-        str(worker),
-        "run",
-        args.plan,
-        "--group-permit",
-        str(permit_path),
-        "--group-state",
-        str(state_path),
-        *args.worker_arg,
-    ]
-    completed = subprocess.run(
-        command,
-        check=False,
-        cwd=str(worktree),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    readiness = {
-        "schema_version": READINESS_SCHEMA_VERSION,
-        "adapter_version": ADAPTER_VERSION,
-        "group_id": permit["group_id"],
-        "group_description_digest": permit["group_description_digest"],
-        "plan_path": args.plan,
-        "permit_id": permit["permit_id"],
-        "baseline_generation": permit["baseline_generation"],
-        "base_commit": permit["base_commit"],
-        "logical_member_id": member["logical_member_id"],
-        "worktree_path": str(worktree),
-        "worker_returncode": completed.returncode,
-        "worker_stdout_digest": digest_bytes(completed.stdout),
-        "worker_stderr_digest": digest_bytes(completed.stderr),
-        "candidate_ready": completed.returncode == 0,
-        # Readiness is parent-visible evidence only. It is not acceptance, not
-        # a review result, not validation, and never authorizes publication.
-        "acceptance": "not_accepted",
-    }
-    if args.candidate_manifest:
-        manifest_path = Path(args.candidate_manifest)
-        raw = require_private_regular_file(
-            manifest_path, "candidate manifest", MAX_RECORD_BYTES
-        )
-        readiness["candidate_manifest_path"] = str(manifest_path)
-        readiness["candidate_manifest_digest"] = digest_bytes(raw)
-    output = Path(args.output)
-    write_private_artifact(output, readiness, mode=0o400)
-    sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
-    print(json.dumps({"readiness_record": str(output), "candidate_ready": readiness["candidate_ready"]}, sort_keys=True))
-    if completed.returncode != 0:
-        raise SystemExit(completed.returncode)
 
 
 # ---------------------------------------------------------------------------
@@ -1792,19 +1710,6 @@ def build_parser() -> argparse.ArgumentParser:
         "adapter-version", help="report the installed grouped execution adapter version"
     )
     version.set_defaults(handler=command_adapter_version)
-
-    dispatch = sub.add_parser(
-        "dispatch", help="start one isolated member candidate and record readiness"
-    )
-    dispatch.add_argument("--state", required=True)
-    dispatch.add_argument("--permit", required=True)
-    dispatch.add_argument("--plan", required=True)
-    dispatch.add_argument("--worktree", required=True)
-    dispatch.add_argument("--output", required=True)
-    dispatch.add_argument("--candidate-manifest")
-    dispatch.add_argument("--worker-bin")
-    dispatch.add_argument("--worker-arg", action="append", default=[])
-    dispatch.set_defaults(handler=command_dispatch)
 
     assemble = sub.add_parser(
         "assemble", help="assemble one admitted candidate against the current target"
