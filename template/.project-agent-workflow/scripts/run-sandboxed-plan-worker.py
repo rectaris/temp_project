@@ -80,6 +80,8 @@ is_validation_authority_path = _SANDBOX_RUNTIME.is_validation_authority_path
 materialize_writable_shadows = _SANDBOX_RUNTIME.materialize_writable_shadows
 normalize_repo_relpath = _SANDBOX_RUNTIME.normalize_repo_relpath
 path_is_within = _SANDBOX_RUNTIME.path_is_within
+kill_process_group = _SANDBOX_RUNTIME.kill_process_group
+run_bounded_subprocess = _SANDBOX_RUNTIME.run_bounded_subprocess
 prepare_writable_shadows = _SANDBOX_RUNTIME.prepare_writable_shadows
 require_executable = _SANDBOX_RUNTIME.require_executable
 run_subprocess = _SANDBOX_RUNTIME.run_subprocess
@@ -130,8 +132,6 @@ PREFLIGHT_CLAIM_SCHEMA_VERSION = 1
 PREFLIGHT_DEFAULT_TIMEOUT_SECONDS = 60
 PREFLIGHT_MAXIMUM_TIMEOUT_SECONDS = 120
 PREFLIGHT_OUTPUT_LIMIT_BYTES = 65_536
-PREFLIGHT_DRAIN_CHUNK_BYTES = 4096
-PREFLIGHT_DRAIN_JOIN_SECONDS = 5.0
 PREFLIGHT_LEDGER_READ_MAX_BYTES = 4_194_304
 CORRECTION_BRIEF_MAX_BYTES = 8192
 INDEPENDENT_REVIEW_LIMIT = 2
@@ -1123,128 +1123,6 @@ def resolve_plan_implementation_backend() -> Any:
         raise RunnerError(
             f"could not resolve {PLAN_IMPLEMENTATION_CAPABILITY} through the capability registry: {exc}"
         ) from exc
-
-
-def kill_process_group(process: subprocess.Popen[bytes]) -> None:
-    """Kill the whole session started for one bounded command.
-
-    The command runs under Bubblewrap in its own session, so signalling the
-    group reaches the sandbox and every descendant it started.
-    """
-
-    try:
-        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        try:
-            process.kill()
-        except OSError:
-            pass
-
-
-def run_bounded_subprocess(
-    argv: Sequence[str],
-    *,
-    cwd: Path | None = None,
-    env: dict[str, str] | None = None,
-    timeout_seconds: float,
-    output_limit_bytes: int,
-) -> dict[str, Any]:
-    """Run one command under a hard time bound and a hard output bound.
-
-    Output is capped while it is read rather than after the command finishes,
-    so a flooding command cannot exhaust memory before the limit applies.
-    Reaching either bound kills the process group; neither bound is a retry
-    signal, and the caller records the reason with the bounded output.
-
-    A reader that cannot drain its pipe to completion fails closed. It kills
-    the process group and reports the failure, so a partially read capture is
-    never returned as if the command had simply produced little output.
-    """
-
-    process = subprocess.Popen(  # noqa: S603 - argv is parent-owned and fully resolved
-        list(argv),
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-    lock = threading.Lock()
-    buffers: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
-    budget = {"remaining": max(0, int(output_limit_bytes)), "truncated": False}
-    read_failures: list[str] = []
-
-    def drain(stream: Any, key: str) -> None:
-        try:
-            while True:
-                chunk = stream.read(PREFLIGHT_DRAIN_CHUNK_BYTES)
-                if not chunk:
-                    return
-                with lock:
-                    room = budget["remaining"]
-                    if room:
-                        buffers[key] += chunk[:room]
-                        budget["remaining"] = room - min(room, len(chunk))
-                    overflowed = len(chunk) > room
-                    if overflowed:
-                        budget["truncated"] = True
-                if overflowed:
-                    kill_process_group(process)
-                    return
-        except (OSError, MemoryError) as exc:
-            with lock:
-                read_failures.append(f"{key} reader stopped early: {exc.__class__.__name__}")
-            kill_process_group(process)
-            return
-        finally:
-            try:
-                stream.close()
-            except OSError:
-                pass
-
-    threads = [
-        threading.Thread(target=drain, args=(process.stdout, "stdout"), daemon=True),
-        threading.Thread(target=drain, args=(process.stderr, "stderr"), daemon=True),
-    ]
-    for thread in threads:
-        thread.start()
-    timed_out = False
-    try:
-        process.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_process_group(process)
-        try:
-            process.wait(timeout=PREFLIGHT_DRAIN_JOIN_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-    for thread in threads:
-        thread.join(timeout=PREFLIGHT_DRAIN_JOIN_SECONDS)
-    stalled = [thread for thread in threads if thread.is_alive()]
-    if stalled:
-        kill_process_group(process)
-        for thread in stalled:
-            thread.join(timeout=PREFLIGHT_DRAIN_JOIN_SECONDS)
-        with lock:
-            read_failures.append("a reader did not finish after the process group was killed")
-    with lock:
-        failures = sorted(set(read_failures))
-        truncated = budget["truncated"]
-        stdout = bytes(buffers["stdout"])
-        stderr = bytes(buffers["stderr"])
-    if failures:
-        raise RunnerError(
-            "bounded command output could not be read to completion: " + "; ".join(failures)
-        )
-    return {
-        "returncode": int(process.returncode if process.returncode is not None else -1),
-        "stdout": stdout,
-        "stderr": stderr,
-        "timed_out": timed_out,
-        "output_truncated": truncated,
-    }
 
 
 def require_validation_executable(configured: str, clone_dir: Path) -> str:
