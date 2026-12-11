@@ -39,7 +39,7 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 
 # Line ranges of the fixture (1-based, inclusive). The prologue (1-192)
 # prepares the scratch directory, the update source, and the exit
-# handler. The shared definitions (576-1626) hold the installed-case
+# handler. The shared definitions (579-1629) hold the installed-case
 # helpers the root-and-fresh section calls; the first section does not
 # use them. Each range is anchored to the exact text of its first
 # line, and the runner refuses to extract when an anchor no longer
@@ -47,16 +47,16 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 # of silently running a different subset.
 range_of() {
   case "$1" in
-    01-update-boundaries) echo "193 575" ;;
-    02-root-cases) echo "1627 1638" ;;
-    02-root-serial) echo "1639 1640" ;;
-    02-root-timeout) echo "1641 1657" ;;
-    02-fresh-cases) echo "1658 1677" ;;
-    02-fresh-serial) echo "1678 1679" ;;
-    02-fresh-timeout) echo "1680 1696" ;;
-    02-opencode) echo "1697 1773" ;;
-    06-future-preservation) echo "1776 2288" ;;
-    07-v145-transition) echo "2289 2535" ;;
+    01-update-boundaries) echo "193 578" ;;
+    02-root-cases) echo "1630 1641" ;;
+    02-root-serial) echo "1642 1643" ;;
+    02-root-timeout) echo "1644 1660" ;;
+    02-fresh-cases) echo "1661 1680" ;;
+    02-fresh-serial) echo "1681 1682" ;;
+    02-fresh-timeout) echo "1683 1699" ;;
+    02-opencode) echo "1700 1776" ;;
+    06-future-preservation) echo "1779 2291" ;;
+    07-v145-transition) echo "2292 2538" ;;
   esac
 }
 
@@ -77,11 +77,11 @@ anchor_of() {
 
 # Ranges that must precede a section's own range because the section
 # acts on state an earlier section created. The fresh-copy creation
-# (1658-1661) opens 02-fresh-cases; the two fresh sub-sections that can
+# (1661-1664) opens 02-fresh-cases; the two fresh sub-sections that can
 # run without it repeat it, in their own scratch directory.
 prefix_of() {
   case "$1" in
-    02-fresh-serial|02-fresh-timeout) echo "1658 1661" ;;
+    02-fresh-serial|02-fresh-timeout) echo "1661 1664" ;;
     *) echo "" ;;
   esac
 }
@@ -135,7 +135,7 @@ emit_section() {
   echo "echo \"copier-update section $1 started at \$(date +%s)\" >&2"
   prefix=$(prefix_of "$1")
   if [ -n "$prefix" ]; then
-    check_anchor 1658 "$(anchor_of 02-fresh-cases)"
+    check_anchor 1661 "$(anchor_of 02-fresh-cases)"
     extract ${prefix% *} ${prefix#* }
   fi
   extract "$first" "$last"
@@ -157,8 +157,8 @@ trap 'rm -f "$slice"' EXIT HUP INT TERM
     fi
   done
   if [ "$needs_helpers" -eq 1 ]; then
-    check_anchor 576 'run_pr_refresh_case() {'
-    extract 576 1626
+    check_anchor 579 'run_pr_refresh_case() {'
+    extract 579 1629
   fi
   for name in 02-root-cases 02-root-serial 02-root-timeout 02-fresh-cases 02-fresh-serial 02-fresh-timeout 02-opencode 06-future-preservation 07-v145-transition; do
     if section_selected "$name"; then
