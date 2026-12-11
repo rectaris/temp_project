@@ -4533,6 +4533,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         names = ["check-agent-completion.sh", "complete-plan.sh", "parallel-plan-state.py"]
         if variant["linted"]:
             names += ["lint-plan-docs.py", "planlib.py", "plan_validation_commands.py"]
+        if variant["name"] == "generated":
+            # The generated gate probes completion evidence through the
+            # surviving template probe (stage D-3 follow-up, #136); the root
+            # gate keeps using the retained root completer's read-only mode.
+            names += ["check-completion-evidence.sh"]
         for name in names:
             target = install / name
             target.write_bytes(self.lifecycle_script_bytes(variant, name))
@@ -4789,6 +4794,52 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     else:
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, "agent completion gate passed\n")
+
+    def test_generated_gate_refuses_a_missing_or_unusable_probe(self) -> None:
+        # Stage D-3 (#136) relocated the evidence probe out of the retired
+        # completer. Inside the branch that consults it (index row and plan
+        # file both in_progress) a missing or non-executable probe is a named
+        # blocking error, never "no evidence"; outside that branch the
+        # probe's absence changes nothing. The root gate is unchanged: its
+        # completer is retained, so only the generated variant has a probe.
+        variant = next(v for v in self.COMPLETION_GATE_VARIANTS if v["name"] == "generated")
+        probe = Path(str(variant["install"])) / "check-completion-evidence.sh"
+
+        def commit_removal(repo: Path) -> None:
+            for args in (
+                ("add", "-A"),
+                ("-c", "commit.gpgsign=false", "commit", "-qm", "remove the probe"),
+            ):
+                subprocess.run(["git", *args], cwd=repo, check=True)
+
+        for case, mutate in (
+            ("missing probe", lambda path: path.unlink()),
+            ("non-executable probe", lambda path: path.chmod(0o644)),
+        ):
+            with self.subTest(probe=case):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo = Path(tmp)
+                    self.build_completion_repo(repo, variant)
+                    mutate(repo / probe)
+                    commit_removal(repo)
+                    result = self.run_completion_gate(repo, variant)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(
+                        "completion-evidence probe is missing or not executable",
+                        result.stderr,
+                    )
+                    self.assertIn("check-completion-evidence.sh", result.stderr)
+
+        with self.subTest(probe="missing probe without an in-progress row"):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                self.build_completion_repo(repo, variant, index_rows=False)
+                (repo / probe).unlink()
+                commit_removal(repo)
+                result = self.run_completion_gate(repo, variant)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "agent completion gate passed\n")
+                self.assertEqual(result.stderr, "")
 
     def test_pending_verification_refuses_completion_and_finalization_without_effects(self) -> None:
         # Completed checkboxes and a passing offline note cannot discharge an
