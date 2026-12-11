@@ -216,6 +216,40 @@ class PlanRestructureTest(unittest.TestCase):
         self.assertNotEqual(verified.returncode, 0)
         self.assertIn("active plan index", verified.stderr)
 
+    def test_absent_replanned_index_verifies_and_restructures(self) -> None:
+        # Stage D-3 (#136) retired the shipped replanned index and the
+        # update validator classifies its deletion as safe, so the first
+        # preserved-plan restructure must work with the index absent
+        # (batch D3-B8).
+        index = self.repo / "docs/plan/replanned.md"
+        index.unlink()
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "update deletes the empty replanned index")
+        self.spec["source"]["head"] = git(self.repo, "rev-parse", "HEAD")  # type: ignore[index]
+        self.write_spec()
+        verified = self.run_verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        result = self.run_command()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The restructure recreates the index with its first row.
+        self.assertIn("001\t", index.read_text(encoding="utf-8"))
+        self.assertEqual(self.run_verify().returncode, 0)
+
+    def test_absent_replanned_index_cannot_erase_committed_history(self) -> None:
+        index = self.repo / "docs/plan/replanned.md"
+        index.write_text(
+            "# Replanned Plan Index\n\nid\tpath\tcontract\n"
+            "001\tdocs/plan/replanned/2026/01/01-15/001-source.md"
+            "\tdocs/plan/replanned/contracts/001-source.json\n",
+            encoding="utf-8",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "committed replanned history")
+        index.unlink()
+        verified = self.run_verify()
+        self.assertNotEqual(verified.returncode, 0)
+        self.assertIn("committed history", verified.stderr)
+
     def test_empty_contract_repository_does_not_require_companion(self) -> None:
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nNo active development items.\n",

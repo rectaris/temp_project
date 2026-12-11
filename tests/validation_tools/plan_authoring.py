@@ -761,6 +761,15 @@ class PlanAuthoringTest(unittest.TestCase):
     def module():
         return load_module(PLAN_AUTHORING_MODULES[0], "plan_authoring_under_test")
 
+    def test_read_index_rows_treats_an_absent_active_index_as_empty(self) -> None:
+        module = self.module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs/plan").mkdir(parents=True)
+            # Stage D-3 (#136) retired the shipped active index: absence is
+            # an empty index for successor authoring (batch D3-B8).
+            self.assertEqual(module.read_index_rows(root), [])
+
     @staticmethod
     def load_cases(name: str) -> dict:
         return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
