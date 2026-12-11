@@ -56,7 +56,7 @@ range_of() {
     02-fresh-timeout) echo "1683 1699" ;;
     02-opencode) echo "1700 1776" ;;
     06-future-preservation) echo "1779 2291" ;;
-    07-v145-transition) echo "2292 2538" ;;
+    07-v145-transition) echo "2303 2549" ;;
   esac
 }
 
