@@ -13265,13 +13265,19 @@ class FiniteCloudAdditionTest(unittest.TestCase):
             "  - scripts/plan-execution-state.py\n"
             "  - template/.project-agent-workflow/scripts/plan-execution-state.py\n"))
         self.c.f.plan.write_text(self.c.f.plan.read_text() + "\n## Validation Notes\n\n- Bounded offline control validation.\n")
+        renamed = dict(STATE_MODULE.CLOUD_ADDITION_RENAMED_PATHS)
         for path in STATE_MODULE.CLOUD_ADDITION_CONTROL_PATHS:
+            if path in renamed:
+                continue  # The current tree publishes this member under its D-4 name.
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
         # The post-extraction control tree also publishes the extracted
         # core, so the finite runtime verifier must pin it (stage D-2).
-        for path in STATE_MODULE.CLOUD_ADDITION_CORE_PATHS:
+        # It likewise publishes the worktree manager under the name
+        # stage D-4 gave it, so the verifier pins that path instead of
+        # the frozen inventory's historical one.
+        for path in (*STATE_MODULE.CLOUD_ADDITION_CORE_PATHS, *renamed.values()):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)

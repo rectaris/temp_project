@@ -556,6 +556,15 @@ CLOUD_ADDITION_CORE_PATHS = (
     "template/.project-agent-workflow/scripts/execution-state-core.py",
 )
 
+# (historical, current) pairs for inventory members renamed after the
+# frozen inventory was accepted: the template worktree manager became
+# manage-task-worktrees.py in stage D-4 (#136). The root manager path
+# needs no pair — the root keeps a compatibility entrypoint there.
+CLOUD_ADDITION_RENAMED_PATHS = (
+    ("template/.project-agent-workflow/scripts/manage-plan-worktrees.py",
+     "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
+)
+
 
 def addition_control_paths(root: Path, commit: str) -> set[str]:
     """The finite-cloud control inventory for one accepted control commit.
@@ -566,12 +575,21 @@ def addition_control_paths(root: Path, commit: str) -> set[str]:
     control commits whose tree actually publishes it: a post-extraction
     control commit gets the same executable-dependency pinning the
     combined controller had, while a pre-extraction control commit
-    keeps the exact historical closure.
+    keeps the exact historical closure. The same per-commit derivation
+    covers the stage D-4 worktree-manager rename: a control commit
+    whose tree publishes only the current manager name is pinned under
+    that name, while a tree that still publishes the historical name
+    (or neither) keeps the frozen entry unchanged.
     """
     paths = set(CLOUD_ADDITION_CONTROL_PATHS)
     for relative in CLOUD_ADDITION_CORE_PATHS:
         if addition_git_entry(root, commit, relative):
             paths.add(relative)
+    for historical, current in CLOUD_ADDITION_RENAMED_PATHS:
+        if (not addition_git_entry(root, commit, historical)
+                and addition_git_entry(root, commit, current)):
+            paths.discard(historical)
+            paths.add(current)
     return paths
 
 
