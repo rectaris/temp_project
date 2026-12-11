@@ -1044,6 +1044,50 @@ def spec_index_route(index_path: str, name: str) -> dict:
         fail(f"{index_path} must contain the {name} route")
     return routes[name]
 
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader variant that refuses duplicate mapping keys.
+
+    PyYAML otherwise keeps only the last value of a repeated key, so an edit
+    that repeats a key (for example a second `conditional:` list) parses
+    cleanly while silently dropping the earlier entries.
+    """
+
+
+def _unique_key_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode) -> dict:
+    keys: set = set()
+    for key_node, _value_node in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        if key in keys:
+            raise ValueError(
+                f"duplicate key {key!r} at line {key_node.start_mark.line + 1}"
+            )
+        keys.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_key_mapping
+)
+
+
+def require_spec_index_unique_keys() -> None:
+    """Refuse duplicate keys in both spec indexes (stage D-3, #136).
+
+    A repeated `conditional:` key in the template index once dropped the
+    plan-lifecycle route silently; parse both indexes with a loader that
+    rejects duplicates so the hazard fails here instead of at runtime.
+    """
+
+    for index_path in (
+        "docs/agent/spec-index.yaml",
+        "template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja",
+    ):
+        try:
+            yaml.load(read(index_path), Loader=_UniqueKeyLoader)
+        except (yaml.YAMLError, ValueError) as exc:
+            fail(f"{index_path} must parse without duplicate keys: {exc}")
+
 def require_template_feedback_alignment() -> None:
     """Keep improvement-record policy, command, routing, and data ownership aligned."""
 
@@ -4289,6 +4333,7 @@ def main() -> int:
     require_orchestration_policy_markers()
     require_shared_human_report_boundary()
     require_completion_gate_distribution()
+    require_spec_index_unique_keys()
     require_template_manifest_complete()
 
     fixture_answers: list[dict[str, str]] = []
