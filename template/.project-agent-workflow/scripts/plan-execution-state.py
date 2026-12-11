@@ -550,6 +550,30 @@ def addition_git_entry(root: Path, commit: str, path: str) -> bytes:
     return git_output(root, "ls-tree", "-z", commit, "--", path)
 
 
+CLOUD_ADDITION_CORE_PATHS = (
+    "scripts/execution-state-core.py",
+    "template/.project-agent-workflow/scripts/execution-state-core.py",
+)
+
+
+def addition_control_paths(root: Path, commit: str) -> set[str]:
+    """The finite-cloud control inventory for one accepted control commit.
+
+    CLOUD_ADDITION_CONTROL_PATHS is the frozen inventory the retained
+    finite executions were accepted against, so it is not rewritten.
+    The extracted core (stage D-2, #136) joins the inventory only for
+    control commits whose tree actually publishes it: a post-extraction
+    control commit gets the same executable-dependency pinning the
+    combined controller had, while a pre-extraction control commit
+    keeps the exact historical closure.
+    """
+    paths = set(CLOUD_ADDITION_CONTROL_PATHS)
+    for relative in CLOUD_ADDITION_CORE_PATHS:
+        if addition_git_entry(root, commit, relative):
+            paths.add(relative)
+    return paths
+
+
 def addition_plan_projection(raw: bytes) -> tuple[str, str]:
     text = raw.decode("utf-8", "strict")
     if len(re.findall(r"(?m)^status: (?:in_progress|deferred)$", text)) != 1:
@@ -582,6 +606,7 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
     if digest(accepted_plan) != accepted["plan_digest"]:
         raise StateError("accepted control plan bytes changed")
     commit = control["commit"]
+    control_paths = addition_control_paths(root, commit)
     require_predecessor_ancestry(accepted["source_head"], commit)
     require_predecessor_ancestry(commit, git_output(root, "rev-parse", "--verify", control["source_ref"]).decode().strip())
     archives = [path for path in git_output(root, "ls-tree", "-rz", "--name-only", commit, "--", "docs/plan/checked").decode().split("\0")
@@ -595,7 +620,7 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
     accepted_patch = git_output(root, "diff", "--binary", "--full-index", accepted["source_head"], commit,
                                 "--", *addition_plan_list(accepted_plan, "write_scope"))
     for path in git_output(root, "diff", "--name-only", accepted["source_head"], commit).decode().splitlines():
-        if path in CLOUD_ADDITION_CONTROL_PATHS and path not in reviewed_scope:
+        if path in control_paths and path not in reviewed_scope:
             raise StateError("accepted commit includes unreviewed control changes: " + path)
     if not latest or digest(accepted_patch) != latest["review_target_digest"]:
         raise StateError("control commit differs from its independently reviewed exact patch")
@@ -603,7 +628,7 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
     require_predecessor_ancestry(source["source_head"], proof["binding"]["source_head"])
     # Pin the actual executable and every fixed runtime/validation dependency.
     # Candidate bytes or an unaccepted dependency cannot self-certify admission.
-    paths = set(CLOUD_ADDITION_CONTROL_PATHS)
+    paths = set(control_paths)
     paths.update(path for path in addition_plan_list(accepted_plan, "context_files") if path != source["plan_path"])
     paths.update(path for path in addition_plan_list(accepted_plan, "required_specs") if path != "references/orchestration.md")
     paths.update(("AGENTS.md", "references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"))
@@ -622,7 +647,7 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
         mode = addition_git_entry(root, commit, path).split(b" ", 1)[0]
         if (not file.is_file() or file.read_bytes() != expected
                 or bool(file.stat().st_mode & 0o111) != (mode == b"100755")
-                or (path in CLOUD_ADDITION_CONTROL_PATHS and (not physical_file.is_file()
+                or (path in control_paths and (not physical_file.is_file()
                     or physical_file.read_bytes() != expected
                     or bool(physical_file.stat().st_mode & 0o111) != (mode == b"100755")))):
             raise StateError("finite admission dirty or missing control dependency: " + path)
@@ -818,7 +843,8 @@ def require_addition_execution_context(state: dict[str, Any]) -> None:
 
 def require_addition_runtime_control(state: dict[str, Any], proof: dict[str, Any]) -> None:
     root = repository_root()
-    paths = set(CLOUD_ADDITION_CONTROL_PATHS) - set(CLOUD_ADDITION_PRODUCT_PATHS)
+    control_paths = addition_control_paths(root, proof["accepted_control"]["commit"])
+    paths = control_paths - set(CLOUD_ADDITION_PRODUCT_PATHS)
     paths.update({"AGENTS.md", "references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"})
     paths.update(path for path in plan_list_field(state, "required_specs") if path not in CLOUD_ADDITION_PRODUCT_PATHS)
     entries = git_output(root, "ls-tree", "-r", "-z", proof["accepted_control"]["commit"], "--", *sorted(paths))
@@ -835,7 +861,7 @@ def require_addition_runtime_control(state: dict[str, Any], proof: dict[str, Any
     physical_root = Path(__file__).resolve().parent.parent
     for path, (mode, blob) in expected.items():
         files = [root / path]
-        if path in CLOUD_ADDITION_CONTROL_PATHS:
+        if path in control_paths:
             files.append(physical_root / path)
         for file in files:
             reject_symlink_ancestors(file, include_target=True)

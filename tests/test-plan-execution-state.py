@@ -13269,6 +13269,12 @@ class FiniteCloudAdditionTest(unittest.TestCase):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
+        # The post-extraction control tree also publishes the extracted
+        # core, so the finite runtime verifier must pin it (stage D-2).
+        for path in STATE_MODULE.CLOUD_ADDITION_CORE_PATHS:
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, target)
         for path in ("references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md",
                      "scripts/complete-plan.sh", "scripts/finalize-active-plan.sh"):
             target = self.repository / path
