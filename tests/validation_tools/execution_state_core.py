@@ -3,10 +3,13 @@
 Relocated from tests/test-plan-execution-state.py in stage D-5R B2
 (DESIGN-stageD5-revised.md §1.6): these classes exercise the retained
 execution-state core through its surviving consumers (necessity
-execution, retained-evidence status, specification-alias history), so
-their coverage lives with the validation-tools suite that outlives the
-dedicated plan-execution-state CI job. The fixture builders they share
-with the retiring suite are imported from it until that suite retires.
+execution, specification-alias history), so their coverage lives with
+the validation-tools suite that outlives the dedicated
+plan-execution-state CI job. The fixture builders they share with the
+retiring suite are imported from it until that suite retires. Stage
+D-5R B5 made the core the standalone driver (the wrapper retired) and
+pinned the era bytes the fixtures still need under
+tests/fixtures/execution-state-era/.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ import unittest
 from unittest import mock
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 # ROOT is derived from this file rather than imported from .support so the
@@ -39,7 +42,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 
 
-STATE_SCRIPT = ROOT / "scripts/plan-execution-state.py"
+# Stage D-5R B5 (#136): the core is the standalone necessity-state CLI
+# since the wrapper retired, so the live driver is the core itself.
+# Installed trees are era trees and keep their wrapper driver.
+STATE_SCRIPT = ROOT / "scripts/execution-state-core.py"
 # The installed-scripts variant is selected by the entrypoint argument,
 # mirroring tests/test-plan-execution-state.py. Nothing is removed from
 # sys.argv here: the borrowed suite module parses the same argument itself.
@@ -50,8 +56,11 @@ if "--installed-scripts" in sys.argv:
     if not INSTALLED_SCRIPTS.is_absolute() or not INSTALLED_SCRIPTS.is_dir():
         raise ValueError("installed fixture scripts must be an existing absolute directory")
     STATE_SCRIPT = INSTALLED_SCRIPTS / "plan-execution-state.py"
-GROUP_SCRIPT = ROOT / "scripts/parallel-plan-state.py"
-RUNNER = ROOT / "scripts/run-sandboxed-plan-worker.py"
+# Era bytes pinned for the fixtures (DESIGN-stageD5-revised.md
+# Amendment 8, Q5): the managed toolset and the scaffolding pair.
+ERA_FIXTURES = ROOT / "tests/fixtures/execution-state-era"
+ERA_MANAGED = ERA_FIXTURES / "managed"
+ERA_SCAFFOLDING = ERA_FIXTURES / "scaffolding"
 SCENARIOS = ROOT / "tests/fixtures/orchestration/plan-restructuring-scenarios.json"
 HOLDOUT = ROOT / "tests/fixtures/orchestration/plan-restructuring-holdout.json"
 SEQUENCING_SCENARIOS = ROOT / "tests/fixtures/orchestration/review-sequencing-scenarios.json"
@@ -90,11 +99,24 @@ def verdict_message(severities: list[str] | None = None) -> str:
 
 
 def _load_suite_class(name: str):
-    spec = importlib.util.spec_from_file_location(
-        "plan_execution_state_suite", ROOT / "tests/test-plan-execution-state.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    suite_path = ROOT / "tests/test-plan-execution-state.py"
+    source = suite_path.read_text(encoding="utf-8")
+    # Stage D-5R B5 (#136): the borrowed setUp scaffolding builds a
+    # legacy-era state, so its driver is the pinned era wrapper under
+    # tests/fixtures/execution-state-era/scaffolding/; the suite file's
+    # own default names the retired live wrapper. Only that one
+    # assignment line is rewritten, in memory, before the module runs.
+    live_line = 'STATE_SCRIPT = ROOT / "scripts/plan-execution-state.py"'
+    era_line = ('STATE_SCRIPT = ROOT / "tests/fixtures/execution-state-era/'
+                'scaffolding/plan-execution-state.py"')
+    if live_line not in source:
+        raise RuntimeError("borrowed suite driver line not found")
+    source = source.replace(live_line, era_line, 1)
+    module = ModuleType("plan_execution_state_suite")
+    module.__file__ = str(suite_path)
+    sys.modules[module.__name__] = module
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        exec(compile(source, str(suite_path), "exec"), module.__dict__)
     return getattr(module, name)
 
 
@@ -229,6 +251,21 @@ class NecessityExecutionTest(unittest.TestCase):
                     destination = self.repo / relative
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(ROOT / relative, destination)
+        if not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 (#136): the maintenance transaction is an
+            # era programme; its repository runs the pinned era closure
+            # (wrapper, core, restructuring tool, group authority and
+            # the un-narrowed repair validation) over the copied tree,
+            # and the resulting records are what the live core reads.
+            era_scripts = self.repo / prefix
+            shutil.copy2(ERA_SCAFFOLDING / "plan-execution-state.py", era_scripts / "plan-execution-state.py")
+            shutil.copy2(ERA_SCAFFOLDING / "execution-state-core.py", era_scripts / "execution-state-core.py")
+            shutil.copy2(ERA_SCAFFOLDING / "restructure-plan.py", era_scripts / "restructure-plan.py")
+            shutil.copy2(ERA_MANAGED / "parallel-plan-state.py", era_scripts / "parallel-plan-state.py")
+            repair_destination = (era_scripts / "repair_validation.py" if generated
+                                  else era_scripts / "project_workflow/repair_validation.py")
+            repair_destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ERA_SCAFFOLDING / "repair_validation.py", repair_destination)
         # These are explicit fixture profile/policy inputs, not replacement C/R actors.
         for relative in ("scripts/check-external-service-policy.py",
                          ".codex/agents/change_reviewer.toml", "docs/agent/external-services.yaml"):
@@ -870,7 +907,11 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def seed_legacy_repair_control(self, scripts):
         """An executable offline compatibility baseline, not a released-version claim."""
-        fixture_api = load_state_module(scripts / "plan-execution-state.py")
+        # Stage D-5R B5 (#136): the fixture's driver copy is the core;
+        # the legacy baseline's restructuring tool is pinned era bytes.
+        if not INSTALLED_SCRIPTS:
+            shutil.copy2(ERA_SCAFFOLDING / "restructure-plan.py", scripts / "restructure-plan.py")
+        fixture_api = load_state_module(scripts / "execution-state-core.py")
         helper = next(path for _relative, path in fixture_api.necessity_control_paths(self.repo)
                       if path.name == "repair_validation.py")
         replacements = {
@@ -906,22 +947,25 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.f.plan.write_text(self.f.plan.read_text() + "\n## Tasks\n\n- [ ] implement\n\n## Validation Notes\n\n")
         (self.repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
         (self.repo / ".git/info/exclude").write_text(".agent-logs/\n.agent-artifacts/\n")
+        # Stage D-5R B5 (#136): the era group authority and lifecycle
+        # transitions no longer exist in the live tree; the fixture's
+        # era copies come from the pinned fixture bytes (Amendment 8,
+        # Q5). Installed trees are era trees and supply their own.
         for name in ("parallel-plan-state.py",):
             destination = self.repo / "scripts" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2((INSTALLED_SCRIPTS or ROOT / "scripts") / name, destination)
-        # Stage D-5R B3 (#136) retired the root lifecycle entrypoints.
-        # The fixture never executes its root-layout copies — the core
-        # names them as control paths, so their presence is the fixture
-        # contract — and the generated copies are the surviving source
-        # of those bytes until they retire in B4.
+            shutil.copy2((INSTALLED_SCRIPTS or ERA_MANAGED) / name, destination)
         for name in ("complete-plan.sh", "finalize-active-plan.sh"):
             destination = self.repo / "scripts" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(
-                (INSTALLED_SCRIPTS or ROOT / "template/.project-agent-workflow/scripts") / name,
+                (INSTALLED_SCRIPTS or ERA_MANAGED) / name,
                 destination,
             )
+        # The core reads the reconstruction module's adopted bytes from
+        # the fixture's own tree; the era copy is pinned scenery.
+        shutil.copy2((INSTALLED_SCRIPTS or ERA_SCAFFOLDING) / "restructure-plan.py",
+                     self.repo / "scripts/restructure-plan.py")
         (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
         for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PRESERVED_PLANS.md"):
             # Stage D-5R B3 (#136) renamed the root canonical spec to
@@ -936,35 +980,62 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             destination.parent.mkdir(parents=True, exist_ok=True)
             source_specs = (INSTALLED_SCRIPTS.parent / "docs/agent" if INSTALLED_SCRIPTS else
                             ROOT / "template/.project-agent-workflow/docs/agent" if generated else ROOT / "docs/agent")
-            shutil.copy2(source_specs / installed_name, destination)
+            # Stage D-5R B5 (#136): the template's preserved-plans
+            # specification retired in B4; the generated fixture's copy
+            # is the pinned fixture bytes, as in MemberSnapshotsTest.
+            spec_source = (ROOT / "tests/fixtures/member-snapshots/SPEC_PRESERVED_PLANS.md"
+                           if generated and not INSTALLED_SCRIPTS and name == "SPEC_PRESERVED_PLANS.md"
+                           else source_specs / installed_name)
+            shutil.copy2(spec_source, destination)
             if generated:
                 managed_spec = self.repo / ".project-agent-workflow/docs/agent" / name
                 managed_spec.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source_specs / name, managed_spec)
+                shutil.copy2(spec_source, managed_spec)
         if generated:
             prefix = ".project-agent-workflow/scripts/"
             shutil.copytree(INSTALLED_SCRIPTS or ROOT / "template" / prefix,
                             self.repo / prefix, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            self.driver = self.repo / prefix / "plan-execution-state.py"
+            self.driver = self.repo / prefix / "execution-state-core.py"
             if not INSTALLED_SCRIPTS:
-                # Stage D-5R B3 (#136) retired the root lifecycle
-                # entrypoints; the fixture's completion transitions are
-                # the generated ones the copytree already installed, and
-                # the canonical plan library path they resolve is
-                # installed alongside.
+                # Stage D-5R B5 (#136): the template's plan machinery
+                # retired in B4, so the generated fixture's era toolset
+                # (transitions, plan library, group authority) is the
+                # pinned fixture set, installed over the surviving
+                # template scripts the copytree brought.
+                for name in ("complete-plan.sh", "finalize-active-plan.sh", "lint-plan-docs.py",
+                             "planlib.py", "parallel-plan-state.py"):
+                    shutil.copy2(ERA_MANAGED / name, self.repo / prefix / name)
+                shutil.copy2(ERA_SCAFFOLDING / "restructure-plan.py", self.repo / prefix / "restructure-plan.py")
                 shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
                 shared_planlib.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / "template/.project-agent-workflow/scripts/planlib.py",
-                             shared_planlib)
+                shutil.copy2(ERA_MANAGED / "planlib.py", shared_planlib)
             if INSTALLED_SCRIPTS:
                 shutil.copytree(source_specs, self.repo / ".project-agent-workflow/docs/agent", dirs_exist_ok=True)
                 shutil.copy2(INSTALLED_SCRIPTS.parent.parent / "docs/agent/PROJECT_POLICY.md",
                              self.repo / "docs/agent/PROJECT_POLICY.md")
             routing = self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml"
             routing.parent.mkdir(parents=True, exist_ok=True)
-            source_routing = INSTALLED_SCRIPTS.parent / "docs/agent/spec-index.yaml" if INSTALLED_SCRIPTS else ROOT / "docs/agent/spec-index.yaml"
-            shutil.copy2(source_routing, routing)
+            if INSTALLED_SCRIPTS:
+                shutil.copy2(INSTALLED_SCRIPTS.parent / "docs/agent/spec-index.yaml", routing)
+            else:
+                # Stage D-5R B5 (#136, Amendment 4 addendum 4): the
+                # generated fixture owns a minimal routing index naming
+                # only the specifications it installs; the root index
+                # names the root engine specification, which a
+                # generated fixture does not carry.
+                routing.write_text(
+                    "version: 1\n"
+                    "\n"
+                    "default_reads:\n"
+                    "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
+                    "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
+                    "\n"
+                    "task_types:\n"
+                    "  planning_docs:\n"
+                    "    required:\n"
+                    "      - docs/agent/SPEC_PRESERVED_PLANS.md\n",
+                    encoding="utf-8")
             spec = importlib.util.spec_from_file_location("necessity_fixture_planlib", self.driver.with_name("planlib.py"))
             self.generated_planlib = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = self.generated_planlib
@@ -986,6 +1057,45 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical, destination)
             for relative in ("scripts/project_workflow/plan_authoring.py",):
                 shutil.copy2(ROOT / relative, self.repo / relative)
+            # Stage D-5R B5 (#136, Amendment 4 addendum 2): the root
+            # fixture's managed toolset is the pinned era set; the
+            # acceptance flow executes these transitions from the
+            # fixture's managed scripts directory.
+            managed_scripts = self.repo / ".project-agent-workflow/scripts"
+            managed_scripts.mkdir(parents=True, exist_ok=True)
+            for name in ("complete-plan.sh", "finalize-active-plan.sh", "lint-plan-docs.py",
+                         "planlib.py", "parallel-plan-state.py"):
+                shutil.copy2((INSTALLED_SCRIPTS or ERA_MANAGED) / name, managed_scripts / name)
+            # The era lint imports the validation-command table from
+            # its own directory; that module survives, so the managed
+            # copy is the live template one.
+            shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template/.project-agent-workflow/scripts")
+                         / "plan_validation_commands.py", managed_scripts / "plan_validation_commands.py")
+            # The era lint reads the routing index from the managed
+            # docs path; the fixture's routing is the root index the
+            # control copy installed, mirrored there.
+            managed_routing = self.repo / ".project-agent-workflow/docs/agent/spec-index.yaml"
+            managed_routing.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.repo / "docs/agent/spec-index.yaml", managed_routing)
+            # The fixture plans must declare the routed specifications
+            # the lint requires, as the generated branch already does:
+            # expand each plan's required_specs from the fixture's own
+            # routing, using the era plan library's routing contract.
+            planlib_spec = importlib.util.spec_from_file_location(
+                "necessity_root_fixture_planlib", (INSTALLED_SCRIPTS or ERA_MANAGED) / "planlib.py")
+            routing_planlib = importlib.util.module_from_spec(planlib_spec)
+            sys.modules[planlib_spec.name] = routing_planlib
+            with mock.patch.object(sys, "dont_write_bytecode", True):
+                planlib_spec.loader.exec_module(routing_planlib)
+            for fixture_plan in (self.f.plan, self.f.child_plan):
+                if not fixture_plan.exists():
+                    continue
+                text = fixture_plan.read_text()
+                task_types = routing_planlib.parse_manifest_text(text)["task_types"]
+                required = sorted({"AGENTS.md", *routing_planlib.required_specs_for(
+                    task_types, self.repo / "docs/agent/spec-index.yaml")})
+                fixture_plan.write_text(text.replace("required_specs:\n  - AGENTS.md\n",
+                    "required_specs:\n" + "".join("  - " + path + "\n" for path in required)))
         if legacy_repair_control:
             self.seed_legacy_repair_control(self.repo / (".project-agent-workflow/scripts" if generated else "scripts"))
         policy_source = (INSTALLED_SCRIPTS.parent.parent / "docs/agent/delegation-policy.json"
@@ -1567,7 +1677,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def governed_checkout(self):
         self.publication_repo = self.repo
-        managed = (self.repo / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+        managed = (self.repo / ".project-agent-workflow/scripts/execution-state-core.py").is_file()
         prefix = Path(".project-agent-workflow/scripts" if managed else "scripts")
         sources = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if managed else "scripts")
         manager = self.repo / prefix / "manage-task-worktrees.py"
@@ -1598,7 +1708,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.f.plan = self.repo / "docs/plan/active/001-test.md"
         self.f.child_plan = self.repo / "docs/plan/active/002-child.md"
         self.policy_file = self.repo / "docs/agent/delegation-policy.json"
-        self.driver = self.repo / prefix / "plan-execution-state.py"
+        self.driver = self.repo / prefix / "execution-state-core.py"
         self.ownership = Path(result["record"])
         from types import ModuleType
         guard = ModuleType("necessity_fixture_guard")
@@ -1809,7 +1919,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def test_serial_file_edit_startup_preserves_adopted_group_session_route(self):
         self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
                           validation=["git diff --check"])
-        managed = (self.repo / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+        managed = (self.repo / ".project-agent-workflow/scripts/execution-state-core.py").is_file()
         prefix = Path(".project-agent-workflow/scripts" if managed else "scripts")
         sources = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if managed else "scripts")
         shutil.copytree(sources, self.repo / prefix, dirs_exist_ok=True,
@@ -2276,7 +2386,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes((primary / relative).read_bytes())
         (fork / "docs/plan/active/001-test.md").unlink()
-        self.repo, self.driver = fork, fork / "scripts/plan-execution-state.py"
+        self.repo, self.driver = fork, fork / "scripts/execution-state-core.py"
         self.commit("Publish matching lifecycle without the accepted predecessor product")
         missing = subprocess.run(["git", "merge-base", "--is-ancestor", accepted, "HEAD"], cwd=fork, capture_output=True)
         self.assertEqual(missing.returncode, 1)
@@ -2284,7 +2394,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertNotEqual(refused.returncode, 0)
         self.assertFalse(self.state.exists())
         self.assertEqual(accepted_state.read_bytes(), before)
-        self.repo, self.driver = primary, primary / "scripts/plan-execution-state.py"
+        self.repo, self.driver = primary, primary / "scripts/execution-state-core.py"
         self.initialize_plan("docs/plan/active/002-child.md", "accepted-product-present")
         self.assertEqual(self.snapshot()["plan_path"], "docs/plan/active/002-child.md")
         self.assertEqual(accepted_state.read_bytes(), before)
@@ -2719,7 +2829,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def test_pending_advisory_never_executes_unpublished_verifier(self):
         self.setup_policy(adopted=False)
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / "scripts/execution-state-core.py"
         marker = self.base / "unpublished-pending-effect"
         helper = self.repo / "scripts/restructure-plan.py"
         helper.write_text(helper.read_text() + f"\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('unpublished effect')\n")
@@ -2732,7 +2842,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def test_valid_timestamp_cache_cannot_substitute_for_adopted_source(self):
         import py_compile
         self.setup_policy()
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / "scripts/execution-state-core.py"
         helper = self.repo / "scripts/restructure-plan.py"
         original = helper.read_bytes()
         metadata = helper.stat()
@@ -2751,25 +2861,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertFalse((self.repo / "unadopted-cache-effect").exists())
         self.assertEqual(helper.read_bytes(), original)
 
-    def test_selected_parallel_shadow_pins_its_adjacent_validation_parser(self):
-        self.setup_policy()
-        self.driver = self.repo / "scripts/plan-execution-state.py"
-        directory = self.repo / "scripts/project_workflow"
-        shadow = directory / "parallel-plan-state.py"
-        parser = directory / "plan_validation_commands.py"
-        shutil.copy2(self.repo / "scripts/parallel-plan-state.py", shadow)
-        shutil.copy2(self.repo / "scripts/plan_validation_commands.py", parser)
-        adopted = self.commit("Publish selected parallel authority and adjacent parser")
-        self.policy["controller_adoption_commit"] = adopted
-        self.policy_file.write_text(json.dumps(self.policy))
-        self.source = self.commit("Adopt the complete selected closure")
-        parser.write_text(parser.read_text() + "\n# Unadopted adjacent validation authority\n")
-        self.assertNotEqual(self.initialize(check=False).returncode, 0)
-        self.assertFalse(self.state.exists())
 
     def test_preparation_checks_adopted_guard_before_import_or_registry_creation(self):
         self.setup_policy()
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / "scripts/execution-state-core.py"
         marker = self.base / "unadopted-guard-effect"
         guard = self.repo / "scripts/project_workflow/worktree_guard.py"
         guard.write_text(guard.read_text() + f"\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('unadopted effect')\n")
@@ -2785,17 +2880,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertFalse(registry.exists())
         self.assertFalse(self.state.exists())
 
-    def test_fresh_admission_refuses_unadopted_parallel_authority(self):
-        self.setup_policy()
-        self.driver = self.repo / "scripts/plan-execution-state.py"
-        parallel = self.repo / "scripts/parallel-plan-state.py"
-        parallel.write_text(parallel.read_text() + "\n# Unadopted parallel authority change\n")
-        self.assertNotEqual(self.initialize(check=False).returncode, 0)
-        self.assertFalse(self.state.exists())
 
     def test_preferred_guard_shadow_cannot_execute_during_preparation(self):
         self.setup_policy()
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / "scripts/execution-state-core.py"
         marker = self.base / "shadow-guard-effect"
         guard = self.repo / "scripts/worktree_guard.py"
         original = self.repo / "scripts/project_workflow/worktree_guard.py"
@@ -3000,7 +3088,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         subprocess.run(["git", "worktree", "add", "-qb", "next-task", str(linked), "HEAD"],
             cwd=publication_root, capture_output=True, check=True)
         self.repo = linked
-        self.driver = linked / "scripts/plan-execution-state.py"
+        self.driver = linked / "scripts/execution-state-core.py"
         restored = json.loads(self.cli("current-work").stdout)
         self.assertEqual(restored["plan"], "docs/plan/active/002-child.md")
         self.assertEqual(restored["acceptance"], ["Test child acceptance."])
@@ -3256,7 +3344,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.repo = installation
         self.f.repo = installation
         prefix = ".project-agent-workflow/scripts" if generated else "scripts"
-        self.driver = installation / prefix / "plan-execution-state.py"
+        self.driver = installation / prefix / "execution-state-core.py"
         self.policy_file = installation / "docs/agent/delegation-policy.json"
         self.policy = json.loads(self.policy_file.read_text())
         self.policy["controller_adoption_commit"] = self.source
@@ -3788,7 +3876,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         original_driver = self.driver
         marker = self.base / "unadopted-verifier-executed"
         verifier.write_text(verifier.read_text() + "\nfrom pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('unadopted verifier executed')\n")
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / "scripts/execution-state-core.py"
         self.assertNotEqual(self.initialize_plan(repair_path, "invalid-unadopted-verifier", check=False).returncode, 0)
         self.assertFalse(marker.exists())
         self.assertFalse(self.state.exists())
@@ -3991,7 +4079,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def select(checkout):
             global STATE_MODULE
             self.repo = self.f.repo = checkout
-            self.driver = checkout / prefix / "plan-execution-state.py"
+            self.driver = checkout / prefix / "execution-state-core.py"
             STATE_MODULE = load_state_module(self.driver)
             self.policy_file = checkout / "docs/agent/delegation-policy.json"
             self.f.plan, self.f.child_plan = checkout / source_path, checkout / repair_path
@@ -4577,48 +4665,15 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                                   cwd=final_observer, text=True, capture_output=True, env=environment)
         self.assertEqual(verified.returncode, 0, verified.stderr)
 
-    def test_accepted_maintenance_source_reaches_versioned_dependent(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal")
 
-    def test_accepted_maintenance_rejects_invalid_first_packet_without_resend(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="invalid-first")
 
-    def test_accepted_maintenance_rejects_reused_global_reviewer_session(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="reuse-session")
 
-    def test_accepted_maintenance_originals_accept_abbreviated_assessment_target(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
-            maintenance_target_form="abbreviated")
 
-    def test_accepted_maintenance_accepts_stdout_above_one_mib(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
-            maintenance_padding=1_300_000)
 
-    def test_accepted_maintenance_verdict_comes_from_captured_stdout_not_transcript(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="normal",
-            maintenance_transcript_final="REVIEW-VERDICT: High\nThe transcript copy alone would refuse this acceptance.")
 
-    def test_accepted_maintenance_supersession_recovers_no_verdict_dispatch(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede")
 
-    def test_accepted_maintenance_supersession_recovers_across_adoption_advancement(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-pin-advance")
 
-    def test_accepted_maintenance_supersession_refuses_stated_verdict(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-verdict")
 
-    def test_accepted_maintenance_supersession_refuses_reused_reviewer_session(self):
-        self.exercise_versioned_repair_metadata_composition(
-            generated=INSTALLED_SCRIPTS is not None, maintenance_mode="supersede-same-session")
 
     def load_native_review_execution_module(self):
         candidates = (STATE_SCRIPT.parent / "project_workflow" / "native_review_execution.py",
@@ -4641,448 +4696,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual(api.NATIVE_STDERR_MAX_BYTES, 4 * 1024 * 1024)
         self.assertGreater(api.NATIVE_STDOUT_MAX_BYTES, api.CANDIDATE_MANIFEST_MAX_BYTES)
 
-    def test_maintenance_review_verdict_comes_from_final_captured_message(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
 
-        def stream(*texts):
-            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
-            lines.extend(json.dumps({"type": "item.completed",
-                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
-            return ("\n".join(lines) + "\n").encode()
 
-        self.assertEqual(
-            helper.maintenance_review_verdict(api, stream(
-                "REVIEW-VERDICT: High\nAn earlier finding.", "REVIEW-VERDICT: none\nClear.")),
-            ())
-        self.assertEqual(
-            helper.maintenance_review_verdict(api, stream("REVIEW-VERDICT: Medium,Low\nFindings.")),
-            ("Medium", "Low"))
-        large_line = json.dumps({"type": "item.completed", "item": {
-            "type": "command_execution", "aggregated_output": "x" * 100_000}})
-        self.assertGreater(len(large_line), 65_536)
-        padded = ("\n".join([
-            json.dumps({"type": "thread.started", "thread_id": "fixture-session"}), large_line,
-            json.dumps({"type": "item.completed",
-                        "item": {"type": "agent_message", "text": "REVIEW-VERDICT: none\nClear."}}),
-        ]) + "\n").encode()
-        self.assertEqual(helper.maintenance_review_verdict(api, padded), ())
-        with self.assertRaises(api.StateError):
-            helper.maintenance_review_verdict(api, stream(
-                "Understood. What would you like me to work on in temp_project?"))
-        with self.assertRaises(api.StateError):
-            helper.maintenance_review_verdict(api, stream("REVIEW-VERDICT: none\nREVIEW-VERDICT: none"))
-        with self.assertRaises(api.StateError):
-            helper.maintenance_review_verdict(api, stream())
-        messages = helper.maintenance_reviewer_messages(api, stream(
-            "REVIEW-VERDICT: none\nClear.", "A later note without a verdict."))
-        self.assertEqual(len(messages), 2)
-        self.assertTrue(helper.maintenance_message_states_verdict(api, messages[0]))
-        self.assertFalse(helper.maintenance_message_states_verdict(api, messages[1]))
-        # A verdict line after introductory text is still a stated verdict for
-        # supersession purposes, even though acceptance's first-line grammar
-        # refuses that same message.
-        self.assertTrue(helper.maintenance_message_states_verdict(
-            api, "Introductory note.\nREVIEW-VERDICT: High\nA finding."))
-        self.assertFalse(helper.maintenance_message_states_verdict(
-            api, "Introductory note.\nNo verdict line follows."))
 
-    def test_maintenance_supersession_size_ground_checks_stated_verdict(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
 
-        def stream(*texts):
-            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
-            lines.extend(json.dumps({"type": "item.completed",
-                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
-            return ("\n".join(lines) + "\n").encode()
-
-        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
-        self.addCleanup(shutil.rmtree, manifest_dir, True)
-        hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
-            "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
-            "inherited_turns": 0}}) + "\n").encode()
-        (manifest_dir / "hooks.jsonl").write_bytes(hooks)
-        manifest = manifest_dir / "manifest.json"
-        manifest.write_text(json.dumps({
-            "hook_event_log": "hooks.jsonl",
-            "resource_observations": {
-                "root_session_identity": {"status": "observed", "digest": api.digest("fixture-session")},
-                "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
-                "evidence_digests": {"codex_hooks": api.digest(hooks)}}}))
-        manifest.chmod(0o600)
-
-        def evidence_directory(stdout_raw):
-            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
-            self.addCleanup(shutil.rmtree, directory, True)
-            for name in ("request.txt", "selection.json", "authorization.json", "stderr.txt"):
-                (directory / name).write_bytes(b"{}")
-            (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            runtime = {"fixture": "runtime"}
-            claim_record = {
-                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
-                "evidence_directory": str(directory),
-                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
-                "authorization_digest": api.digest(b"{}")}
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps(claim_record))
-            claim_digest = api.canonical_digest(claim_record)
-            (directory / "started.json").write_text(json.dumps({
-                "schema_version": 1, "claim_digest": claim_digest,
-                "runtime_digest": api.canonical_digest(runtime),
-                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
-            process = directory / "process.json"
-            process.write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest),
-                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
-                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
-                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
-            for path in directory.iterdir():
-                path.chmod(0o600)
-            return directory
-
-        def replay(error):
-            def fake_evidence(_api, _directory):
-                raise error
-            # The classification branching is the unit under test; the evidence
-            # replay and the published-module loading are covered end to end by
-            # the supersession flows, and the loading resolves modules through
-            # the adopted controller commit, which a bare checkout may not have.
-            reader = self.load_parent_authority_module()
-            stack = ExitStack()
-            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_context",
-                lambda _api, _reference: (None, {"prior_assessment": {
-                    "session_digest": api.digest("prior-session")}}, None, None)))
-            return stack
-
-        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
-        bound_error = ValueError("authority input exceeds its byte bound")
-        unresolved = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
-        no_findings = stream("REVIEW-VERDICT: none\nClear.")
-        for error in (size_error, bound_error):
-            for stated in (unresolved, no_findings):
-                with self.subTest(error=error, stdout=stated[:40]), replay(error):
-                    with self.assertRaises(api.StateError) as raised:
-                        helper.maintenance_supersession_classification(api, evidence_directory(stated))
-                    self.assertIn("stated a verdict; supersession is unavailable", str(raised.exception))
-        for error in (size_error, bound_error):
-            for stdout_raw in (stream("Understood. What would you like me to work on in temp_project?"),):
-                with self.subTest(error=error, stdout=stdout_raw[:40]), replay(error):
-                    classification, basis = helper.maintenance_supersession_classification(
-                        api, evidence_directory(stdout_raw))
-                    self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
-                    self.assertIn("stdout.jsonl", basis["evidence_files"])
-                    self.assertIn("process.json", basis["evidence_files"])
-
-    def test_maintenance_supersession_size_ground_verifies_captured_output(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-
-        def stream(*texts):
-            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
-            lines.extend(json.dumps({"type": "item.completed",
-                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
-            return ("\n".join(lines) + "\n").encode()
-
-        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
-        self.addCleanup(shutil.rmtree, manifest_dir, True)
-        hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
-            "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
-            "inherited_turns": 0}}) + "\n").encode()
-        (manifest_dir / "hooks.jsonl").write_bytes(hooks)
-        manifest = manifest_dir / "manifest.json"
-        manifest.write_text(json.dumps({
-            "hook_event_log": "hooks.jsonl",
-            "resource_observations": {
-                "root_session_identity": {"status": "observed", "digest": api.digest("fixture-session")},
-                "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
-                "evidence_digests": {"codex_hooks": api.digest(hooks)}}}))
-        manifest.chmod(0o600)
-
-        def evidence_directory(stdout_raw, stderr_raw, *, recorded_stdout=None, recorded_stderr=None,
-                               request_raw=b"{}", recorded_request=None):
-            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
-            self.addCleanup(shutil.rmtree, directory, True)
-            for name in ("selection.json", "authorization.json"):
-                (directory / name).write_bytes(b"{}")
-            (directory / "request.txt").write_bytes(request_raw)
-            (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            (directory / "stderr.txt").write_bytes(stderr_raw)
-            bound_stdout = stdout_raw if recorded_stdout is None else recorded_stdout
-            bound_stderr = stderr_raw if recorded_stderr is None else recorded_stderr
-            bound_request = request_raw if recorded_request is None else recorded_request
-            runtime = {"fixture": "runtime"}
-            claim_record = {
-                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
-                "evidence_directory": str(directory),
-                "request_digest": api.digest(bound_request), "selection_digest": api.digest(b"{}"),
-                "authorization_digest": api.digest(b"{}")}
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps(claim_record))
-            claim_digest = api.canonical_digest(claim_record)
-            (directory / "started.json").write_text(json.dumps({
-                "schema_version": 1, "claim_digest": claim_digest,
-                "runtime_digest": api.canonical_digest(runtime),
-                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
-            process = directory / "process.json"
-            process.write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest),
-                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
-                "stdout_digest": api.digest(bound_stdout), "stdout_bytes": len(bound_stdout),
-                "stderr_digest": api.digest(bound_stderr), "stderr_bytes": len(bound_stderr)}))
-            for path in directory.iterdir():
-                path.chmod(0o600)
-            return directory
-
-        def replay(error):
-            def fake_evidence(_api, _directory):
-                raise error
-            reader = self.load_parent_authority_module()
-            stack = ExitStack()
-            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_context",
-                lambda _api, _reference: (None, {"prior_assessment": {
-                    "session_digest": api.digest("prior-session")}}, None, None)))
-            return stack
-
-        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
-        bound_error = ValueError("authority input exceeds its byte bound")
-        stated = stream("REVIEW-VERDICT: High\nOne synthetic finding remains unresolved.")
-        no_verdict = stream("Understood. What would you like me to work on in temp_project?")
-        # The captured stdout was altered after dispatch: the file no longer
-        # states the verdict the process record's digest binds (the original
-        # stream stated High). The size refusal the replay stopped on must not
-        # let the altered stream ground a supersession.
-        for error in (size_error, bound_error):
-            with self.subTest(error=error, altered="stdout"), replay(error):
-                with self.assertRaises(api.StateError) as raised:
-                    helper.maintenance_supersession_classification(
-                        api, evidence_directory(no_verdict, b"{}", recorded_stdout=stated))
-                self.assertIn("captured output changed after its dispatch", str(raised.exception))
-        # The captured stderr was enlarged after dispatch beyond its
-        # acceptance bound, which is the owned-reader size refusal itself:
-        # the process record binds the original small stderr, so the size
-        # ground refuses instead of resting on the enlarged bytes.
-        with self.subTest(altered="stderr"), replay(bound_error):
-            with self.assertRaises(api.StateError) as raised:
-                helper.maintenance_supersession_classification(
-                    api, evidence_directory(
-                        no_verdict, b"e" * (api.NATIVE_STDERR_MAX_BYTES + 10),
-                        recorded_stderr=b"{}"))
-            self.assertIn("captured output changed after its dispatch", str(raised.exception))
-        # A fixed record was enlarged after dispatch beyond the small-record
-        # bound, which is likewise the owned-reader size refusal itself: no
-        # dispatch could have produced it (the request builder refuses above
-        # the same bound), and the claim binds the original small request, so
-        # the size ground refuses instead of recording the altered bytes.
-        with self.subTest(altered="request"), replay(bound_error):
-            with self.assertRaises(api.StateError) as raised:
-                helper.maintenance_supersession_classification(
-                    api, evidence_directory(
-                        no_verdict, b"{}", request_raw=b"r" * (256 * 1024 + 10),
-                        recorded_request=b"{}"))
-            self.assertIn("retained evidence changed after its dispatch", str(raised.exception))
-        # Intact captured output still grounds the size classification.
-        for error in (size_error, bound_error):
-            with self.subTest(error=error, altered=None), replay(error):
-                classification, _basis = helper.maintenance_supersession_classification(
-                    api, evidence_directory(no_verdict, b"{}"))
-                self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
-
-    def test_maintenance_supersession_size_ground_verifies_transcript_identities(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-
-        def stream(*texts):
-            lines = [json.dumps({"type": "thread.started", "thread_id": "fixture-session"})]
-            lines.extend(json.dumps({"type": "item.completed",
-                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
-            return ("\n".join(lines) + "\n").encode()
-
-        def evidence_directory(transcript_session):
-            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
-            self.addCleanup(shutil.rmtree, manifest_dir, True)
-            hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
-                "session_id": "fixture-session", "review_packet_digest": "sha256:fixture-packet",
-                "inherited_turns": 0}}) + "\n").encode()
-            (manifest_dir / "hooks.jsonl").write_bytes(hooks)
-            transcript = (json.dumps({"record_type": "review_packet_start", "metadata": {
-                "session_id": transcript_session,
-                "review_packet_digest": "sha256:fixture-packet",
-                "inherited_turns": 0}}) + "\n").encode()
-            (manifest_dir / "transcript.jsonl").write_bytes(transcript)
-            manifest = manifest_dir / "manifest.json"
-            manifest.write_text(json.dumps({
-                "hook_event_log": "hooks.jsonl", "transcript_log": "transcript.jsonl",
-                "resource_observations": {
-                    "root_session_identity": {"status": "observed",
-                                              "digest": api.digest("fixture-session")},
-                    "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
-                    "evidence_digests": {"codex_hooks": api.digest(hooks),
-                                         "external_transcript": api.digest(transcript)}}}))
-            manifest.chmod(0o600)
-            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
-            self.addCleanup(shutil.rmtree, directory, True)
-            for name in ("request.txt", "selection.json", "authorization.json"):
-                (directory / name).write_bytes(b"{}")
-            stdout_raw = stream("Understood. What would you like me to work on in temp_project?")
-            (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            (directory / "stderr.txt").write_bytes(b"{}")
-            runtime = {"fixture": "runtime"}
-            claim_record = {
-                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
-                "evidence_directory": str(directory),
-                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
-                "authorization_digest": api.digest(b"{}")}
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps(claim_record))
-            claim_digest = api.canonical_digest(claim_record)
-            (directory / "started.json").write_text(json.dumps({
-                "schema_version": 1, "claim_digest": claim_digest,
-                "runtime_digest": api.canonical_digest(runtime),
-                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
-            (directory / "process.json").write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest),
-                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
-                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
-                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
-            for path in directory.iterdir():
-                path.chmod(0o600)
-            return directory
-
-        def replay(error):
-            def fake_evidence(_api, _directory):
-                raise error
-            reader = self.load_parent_authority_module()
-            stack = ExitStack()
-            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_context",
-                lambda _api, _reference: (None, {"prior_assessment": {
-                    "session_digest": api.digest("prior-session")}}, None, None)))
-            return stack
-
-        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
-        bound_error = ValueError("authority input exceeds its byte bound")
-        # The transcript bound to the manifest carries another session's
-        # identity while the hook log and the captured output identify the
-        # run's own session: acceptance derives identities from every bound
-        # source and refuses the conflict, so the size ground must refuse too
-        # instead of re-deriving only the hook log.
-        for error in (size_error, bound_error):
-            with self.subTest(error=error, transcript="conflicting"), replay(error):
-                with self.assertRaises(api.StateError) as raised:
-                    helper.maintenance_supersession_classification(
-                        api, evidence_directory("another-session"))
-                self.assertIn("bound resource evidence contains conflicting", str(raised.exception))
-        # A transcript deriving the run's own session leaves the size ground
-        # available.
-        for error in (size_error, bound_error):
-            with self.subTest(error=error, transcript="matching"), replay(error):
-                classification, _basis = helper.maintenance_supersession_classification(
-                    api, evidence_directory("fixture-session"))
-                self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
-
-    def test_maintenance_supersession_size_ground_streams_oversized_hook_log(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-
-        def build(hooks_digest_delta=b""):
-            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
-            self.addCleanup(shutil.rmtree, manifest_dir, True)
-            packet_start = json.dumps({"event": "ReviewPacketStart", "payload": {
-                "session_id": "fixture-session",
-                "review_packet_digest": "sha256:fixture-packet",
-                "inherited_turns": 0}}) + "\n"
-            filler = json.dumps({"event": "SessionStart", "payload": {
-                "session_id": "fixture-session"}}) + "\n"
-            hooks_path = manifest_dir / "hooks.jsonl"
-            with hooks_path.open("w") as handle:
-                handle.write(packet_start)
-                chunk = filler * 10000
-                written = len(packet_start)
-                while written <= api.RESOURCE_EVIDENCE_MAX_BYTES:
-                    handle.write(chunk)
-                    written += len(chunk)
-            hooks = hooks_path.read_bytes()
-            self.assertGreater(len(hooks), api.RESOURCE_EVIDENCE_MAX_BYTES)
-            manifest = manifest_dir / "manifest.json"
-            manifest.write_text(json.dumps({
-                "hook_event_log": "hooks.jsonl",
-                "resource_observations": {
-                    "root_session_identity": {"status": "observed",
-                                              "digest": api.digest("fixture-session")},
-                    "metrics": {"tool_call_count": {"status": "observed", "value": 1}},
-                    "evidence_digests": {
-                        "codex_hooks": api.digest(hooks + hooks_digest_delta),
-                        "external_transcript": None}}}))
-            manifest.chmod(0o600)
-            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
-            self.addCleanup(shutil.rmtree, directory, True)
-            for name in ("request.txt", "selection.json", "authorization.json"):
-                (directory / name).write_bytes(b"{}")
-            stdout_raw = ("\n".join([
-                json.dumps({"type": "thread.started", "thread_id": "fixture-session"}),
-                json.dumps({"type": "item.completed", "item": {
-                    "type": "agent_message",
-                    "text": "Understood. What would you like me to work on in temp_project?"}})]) + "\n").encode()
-            (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            (directory / "stderr.txt").write_bytes(b"{}")
-            runtime = {"fixture": "runtime"}
-            claim_record = {
-                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
-                "evidence_directory": str(directory),
-                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
-                "authorization_digest": api.digest(b"{}")}
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps(claim_record))
-            claim_digest = api.canonical_digest(claim_record)
-            (directory / "started.json").write_text(json.dumps({
-                "schema_version": 1, "claim_digest": claim_digest,
-                "runtime_digest": api.canonical_digest(runtime),
-                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
-            (directory / "process.json").write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest),
-                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
-                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
-                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
-            for path in directory.iterdir():
-                path.chmod(0o600)
-            return directory
-
-        def fake_evidence(_api, _directory):
-            raise api.StateError("resource codex_hooks evidence exceeds size limit")
-
-        reader = self.load_parent_authority_module()
-        with mock.patch.object(helper, "maintenance_native_evidence", fake_evidence), \
-                mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)), \
-                mock.patch.object(helper, "maintenance_context",
-                                  lambda _api, _reference: (None, {"prior_assessment": {
-                                      "session_digest": api.digest("prior-session")}}, None, None)):
-            # The hook log itself is the oversized evidence: one matching
-            # packet-start observation and consistent session identities must
-            # still ground the size classification through the streamed
-            # first-packet verification.
-            classification, _basis = helper.maintenance_supersession_classification(api, build())
-            self.assertEqual(classification, "evidence_exceeds_acceptance_bound")
-            # The streamed verification still binds the log to its manifest
-            # digest: a log the recorded digest does not cover refuses.
-            with self.assertRaises(api.StateError) as raised:
-                helper.maintenance_supersession_classification(api, build(hooks_digest_delta=b"x"))
-            self.assertIn("does not match its manifest digest", str(raised.exception))
 
     def test_maintenance_predecessor_evidence_recheck_binds_content_digests(self):
         helper = self.load_repair_validation_module()
@@ -5223,47 +4840,6 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 
-    def test_maintenance_supersession_classification_no_verdict_binds_all_evidence(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-        reader = self.load_parent_authority_module()
-        directory = Path(tempfile.mkdtemp(prefix="maintenance-classification-evidence-"))
-        self.addCleanup(shutil.rmtree, directory, True)
-        manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-classification-manifest-"))
-        self.addCleanup(shutil.rmtree, manifest_dir, True)
-        for name in ("request.txt", "selection.json", "authorization.json",
-                     "started.json", "stderr.txt"):
-            (directory / name).write_bytes(b"{}")
-        stdout_raw = ("\n".join([
-            json.dumps({"type": "thread.started", "thread_id": "fixture-session"}),
-            json.dumps({"type": "item.completed", "item": {
-                "type": "agent_message", "text": "Understood. No verdict stated."}})]) + "\n").encode()
-        (directory / "stdout.jsonl").write_bytes(stdout_raw)
-        manifest = manifest_dir / "manifest.json"
-        manifest.write_text(json.dumps({"resource_observations": {
-            "root_session_identity": {"status": "observed",
-                                      "digest": api.digest("fixture-session")}}}))
-        manifest.chmod(0o600)
-        process = directory / "process.json"
-        process.write_text(json.dumps({
-            "claim_path": str(directory / "claim.json"), "manifest_path": str(manifest)}))
-        for path in directory.iterdir():
-            path.chmod(0o600)
-
-        def fake_evidence(_api, _directory):
-            raise api.StateError("maintenance reviewer stated no verdict")
-
-        with mock.patch.object(helper, "maintenance_native_evidence", fake_evidence), \
-                mock.patch.object(helper, "maintenance_native_modules", lambda _api: (reader, None, None)):
-            classification, basis = helper.maintenance_supersession_classification(api, directory)
-        self.assertEqual(classification, "reviewer_stated_no_verdict")
-        self.assertEqual(basis["stdout_digest"], api.digest(stdout_raw))
-        # The recorded basis is the complete retained evidence, so the
-        # recheck can bind the manifest and stderr as well as the output.
-        self.assertIn("manifest:manifest", basis["evidence_files"])
-        self.assertIn("stderr.txt", basis["evidence_files"])
-        self.assertIn("stdout.jsonl", basis["evidence_files"])
-        self.assertIn("process.json", basis["evidence_files"])
 
     def test_maintenance_adoption_pin_advancement_proof(self):
         helper = self.load_repair_validation_module()
@@ -5354,119 +4930,6 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             with self.assertRaises(api.StateError):
                 helper.maintenance_packet_matches_predecessor(api, predecessor, altered, registry, record)
 
-    def test_maintenance_supersession_size_ground_checks_session_eligibility(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-
-        def stream(*texts, thread="fixture-session"):
-            lines = [json.dumps({"type": "thread.started", "thread_id": thread})]
-            lines.extend(json.dumps({"type": "item.completed",
-                                     "item": {"type": "agent_message", "text": text}}) for text in texts)
-            return ("\n".join(lines) + "\n").encode()
-
-        def evidence_directory(stdout_raw, *, identity_digest, hooks_session, extra_hooks=()):
-            directory = Path(tempfile.mkdtemp(prefix="maintenance-supersession-evidence-"))
-            self.addCleanup(shutil.rmtree, directory, True)
-            manifest_dir = Path(tempfile.mkdtemp(prefix="maintenance-supersession-manifest-"))
-            self.addCleanup(shutil.rmtree, manifest_dir, True)
-            manifest = manifest_dir / "manifest.json"
-            record = {"resource_observations": {
-                "root_session_identity": {"status": "observed", "digest": identity_digest},
-                "metrics": {"tool_call_count": {"status": "observed", "value": 1}}}}
-            if hooks_session is not None:
-                hooks = (json.dumps({"event": "ReviewPacketStart", "payload": {
-                    "session_id": hooks_session,
-                    "review_packet_digest": "sha256:fixture-packet",
-                    "inherited_turns": 0}}) + "\n"
-                    + "".join(json.dumps(entry) + "\n" for entry in extra_hooks)).encode()
-                (manifest_dir / "hooks.jsonl").write_bytes(hooks)
-                record["hook_event_log"] = "hooks.jsonl"
-                record["resource_observations"]["evidence_digests"] = {
-                    "codex_hooks": api.digest(hooks)}
-            manifest.write_text(json.dumps(record))
-            manifest.chmod(0o600)
-            for name in ("request.txt", "selection.json", "authorization.json", "stderr.txt"):
-                (directory / name).write_bytes(b"{}")
-            (directory / "stdout.jsonl").write_bytes(stdout_raw)
-            runtime = {"fixture": "runtime"}
-            claim_record = {
-                "originals": {"path": "fixture-originals", "digest": "sha256:fixture-originals"},
-                "packet_digest": "sha256:fixture-packet", "runtime": runtime,
-                "evidence_directory": str(directory),
-                "request_digest": api.digest(b"{}"), "selection_digest": api.digest(b"{}"),
-                "authorization_digest": api.digest(b"{}")}
-            claim = directory / "claim.json"
-            claim.write_text(json.dumps(claim_record))
-            claim_digest = api.canonical_digest(claim_record)
-            (directory / "started.json").write_text(json.dumps({
-                "schema_version": 1, "claim_digest": claim_digest,
-                "runtime_digest": api.canonical_digest(runtime),
-                "pid": 4242, "pgid": 4242, "started_unix_ns": 150}))
-            process = directory / "process.json"
-            process.write_text(json.dumps({
-                "claim_path": str(claim), "manifest_path": str(manifest),
-                "claim_digest": claim_digest, "started_unix_ns": 100, "finished_unix_ns": 200,
-                "stdout_digest": api.digest(stdout_raw), "stdout_bytes": len(stdout_raw),
-                "stderr_digest": api.digest(b"{}"), "stderr_bytes": len(b"{}")}))
-            for path in directory.iterdir():
-                path.chmod(0o600)
-            return directory
-
-        def replay(error):
-            def fake_evidence(_api, _directory):
-                raise error
-            reader = self.load_parent_authority_module()
-            stack = ExitStack()
-            stack.enter_context(mock.patch.object(helper, "maintenance_native_evidence", fake_evidence))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_native_modules", lambda _api: (reader, None, None)))
-            stack.enter_context(mock.patch.object(
-                helper, "maintenance_context",
-                lambda _api, _reference: (None, {"prior_assessment": {
-                    "session_digest": api.digest("prior-session")}}, None, None)))
-            return stack
-
-        size_error = api.StateError("resource external_transcript evidence exceeds size limit")
-        bound_error = ValueError("authority input exceeds its byte bound")
-        # The captured output states no verdict, so the verdict check does not
-        # bar the size ground and each scenario reaches the eligibility check.
-        clear = "Review in progress; no verdict stated."
-        scenarios = (
-            # The failed run reused the prior noncanonical assessment's session:
-            # the captured thread is that session and the manifest identity
-            # records it, so the size ground must refuse despite the run
-            # stating no verdict.
-            (stream(clear, thread="prior-session"), api.digest("prior-session"),
-             "prior-session", (), "reused the prior noncanonical session"),
-            # The manifest records a session the captured thread does not bind.
-            (stream(clear), api.digest("unbound-session"),
-             "fixture-session", (), "differs from its captured thread"),
-            # The first-packet (hook inheritance) evidence is missing.
-            (stream(clear), api.digest("fixture-session"),
-             None, (), "session or first-packet evidence is unavailable"),
-            # The hook log's one packet-start observation binds another session,
-            # so the first-packet check refuses even though the manifest identity
-            # and the captured thread agree with each other.
-            (stream(clear), api.digest("fixture-session"),
-             "another-session", (), "does not observe this review packet at inherited turn zero"),
-            # The packet-start observation matches, but another bound hook event
-            # (a SessionStart) carries a different session: the ordinary identity
-            # check rejects conflicting root-session identities in the same hook
-            # evidence, so the size ground must refuse as well.
-            (stream(clear), api.digest("fixture-session"),
-             "fixture-session",
-             ({"event": "SessionStart", "payload": {"session_id": "another-session"}},),
-             "bound hook evidence contains conflicting session identities"),
-        )
-        for error in (size_error, bound_error):
-            for stdout_raw, identity_digest, hooks_session, extra_hooks, message in scenarios:
-                with self.subTest(error=error, message=message), replay(error):
-                    with self.assertRaises(api.StateError) as raised:
-                        helper.maintenance_supersession_classification(
-                            api, evidence_directory(
-                                stdout_raw, identity_digest=identity_digest,
-                                hooks_session=hooks_session, extra_hooks=extra_hooks))
-                    self.assertIn(message, str(raised.exception))
 
     def test_maintenance_predecessor_evidence_recheck_detects_changed_evidence(self):
         helper = self.load_repair_validation_module()
@@ -5530,106 +4993,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             with self.assertRaises(api.StateError):
                 helper.maintenance_predecessor_evidence_recheck(api, predecessor, record)
 
-    def test_maintenance_dispatch_claim_rechecks_predecessor_evidence(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-        root = Path(tempfile.mkdtemp(prefix="maintenance-dispatch-claim-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        predecessor_raw = b'{"record_type": "accepted_maintenance_native_claim"}'
-        first = root / "claim.json"
-        first.write_bytes(predecessor_raw)
-        record_path = root / "supersession.json"
-        record_path.write_bytes(b"{}")
-        successor = root / "claim-generation-2.json"
-        record = {"superseded_claim": {"digest": api.digest(predecessor_raw)},
-                  "classification": "reviewer_stated_no_verdict",
-                  "classification_basis": {}}
 
-        class FakeApi:
-            StateError = api.StateError
-            NECESSITY_EVENT_MAX_BYTES = api.NECESSITY_EVENT_MAX_BYTES
-            digest = staticmethod(api.digest)
-            cloud_json = staticmethod(api.cloud_json)
-
-            @staticmethod
-            def necessity_private_read(path, limit):
-                return Path(path).read_bytes()
-
-        def recheck_refuses(_api, _predecessor, _record):
-            raise api.StateError(
-                "maintenance superseded run's captured output changed after its supersession")
-
-        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: first), \
-                mock.patch.object(helper, "maintenance_supersession_path", lambda _api, _source: record_path), \
-                mock.patch.object(helper, "maintenance_supersession_record",
-                                  lambda _api, _source: (record_path, b"{}", record)), \
-                mock.patch.object(helper, "maintenance_generation_claim_path",
-                                  lambda _api, _source, _predecessor, _record: successor), \
-                mock.patch.object(helper, "maintenance_predecessor_evidence_recheck", recheck_refuses):
-            # Changed predecessor evidence refuses the successor dispatch
-            # before its claim is occupied or the native process starts.
-            with self.assertRaises(api.StateError) as raised:
-                helper.maintenance_dispatch_claim(FakeApi, {})
-            self.assertIn("changed after its supersession", str(raised.exception))
-            self.assertFalse(successor.exists())
-
-        calls = []
-
-        def recheck_passes(_api, predecessor, checked_record):
-            calls.append((predecessor, checked_record))
-
-        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: first), \
-                mock.patch.object(helper, "maintenance_supersession_path", lambda _api, _source: record_path), \
-                mock.patch.object(helper, "maintenance_supersession_record",
-                                  lambda _api, _source: (record_path, b"{}", record)), \
-                mock.patch.object(helper, "maintenance_generation_claim_path",
-                                  lambda _api, _source, _predecessor, _record: successor), \
-                mock.patch.object(helper, "maintenance_predecessor_evidence_recheck", recheck_passes):
-            claim_path, generation, supersession = helper.maintenance_dispatch_claim(FakeApi, {})
-            self.assertEqual((claim_path, generation), (successor, 2))
-            self.assertEqual(supersession["predecessor_claim_digest"], api.digest(predecessor_raw))
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(calls[0][1], record)
-
-    def test_maintenance_predecessor_session_survives_oversized_evidence(self):
-        helper = self.load_repair_validation_module()
-        api = STATE_MODULE
-        root = Path(tempfile.mkdtemp(prefix="maintenance-predecessor-root-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        run_id = "offline-predecessor"
-        manifest = root / ".agent-logs" / run_id / "manifest.json"
-        expected = api.digest("predecessor-session")
-        manifest_record = {"resource_observations": {
-            "root_session_identity": {"status": "observed", "digest": expected}}}
-
-        class FakeApi:
-            StateError = api.StateError
-            NECESSITY_EVENT_MAX_BYTES = api.NECESSITY_EVENT_MAX_BYTES
-
-            @staticmethod
-            def necessity_private_read(path, limit):
-                return b"{}"
-
-            @staticmethod
-            def cloud_json(raw):
-                return {"manifest_path": str(manifest)}
-
-            @staticmethod
-            def repository_root():
-                return root
-
-            @staticmethod
-            def resource_observations_from_manifest(path):
-                raise api.StateError("resource external_transcript evidence exceeds size limit")
-
-            @staticmethod
-            def read_bounded_json(path, label, outside_repository=False):
-                return manifest_record
-
-        with mock.patch.object(helper, "maintenance_claim_path", lambda _api, _source: root / "claim.json"), \
-                mock.patch.object(helper, "maintenance_predecessor_claim", lambda _api, _raw: {
-                    "evidence_directory": str(root), "native_run_id": run_id}):
-            self.assertEqual(helper.maintenance_predecessor_session(FakeApi, {}), expected)
 
     def load_repair_validation_module(self):
         candidates = (STATE_SCRIPT.parent / "project_workflow" / "repair_validation.py",
@@ -5812,7 +5176,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         repair, repair_record = prepare_task(repair_path, "separate-repair-owner")
         self.repo = self.f.repo = repair
         self.f.plan, self.f.child_plan = repair / source_path, repair / repair_path
-        self.driver = repair / "scripts/plan-execution-state.py"
+        self.driver = repair / "scripts/execution-state-core.py"
         self.policy_file = repair / "docs/agent/delegation-policy.json"
         self.initialize_plan(repair_path, "managed-separate-repair")
         (repair / "allowed.txt").write_text("repaired\n")
@@ -5850,7 +5214,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
         self.repo = self.f.repo = source
         self.f.plan, self.f.child_plan = source / source_path, source / repair_path
-        self.driver = source / "scripts/plan-execution-state.py"
+        self.driver = source / "scripts/execution-state-core.py"
         self.policy_file = source / "docs/agent/delegation-policy.json"
         self.initialize_plan(source_path, "managed-fresh-source-resume")
         transition = self.snapshot()["prior_execution"]["transition"]
@@ -5867,7 +5231,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
         receiver, _ = prepare_task("checked-repair-history-reader", "history-reader-owner", direct=True)
         self.repo = self.f.repo = receiver
-        self.driver = receiver / "scripts/plan-execution-state.py"
+        self.driver = receiver / "scripts/execution-state-core.py"
         restored = json.loads(self.cli("current-work").stdout)
         self.assertEqual(restored["authority"], "advisory_only")
         self.assertEqual(restored["acceptance"], original_view["acceptance"])
@@ -5906,7 +5270,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.setup_policy(generated=generated)
         source_guard = self.governed_checkout() if managed else None
         prefix = ".project-agent-workflow/scripts" if generated else "scripts"
-        self.driver = self.repo / prefix / "plan-execution-state.py"
+        self.driver = self.repo / prefix / "execution-state-core.py"
         self.initialize()
         (self.repo / "allowed.txt").write_text("retained source candidate with unresolved findings\n")
         self.route()
@@ -5959,7 +5323,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 if label != "directory":
                     self.addCleanup(path.unlink, missing_ok=True)
         self.f.repo = self.repo
-        self.driver = self.repo / prefix / "plan-execution-state.py"
+        self.driver = self.repo / prefix / "execution-state-core.py"
         self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         self.state = self.base / "independent-work.json"
         self.lifecycle = self.base / "independent-work-lifecycle.json"
@@ -6051,7 +5415,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             if label != "directory":
                 self.addCleanup(path.unlink, missing_ok=True)
         self.f.repo = self.repo
-        self.driver = self.repo / "scripts/plan-execution-state.py"
+        self.driver = self.repo / "scripts/execution-state-core.py"
         restored = json.loads(self.cli("current-work").stdout)
         self.assertEqual(restored["authority"], "advisory_only")
         retained = restored["retained_unfinished_executions"][0]
@@ -6124,7 +5488,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.independent_start(fixture)
         current_state, current_run, current_root, current_driver = self.state, self.run_id, self.repo, self.driver
         self.repo = fixture["checkout"]
-        self.driver = self.repo / fixture["prefix"] / "plan-execution-state.py"
+        self.driver = self.repo / fixture["prefix"] / "execution-state-core.py"
         denied = self.cli("check", fixture["state"], "--run-id", fixture["run"], "--operation", "execution", check=False)
         self.assertNotEqual(denied.returncode, 0)
         self.repo, self.driver, self.state, self.run_id = current_root, current_driver, current_state, current_run
@@ -6219,7 +5583,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         source_identity = fixture["state"].stat()
         current_root, current_driver = self.repo, self.driver
         self.repo = fixture["checkout"]
-        self.driver = self.repo / fixture["prefix"] / "plan-execution-state.py"
+        self.driver = self.repo / fixture["prefix"] / "execution-state-core.py"
         try:
             denied = self.cli("recover-state", fixture["state"], "--run-id", fixture["run"], check=False)
             self.assertNotEqual(denied.returncode, 0)
@@ -6305,7 +5669,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         with self.assertRaises(guard.WorktreeError):
             guard.require_task_worktree(source_root, kind="plan")
         with chdir(observer):
-            controller = load_state_module(observer / "scripts/plan-execution-state.py")
+            controller = load_state_module(observer / "scripts/execution-state-core.py")
             snapshot = controller.necessity_independent_snapshot(source, str(source_root))
         self.assertEqual(snapshot["candidate_digest"], digest(patch))
         self.assertEqual(snapshot["custody_digest"], canonical_digest(record))
@@ -6326,7 +5690,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         attributes = source_root / ".gitattributes"
         (source_root / "allowed.txt").write_text("unaccepted candidate product\n")
         with chdir(observer):
-            controller = load_state_module(observer / "scripts/plan-execution-state.py")
+            controller = load_state_module(observer / "scripts/execution-state-core.py")
             baseline = controller.necessity_independent_snapshot(source, str(source_root))
         patch = subprocess.check_output(["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "diff",
             "--no-ext-diff", "--no-textconv", "--binary", "--full-index", source["source_head"], "--"],
@@ -6454,7 +5818,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         child_context = self.repo, self.driver, self.state, self.run_id, self.source, self.lifecycle
         self.repo = fixture["checkout"]
         self.f.repo = self.repo
-        self.driver = self.repo / fixture["prefix"] / "plan-execution-state.py"
+        self.driver = self.repo / fixture["prefix"] / "execution-state-core.py"
         self.state, self.run_id = fixture["state"], fixture["run"]
         self.source, self.lifecycle = fixture["source"]["source_head"], fixture["source_lifecycle"]
         self.reserve_review()  # Offline reservation only; no model or service is invoked.
@@ -8372,529 +7736,21 @@ except (controller.StateError, OSError):
 
 
 
-class RetainedEvidenceStatusTest(unittest.TestCase):
-    """Synthetic retained fixtures; none claims actual reviewer runtime evidence."""
-
-    setUp = PlanExecutionStateTest.setUp
-    tearDown = PlanExecutionStateTest.tearDown
-    run_cli = PlanExecutionStateTest.run_cli
-    record = PlanExecutionStateTest.record
-    initialize_execution = PlanExecutionStateTest.initialize_execution
-    resource_manifest = PlanExecutionStateTest.resource_manifest
-    write_review_transcript = PlanExecutionStateTest.write_review_transcript
-    review_receipt = PlanExecutionStateTest.review_receipt
-    start_writable_attempt = PlanExecutionStateTest.start_writable_attempt
-    write_applied_lifecycle = PlanExecutionStateTest.write_applied_lifecycle
-    append_candidate_review_fixture = PlanExecutionStateTest.append_candidate_review_fixture
-    close_writable_attempt = PlanExecutionStateTest.close_writable_attempt
-
-    target = digest("retained patch fixture")
-
-    def evidence(self, label: str, **extra: Any) -> Path:
-        payload = {
-            "plan_path": "docs/plan/active/001-test.md",
-            "plan_digest": digest(self.plan.read_bytes()), "source_head": self.head,
-            "candidate_patch_digest": self.target[7:], "argv": ["fixture-test"], "exit": 0,
-        }
-        payload.update(extra)
-        path = self.base / (label + ".json")
-        path.write_text(json.dumps(payload), encoding="utf-8")
-        return path
-
-    def snapshot(self) -> dict[str, bytes]:
-        return {str(path.relative_to(self.base)): path.read_bytes()
-                for path in self.base.rglob("*") if path.is_file() and not path.is_symlink()}
-
-    def report(self, *paths: Path, generated: bool = False,
-               state: Path | None = None, target: str | None = None) -> dict[str, Any]:
-        before = self.snapshot()
-        script = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py" if generated else STATE_SCRIPT
-        args = [sys.executable, str(script), "report-retained-evidence", str(state or self.state),
-                "--target-digest", target or self.target]
-        for path in paths:
-            args.extend(("--evidence", str(path)))
-        result = subprocess.run(args, cwd=self.repo, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.snapshot(), before, "report must not write source, registry or Git bytes")
-        return json.loads(result.stdout)
-
-    def test_necessity_state_is_reported_out_of_scope_not_missing_evidence(self) -> None:
-        # A schema 8 (necessity) state keeps its history in the journal, not
-        # in the flat event ledger. The report must say so explicitly instead
-        # of claiming the evidence is missing, and must stay read-only.
-        state = json.loads(self.state.read_text(encoding="utf-8"))
-        state["schema_version"] = 8
-        state["implementation_mode"] = "parent_direct"
-        state["events"] = []
-        state["execution_policy"] = {
-            "path": "docs/agent/delegation-policy.json", "commit": "0" * 40,
-            "digest": digest("policy"), "value": {}, "repository_digest": digest("repo"),
-        }
-        state["journal"] = {
-            "path": "journal.jsonl", "path_digest": digest("journal path"),
-            "store_id": digest("journal store"), "device": 0, "inode": 0, "event_count": 0,
-        }
-        state["current_work"] = {
-            key: 0 for key in (
-                "route", "preflight", "review", "assessment", "open_review",
-                "open_correction", "failure", "diagnosis", "focused", "authoritative",
-                "hold", "accepted", "review_requests", "formal_reviews",
-                "classification", "interrupted_correction",
-                "corrections_started", "corrections_completed", "diagnosis_attempts",
-                "reconstructions",
-            )
-        }
-        state["reviewer_registry"] = {
-            "registry_id": digest("registry"), "path_digest": digest("registry path"),
-            "event_chain_digest": digest("registry chain"), "event_count": 0,
-        }
-        state["reviewer_registry_path"] = "reviewer-registry.json"
-        state["prior_execution"] = None
-        necessity_state = self.base / "necessity-state.json"
-        necessity_state.write_text(json.dumps(state), encoding="utf-8")
-        report = self.report(state=necessity_state)
-        self.assertEqual(report["scope"], "out_of_scope")
-        self.assertEqual(report["execution_state_schema_version"], 8)
-        self.assertEqual(report["acceptance_holds"]["missing_evidence"], [])
-        self.assertFalse(report["report_grants_authority"])
-
-    def test_test_success_survives_absent_review_with_missing_provenance(self) -> None:
-        receipt = self.evidence("captured-success", stdout="never print this raw body")
-        root = self.report(receipt)
-        self.assertEqual(root, self.report(receipt, generated=True))
-        item = root["test_evidence"][0]
-        self.assertEqual(item["evidence_class"], "captured_test_result")
-        self.assertEqual(item["reported_result"], "pass")
-        self.assertEqual(item["source_digest"], digest(receipt.read_bytes()))
-        self.assertEqual(item["provenance_verification"], "declared_only")
-        for field in ["environment", "input", "expected_outcome", "execution_genesis_digest"]:
-            self.assertIn(field, item["missing_fields"])
-        self.assertEqual(root["reviewer_outcome"]["status"], "not_recorded")
-        self.assertIn("target_clearing_review_not_recorded", root["acceptance_holds"]["missing_evidence"])
-        self.assertEqual(root["acceptance_holds"]["gate_decisions"], "not_evaluated")
-        self.assertFalse(root["report_grants_authority"])
-        self.assertNotIn("never print this raw body", json.dumps(root))
-
-    def test_diagnostic_and_formal_test_reports_keep_their_classes(self) -> None:
-        diagnostic = self.evidence(
-            "diagnostic", schema_version=1, record_type="candidate_preflight_diagnostic",
-            evidence_class="diagnostic", is_validation_evidence=False,
-            status="completed", timed_out=False, output_truncated=False,
-            exit_status=0, passed=True,
-        )
-        validation = self.evidence(
-            "validation", schema_version=1, suite="authoritative", passed=True,
-            implementation_mode="candidate", commands=[{"argv": ["fixture-test"], "returncode": 0}],
-        )
-        report = self.report(diagnostic, validation)
-        self.assertEqual([x["evidence_class"] for x in report["test_evidence"]],
-                         ["diagnostic", "formal_validation_report"])
-        self.assertEqual([x["reported_result"] for x in report["test_evidence"]], ["pass", "pass"])
-        self.assertEqual(report["recorded_validation_for_target"], [])
-        self.assertEqual(report["consumption"]["authoritative_validation_events"], 0)
-        self.assertFalse(report["reviewer_outcome"]["clearing_recorded"])
-        for item in report["test_evidence"]:
-            self.assertEqual(item["formal_admission"], "not_established_by_report")
-
-    def test_review_messages_and_requested_identity_cannot_clear_review(self) -> None:
-        for status in ["interim", "failed", "completed"]:
-            with self.subTest(status=status):
-                evidence = self.evidence("review-" + status, record_type="review_outcome",
-                                         status=status, final_message="REVIEW-VERDICT: none",
-                                         requested_model="requested-only", passed=True)
-                report = self.report(evidence)
-                self.assertEqual(report["test_evidence"], [])
-                raw_review = report["reviewer_outcome"]["unverified_inputs"][0]
-                self.assertEqual(raw_review["binding_status"], "unattributed")
-                self.assertEqual(raw_review["reported_status"], status)
-                self.assertIsNone(raw_review["declared_target_matches"])
-                self.assertEqual(report["reviewer_outcome"]["status"], "not_recorded")
-                self.assertNotIn("requested-only", json.dumps(report))
-        result = self.record("plain-review", "parent_review", "--invariant-digest", digest("one invariant"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.report()["reviewer_outcome"]["status"], "not_recorded")
-
-    def test_stale_missing_wrong_target_and_contradictory_reports_never_pass(self) -> None:
-        invalid = [
-            {"source_head": "0" * 40}, {"plan_digest": digest("another plan")},
-            {"candidate_patch_digest": "0" * 64}, {"execution_genesis_digest": digest("another run")},
-            {"run_id": "another-run"}, {"plan_path": None}, {"candidate_patch_digest": None},
-            {"admitted_diff_digest": digest("conflicting target")}, {"exit": False},
-            {"argv": []}, {"passed": "true"}, {"suite": []}, {"record_type": [], "status": {}},
-            {"status": "failed", "timed_out": True}, {"status": "failed"},
-            {"timed_out": True}, {"output_truncated": True}, {"failure": "assertion failed"},
-            {"timed_out": "true"}, {"output_truncated": 1}, {"status": []},
-            {"status": "completed", "timed_out": True, "passed": False},
-            {"status": "timed_out", "timed_out": False, "exit": -15, "passed": False},
-            {"status": "output_limit_exceeded", "output_truncated": False, "exit": 1},
-            {"exit": 1, "status": "failed", "passed": True},
-            {"schema_version": 1, "suite": "focused", "passed": True, "implementation_mode": "candidate",
-             "commands": [{"argv": ["fixture-test"], "returncode": 1}]},
-            {"schema_version": 1, "record_type": "candidate_preflight_diagnostic",
-             "evidence_class": "formal_validation", "is_validation_evidence": True,
-             "status": "completed", "timed_out": False, "output_truncated": False,
-             "exit_status": 0, "passed": True},
-        ]
-        for index, fields in enumerate(invalid):
-            with self.subTest(fields=fields):
-                item = self.report(self.evidence(f"invalid-{index}", **fields))["test_evidence"][0]
-                self.assertNotEqual(item["reported_result"], "pass")
-                self.assertNotEqual(item["binding_status"], "matched_declared_target")
-
-    def test_failed_and_timed_out_tests_remain_visible_without_acceptance(self) -> None:
-        failed = self.evidence("failed-test", exit=7)
-        timed = self.evidence(
-            "timed", schema_version=1, record_type="candidate_preflight_diagnostic",
-            evidence_class="diagnostic", is_validation_evidence=False, status="timed_out",
-            timed_out=True, output_truncated=False, exit_status=-15, passed=False,
-        )
-        report = self.report(failed, timed)
-        self.assertEqual([x["reported_result"] for x in report["test_evidence"]], ["fail", "fail"])
-        self.assertEqual([x["exit_statuses"] for x in report["test_evidence"]], [[7], [-15]])
-        self.assertFalse(report["report_grants_authority"])
-
-    def test_accepted_correction_does_not_attribute_global_acceptance_to_old_target(self) -> None:
-        state, lifecycle, run_id = self.initialize_execution("report-corrected-close")
-        first = "report-candidate-A"
-        result = self.start_writable_attempt(state, lifecycle, run_id, first)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        result = self.close_writable_attempt(
-            state, lifecycle, run_id, first, invariant=digest("one invariant"),
-            outcome="correction_requested", reason="evidence_incomplete",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        old_target = digest("patch:" + first)
-        second = "report-candidate-B"
-        result = self.start_writable_attempt(state, lifecycle, run_id, second, kind="correction")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        result = self.close_writable_attempt(
-            state, lifecycle, run_id, second, invariant=digest("one invariant"), outcome="accepted",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = self.report(state=state, target=old_target)
-        holds = report["acceptance_holds"]
-        self.assertEqual(holds["execution_state"], "accepted")
-        self.assertEqual(holds["execution_state_scope"], "whole_run")
-        self.assertEqual(holds["target_accepted_closure"], "not_attributed_by_report")
-        self.assertIn("target_accepted_closure_not_attributed", holds["missing_evidence"])
-        self.assertEqual(report["reviewer_outcome"]["status"], "not_recorded")
-        self.assertFalse(report["report_grants_authority"])
-        self.assertEqual(report, self.report(state=state, target=old_target, generated=True))
-
-    def test_malformed_oversized_symlink_fifo_and_duplicate_json_are_bounded(self) -> None:
-        bad = self.base / "bad.json"
-        for value in ['{"duplicate":0,"duplicate":1}', '[1]', '{bad', 'NaN']:
-            with self.subTest(value=value):
-                bad.write_text(value, encoding="utf-8")
-                item = self.report(bad)["test_evidence"][0]
-                self.assertNotEqual(item["reported_result"], "pass")
-        bad.write_bytes(b"x" * (STATE_MODULE.CANDIDATE_MANIFEST_MAX_BYTES + 1))
-        self.assertEqual(self.report(bad)["test_evidence"][0]["binding_status"], "unreadable_or_malformed")
-        link = self.base / "symlink.json"
-        link.symlink_to(self.evidence("link-source"))
-        self.assertEqual(self.report(link)["test_evidence"][0]["binding_status"], "unreadable_or_malformed")
-        fifo = self.base / "fifo"
-        os.mkfifo(fifo)
-        # Exclude the FIFO from snapshot's ordinary-file reads; CLI has a timeout.
-        self.assertEqual(self.report(fifo)["test_evidence"][0]["binding_status"], "unreadable_or_malformed")
-
-    def test_existing_execution_refusal_stop_reasons_and_consumption_are_unchanged(self) -> None:
-        state, lifecycle, run_id = self.initialize_execution("report-epoch", require_preflight=True)
-        gate_args = ("check", str(state), "--run-id", run_id, "--operation", "execution",
-                     "--lifecycle-state", str(lifecycle))
-        before = self.run_cli(*gate_args)
-        self.assertNotEqual(before.returncode, 0)
-        report = self.report(self.evidence("epoch-test"), state=state)
-        after = self.run_cli(*gate_args)
-        self.assertEqual((after.returncode, after.stderr), (before.returncode, before.stderr))
-        self.assertFalse(report["report_grants_authority"])
-        result = self.record("drift", "scope_drift", "--invariant-digest", digest("one invariant"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = self.report()
-        self.assertEqual(report["acceptance_holds"]["execution_state"], "replan_required")
-        self.assertEqual(report["acceptance_holds"]["original_stop_reasons"]["replan_reason_codes"], ["scope_drift"])
-        self.assertEqual(report["consumption"]["focused_validation_events"], 0)
-        self.assertEqual(report, self.report(generated=True))
-
-    def test_only_attributed_target_matching_formal_review_is_displayed(self) -> None:
-        state, lifecycle, run_id = self.initialize_execution("report-formal", mode="parent_direct")
-        (self.repo / "allowed.txt").write_text("reviewed fixture\n", encoding="utf-8")
-        receipt = self.review_receipt("report-formal", digest(self.plan.read_bytes()), round_value=1)
-        result = self.run_cli(
-            "review", str(state), "--run-id", run_id, "--event-id", "formal-review",
-            "--implementation-mode", "parent_direct", "--review-receipt", str(receipt),
-            "--review-resource-manifest", str(self.review_manifests[receipt]),
-            "--invariant-digest", digest("one invariant"), "--lifecycle-state", str(lifecycle),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        review = json.loads(state.read_text())["events"][-1]
-        target = review["review_target_digest"]
-        wrong = self.report(state=state)
-        self.assertEqual(wrong["reviewer_outcome"]["status"], "not_recorded")
-        matched = self.report(state=state, target=target)
-        self.assertTrue(matched["reviewer_outcome"]["clearing_recorded"])
-        self.assertEqual(matched["reviewer_outcome"]["receipt_digest"], digest(receipt.read_bytes()))
-        lifecycle_digest = digest(lifecycle.read_bytes())
-        result = self.run_cli(
-            "record", str(state), "--run-id", run_id, "--event-id", "formal-validation",
-            "--event-type", "authoritative_validation", "--implementation-mode", "parent_direct",
-            "--candidate-lifecycle-digest", lifecycle_digest, "--lifecycle-state", str(lifecycle),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        matched = self.report(state=state, target=target)
-        self.assertEqual(matched["recorded_validation_for_target"][0]["stage"], "authoritative_validation")
-        self.assertEqual(matched["consumption"]["authoritative_validation_events"], 1)
-        self.assertFalse(matched["report_grants_authority"])
-
-
-    def candidate_for_report(self, state: Path, lifecycle: Path, run_id: str,
-                             attempt: str, target: str, *, kind: str = "initial") -> str:
-        result = self.start_writable_attempt(state, lifecycle, run_id, attempt, kind=kind)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        candidate = digest("report manifest:" + attempt)
-        self.write_applied_lifecycle(lifecycle, run_id, attempt, candidate, target[7:])
-        payload = json.loads(lifecycle.read_text())
-        rounds = json.loads(state.read_text())["correction_rounds"]
-        payload.update(phase="admitted", focused_validation_count=0,
-                       authoritative_validation_count=0, correction_round=rounds,
-                       candidate_generations=rounds + 1, parent_review_rejections=rounds)
-        lifecycle.write_text(json.dumps(payload) + "\n")
-        self.append_candidate_review_fixture(
-            state, lifecycle, run_id, attempt, candidate, target[7:], digest("one invariant")
-        )
-        return candidate
-
-    def candidate_validation_for_report(self, state: Path, lifecycle: Path,
-                                        run_id: str, label: str, suite: str) -> None:
-        payload = json.loads(lifecycle.read_text())
-        payload.update(phase=suite + "_passed")
-        payload[suite + "_validation_count"] = 1
-        lifecycle.write_text(json.dumps(payload, sort_keys=True) + "\n")
-        result = self.run_cli(
-            "record", str(state), "--run-id", run_id, "--event-id", label,
-            "--event-type", suite + "_validation", "--implementation-mode", "candidate",
-            "--candidate-lifecycle-digest", digest(lifecycle.read_bytes()),
-            "--lifecycle-state", str(lifecycle),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_candidate_validation_uses_reviewed_attempt_despite_changing_lifecycle(self) -> None:
-        state, lifecycle, run_id = self.initialize_execution("report-candidate-attribution")
-        self.candidate_for_report(state, lifecycle, run_id, "candidate-A", self.target)
-        self.candidate_validation_for_report(state, lifecycle, run_id, "focus-A", "focused")
-        self.candidate_validation_for_report(state, lifecycle, run_id, "auth-A", "authoritative")
-        events = json.loads(state.read_text())["events"]
-        identities = [event["candidate_lifecycle_digest"] for event in events
-                      if event["event_type"] != "writable_attempt_started"]
-        self.assertEqual(len(set(identities)), 3, "review and validation identities must differ")
-        report = self.report(state=state)
-        self.assertEqual(report, self.report(state=state, generated=True))
-        self.assertEqual([item["stage"] for item in report["recorded_validation_for_target"]],
-                         ["focused_validation", "authoritative_validation"])
-        self.assertNotIn("target_authoritative_validation_not_attributed",
-                         report["acceptance_holds"]["missing_evidence"])
-        self.assertFalse(report["report_grants_authority"])
-        self.assertEqual(report["consumption"]["authoritative_validation_events"], 1)
-        wrong = self.report(state=state, target=digest("unreviewed patch"))
-        self.assertEqual(wrong["recorded_validation_for_target"], [])
-
-    def test_candidate_validation_never_crosses_attempt_or_review_boundaries(self) -> None:
-        state, lifecycle, run_id = self.initialize_execution("report-candidate-boundaries")
-        first = self.candidate_for_report(state, lifecycle, run_id, "candidate-A", self.target)
-        self.candidate_validation_for_report(state, lifecycle, run_id, "focus-A", "focused")
-        result = self.close_writable_attempt(
-            state, lifecycle, run_id, "candidate-A", invariant=digest("one invariant"),
-            outcome="correction_requested", reason="evidence_incomplete", candidate=first,
-            lifecycle_digest=digest(lifecycle.read_bytes()),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        other = digest("different candidate patch")
-        self.candidate_for_report(state, lifecycle, run_id, "candidate-B", other, kind="correction")
-        self.candidate_validation_for_report(state, lifecycle, run_id, "auth-B", "authoritative")
-        for target, expected in [(self.target, ["focused_validation"]),
-                                 (other, ["authoritative_validation"])]:
-            with self.subTest(target=target):
-                report = self.report(state=state, target=target)
-                self.assertEqual(report, self.report(state=state, target=target, generated=True))
-                self.assertEqual([item["stage"] for item in report["recorded_validation_for_target"]],
-                                 expected)
-                self.assertFalse(report["report_grants_authority"])
-        self.assertIn("target_authoritative_validation_not_attributed",
-                      self.report(state=state)["acceptance_holds"]["missing_evidence"])
-
-    def test_legacy_review_without_target_digest_remains_unattributed(self) -> None:
-        result = self.record("legacy-review", "parent_review", "--invariant-digest", digest("one invariant"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        payload = json.loads(self.state.read_text())
-        event = payload["events"][-1]
-        del event["review_target_digest"]
-        event["event_digest"] = STATE_MODULE.canonical_digest(
-            {key: value for key, value in event.items() if key != "event_digest"}
-        )
-        payload["event_chain_digest"] = event["event_digest"]
-        STATE_MODULE.validate_state(payload)
-        self.state.write_text(json.dumps(payload) + "\n")
-        report = self.report()
-        self.assertEqual(report, self.report(generated=True))
-        self.assertEqual(report["reviewer_outcome"]["status"], "not_recorded")
-        self.assertEqual(report["recorded_validation_for_target"], [])
-        self.assertFalse(report["report_grants_authority"])
-
-    def test_json_overflow_in_unexamined_producer_fields_never_passes(self) -> None:
-        classes = [
-            {},
-            {"schema_version": 1, "suite": "focused", "passed": True,
-             "implementation_mode": "candidate",
-             "commands": [{"argv": ["fixture-test"], "returncode": 0}]},
-            {"schema_version": 1, "record_type": "candidate_preflight_diagnostic",
-             "evidence_class": "diagnostic", "is_validation_evidence": False,
-             "status": "completed", "timed_out": False, "output_truncated": False,
-             "exit_status": 0, "passed": True},
-        ]
-        for index, fields in enumerate(classes):
-            for number in ["1e999", "-1e999", "1e309", "1e308"]:
-                with self.subTest(evidence_class=index, number=number):
-                    evidence = self.evidence(f"overflow-{index}-{number}",
-                                             telemetry={"durations": ["NUMERIC_TOKEN"]}, **fields)
-                    evidence.write_text(evidence.read_text().replace('"NUMERIC_TOKEN"', number))
-                    report = self.report(evidence)
-                    self.assertEqual(report, self.report(evidence, generated=True))
-                    item = report["test_evidence"][0]
-                    if number == "1e308":
-                        self.assertEqual(item["reported_result"], "pass")
-                    else:
-                        self.assertEqual(item["binding_status"], "unreadable_or_malformed")
-                        self.assertNotEqual(item["reported_result"], "pass")
-
-    def test_diagnostic_failure_declarations_cannot_coexist_with_pass(self) -> None:
-        for index, failure in enumerate(["assertion failed", "", {}, False, None]):
-            with self.subTest(failure=failure):
-                evidence = self.evidence(
-                    f"diagnostic-failure-{index}", schema_version=1,
-                    record_type="candidate_preflight_diagnostic", evidence_class="diagnostic",
-                    is_validation_evidence=False, status="completed", timed_out=False,
-                    output_truncated=False, exit_status=0, passed=True, failure=failure,
-                )
-                report = self.report(evidence)
-                self.assertEqual(report, self.report(evidence, generated=True))
-                item = report["test_evidence"][0]
-                if failure is None:
-                    self.assertEqual(item["reported_result"], "pass")
-                else:
-                    self.assertEqual(item["binding_status"], "malformed")
-                    self.assertNotEqual(item["reported_result"], "pass")
-        failed = self.evidence(
-            "diagnostic-valid-failure", schema_version=1,
-            record_type="candidate_preflight_diagnostic", evidence_class="diagnostic",
-            is_validation_evidence=False, status="completed", timed_out=False,
-            output_truncated=False, exit_status=1, passed=False, failure="assertion failed",
-        )
-        item = self.report(failed)["test_evidence"][0]
-        self.assertEqual(item["binding_status"], "matched_declared_target")
-        self.assertEqual(item["reported_result"], "fail")
-
-
-    def test_formal_validation_failure_declarations_cannot_be_reported_as_pass(self) -> None:
-        cases = [
-            {"status": "failed"}, {"status": "timed_out"},
-            {"status": "output_limit_exceeded"}, {"timed_out": True},
-            {"output_truncated": True}, {"timed_out": 1},
-            {"output_truncated": "true"}, {"status": "unknown"},
-            {"status": 1},
-            {"status": "completed", "timed_out": True, "passed": False},
-            {"status": "completed", "output_truncated": True, "passed": False},
-            {"status": "timed_out", "timed_out": False, "passed": False},
-            {"status": "output_limit_exceeded", "output_truncated": False, "passed": False},
-        ]
-        for index, fields in enumerate(cases):
-            defaults = {"schema_version": 1, "suite": "authoritative", "passed": True,
-                        "implementation_mode": "candidate",
-                        "commands": [{"argv": ["fixture-test"], "returncode": 0}]}
-            defaults.update(fields)
-            evidence = self.evidence("formal-contradiction-" + str(index), **defaults)
-            for generated in (False, True):
-                with self.subTest(fields=fields, generated=generated):
-                    report = self.report(evidence, generated=generated)
-                    item = report["test_evidence"][0]
-                    self.assertEqual(item["evidence_class"], "formal_validation_report")
-                    self.assertEqual(item["binding_status"], "malformed")
-                    self.assertEqual(item["reported_result"], "not_observed")
-                    self.assertFalse(report["report_grants_authority"])
-
-    def test_formal_validation_legacy_success_and_actual_failure_remain_visible(self) -> None:
-        cases = [
-            ({}, "pass"),
-            ({"status": "completed", "timed_out": False, "output_truncated": False}, "pass"),
-            ({"passed": False, "status": "failed"}, "fail"),
-            ({"passed": False, "status": "timed_out", "timed_out": True}, "fail"),
-            ({"passed": False, "status": "output_limit_exceeded", "output_truncated": True}, "fail"),
-            ({"passed": False, "commands": [{"argv": ["fixture-test"], "returncode": 1}]}, "fail"),
-        ]
-        for index, (fields, expected) in enumerate(cases):
-            defaults = {"schema_version": 1, "suite": "authoritative", "passed": True,
-                        "implementation_mode": "candidate",
-                        "commands": [{"argv": ["fixture-test"], "returncode": 0}]}
-            defaults.update(fields)
-            evidence = self.evidence("formal-consistent-" + str(index), **defaults)
-            root = self.report(evidence)
-            self.assertEqual(root, self.report(evidence, generated=True))
-            item = root["test_evidence"][0]
-            self.assertEqual(item["binding_status"], "matched_declared_target")
-            self.assertEqual(item["reported_result"], expected)
-            self.assertEqual(item["formal_admission"], "not_established_by_report")
-            self.assertFalse(root["report_grants_authority"])
 
 
 class SpecificationAliasTest(unittest.TestCase):
-    """Every reader resolves the renamed workflow specification (#136 D-4).
+    """The renamed workflow specification resolves from history (#136 D-4).
 
-    A preserved plan declares SPEC_PLAN_WORKFLOW.md; an updated project
-    carries only SPEC_PRESERVED_PLANS.md. The execution-state core and
-    the parallel group authority must both resolve the alias, leave a
-    declared spelling that exists untouched, and pass non-pair paths
-    through unchanged.
+    A preserved plan declares SPEC_PLAN_WORKFLOW.md. Since stage D-5R
+    B5 the live tree carries neither spelling, so the core resolves
+    the alias only against the state's own era commit: the renamed
+    spelling wins only when that commit contains it and not the
+    declared one. The parallel group authority's own resolver retired
+    with its host in B5, and the finite-admission spelling reader with
+    the abandoned admission in the same batch.
     """
 
-    def load_group_module(self):
-        spec = importlib.util.spec_from_file_location("alias_group_state", GROUP_SCRIPT)
-        if spec is None or spec.loader is None:
-            raise RuntimeError("could not load parallel plan state module")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        with mock.patch.object(sys, "dont_write_bytecode", True):
-            spec.loader.exec_module(module)
-        return module
-
-    def test_core_and_group_resolvers(self) -> None:
-        state = load_state_module(STATE_SCRIPT)
-        group = self.load_group_module()
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            (root / "docs" / "agent").mkdir(parents=True)
-            (root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md").write_text(
-                "# preserved plans\n", encoding="utf-8")
-            (root / "docs" / "agent" / "SPEC_VALIDATION.md").write_text(
-                "# validation\n", encoding="utf-8")
-            declared = "docs/agent/SPEC_PLAN_WORKFLOW.md"
-            self.assertEqual(state.resolve_specification_path(root, declared),
-                             "docs/agent/SPEC_PRESERVED_PLANS.md")
-            self.assertEqual(group.resolve_specification_path(root, declared),
-                             root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md")
-            unchanged = "docs/agent/SPEC_VALIDATION.md"
-            self.assertEqual(state.resolve_specification_path(root, unchanged), unchanged)
-            self.assertEqual(group.resolve_specification_path(root, unchanged),
-                             root / "docs" / "agent" / "SPEC_VALIDATION.md")
-            (root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md").write_text(
-                "# historical spelling present\n", encoding="utf-8")
-            self.assertEqual(state.resolve_specification_path(root, declared), declared)
-            self.assertEqual(group.resolve_specification_path(root, declared),
-                             root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md")
-
-    def test_addition_commit_spelling(self) -> None:
-        # The finite-admission routes pin a preserved plan's declared
-        # spec entries against the accepted control commit, whose tree
-        # carries the renamed spelling; the declared entry must resolve
-        # to the spelling that commit contains (Amendment P).
+    def test_core_resolver_uses_the_era_commit(self) -> None:
         state = load_state_module(STATE_SCRIPT)
 
         def git(root: Path, *args: str) -> str:
@@ -8913,17 +7769,20 @@ class SpecificationAliasTest(unittest.TestCase):
             git(root, "commit", "-qm", "renamed tree")
             commit = git(root, "rev-parse", "HEAD")
             declared = "docs/agent/SPEC_PLAN_WORKFLOW.md"
-            self.assertEqual(state.addition_commit_spelling(root, commit, declared),
+            # Live-tree presence no longer resolves the alias: without
+            # the era commit the declared spelling stands, even though
+            # the renamed spelling is the only one on disk.
+            self.assertEqual(state.resolve_specification_path(root, declared), declared)
+            self.assertEqual(state.resolve_specification_path(root, declared, commit),
                              "docs/agent/SPEC_PRESERVED_PLANS.md")
-            self.assertEqual(
-                state.addition_commit_spelling(root, commit, "docs/agent/SPEC_VALIDATION.md"),
-                "docs/agent/SPEC_VALIDATION.md")
+            unchanged = "docs/agent/SPEC_VALIDATION.md"
+            self.assertEqual(state.resolve_specification_path(root, unchanged, commit), unchanged)
             (root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md").write_text(
                 "# historical spelling present\n", encoding="utf-8")
             git(root, "add", ".")
             git(root, "commit", "-qm", "both spellings")
             commit = git(root, "rev-parse", "HEAD")
-            self.assertEqual(state.addition_commit_spelling(root, commit, declared), declared)
+            self.assertEqual(state.resolve_specification_path(root, declared, commit), declared)
 
 
 if __name__ == "__main__":

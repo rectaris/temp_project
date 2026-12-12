@@ -34,3 +34,15 @@ pair is pinned together.
 | --- | --- |
 | plan-execution-state.py | 1de9042e581324f3245f04d54801a23bab8e211543f6444fa9ff6898390b7a16 |
 | execution-state-core.py | dbe5d5681e29cb44263b636d2ff4fb7f5585c8a851ec2c49d4952d738002b973 |
+| restructure-plan.py | e41e9e2d1bdba1f58181f6b9835b0da27d8239e51a600b340d9dfb2a0c98c5fd |
+| repair_validation.py | 41899a516af0ca55c1e72a730fa6d540acac0e368a13b5935d48800a06666054 |
+| parallel-plan-state.py | 9b87e6c7c529a0c7ea690ad79e016c509a0b6f268fa2b73ba4485ff9b3fcef5b |
+
+The scaffolding `parallel-plan-state.py` is the same pinned bytes as
+the managed copy: the era wrapper loads its group authority from the
+file adjacent to itself.
+
+`restructure-plan.py` and `repair_validation.py` are the era copies
+the legacy-repair baseline and the maintenance-transaction fixtures
+overlay onto their era repositories (the live repair validation is
+narrowed; the era closure is not).

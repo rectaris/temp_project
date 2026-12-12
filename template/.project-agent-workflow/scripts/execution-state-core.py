@@ -3843,8 +3843,8 @@ def resolve_specification_path(root: Path, relative: str, commit: str | None = N
     # own era), never by live-tree presence. Only this pair resolves.
     if Path(relative).name == "SPEC_PLAN_WORKFLOW.md" and commit is not None:
         renamed = relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md"
-        listing = git_output(root, "ls-tree", "-z", "--name-only", commit, "--", renamed)
-        if listing.rstrip(b"\0") == renamed.encode():
+        present = git_output(root, "ls-tree", "-z", "--name-only", commit, "--", relative, renamed).split(b"\0")
+        if renamed.encode() in present and relative.encode() not in present:
             return renamed
     return relative
 

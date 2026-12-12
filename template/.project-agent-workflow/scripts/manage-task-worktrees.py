@@ -1962,6 +1962,12 @@ def canonical_serial_publication(
     }:
         raise WorktreeError("publication has no supported physical script layout")
     controller_path = str(PurePosixPath(relative).with_name("plan-execution-state.py"))
+    controller_rows = [row for row in git(checkout, "ls-tree", "-z", control, "--", controller_path).stdout.split(b"\0") if row]
+    if not controller_rows:
+        # Stage D-5R B5 (#136): a pin adopted after the wrapper retired
+        # publishes only the extracted core, which is then the controller
+        # itself; every name this gate calls is a core function.
+        controller_path = str(PurePosixPath(relative).with_name("execution-state-core.py"))
     raw = git(checkout, "show", f"{control}:{controller_path}").stdout
     # Stage D-2 (#136): executing the adopted wrapper immediately loads the
     # adjacent extracted core, so authenticate the physical core against

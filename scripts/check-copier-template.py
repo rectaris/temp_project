@@ -621,22 +621,9 @@ def require_orchestration_policy_markers() -> None:
         }
     ):
         fail("worker-contract integration evidence fixture bindings differ")
-    current_runner_digest = hashlib.sha256(
-        (ROOT / "scripts/run-sandboxed-plan-worker.py").read_bytes()
-    ).hexdigest()
-    template_runner_path = (
-        ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-    )
-    # Stage D-5R B4 allowance (DESIGN-stageD5-revised.md §8, Q3): the
-    # template runner retired with the template plan machinery, so the
-    # live identity clause below has no template side while the root
-    # copy remains. The root copy is scheduled for B5 (§1.2), which
-    # removes this allowance with it. A template copy that reappears
-    # must again match the root copy exactly.
-    current_template_runner_digest = (
-        hashlib.sha256(template_runner_path.read_bytes()).hexdigest()
-        if template_runner_path.is_file() else None
-    )
+    # Stage D-5R B5: both sandboxed worker copies retired, so the
+    # evidence bindings below verify the historical record only (the
+    # implementation commit's blobs); no live runner identity remains.
     implementation_commit = evidence.get("implementation_commit")
     if not isinstance(implementation_commit, str) or re.fullmatch(r"[0-9a-f]{40}", implementation_commit) is None:
         fail("worker-contract integration evidence implementation commit is invalid")
@@ -659,10 +646,6 @@ def require_orchestration_policy_markers() -> None:
         evidence.get("runner_sha256") != committed_digests[0]
         or evidence.get("template_runner_sha256") != committed_digests[1]
         or committed_digests[0] != committed_digests[1]
-        or (
-            current_template_runner_digest is not None
-            and current_runner_digest != current_template_runner_digest
-        )
     ):
         fail("worker-contract integration evidence runner bindings differ")
     expected_ids = [case["id"] for case in scenario_cases] + [
@@ -1492,18 +1475,6 @@ def require_parent_worktree_alignment() -> None:
     )
     if root_boundary != template_boundary:
         fail("root and generated task-worktree security boundaries differ")
-    root_group = ROOT / "scripts/parallel-plan-state.py"
-    template_group = ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py"
-    # Stage D-5R B4 allowance (DESIGN-stageD5-revised.md §8, Q3): the
-    # template group authority retired with the template plan machinery;
-    # the root copy is scheduled for B5 (§1.2), which removes this
-    # allowance with it. A template copy that reappears must again match
-    # the root copy exactly, bytes and mode.
-    if template_group.is_file():
-        if root_group.read_bytes() != template_group.read_bytes():
-            fail("root and generated parallel-session authority differ")
-        if (root_group.stat().st_mode & 0o777) != (template_group.stat().st_mode & 0o777):
-            fail("root and generated parallel-session authority modes differ")
     root_cli = ROOT / "scripts/manage-task-worktrees.py"
     template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"
     if root_cli.read_bytes() != template_cli.read_bytes():
@@ -1670,18 +1641,15 @@ PLAN_ADMISSION_CONSTANT_SOURCES = (
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "scripts/project_workflow/plan_authoring.py",
     "scripts/check-root-agent-policy.py",
-    "scripts/restructure-plan.py",
 )
 
-# Stage D-5R B4: the template planlib, the template restructuring tool
-# and the template gate's plan branch retired with the template plan
-# machinery, so they no longer embed or enforce the shared grammar. The
-# root restructuring tool keeps its entry until it retires in B5.
+# Stage D-5R B4/B5: the template planlib, both restructuring tools and
+# the template gate's plan branch retired with the plan machinery, so
+# they no longer embed or enforce the shared grammar.
 ACTIVE_INDEX_GRAMMAR_SOURCES = (
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "scripts/project_workflow/plan_authoring.py",
     "scripts/check-root-agent-policy.py",
-    "scripts/restructure-plan.py",
     "scripts/validate-changes.py",
     "template/.project-agent-workflow/scripts/validate-changes.py",
 )
@@ -1802,22 +1770,8 @@ def require_plan_admission_alignment() -> None:
     ):
         if marker not in root_policy:
             fail(f"root plan policy missing admission marker: {marker}")
-    restructure = read("scripts/restructure-plan.py")
-    for marker in (
-        "OWNER_CONTINUATION_SCHEMA_VERSIONS = {4}",
-        "OWNER_CONTINUATION_AUTHORIZATION_MAX_BYTES = 400",
-        "def validate_owner_continuation_authorization",
-        "def validate_created_plan_admission",
-        "RECONSTRUCTION_SCHEMA_VERSIONS = {1, 3, 4}",
-    ):
-        if marker not in restructure:
-            fail(f"plan restructuring missing schema-4 admission marker: {marker}")
-    for source in (
-        "scripts/execution-state-core.py",
-        "scripts/run-sandboxed-plan-worker.py",
-    ):
-        if "INDEPENDENT_REVIEW_LIMIT = 2" not in read(source):
-            fail(f"{source} must fix the run-wide independent review limit at two")
+    if "INDEPENDENT_REVIEW_LIMIT = 2" not in read("scripts/execution-state-core.py"):
+        fail("scripts/execution-state-core.py must fix the run-wide independent review limit at two")
     ledger = read("scripts/execution-state-core.py")
     for marker in (
         "MAX_CORRECTIONS = INDEPENDENT_REVIEW_LIMIT - 1",
@@ -1827,21 +1781,7 @@ def require_plan_admission_alignment() -> None:
     ):
         if marker not in ledger:
             fail(f"plan execution ledger must derive its budget from the review limit: {marker}")
-    if "MAX_CORRECTION_ROUNDS = INDEPENDENT_REVIEW_LIMIT - 1" not in read(
-        "scripts/run-sandboxed-plan-worker.py"
-    ):
-        fail("sandboxed plan worker must derive its correction budget from the review limit")
     # These finite constants verify historical schemas, not prospective ceilings.
-    # Stage D-5R B4 allowance: the template execution-state wrapper
-    # retired with the template plan machinery; the identity clause binds
-    # it only while it exists. The root wrapper retires in B5, and this
-    # allowance leaves with it. The core identity below stays strict.
-    template_wrapper = ROOT / "template/.project-agent-workflow/scripts/plan-execution-state.py"
-    if template_wrapper.exists():
-        if read("scripts/plan-execution-state.py") != read(
-            "template/.project-agent-workflow/scripts/plan-execution-state.py"
-        ):
-            fail("execution controller root/template scripts differ")
     prospective_core = read("template/.project-agent-workflow/scripts/execution-state-core.py")
     if ledger != prospective_core:
         fail("execution state core root/template scripts differ")
@@ -1862,108 +1802,15 @@ def require_plan_admission_alignment() -> None:
         fail("generated execution policy must carry no foreign owner authorization or history")
 
 
-def require_sandboxed_plan_worker_alignment() -> None:
-    root_runner = read("scripts/run-sandboxed-plan-worker.py")
-    root_mode = os.stat(ROOT / "scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
-    # Stage D-5R B4 allowance: the template worker retired with the
-    # template plan machinery; the identity and mode clauses bind the
-    # template copy only while it exists. The root copy retires in B5,
-    # and this allowance leaves with it.
-    template_runner_path = ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-    if template_runner_path.exists():
-        template_runner = read("template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
-        if root_runner != template_runner:
-            fail("sandboxed plan worker root/template scripts differ")
-        template_mode = os.stat(template_runner_path).st_mode & 0o777
-        if root_mode != template_mode:
-            fail("sandboxed plan worker root/template script modes differ")
-    if root_mode & 0o111 == 0:
-        fail("sandboxed plan worker scripts must be executable")
-    copier_plan_alignment.require_plan_restructuring_alignment(ROOT, fail)
+def require_plan_library_alignment() -> None:
+    # Stage D-5R B5: the sandboxed plan worker and the restructuring
+    # tool retired; the surviving plan libraries keep their strict
+    # root/template correspondence here.
     copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
     copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
-    for marker in (
-        'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
-        'DEFAULT_CODEX_REASONING = "medium"',
-        'DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"',
-        'DEFAULT_FALLBACK_CODEX_REASONING = "max"',
-        "def classify_codex_unavailability",
-        'label="fallback"',
-        '"attempts"',
-        '"selected_attempt"',
-        '"fallback_reason"',
-        '"--fallback-codex-model"',
-        '"--fallback-codex-reasoning-effort"',
-        '"--no-model-fallback"',
-        "def select_plan_writable_profile",
-        "implementation_risk",
-        "implementation_ambiguity",
-        "WRITABLE_SOL_MODEL",
-        "AVAILABILITY_STATE_MAX_BYTES",
-        "def open_availability_state",
-        '"--availability-state"',
-        '"--orchestration-run-id"',
-        '"telemetry"',
-        '"skipped_known_unavailable_starts"',
-        "def correct_worker",
-        "def verify_candidate_manifest",
-        '"correct"',
-        "MAX_CORRECTION_ROUNDS",
-        '"correction_lineage"',
-        "def validate_candidate",
-        "def open_lifecycle_state",
-        '"--lifecycle-state"',
-        "VALIDATION_AUTHORITY_SCOPE",
-        '"authoritative_passed"',
-        '"apply requires exactly one successful authoritative validation"',
-        "load_plan_validation_commands",
-        '"focused_validation_count"',
-        '"authoritative_validation_count"',
-        "def validation_failure_identity",
-        '"failure": failure',
-        "network_enabled=False",
-        '"prepare-dependencies"',
-        '"--dependency-snapshot"',
-        "def verify_dependency_snapshot",
-        "def source_tree_metadata_fingerprint",
-        "read_only_shadows",
-        "WORKER_CONTRACT_SCHEMA_VERSION",
-        "def derive_worker_contract",
-        "def verify_worker_contract",
-        "WORKER_COMPLETION_RECEIPT_SCHEMA_VERSION",
-        "def validate_worker_completion_receipt",
-        "def write_attempt_completion_receipt",
-        "def write_attempt_process_result",
-        "worker_completion_receipt_path",
-        "worker_process_result_path",
-        "def derive_repository_identity",
-        "worker_attempt_label",
-        "require_safe_delegated_write_scope",
-        "NEW_FILE_ROOT",
-        "SANDBOXED_PLAN_WORKER_CONTRACT first",
-    ):
-        # The two copies were byte-identical, so the surviving root copy
-        # carries the marker assertions after the B4 template retirement.
-        if marker not in root_runner:
-            fail(f"sandboxed plan worker missing model fallback marker: {marker}")
-    for relative in (
-        "template/.project-agent-workflow/AGENTS.md.jinja",
-        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-    ):
-        text = read(relative).lower()
-        for marker in (
-            "gpt-5.6-terra", "gpt-5.6-luna", "max", "usage limit", "rate limit",
-            "primary_invariant", "exact file", "read-only", "contract",
-            "gpt-5.3-codex-spark", "is retired and is never selected",
-        ):
-            if marker not in text:
-                fail(f"{relative} missing sandboxed model fallback policy marker: {marker}")
-        require_spark_named_only_as_retired(relative, text)
-
-    copier_plan_alignment.require_plan_validation_witness_alignment(read, fail)
 
 
 
@@ -3605,7 +3452,7 @@ def main() -> int:
     require_parent_worktree_alignment()
     require_active_index_grammar_alignment()
     require_plan_admission_alignment()
-    require_sandboxed_plan_worker_alignment()
+    require_plan_library_alignment()
     require_hook_logging_parity()
     require_root_pre_tool_hardening()
     require_plan_standing_authorization_alignment()

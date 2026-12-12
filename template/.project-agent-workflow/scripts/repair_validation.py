@@ -1775,7 +1775,7 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
                 "retirement successor records an adopted advancement for an unchanged product baseline")
         verify_retirement_advancement(api, advancement, retired, child, scope)
     specifications = module.items(before, "required_specs")
-    prefix = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+    prefix = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/execution-state-core.py").is_file()
               else "")
     # The workflow specification was renamed (SPEC_PLAN_WORKFLOW.md ->
     # SPEC_PRESERVED_PLANS.md, #136 D-4 B5); the two spellings name one

@@ -543,8 +543,8 @@ jobs:
             sections: "02-fresh-serial,02-root-cases,02-opencode"
           - shard: root-fresh-c
             sections: "02-root-timeout,02-fresh-timeout"
-          - shard: transition
-            sections: "06-future-preservation,07-v145-transition"
+          - shard: future-preservation
+            sections: "06-future-preservation"
     name: copier-update (${{ matrix.shard }})
     steps:
       - name: Check out repository
