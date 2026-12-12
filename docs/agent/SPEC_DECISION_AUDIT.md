@@ -83,9 +83,9 @@ Do not read it for an ordinary audit that changes nothing.
 
 This document and the routed specifications stay normative. The reference
 records how to apply them; it grants no new authority and never replaces
-`docs/agent/SPEC_PRESERVED_PLANS.md` or `docs/agent/SPEC_SECURITY.md`.
+`docs/agent/SPEC_EXECUTION_STATE.md` or `docs/agent/SPEC_SECURITY.md`.
 
-Use `docs/agent/SPEC_PRESERVED_PLANS.md` section `Owner-approved development boundaries`.
+Use `docs/agent/SPEC_EXECUTION_STATE.md` section `Owner-approved development boundaries`.
 
 Resolve the
 actual owner instruction and current task baseline before reusing a decision;
@@ -536,3 +536,13 @@ When audit outcomes affect an active plan:
 3. Convert recommendations into direct instructions when accepted.
 4. Link or reference a durable audit artifact only when later agents need the full analysis.
 5. Do not require later agents to read the full audit unless it contains necessary evidence not captured by final decisions.
+
+## Decision Audit Preflight
+
+- Before creating or materially updating an active plan, run decision audit when meaningful design, storage, validation, lifecycle, security, or artifact-boundary choices remain open.
+- Use `SPEC_DECISION_AUDIT.md` for trigger rules, output format, and artifact boundaries.
+- Keep full decision-audit output in chat, raw logs, handoff research artifacts, dedicated decision artifacts, or `.agent-artifacts/decision-audits/`.
+- Do not copy approach matrices, debate transcripts, or long recommendation rationale into `docs/plan/active`.
+- After the direction is settled, record only final accepted decisions in the active plan.
+- Skip the preflight for small, mechanical, or already-determined changes.
+

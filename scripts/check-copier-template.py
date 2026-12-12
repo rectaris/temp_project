@@ -1278,7 +1278,19 @@ def require_decision_reuse_alignment() -> None:
         ),
     )
     for root_path, template_path in pairs:
-        if read(root_path) != normalized_template_core(template_path):
+        template_text = normalized_template_core(template_path)
+        if root_path.endswith("references/implementation-preflight.md"):
+            # Stage D-5R B3 renamed the root canonical owner-return
+            # source; the generated side names its own preserved-plans
+            # specification until that specification retires in B4.
+            template_text = template_text.replace(
+                "docs/agent/SPEC_PRESERVED_PLANS.md",
+                "docs/agent/SPEC_EXECUTION_STATE.md",
+            ).replace(
+                "`SPEC_PRESERVED_PLANS.md`",
+                "`SPEC_EXECUTION_STATE.md`",
+            )
+        if read(root_path) != template_text:
             fail(f"decision-reuse root/template files differ: {root_path} != {template_path}")
 
     # The generated skills must carry the routed instruction itself, as whole
@@ -1653,14 +1665,6 @@ def require_shared_human_report_boundary() -> None:
             fail(f"generated human report CLI missing shared-report marker: {marker}")
 
 
-PLAN_WORKFLOW_ALIGNED_SECTIONS = (
-    "Bounded Descope",
-    "Review-Finding Budgets",
-    "Successor Backlog Deferral",
-    "Owner-approved development boundaries",
-    "Maintaining pinned controls for an owner-approved caller audit",
-    "Parent-held accepted Git inputs",
-)
 
 PLAN_ADMISSION_CONSTANT_SOURCES = (
     "template/.project-agent-workflow/scripts/planlib.py",
@@ -1677,9 +1681,6 @@ ACTIVE_INDEX_GRAMMAR_SOURCES = (
     "template/.project-agent-workflow/scripts/restructure-plan.py",
     "scripts/check-root-agent-policy.py",
     "scripts/restructure-plan.py",
-    "scripts/complete-plan.sh",
-    "scripts/finalize-active-plan.sh",
-    "scripts/check-agent-completion.sh",
     "template/.project-agent-workflow/scripts/check-agent-completion.sh",
     "scripts/validate-changes.py",
     "template/.project-agent-workflow/scripts/validate-changes.py",
@@ -1719,9 +1720,6 @@ def require_active_index_grammar_alignment() -> None:
     for source in (
         "template/.project-agent-workflow/scripts/planlib.py",
         "scripts/check-root-agent-policy.py",
-        "scripts/complete-plan.sh",
-        "scripts/finalize-active-plan.sh",
-        "scripts/check-agent-completion.sh",
         "template/.project-agent-workflow/scripts/check-agent-completion.sh",
         "scripts/validate-changes.py",
         "template/.project-agent-workflow/scripts/validate-changes.py",
@@ -1769,22 +1767,6 @@ def plan_workflow_section(text: str, heading: str, source: str) -> str:
         len(text),
     )
     return text[body_start:body_end]
-
-
-def require_plan_workflow_alignment() -> None:
-    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
-    template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
-    for heading in PLAN_WORKFLOW_ALIGNED_SECTIONS:
-        root_section = plan_workflow_section(root_spec, heading, "root plan-workflow specification")
-        template_section = plan_workflow_section(
-            template_spec, heading, "generated plan-workflow specification"
-        )
-        expected = root_section.replace(
-            "`scripts/", "`.project-agent-workflow/scripts/"
-        )
-        expected = re.sub(r"`docs/agent/(?!delegation-policy\.json`)", "`.project-agent-workflow/docs/agent/", expected)
-        if template_section != expected:
-            fail(f"root and generated {heading} policy differ beyond command paths")
 
 
 def plan_admission_constants(text: str, source: str) -> str:
@@ -3837,7 +3819,6 @@ def require_completion_gate_distribution() -> None:
         "filter.$driver.smudge=",
         "--plans-only",
         ".project-agent-workflow/scripts/check-agent-completion.sh",
-        "scripts/check-agent-completion.sh",
         "git commit --no-verify",
         "trap 'rm -rf \"$snapshot\"' EXIT HUP INT TERM",
     ):
@@ -3932,8 +3913,14 @@ def require_completion_gate_distribution() -> None:
         if marker not in ownership:
             fail(f"Copier ownership does not reserve the completion-gate surface: {marker.strip()}")
 
-    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
+    # Stage D-5 retired the root Completion Gate Boundaries section and moved
+    # Separate Sessions into SPEC_GIT_RETIREMENT.md; the generated
+    # specification keeps both sections until it retires in B4.
+    root_spec = read("docs/agent/SPEC_GIT_RETIREMENT.md")
     generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
+    for marker in ("## Separate Sessions",):
+        if marker not in root_spec:
+            fail(f"root git-retirement specification missing session marker: {marker}")
     for marker in (
         "## Completion Gate Boundaries",
         "## Separate Sessions",
@@ -3943,8 +3930,6 @@ def require_completion_gate_distribution() -> None:
         "`.github/hooks/stop-review-gate.json`",
         "`subagentStop`",
     ):
-        if marker not in root_spec:
-            fail(f"root plan-workflow specification missing completion-gate marker: {marker}")
         if marker not in generated_spec:
             fail(f"generated plan-workflow specification missing completion-gate marker: {marker}")
     if "lint-project-workflow.sh" in generated_spec:
@@ -4215,7 +4200,6 @@ def main() -> int:
     require_user_communication_alignment()
     require_git_retirement_alignment()
     require_parent_worktree_alignment()
-    require_plan_workflow_alignment()
     require_active_index_grammar_alignment()
     require_plan_admission_alignment()
     require_sandboxed_plan_worker_alignment()

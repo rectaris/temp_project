@@ -148,7 +148,7 @@ REQUIRED_ROOT_FILES = [
     "docs/agent/SPEC_AGENT_LOGGING.md",
     "docs/agent/SPEC_CONTEXT_COMPRESSION.md",
     "docs/agent/SPEC_DECISION_AUDIT.md",
-    "docs/agent/SPEC_PRESERVED_PLANS.md",
+    "docs/agent/SPEC_EXECUTION_STATE.md",
     "docs/agent/SPEC_REFERENT_FIRST.md",
     "docs/agent/SPEC_SKILL_AUTHORING.md",
     "docs/agent/SPEC_USER_COMMUNICATION.md",
@@ -156,7 +156,6 @@ REQUIRED_ROOT_FILES = [
     "scripts/check-agent-log-manifest.py",
     "scripts/check-external-service-policy.py",
     "scripts/check-codex-toml.py",
-    "scripts/complete-plan.sh",
     "scripts/context-compress.sh",
     "scripts/plan_validation_commands.py",
     "scripts/referent-contract.py",
@@ -316,7 +315,7 @@ VALIDATION_WITNESS_MAP_ORCHESTRATION_MARKERS = (
 )
 
 TIER_ZERO_PAIR_SPECS = (
-    "docs/agent/SPEC_PRESERVED_PLANS.md",
+    "docs/agent/SPEC_WORK_LOG.md",
     "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
 )
 
@@ -958,6 +957,17 @@ def check_reusable_skill_parity() -> None:
             ).replace(
                 ".project-agent-workflow/", ""
             ).replace(".agents/skills/", ".codex/skills/")
+            if skill == "decision-audit" and relative == "references/implementation-preflight.md":
+                # Stage D-5R B3 renamed the root canonical owner-return
+                # source; the generated side names its own preserved-plans
+                # specification until that specification retires in B4.
+                template_text = template_text.replace(
+                    "docs/agent/SPEC_PRESERVED_PLANS.md",
+                    "docs/agent/SPEC_EXECUTION_STATE.md",
+                ).replace(
+                    "`SPEC_PRESERVED_PLANS.md`",
+                    "`SPEC_EXECUTION_STATE.md`",
+                )
             if root_path.read_text(encoding="utf-8") != template_text:
                 fail(f"root/template reusable skill drift: {skill}/{relative}")
 
@@ -1017,6 +1027,13 @@ def check_read_only_capability_routing() -> None:
     generated_section = routing_section(
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
     ).replace(".project-agent-workflow/", "")
+    # Stage D-5R B3 renamed the root canonical owner-return source; the
+    # generated side names its own preserved-plans specification until
+    # that specification retires in B4.
+    generated_section = generated_section.replace(
+        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "docs/agent/SPEC_EXECUTION_STATE.md",
+    )
     if root_section != generated_section:
         fail("root/generated read-only capability routing guidance differs")
     skill = (ROOT / ".codex/skills/capability-delegate/SKILL.md").read_text(encoding="utf-8")
@@ -1064,7 +1081,7 @@ def require_decision_reuse_instructions(relative: str, reference: str) -> None:
 def check_owner_return_conditions() -> None:
     """Check the shared source and references, not identity or agent judgment."""
     _ensure_shared_contracts()
-    source = "docs/agent/SPEC_PRESERVED_PLANS.md"
+    source = "docs/agent/SPEC_EXECUTION_STATE.md"
     completed = subprocess.run(
         [
             sys.executable,
@@ -1106,8 +1123,11 @@ def check_owner_return_conditions() -> None:
         ("references/orchestration.md", "Read-only capability routing"),
         ("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md", "Read-only capability routing"),
     ):
+        # The root canonical source was renamed in stage D-5R B3; the
+        # generated side keeps its own preserved-plans specification as
+        # its canonical source until that specification retires in B4.
         routed_source = (
-            ".project-agent-workflow/" + source
+            ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
             if target.startswith("template/") else source
         )
         if not decision_reuse_contract.owner_return_reference_present(read(target), heading, routed_source):
@@ -1733,7 +1753,7 @@ LOCKED_VALIDATION_ENVIRONMENT_MARKERS = {
         "Run `uv run --locked tests/smoke.sh`.",
         "Run `uv run --locked tests/copier-update.sh`",
     ),
-    "docs/agent/SPEC_PRESERVED_PLANS.md": (
+    "docs/agent/SPEC_GIT_RETIREMENT.md": (
         "`prepare`, and likewise the explicit `create`, runs `uv sync --locked --no-python-downloads` with the worktree as its working directory",
         "never re-syncs",
         "an explicit `--cache-dir` naming the default user uv cache that `uv --no-config cache dir` reports without `UV_CONFIG_FILE`",
@@ -1758,7 +1778,7 @@ def check_locked_validation_environment() -> None:
 
     markers = dict(LOCKED_VALIDATION_ENVIRONMENT_MARKERS)
     markers["template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"] = markers[
-        "docs/agent/SPEC_PRESERVED_PLANS.md"
+        "docs/agent/SPEC_GIT_RETIREMENT.md"
     ]
     for relative, required in markers.items():
         text = read(relative)
@@ -2699,7 +2719,7 @@ def has_exact_review_continuation_clause(policy: str) -> bool:
 def check_review_continuation_clause(policy: str) -> None:
     if not has_exact_review_continuation_clause(policy):
         fail(
-            "SPEC_PRESERVED_PLANS.md review-finding budget section does not contain "
+            "SPEC_EXECUTION_STATE.md review-finding budget section does not contain "
             "the exact one-or-two-review continuation clause"
         )
     old_clause = REVIEW_CONTINUATION_CLAUSE.replace(
@@ -2755,7 +2775,7 @@ def check_owner_resolution_boundary() -> None:
     )
     for relative in (
         "AGENTS.md", "template/.project-agent-workflow/AGENTS.md.jinja",
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "docs/agent/SPEC_EXECUTION_STATE.md",
         "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
         "references/orchestration.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
@@ -2769,7 +2789,7 @@ def check_owner_resolution_boundary() -> None:
             if marker not in policy:
                 fail(f"{relative} missing standing-authorization rule: {marker}")
         if relative in {
-            "docs/agent/SPEC_PRESERVED_PLANS.md",
+            "docs/agent/SPEC_EXECUTION_STATE.md",
             "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
             "references/orchestration.md",
             "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
@@ -2797,7 +2817,7 @@ def check_owner_resolution_boundary() -> None:
             fail(f"execution ledger missing owner-resolution refusal: {marker}")
 
     for relative in (
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "docs/agent/SPEC_EXECUTION_STATE.md",
         "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     ):
         policy = read(relative).lower()
@@ -2967,41 +2987,22 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         if marker not in agents:
             fail(f"AGENTS.md missing orchestration ownership marker: {marker}")
 
-    plan_workflow = read("docs/agent/SPEC_PRESERVED_PLANS.md").lower()
+    plan_workflow = read("docs/agent/SPEC_EXECUTION_STATE.md").lower()
+    # Stage D-5 retired the Plan Admission Contract and the Independent Repair
+    # Prerequisite with the root plan-preservation machinery; only the markers
+    # of the surviving execution-state policy remain checked here.
     for marker in (
-        "plan admission contract",
-        "plan_purpose",
-        "feasibility_evidence",
-        "completion_conditions",
-        "completion_witness_map",
-        "reproduced_defect",
-        "existing_mechanism",
-        "bounded_prototype",
-        "mechanical_transformation",
         "independent_review_limit` is two",
-        "owner_continuation_authorization",
         "identifier is 264 or higher",
-        "independent repair prerequisite",
-        "diagnosis_required",
-        "failed-operation digest",
-        "observed exit status",
-        "confirmed",
-        "inconclusive",
-        "disputed",
-        "repair_required",
-        "one observed defect",
-        "source-plan scope",
+        "feasibility_evidence",
         "validation authority",
         "invariant boundaries",
-        "unchanged source acceptance",
         "external-effect authority",
-        "separate numbered active repair plan",
-        "do not create a replan contract",
-        "fresh source-plan digest",
-        "security-boundary change is not an independent repair",
+        "confirmed",
+        "disputed",
     ):
         if marker not in plan_workflow:
-            fail(f"SPEC_PRESERVED_PLANS.md missing independent-repair marker: {marker}")
+            fail(f"SPEC_EXECUTION_STATE.md missing execution-state marker: {marker}")
     check_review_continuation_clause(plan_workflow)
 
     diagnosis_fixture = json.loads(
@@ -3743,48 +3744,57 @@ def check_plan_id_uniqueness() -> None:
         )
 
 
-def execution_group_members() -> dict[str, str]:
-    """Return every enrolled member plan path mapped to its group description."""
+def check_retired_plans() -> None:
+    """Archive-consistency check for the retired-plans registry.
 
-    module = load_parallel_group_module()
+    Replaces the live-index obligations (stage D-5, Issue #136): the
+    registry must hold exactly its expected entries, every registered
+    path must exist with matching bytes, and the Markdown and JSON
+    registries must agree entry for entry. The check verifies identity
+    and integrity of the archive only; it never re-verifies a retired
+    plan's contents.
+    """
+
+    registry_path = ROOT / "docs/plan/retired-plans.json"
+    markdown_path = ROOT / "docs/plan/retired-plans.md"
+    if not registry_path.is_file() or not markdown_path.is_file():
+        fail("retired-plans registry is missing (docs/plan/retired-plans.md/.json)")
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    if not registry.get("baseline_commit"):
+        fail("retired-plans registry records no baseline commit")
+    entries = registry.get("entries")
+    if not isinstance(entries, list) or not entries:
+        fail("retired-plans registry holds no entries")
+    markdown = markdown_path.read_text(encoding="utf-8")
+    seen: set[str] = set()
+    for entry in entries:
+        plan_id = entry.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            fail("retired-plans registry entry without a plan_id")
+        if plan_id in seen:
+            fail(f"retired-plans registry duplicates plan {plan_id}")
+        seen.add(plan_id)
+        relative = entry.get("path")
+        target = ROOT / str(relative)
+        if not target.is_file():
+            fail(f"retired plan {plan_id} is missing its file: {relative}")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if digest != entry.get("sha256"):
+            fail(f"retired plan {plan_id} bytes do not match the registry digest")
+        for token in (plan_id, str(relative), str(entry.get("sha256")),
+                      f"#{entry.get('successor_issue')}"):
+            if token not in markdown:
+                fail(f"retired-plans.md does not agree with the JSON registry for plan {plan_id}")
+    expected = {"425", "438", "442", "443", "445", "446", "448", "449", "573"}
+    if seen != expected:
+        fail(f"retired-plans registry must hold exactly the nine retired plans, found {sorted(seen)}")
+    index_path = ROOT / "docs/plan/plan.md"
     try:
-        groups = module.load_group_descriptions(ROOT)
-    except module.GroupError as exc:
-        fail(f"invalid execution group description: {exc}")
-    enrolled: dict[str, str] = {}
-    for label, group in groups.items():
-        for plan_path in group["members"]:
-            enrolled[plan_path] = label
-    return enrolled
-
-
-def check_execution_groups() -> None:
-    directory = ROOT / "docs/plan/execution-groups"
-    if directory.is_dir():
-        for path in sorted(directory.iterdir()):
-            if path.is_dir() or path.suffix != ".json":
-                fail(
-                    "docs/plan/execution-groups may contain only group description "
-                    f"JSON files: {path.relative_to(ROOT)}"
-                )
-    enrolled = execution_group_members()
-    active_dir = ROOT / "docs/plan/active"
-    if active_dir.is_dir():
-        for path in sorted(active_dir.glob("[0-9][0-9][0-9]-*.md")):
-            relative = str(path.relative_to(ROOT))
-            values = parse_plan_manifest(path.read_text(encoding="utf-8"))
-            declared = values.get("execution_group", "")
-            assert isinstance(declared, str)
-            if not declared:
-                continue
-            if enrolled.get(relative) != declared:
-                fail(
-                    f"{relative} declares execution_group {declared!r}, which does "
-                    "not name a validated group description enrolling this plan"
-                )
-    for plan_path in sorted(enrolled):
-        if not (ROOT / plan_path).is_file():
-            fail(f"execution group enrolls a missing plan: {plan_path}")
+        rows = parse_active_index(read_active_index(index_path))
+    except ActiveIndexError as exc:
+        fail(str(exc))
+    if rows:
+        fail("the active plan index must be empty after administrative retirement")
 
 
 # --- active plan index grammar: keep byte-identical across enforcing commands ---
@@ -3886,55 +3896,6 @@ def render_active_index(rows: list[tuple[str, str, str]]) -> str:
         raise ActiveIndexError("canonical active plan index serialization failed")
     return text
 # --- end active plan index grammar ---
-
-
-def check_active_plans() -> None:
-    active_dir = ROOT / "docs/plan/active"
-    if not active_dir.exists():
-        return
-    for path in sorted(active_dir.glob("[0-9][0-9][0-9]-*.md")):
-        if contains_option_matrix(path.read_text(encoding="utf-8")):
-            fail(f"{path.relative_to(ROOT)} contains an option-analysis matrix")
-
-    index_path = ROOT / "docs/plan/plan.md"
-    if not index_path.exists():
-        return
-    try:
-        rows = parse_active_index(read_active_index(index_path))
-    except ActiveIndexError as exc:
-        fail(str(exc))
-    runnable_rows: list[str] = []
-    runnable_paths: list[str] = []
-    for row_id, row_path, row_status in rows:
-        plan_file = ROOT / row_path
-        if not plan_file.exists():
-            fail(f"active index references missing plan file: {row_path}")
-        plan_text = plan_file.read_text(encoding="utf-8")
-        file_status = None
-        for plan_line in plan_text.splitlines():
-            if plan_line.startswith("status:"):
-                file_status = plan_line.split(":", 1)[1].strip()
-                break
-        if file_status is not None and file_status != row_status:
-            fail(f"active index status '{row_status}' does not match plan file status '{file_status}' for {row_path}")
-        if row_status == "in_progress":
-            runnable_rows.append(row_id)
-            runnable_paths.append(row_path)
-    if len(runnable_rows) > 1:
-        enrolled = execution_group_members()
-        groups = {enrolled.get(path) for path in runnable_paths}
-        if None in groups or len(groups) != 1:
-            fail(
-                "multiple runnable plans in active index: "
-                + ", ".join(runnable_rows)
-            )
-        label = groups.pop()
-        members = {path for path, group in enrolled.items() if group == label}
-        if set(runnable_paths) != members:
-            fail(
-                "runnable plans do not match the exact membership of "
-                f"{label}: {', '.join(runnable_rows)}"
-            )
 
 
 def self_test() -> None:
@@ -4244,6 +4205,11 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--include-holdout", action="store_true")
     parser.add_argument(
+        "--check-retired-plans",
+        action="store_true",
+        help="run only the retired-plans archive-consistency check",
+    )
+    parser.add_argument(
         "--check-plan-admission",
         metavar="PLAN",
         help="check one root plan file against the numbered-plan admission boundary",
@@ -4265,6 +4231,11 @@ def main() -> int:
             parse_plan_manifest(path.read_text(encoding="utf-8")),
         )
         print(f"{args.check_plan_admission} admission check passed")
+        return 0
+
+    if args.check_retired_plans:
+        check_retired_plans()
+        print("retired-plans archive-consistency check passed")
         return 0
 
     if args.self_test:
@@ -4295,8 +4266,7 @@ def main() -> int:
     check_orchestration_policy(include_holdout=args.include_holdout)
     check_owner_resolution_boundary()
     check_plan_admission_boundary()
-    check_execution_groups()
-    check_active_plans()
+    check_retired_plans()
     check_checked_index()
     check_plan_id_uniqueness()
     print("root agent policy check passed")

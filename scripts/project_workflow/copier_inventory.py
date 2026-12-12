@@ -46,7 +46,7 @@ SOURCE_REQUIRED = [
     "docs/agent/SPEC_HARNESS_PROFILES.md",
     "docs/agent/harness-instructions.json",
     "docs/agent/harness-profile.json",
-    "docs/agent/SPEC_PRESERVED_PLANS.md",
+    "docs/agent/SPEC_EXECUTION_STATE.md",
     "docs/agent/SPEC_REFERENT_FIRST.md",
     "docs/agent/SPEC_SKILL_AUTHORING.md",
     "docs/agent/SPEC_TEMPLATE_FEEDBACK.md",

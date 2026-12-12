@@ -38,7 +38,7 @@ The main agent owns interpretation, final integration, validation acceptance, pl
 
 ## Read-only capability routing
 
-Use `docs/agent/SPEC_PRESERVED_PLANS.md` section `Owner-approved development boundaries`.
+Use `docs/agent/SPEC_EXECUTION_STATE.md` section `Owner-approved development boundaries`.
 
 Request read-only helpers by capability name through `.agents/skills/capability-delegate/SKILL.md`, never by provider.
 The managed Capability Registry at `docs/agent/capability-registry.json` owns implementations; project-owned backend configuration only enables registered implementations and supplies exact models and limits.
@@ -69,7 +69,7 @@ Compose inert nodes with the existing pinned YAML runtime, never construct objec
 
 Keep the existing Markdown class, all process exclusions, registry/profile/model/effort/sandbox settings and review/validation/acceptance owners unchanged. Resolution starts no helper and proves no named-profile or provider execution.
 
-Operational use follows the single `Owner-approved development boundaries` definition in `docs/agent/SPEC_PRESERVED_PLANS.md` and the actual applicable owner instruction. An express delegation of equivalent read-mechanism maintenance permits the parent to record the exact accepted version, independent review, mandatory validation and covered scope through existing records and use it only within that delegation. A task or code-version change alone does not require the same approval again; this candidate and a generated seed supply no owner authority.
+Operational use follows the single `Owner-approved development boundaries` definition in `docs/agent/SPEC_EXECUTION_STATE.md` and the actual applicable owner instruction. An express delegation of equivalent read-mechanism maintenance permits the parent to record the exact accepted version, independent review, mandatory validation and covered scope through existing records and use it only within that delegation. A task or code-version change alone does not require the same approval again; this candidate and a generated seed supply no owner authority.
 
 Confine candidate admission to offline fixtures until independent exact-target review, unchanged mandatory validation, acceptance and managed local publication. Keep separately reserved production and execution-controller adoption with the owner. This adds no input class, refusal bypass, maintenance/bootstrap exception, adoption registry, permission or external effect.
 
