@@ -3197,7 +3197,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
 
 
     def test_formal_candidate_verification_requires_canonical_acceptance_and_fresh_head(self) -> None:
-        canonical = load_module(ROOT / "tests/test-plan-execution-state.py", "pr_candidate_consumer_fixture")
+        canonical = load_module(ROOT / "tests/validation_tools/execution_state_core.py", "pr_candidate_consumer_fixture")
         fixture = canonical.NecessityExecutionTest()
         fixture.setUp()
         try:

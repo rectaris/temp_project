@@ -32,13 +32,24 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from .support import ROOT
+# ROOT is derived from this file rather than imported from .support so the
+# module also loads by file location (maintenance subprocesses and hook
+# fixtures load it through spec_from_file_location, where a relative import
+# has no package context).
+ROOT = Path(__file__).resolve().parents[2]
 
 
 STATE_SCRIPT = ROOT / "scripts/plan-execution-state.py"
-# The installed-scripts variant runs through tests/test-plan-execution-state.py;
-# this relocated module always exercises the repository scripts.
+# The installed-scripts variant is selected by the entrypoint argument,
+# mirroring tests/test-plan-execution-state.py. Nothing is removed from
+# sys.argv here: the borrowed suite module parses the same argument itself.
 INSTALLED_SCRIPTS = None
+if "--installed-scripts" in sys.argv:
+    _installed_argument = sys.argv.index("--installed-scripts")
+    INSTALLED_SCRIPTS = Path(sys.argv[_installed_argument + 1])
+    if not INSTALLED_SCRIPTS.is_absolute() or not INSTALLED_SCRIPTS.is_dir():
+        raise ValueError("installed fixture scripts must be an existing absolute directory")
+    STATE_SCRIPT = INSTALLED_SCRIPTS / "plan-execution-state.py"
 GROUP_SCRIPT = ROOT / "scripts/parallel-plan-state.py"
 RUNNER = ROOT / "scripts/run-sandboxed-plan-worker.py"
 SCENARIOS = ROOT / "tests/fixtures/orchestration/plan-restructuring-scenarios.json"
@@ -88,6 +99,24 @@ def _load_suite_class(name: str):
 
 
 PlanExecutionStateTest = _load_suite_class("PlanExecutionStateTest")
+
+
+def _adopt_installed_scripts(installed: Path) -> None:
+    """Adopt an entrypoint-parsed --installed-scripts selection.
+
+    tests/test-plan-execution-state.py consumes the argument before it
+    re-exports this module, so the selection is handed over explicitly and
+    propagated to the borrowed suite module.
+    """
+    global INSTALLED_SCRIPTS, STATE_SCRIPT, STATE_MODULE
+    INSTALLED_SCRIPTS = installed
+    STATE_SCRIPT = installed / "plan-execution-state.py"
+    STATE_MODULE = load_state_module()
+    suite = sys.modules.get("plan_execution_state_suite")
+    if suite is not None:
+        suite.INSTALLED_SCRIPTS = installed
+        suite.STATE_SCRIPT = STATE_SCRIPT
+        suite.STATE_MODULE = suite.load_state_module()
 
 
 class NecessityExecutionTest(unittest.TestCase):

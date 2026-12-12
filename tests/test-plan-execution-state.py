@@ -13865,3 +13865,27 @@ class FiniteCloudAdditionTest(unittest.TestCase):
         self.assertNotEqual(self.reserve("after-high", "review", check=False).returncode, 0)
         self.assertEqual(before, self.destination.read_bytes())
 
+
+
+if __name__ == "__main__":
+    # Stage D-5R B2 relocated NecessityExecutionTest, RetainedEvidenceStatusTest
+    # and SpecificationAliasTest to tests/validation_tools/execution_state_core.py.
+    # The entrypoint re-exports them so scripted consumers
+    # (tests/copier-update.sh and the installed-scripts runs) keep the
+    # original suite surface, with this module's --installed-scripts
+    # selection handed over to the relocated module.
+    import importlib.util as _importlib_util
+
+    _esc_spec = _importlib_util.spec_from_file_location(
+        "execution_state_core_entrypoint",
+        ROOT / "tests/validation_tools/execution_state_core.py",
+    )
+    _esc = _importlib_util.module_from_spec(_esc_spec)
+    sys.modules[_esc_spec.name] = _esc
+    _esc_spec.loader.exec_module(_esc)
+    if INSTALLED_SCRIPTS is not None:
+        _esc._adopt_installed_scripts(INSTALLED_SCRIPTS)
+    NecessityExecutionTest = _esc.NecessityExecutionTest
+    RetainedEvidenceStatusTest = _esc.RetainedEvidenceStatusTest
+    SpecificationAliasTest = _esc.SpecificationAliasTest
+    unittest.main()

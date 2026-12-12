@@ -28,7 +28,7 @@ from .support import ROOT, load_module
 class NativeReviewInputsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.execution = load_module(ROOT / "tests/test-plan-execution-state.py",
+        cls.execution = load_module(ROOT / "tests/validation_tools/execution_state_core.py",
                                     "review_input_execution_fixtures")
 
     def setUp(self):
