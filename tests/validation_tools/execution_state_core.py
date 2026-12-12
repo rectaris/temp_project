@@ -4346,7 +4346,22 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         adoption, adoption_record = prepare("versioned-repair-control-adoption", "versioned-adoption-owner", direct=True)
         policy_file = adoption / "docs/agent/delegation-policy.json"
         policy = json.loads(policy_file.read_bytes())
-        policy["controller_adoption_commit"] = code_commit
+        adopted_pin = code_commit
+        if not generated and not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 follow-through round 5 (#136, Amendment
+            # 14): the phase-split pin. Every publish the repair
+            # execution drives passes the manager's canonical gate,
+            # which executes the governing pin's wrapper against the
+            # target's physical core; the implementation pin pairs
+            # the era wrapper with the live core and cannot satisfy
+            # it. Adopt a core-only descendant instead (created here,
+            # before the policy commit and before the repair
+            # execution initializes, whose admission digest the gate
+            # compares): its tree drops the wrapper entry, so the
+            # gate falls back to the core itself as the controller.
+            (adoption / prefix / "plan-execution-state.py").unlink()
+            adopted_pin = commit(adoption, "Publish the core-only descendant of the repair implementation snapshot")
+        policy["controller_adoption_commit"] = adopted_pin
         policy_file.write_text(json.dumps(policy))
         commit(adoption, "Adopt only the accepted descendant repair controller snapshot")
         publish("versioned-repair-control-adoption", "versioned-adoption-owner", adoption, adoption_record, direct=True)
@@ -4485,6 +4500,18 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             adopted_policy = adoption / "docs/agent/delegation-policy.json"
             adopted_value = json.loads(adopted_policy.read_bytes())
             self.assertNotEqual(adopted_head, adopted_value["controller_adoption_commit"])
+            if not generated and not INSTALLED_SCRIPTS:
+                # Amendment 14: the descendant-pin checks in the
+                # receiver below run under a core-only pin, so the
+                # accepted snapshot is adopted through a core-only
+                # descendant of its head. The accepted head descends
+                # from the core-only repair adoption, so its tree
+                # already publishes no wrapper; create the
+                # descendant only where a lineage still carries one.
+                accepted_wrapper = adoption / prefix / "plan-execution-state.py"
+                if accepted_wrapper.exists():
+                    accepted_wrapper.unlink()
+                    adopted_head = commit(adoption, "Publish the core-only descendant of the accepted history snapshot")
             adopted_value["controller_adoption_commit"] = adopted_head
             adopted_policy.write_text(json.dumps(adopted_value))
             self.assertNotEqual(digest(adopted_policy.read_bytes()), accepted_repair["execution_policy"]["digest"])
@@ -4499,11 +4526,6 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                        "repair_plan_path": repair_path, "control_worktree": None, "repair_execution_state": str(self.state)}}
         activation_request = self.file("versioned-checked-repair-metadata", spec_value)
         activation_before = (receiver / source_path).read_bytes()
-        activation_spec = importlib.util.spec_from_file_location("actual_checked_repair_metadata", receiver / prefix / "restructure-plan.py")
-        activation_reader = importlib.util.module_from_spec(activation_spec)
-        sys.modules[activation_spec.name] = activation_reader
-        with chdir(receiver):
-            activation_spec.loader.exec_module(activation_reader)
         if readopt_accepted_history:
             select(receiver)
             history_pointer = source_pointer.read_bytes()
@@ -4563,6 +4585,39 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 self.assertEqual((receiver / source_path).read_bytes(), activation_before)
             finally:
                 repair_state.write_bytes(accepted_bytes)
+            assert_source_held()
+        if not generated and not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 follow-through round 5 (#136, Amendment
+            # 14): the era window for the checked activation. The
+            # activation enters the era controller, which requires a
+            # wrapper-publishing pin and an actor presenting that
+            # pin's full closure (Amendment 13 item 4's live-core
+            # assumption is wrong — see Amendment 14). Publish a new
+            # descendant era pin from its own adoption worktree and
+            # fast-forward the already-prepared receiver onto it, so
+            # the checks above still ran under the core-only pin
+            # while the activation and the nested-proof refusals
+            # below meet the era closure by descent.
+            era_adoption, era_adoption_record = prepare(
+                "versioned-checked-era-adoption", "versioned-checked-era-owner", direct=True)
+            for relative, data in installed.items():
+                (era_adoption / prefix / relative).write_bytes(data)
+            (era_adoption / prefix / "execution-state-core.py").write_bytes(
+                (ERA_ROOT_MANAGED / "execution-state-core.py").read_bytes())
+            (era_adoption / prefix / "plan-execution-state.py").write_bytes(
+                (ERA_ROOT_MANAGED / "plan-execution-state.py").read_bytes())
+            checked_era_pin = commit(era_adoption, "Publish the era closure for the checked activation")
+            era_policy_path = era_adoption / "docs/agent/delegation-policy.json"
+            era_policy = json.loads(era_policy_path.read_bytes())
+            era_policy["controller_adoption_commit"] = checked_era_pin
+            era_policy_path.write_text(json.dumps(era_policy))
+            commit(era_adoption, "Adopt the era closure for the checked activation")
+            publish("versioned-checked-era-adoption", "versioned-checked-era-owner",
+                    era_adoption, era_adoption_record, direct=True)
+            subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=receiver, check=True, capture_output=True)
+            spec_value["source_head"] = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=receiver, text=True).strip()
+            activation_request.write_text(json.dumps(spec_value))
             assert_source_held()
         if nested_repair:
             index_before = (receiver / "docs/plan/plan.md").read_bytes()
@@ -4645,6 +4700,16 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 finally:
                     receipt_path.write_bytes(receipt_bytes)
             assert_source_held()
+        # The activation reader is loaded only now (Amendment 14):
+        # in the root layout the receiver has just fast-forwarded
+        # onto the era adoption, so the era controller it loads
+        # binds the era core it descends from; loading it earlier
+        # would have bound the live core the receiver started on.
+        activation_spec = importlib.util.spec_from_file_location("actual_checked_repair_metadata", receiver / prefix / "restructure-plan.py")
+        activation_reader = importlib.util.module_from_spec(activation_spec)
+        sys.modules[activation_spec.name] = activation_reader
+        with chdir(receiver):
+            activation_spec.loader.exec_module(activation_reader)
         exercise_metadata_recovery(activation_reader, receiver, activation_request, spec_value,
                                    [source_state, repair_state], activation_before)
         self.assertIn("  - " + archive + "\n", (receiver / source_path).read_text())
@@ -4652,6 +4717,27 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         commit(receiver, "Bind actual checked repair without reopening the stopped source")
         publish("versioned-checked-repair-activation", "versioned-checked-activation-owner", receiver, receiver_record, direct=True)
         assert_source_held()
+        if not generated and not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 follow-through round 5 (#136, Amendment
+            # 14): the era window is over. Adopt a core-only
+            # descendant again — live core restored, wrapper entry
+            # dropped — before the source checkout fast-forwards
+            # below and the fresh source execution initializes, and
+            # keep the following-work publish under it.
+            core_adoption, core_adoption_record = prepare(
+                "versioned-post-activation-core-adoption", "versioned-post-activation-owner", direct=True)
+            (core_adoption / prefix / "execution-state-core.py").write_bytes(
+                (ROOT / "scripts/execution-state-core.py").read_bytes())
+            (core_adoption / prefix / "plan-execution-state.py").unlink()
+            post_activation_pin = commit(core_adoption, "Publish the core-only descendant after the checked activation")
+            core_policy_path = core_adoption / "docs/agent/delegation-policy.json"
+            core_policy = json.loads(core_policy_path.read_bytes())
+            core_policy["controller_adoption_commit"] = post_activation_pin
+            core_policy_path.write_text(json.dumps(core_policy))
+            commit(core_adoption, "Adopt the core-only descendant after the checked activation")
+            publish("versioned-post-activation-core-adoption", "versioned-post-activation-owner",
+                    core_adoption, core_adoption_record, direct=True)
+            assert_source_held()
 
         candidate = (source / "allowed.txt").read_bytes()
         subprocess.run(["git", "stash", "push", "-m", "Preserve the classified original candidate", "--", "allowed.txt"],
