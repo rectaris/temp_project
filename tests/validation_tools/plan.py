@@ -48,74 +48,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
                         module.parse_validation_command(rejected)
 
     ROOT_POLICY = ROOT / "scripts/check-root-agent-policy.py"
-    GROUP_AUTHORITY = ROOT / "scripts/parallel-plan-state.py"
-
-    @staticmethod
-    def group_digest(value) -> str:
-        data = value if isinstance(value, bytes) else str(value).encode("utf-8")
-        return "sha256:" + hashlib.sha256(data).hexdigest()
-
-    def build_group_fixture(self, directory: Path, *, statuses=("in_progress", "in_progress")):
-        """Create a minimal repository with one valid two-member execution group."""
-
-        (directory / "docs/plan/active").mkdir(parents=True)
-        (directory / "docs/plan/execution-groups").mkdir(parents=True)
-        (directory / "scripts").mkdir(parents=True)
-        (directory / "scripts/parallel-plan-state.py").write_bytes(
-            self.GROUP_AUTHORITY.read_bytes()
-        )
-        subprocess.run(["git", "init", "-q", "-b", "main", str(directory)], check=True)
-        subprocess.run(["git", "-C", str(directory), "config", "user.name", "Test"], check=True)
-        subprocess.run(
-            ["git", "-C", str(directory), "config", "user.email", "test@example.invalid"],
-            check=True,
-        )
-        members = []
-        rows = []
-        for index, (plan_id, slug, scope) in enumerate(
-            (("284", "alpha", "src/alpha.py"), ("285", "beta", "src/beta.py"))
-        ):
-            relative = f"docs/plan/active/{plan_id}-{slug}.md"
-            body = (
-                f"# Plan {plan_id}\n\n"
-                f"status: {statuses[index]}\n"
-                "plan_purpose: implementation\n"
-                f"primary_invariant: invariant {plan_id}\n"
-                "execution_group: docs/plan/execution-groups/alpha-beta.json\n"
-                f"write_scope:\n  - {scope}\n"
-                "context_files:\n  - AGENTS.md\n"
-                "\n## Tasks\n\n- [ ] implement\n"
-            )
-            (directory / relative).write_text(body, encoding="utf-8")
-            members.append(
-                {
-                    "plan_id": plan_id,
-                    "plan_path": relative,
-                    "plan_digest": self.group_digest(body.encode("utf-8")),
-                    "write_scope_digest": self.group_digest(
-                        json.dumps([scope], sort_keys=True, separators=(",", ":"))
-                    ),
-                }
-            )
-            rows.append(f"{plan_id}\t{relative}\t{statuses[index]}")
-        description = {
-            "schema_version": 1,
-            "group_id": "alpha-beta",
-            "target_ref": "refs/heads/main",
-            "declared_independence": "disjoint modules with no shared interface",
-            "members": members,
-        }
-        (directory / "docs/plan/execution-groups/alpha-beta.json").write_text(
-            json.dumps(description, indent=2) + "\n", encoding="utf-8"
-        )
-        (directory / "docs/plan/plan.md").write_text(
-            "# Active Plan\n\nid\tpath\tstatus\n" + "\n".join(rows) + "\n",
-            encoding="utf-8",
-        )
-        subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(directory), "commit", "-qm", "fixture"], check=True)
-        return description
-
     def load_root_policy(self, directory: Path):
         module = load_module(self.ROOT_POLICY, f"root_policy_{directory.name}")
         module.ROOT = directory
@@ -211,119 +143,16 @@ class PlanValidationCommandsTest(unittest.TestCase):
                                 module.check_stdlib_source_module_imports()
                         self.assertEqual(stopped.exception.code, 1)
 
-    def test_root_policy_accepts_a_valid_execution_group(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            module = self.load_root_policy(directory)
-            module.check_execution_groups()
-            self.assertEqual(
-                sorted(module.execution_group_members()),
-                [
-                    "docs/plan/active/284-alpha.md",
-                    "docs/plan/active/285-beta.md",
-                ],
-            )
-
-    def test_root_policy_rejects_a_manifest_group_reference_mismatch(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            description = self.build_group_fixture(directory)
-            plan = directory / "docs/plan/active/284-alpha.md"
-            text = plan.read_text(encoding="utf-8").replace(
-                "execution_group: docs/plan/execution-groups/alpha-beta.json",
-                "execution_group: docs/plan/execution-groups/absent.json",
-            )
-            plan.write_text(text, encoding="utf-8")
-            description["members"][0]["plan_digest"] = self.group_digest(
-                text.encode("utf-8")
-            )
-            self.rewrite_group(directory, description)
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_execution_groups()
-
-    def test_root_policy_rejects_non_description_files_in_the_group_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            (directory / "docs/plan/execution-groups/notes.md").write_text(
-                "notes\n", encoding="utf-8"
-            )
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_execution_groups()
-
-    def test_root_policy_rejects_an_invalid_group_description(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            description = self.build_group_fixture(directory)
-            description["members"][1]["write_scope_digest"] = self.group_digest("wrong")
-            self.rewrite_group(directory, description)
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_execution_groups()
-
-    def test_multiple_runnable_rows_need_exact_group_membership(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            module = self.load_root_policy(directory)
-            module.check_active_plans()
-
-    def test_multiple_runnable_rows_stay_ambiguous_without_a_group(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            for path in (directory / "docs/plan/execution-groups").iterdir():
-                path.unlink()
-            for plan_id, slug in (("284", "alpha"), ("285", "beta")):
-                plan = directory / f"docs/plan/active/{plan_id}-{slug}.md"
-                plan.write_text(
-                    plan.read_text(encoding="utf-8").replace(
-                        "execution_group: docs/plan/execution-groups/alpha-beta.json\n",
-                        "",
-                    ),
-                    encoding="utf-8",
-                )
-            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
-            subprocess.run(
-                ["git", "-C", str(directory), "commit", "-qm", "ungrouped"], check=True
-            )
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_active_plans()
-
-    def test_runnable_rows_must_cover_every_group_member(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            index = directory / "docs/plan/plan.md"
-            plan = directory / "docs/plan/active/290-solo.md"
-            plan.write_text(
-                "# Plan 290\n\nstatus: in_progress\n"
-                "plan_purpose: implementation\n"
-                "primary_invariant: invariant 290\n"
-                "write_scope:\n  - src/solo.py\n"
-                "context_files:\n  - AGENTS.md\n"
-                "\n## Tasks\n\n- [ ] implement\n",
-                encoding="utf-8",
-            )
-            index.write_text(
-                index.read_text(encoding="utf-8")
-                + "290\tdocs/plan/active/290-solo.md\tin_progress\n",
-                encoding="utf-8",
-            )
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_active_plans()
+    # Stage D-5 (#136): the seven execution-group / active-plan tests
+    # that called the root checker's check_execution_groups() and
+    # check_active_plans() retired with the APIs themselves. B3 removed
+    # live-plan validation from the root checker (the root plan
+    # lifecycle is closed and archived), and no surviving component
+    # validates execution-group descriptions or live active-index
+    # group membership — the template group machinery retires in B4.
+    # The archive-side duties that do survive (checked-index
+    # resolution, plan-ID uniqueness, the empty active index) keep
+    # their own coverage below and in the checker's live run.
 
     def test_execution_group_is_a_recognized_manifest_scalar(self) -> None:
         root_policy = load_module(self.ROOT_POLICY, "root_policy_scalars")
@@ -388,7 +217,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             module.parse_validation_command("python3 -m py_compile")
 
     TIER_ZERO_SPECS = (
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "docs/agent/SPEC_WORK_LOG.md",
         "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     )
 
@@ -3331,40 +3160,13 @@ class PlanValidationCommandsTest(unittest.TestCase):
             )
             lint.lint_manifest(archive)
 
-    def test_root_policy_rejects_broken_active_index_identities(self) -> None:
-        cases = {
-            "malformed document": self.ACTIVE_INDEX_POPULATED.replace("\t", "\\t"),
-            "missing plan file": (
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                "282\tdocs/plan/active/282-absent.md\tin_progress\n"
-            ),
-            "plan status mismatch": (
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                "281\tdocs/plan/active/281-example.md\tdeferred\n"
-            ),
-        }
-        for case, text in cases.items():
-            with self.subTest(rejected=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    self.build_generated_index_fixture(root, text)
-                    module = load_module(self.ROOT_POLICY, f"root_index_{case.replace(' ', '_')}")
-                    module.ROOT = root
-                    with self.assertRaises(SystemExit):
-                        module.check_active_plans()
-        for case, (text, _) in self.accepted_active_indexes().items():
-            with self.subTest(accepted=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    self.build_generated_index_fixture(root, text)
-                    (root / "docs/plan/active/282-second.md").write_text(
-                        "# Second\n\nstatus: ready_to_archive\n", encoding="utf-8"
-                    )
-                    module = load_module(
-                        self.ROOT_POLICY, f"root_index_ok_{case.replace(' ', '_')}"
-                    )
-                    module.ROOT = root
-                    module.check_active_plans()
+    # Stage D-5 (#136): test_root_policy_rejects_broken_active_index_
+    # identities retired with check_active_plans() as well. The root
+    # checker's live active-index row validation (file presence,
+    # status agreement) ended in B3; what survives is the grammar
+    # itself and the empty-index rule, both exercised through
+    # check_retired_plans() — a malformed active index still fails
+    # that check's parse.
 
     ROUTING_FIXTURE = ROOT / "tests/fixtures/agent-policy-routing/scenarios.json"
     ROUTING_PROTOCOL = ROOT / "tests/fixtures/agent-policy-routing/evaluation-protocol.md"
@@ -3400,9 +3202,14 @@ class PlanValidationCommandsTest(unittest.TestCase):
         }
         for relative in tuple(paths):
             if not relative.startswith("tests/"):
-                paths.add(
-                    "template/.project-agent-workflow/" + relative.removeprefix(".codex/")
-                )
+                # Stage D-5R B3 (#136) renamed the root canonical spec to
+                # SPEC_EXECUTION_STATE.md; the generated counterpart keeps
+                # its preserved-plans name until that file retires in B4,
+                # so the blanket prefix mapping needs the per-side name.
+                counterpart = relative.removeprefix(".codex/")
+                if counterpart == "docs/agent/SPEC_EXECUTION_STATE.md":
+                    counterpart = "docs/agent/SPEC_PRESERVED_PLANS.md"
+                paths.add("template/.project-agent-workflow/" + counterpart)
         for relative in paths:
             target = directory / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -5580,7 +5387,13 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             self.assertTrue(Path(path).name.startswith(f"{plan_id}-"), path)
 
     def test_the_root_policy_run_carries_the_checked_index_call(self) -> None:
-        """The call must stay an unconditional statement on the ordinary path."""
+        """The call must stay an unconditional statement on the ordinary path.
+
+        Stage D-5 (#136): the former ordering clause against
+        check_active_plans() left with that call in B3; the surviving
+        invariant is that an ordinary root policy run validates the
+        checked archive index.
+        """
 
         tree = ast.parse(self.ROOT_POLICY.read_text(encoding="utf-8"))
         main = next(
@@ -5596,7 +5409,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             and isinstance(node.value.func, ast.Name)
         ]
         self.assertIn("check_checked_index", called)
-        self.assertLess(called.index("check_active_plans"), called.index("check_checked_index"))
 
     def test_a_relocated_archive_directory_is_refused(self) -> None:
         """A symlink at docs, docs/plan or checked/ moves the whole archive."""
