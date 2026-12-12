@@ -4191,7 +4191,12 @@ def necessity_published_module(path: Path, name: str, *, data_root: Path | None 
         # These unchanged native primitives are selected from adopted Git, not
         # imported from a candidate checkout or added to ordinary startup gates.
         base = Path(__file__).resolve().parent
-        prefix = ".project-agent-workflow/scripts/" if (root / ".project-agent-workflow/scripts/execution-state-core.py").is_file() else "scripts/"
+        # The repository-relative spelling of a dependency beside this
+        # core follows the core's own layout, not the repository's: a
+        # tree can carry both layouts (a root fixture with an installed
+        # metadata template), and the candidates below are derived from
+        # this core's directory (stage D-5R round 7, Amendment 18).
+        prefix = ".project-agent-workflow/scripts/" if base.parent.name == ".project-agent-workflow" else "scripts/"
         matches = [
             prefix + candidate.relative_to(base).as_posix()
             for filename in ("native_review_execution.py", "parent_authority.py", "process_runtime.py")
@@ -4380,10 +4385,29 @@ def necessity_lifecycle_paths(state: dict[str, Any], plan: Path) -> set[str]:
     return paths
 
 
+def _adopted_routing_relative(root: Path, control: str, fallback: str) -> str:
+    # The routing index's path follows the layout of the tree that
+    # published it; the working tree may carry the other layout's path,
+    # so selecting by the working tree makes the adopted read fail with
+    # a raw git error before the caller's own classification can run
+    # (stage D-5R round 7, Amendment 18). Resolve against the adopted
+    # commit's tree, keeping the installed layout's precedence; when
+    # neither path exists there, keep the caller's spelling so the
+    # missing-routing refusal names the expected location.
+    for candidate in (".project-agent-workflow/docs/agent/spec-index.yaml",
+                      "docs/agent/spec-index.yaml"):
+        if subprocess.run(["git", "cat-file", "-e", f"{control}:{candidate}"],
+                          cwd=root, capture_output=True).returncode == 0:
+            return candidate
+    return fallback
+
+
 def necessity_verify_control(policy: dict[str, Any]) -> None:
     root = repository_root()
     control = policy["value"]["controller_adoption_commit"]
     for relative, physical in necessity_control_paths(root):
+        if relative.endswith("docs/agent/spec-index.yaml"):
+            relative = _adopted_routing_relative(root, control, relative)
         expected = git_output(root, "show", f"{control}:{relative}")
         for file in (root / relative, physical):
             reject_symlink_ancestors(file, include_target=True)
