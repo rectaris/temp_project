@@ -326,6 +326,12 @@ def load_planlib() -> ModuleType:
         Path(__file__).with_name("planlib.py"),
         Path(__file__).resolve().parents[1]
         / "template/.project-agent-workflow/scripts/planlib.py",
+        # Stage D-5R B3/B4 retired both live planlib copies; the
+        # witness-map validation this module performs is over
+        # historical manifests, so the pinned era planlib is the
+        # surviving implementation (Amendment 11).
+        Path(__file__).resolve().parents[1]
+        / "tests/fixtures/execution-state-era/managed/planlib.py",
     )
     for candidate in candidates:
         if not candidate.is_file():

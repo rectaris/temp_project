@@ -2021,7 +2021,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
     # reading the one grammar.
     ACTIVE_INDEX_GRAMMAR_MODULES = (
         ("root policy", ROOT / "scripts/check-root-agent-policy.py"),
-        ("restructure", ROOT / "scripts/restructure-plan.py"),
+        ("restructure", ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py"),
     )
 
     @classmethod
@@ -3381,6 +3381,12 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     self.assertTrue((ROOT / "template" / managed).is_file(), managed)
         # A verified legacy bridge also requires the managed counterpart of
         # every bridgeable alias to exist in the template (batch D3-B6).
+        # Stage D-5R B4 retired the lint/format plan-docs helpers from
+        # the template; their counterparts are the pinned era bytes, and
+        # a legacy bridge delegates to the adopting project's own era
+        # copy, so the era toolset also satisfies the existence rule
+        # (Amendment 11).
+        era_managed = ROOT / "tests/fixtures/execution-state-era/managed"
         legacy_tables = (
             module.LEGACY_PYTHON_SCRIPT_ARGUMENTS,
             module.LEGACY_SHELL_SCRIPT_ARGUMENTS,
@@ -3390,7 +3396,9 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             for legacy in table:
                 with self.subTest(legacy=legacy):
                     self.assertTrue(
-                        (template_scripts / Path(legacy).name).is_file(), legacy
+                        (template_scripts / Path(legacy).name).is_file()
+                        or (era_managed / Path(legacy).name).is_file(),
+                        legacy,
                     )
 
     def test_template_planning_docs_route_keeps_the_parent_required_specs(self) -> None:
@@ -3401,8 +3409,13 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         required = block.split("    required:\n", 1)[1].split("    conditional:", 1)[0]
         # Existing plan manifests enumerate the parent revision's required
         # specifications; the route must not retroactively require a spec
-        # they could not have listed (batch D3-B6).
-        self.assertIn("SPEC_PRESERVED_PLANS.md", required)
+        # they could not have listed (batch D3-B6). Stage D-5R B4 retired
+        # the preserved-plans specification itself, so the route no longer
+        # names it: update-time compatibility is carried by the update
+        # validator's content-classified deletion of that file and by
+        # era-pinned validation of historical manifests (Amendment 11,
+        # consultation 2026-12-12-stageD5-impl-b5-followthrough-r3 Q1).
+        self.assertNotIn("SPEC_PRESERVED_PLANS.md", required)
         self.assertNotIn("SPEC_WORK_LOG.md", required)
 
     def test_run_plan_rejects_checked_archive_before_execution(self) -> None:
@@ -3628,7 +3641,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     # with the template tool. The root row keeps the vintage matrix
     # alive until the root tool retires in B5.
     RESTRUCTURE_MODULES = (
-        ("root", ROOT / "scripts/restructure-plan.py"),
+        # Stage D-5R B5 retired the root restructure tool; the vintage
+        # tests resolve historical archives, so they load the pinned
+        # era bytes (Amendment 11, consultation
+        # 2026-12-12-stageD5-impl-b5-followthrough-r2 Q1).
+        ("root", ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py"),
     )
 
     CHECKED_PATH = "docs/plan/checked/2026/07/01-15/001-example.md"

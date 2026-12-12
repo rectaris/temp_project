@@ -1,5 +1,22 @@
 # Member-snapshot fixtures
 
+`plan-execution-state.py` and `execution-state-core.py` in this
+directory are pinned historical fixtures, not live code.
+
+- Source: commit `dc2c19e1`, paths `scripts/plan-execution-state.py`
+  and `scripts/execution-state-core.py` (the extracted wrapper/core
+  pair the root tree carried into the retirement batches).
+- SHA-256:
+  `1de9042e581324f3245f04d54801a23bab8e211543f6444fa9ff6898390b7a16`
+  (wrapper),
+  `dbe5d5681e29cb44263b636d2ff4fb7f5585c8a851ec2c49d4952d738002b973`
+  (core).
+- Pinned in the stage D-5R B5 follow-through (#136), design
+  Amendment 11, after the root wrapper retired in B5.
+  `MemberSnapshotsTest` loads the wrapper — which loads the adjacent
+  core — for the era `initial_state` its historical snapshots are
+  built with.
+
 `planlib.py` in this directory is a pinned historical fixture, not
 live code.
 

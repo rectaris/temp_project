@@ -27,7 +27,10 @@ SECURITY_RULE_MODULE = ROOT / "template/.project-agent-workflow/scripts/security
 SECURITY_CHECK_MODULE = ROOT / "template/.project-agent-workflow/scripts/security-static-check.py"
 LEGACY_MIGRATOR = ROOT / "template/.project-agent-workflow/scripts/migrate-legacy-template-files.py"
 ROOT_EXTERNAL_SERVICE_CHECK = ROOT / "scripts/check-external-service-policy.py"
-PLANLIB = ROOT / "template/.project-agent-workflow/scripts/planlib.py"
+# Stage D-5R B4 (#136) retired the template planlib; the witness
+# tests validate historical manifests, so they load the pinned era
+# planlib (Amendment 11).
+PLANLIB = ROOT / "tests/fixtures/execution-state-era/managed/planlib.py"
 # Stage D-5R B4 (#136): the surviving planlib pieces the root checker
 # still needs live in the root plan_archive module.
 PLAN_ARCHIVE = ROOT / "scripts/project_workflow/plan_archive.py"

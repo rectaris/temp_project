@@ -2025,7 +2025,10 @@ private_evidence_before="$tmp/v141-private-evidence-before.txt"
 private_evidence_after="$tmp/v141-private-evidence-after.txt"
 # Ask the installed verifier where private evidence lives, so the snapshot
 # covers the directories the gate actually reads rather than a guessed path.
-private_evidence_directories=$(python3 - "$root/scripts/verify-parallel-plan-sessions.py" <<'EOF_PRIVATE_EVIDENCE_DIRECTORIES'
+# The installed verifier is the preserved project's own: stage D-5R B5
+# retired the root copy, and the pre-update installation defines the
+# evidence layout whose preservation is under test (Amendment 11).
+private_evidence_directories=$(python3 - "$preserved_project_out/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py" <<'EOF_PRIVATE_EVIDENCE_DIRECTORIES'
 import importlib.util
 import sys
 from pathlib import Path
@@ -2037,6 +2040,10 @@ print(module.required_evidence_directory())
 print(module.transfer_directory())
 EOF_PRIVATE_EVIDENCE_DIRECTORIES
 )
+if [ -z "$private_evidence_directories" ]; then
+  echo "installed verifier resolved no private evidence directories" >&2
+  exit 1
+fi
 snapshot_private_evidence() {
   : >"$1"
   for evidence_directory in $private_evidence_directories; do

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import importlib.util
 import json
@@ -17,10 +18,51 @@ from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
 
-from .support import ROOT
+from .support import ROOT, load_module
 
 
-SCRIPT = ROOT / "scripts/manage-task-worktrees.py"
+ERA_FIXTURES = ROOT / "tests/fixtures/execution-state-era"
+
+
+def _authority_directory() -> Path:
+    """Stage the era scripts neighbourhood the group authority expects.
+
+    Stage D-5R B5 retired the root group authority and its adapter;
+    the surviving manager and guard are the subjects under test, so
+    the scratch directory pairs the pinned era authority, adapter and
+    wrapper/core with live copies of the manager and the guard
+    package, reproducing the sibling layout their loaders resolve
+    (Amendment 11, consultation
+    2026-12-12-stageD5-impl-b5-followthrough-r2 Q2).
+    """
+
+    directory = Path(tempfile.mkdtemp(prefix="worktree-authority-"))
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    for source in (
+        ERA_FIXTURES / "managed/parallel-plan-state.py",
+        ERA_FIXTURES / "root-managed/plan-execution-state.py",
+        ERA_FIXTURES / "root-managed/execution-state-core.py",
+        ERA_FIXTURES / "root-managed/restructure-plan.py",
+        ERA_FIXTURES / "root-managed/run-parallel-plans.py",
+        ROOT / "scripts/manage-task-worktrees.py",
+        ROOT / "scripts/check-agent-log-manifest.py",
+    ):
+        shutil.copy2(source, directory / source.name)
+    package = directory / "project_workflow"
+    package.mkdir()
+    shutil.copy2(
+        ROOT / "scripts/project_workflow/worktree_guard.py",
+        package / "worktree_guard.py",
+    )
+    return directory
+
+
+AUTHORITY_DIRECTORY = _authority_directory()
+GROUP_MODULE = load_module(
+    AUTHORITY_DIRECTORY / "parallel-plan-state.py", "worktree_group_authority"
+)
+
+SCRIPT = AUTHORITY_DIRECTORY / "manage-task-worktrees.py"
 
 
 def load_worktree_module():
@@ -184,7 +226,7 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
         self, first_scope: str | list[str], *, partner_input: str = "none",
         partner_validation: str | None = None,
     ) -> tuple:
-        group = GUARD_MODULE.parallel_group_module()
+        group = GROUP_MODULE
         second = "docs/plan/active/279-partner.md"
         label = "docs/plan/execution-groups/session-pair.json"
         documents = (
@@ -284,32 +326,6 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(group.GroupError, "partner input"):
                     group.resolve_group_members(self.repository, description, label)
-
-    def test_validation_input_extraction_uses_each_installed_parser(self) -> None:
-        # Stage D-5R B4 (#136): the template parser cases retired with
-        # the template parallel-plan-state.py in this batch; the root
-        # parser's case keeps the extraction coverage until the root
-        # copy retires in B5. (Amendment 7 disposition.)
-        for script, command, expected in (
-            (ROOT / "scripts/parallel-plan-state.py",
-             "python3 -I scripts/lint-python.py", {"scripts/lint-python.py"}),
-        ):
-            with self.subTest(script=script):
-                spec = importlib.util.spec_from_file_location("validation_input_fixture", script)
-                group = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(group)
-                manifest = {
-                    "context_files": ["context.txt"], "required_specs": ["policy.md"],
-                    "validation_authority_scope": ["transitive.py"],
-                    "focused_validation": [command], "validation": ["git diff --check"],
-                }
-                self.assertEqual(
-                    group.member_read_inputs(manifest),
-                    expected | {"context.txt", "policy.md", "transitive.py"},
-                )
-                manifest["validation"] = ["python3 unapproved.py"]
-                with self.assertRaisesRegex(group.GroupError, "not allowlisted"):
-                    group.member_read_inputs(manifest)
 
     def interrupt_before_hook_normalization(self) -> subprocess.CompletedProcess[str]:
         crash = self.base / "interrupt-hook-normalization.py"
@@ -1374,8 +1390,8 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
     PLAN = "docs/plan/active/278-example.md"
     PARTNER = "docs/plan/active/279-partner.md"
     LABEL = "docs/plan/execution-groups/session-pair.json"
-    ADAPTER = ROOT / "scripts/run-parallel-plans.py"
-    AUTHORITY = ROOT / "scripts/parallel-plan-state.py"
+    ADAPTER = AUTHORITY_DIRECTORY / "run-parallel-plans.py"
+    AUTHORITY = AUTHORITY_DIRECTORY / "parallel-plan-state.py"
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -1394,7 +1410,7 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
         # and retire, which a provisioned .venv would block.
         for name in ("pyproject.toml", "uv.lock"):
             (self.repository / name).write_text(f"# fixture {name}\n", encoding="utf-8")
-        self.group = GUARD_MODULE.parallel_group_module()
+        self.group = GROUP_MODULE
         members = []
         for path, scope in ((self.PLAN, "file.txt"), (self.PARTNER, "src/partner.py")):
             content = (
@@ -1442,7 +1458,7 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
         self.probe.write_text(
             "import importlib.util, sys\n"
             "from pathlib import Path\n"
-            f"spec = importlib.util.spec_from_file_location('probe_guard', {str(ROOT / 'scripts/project_workflow/worktree_guard.py')!r})\n"
+            f"spec = importlib.util.spec_from_file_location('probe_guard', {str(AUTHORITY_DIRECTORY / 'project_workflow' / 'worktree_guard.py')!r})\n"
             "guard = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(guard)\n"
             "try:\n"
@@ -1634,7 +1650,7 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
             self.assertIn("member-ready", refused.stderr)
         bypass = self.in_session(
             member,
-            str(ROOT / "scripts" / "plan-execution-state.py"),
+            str(AUTHORITY_DIRECTORY / "plan-execution-state.py"),
             "init", str(self.base / "second-execution.json"),
             "--run-id", "plan-278-run-002",
             "--plan", self.PLAN,
@@ -1653,9 +1669,11 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
         for statement, sources in (
             (
                 # The template twin retired with the template machinery
-                # (stage D-5 B4); the root statement stays asserted.
+                # (stage D-5 B4) and the root original in B5; the
+                # statement stays asserted against the pinned era
+                # bytes, which are the root file's last live revision.
                 "members never publish",
-                ("scripts/parallel-plan-state.py",),
+                ("tests/fixtures/execution-state-era/managed/parallel-plan-state.py",),
             ),
             (
                 "Members never publish, accept or retire their own result.",
@@ -2723,7 +2741,7 @@ class TaskPublicationTest(unittest.TestCase):
         partner = "docs/plan/active/312-partner.md"
         second = first.replace("first fixture", "second fixture").replace("feature.txt", "partner.txt")
         (self.repository / partner).write_text(second, encoding="utf-8")
-        group = GUARD_MODULE.parallel_group_module()
+        group = GROUP_MODULE
         members = []
         for path, body, scope in ((self.plan, first, "feature.txt"), (partner, second, "partner.txt")):
             members.append({"plan_id": Path(path).name[:3], "plan_path": path,

@@ -35,7 +35,11 @@ class MemberSnapshotsTest(unittest.TestCase):
         # parser a member snapshot of that era contains — so this
         # class no longer depends on any live planlib.
         cls.planlib = load_module(ROOT / "tests/fixtures/member-snapshots/planlib.py", "member_snapshot_fixture_planlib")
-        cls.state = load_module(ROOT / "scripts/plan-execution-state.py", "member_snapshot_fixture_state")
+        # Stage D-5R B5 retired the root wrapper; the snapshots are
+        # built with the era initial_state, so the state module is the
+        # pinned wrapper/core pair beside the fixture planlib
+        # (Amendment 11).
+        cls.state = load_module(ROOT / "tests/fixtures/member-snapshots/plan-execution-state.py", "member_snapshot_fixture_state")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="member-snapshot-fixture-")
@@ -82,7 +86,13 @@ class MemberSnapshotsTest(unittest.TestCase):
                         self.write(token, b"# offline reference fixture; never executed\n")
         for relative in ("scripts/plan-execution-state.py", "scripts/execution-state-core.py",
                          "scripts/plan_validation_commands.py"):
-            self.write(relative, (ROOT / relative).read_bytes())
+            # The wrapper retired at the root in stage D-5R B5; the
+            # fixture keeps its historical path and writes the pinned
+            # era bytes (see setUpClass).
+            source = (ROOT / "tests/fixtures/member-snapshots/plan-execution-state.py"
+                      if relative == "scripts/plan-execution-state.py"
+                      else ROOT / relative)
+            self.write(relative, source.read_bytes())
         # The snapshot's parser sits at its historical template path,
         # with the pinned v1.6.0 fixture bytes (see setUpClass).
         self.write("template/.project-agent-workflow/scripts/planlib.py",

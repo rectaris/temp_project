@@ -27,6 +27,14 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_SCRIPT = ROOT / "scripts/plan-execution-state.py"
+if not STATE_SCRIPT.is_file():
+    # Stage D-5R B5 retired the root wrapper. Retained scripted
+    # consumers (the Copier update suite's root serial-publication
+    # branch) load the pinned era wrapper instead; the dedicated CI
+    # lane that runs this file's own suite retires in B6
+    # (Amendment 11).
+    STATE_SCRIPT = (ROOT / "tests/fixtures/execution-state-era/root-managed"
+                    / "plan-execution-state.py")
 # The update suite supplies the actual installed scripts. Consume this test-only
 # input before unittest arguments; missing installed inputs never fall back.
 INSTALLED_SCRIPTS = None

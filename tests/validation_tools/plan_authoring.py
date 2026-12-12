@@ -2488,7 +2488,8 @@ class PlanAuthoringTest(unittest.TestCase):
 
     def test_created_plan_admission_accepts_the_reduced_light_set(self):
         restructure = load_module(
-            ROOT / "scripts/restructure-plan.py", "restructure_for_light_admission"
+            ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py",
+            "restructure_for_light_admission",
         )
         module = self.module()
         for profile in ("root", "generated"):
