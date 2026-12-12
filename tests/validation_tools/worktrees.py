@@ -1668,14 +1668,17 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
                 "member-ready",
                 ("AGENTS.md", "template/AGENTS.md.jinja",
                  "template/.project-agent-workflow/AGENTS.md.jinja",
-                 "docs/agent/SPEC_PRESERVED_PLANS.md",
                  "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
                  "references/orchestration.md",
                  "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"),
             ),
             (
+                # The root specification entry retired with the root
+                # specification rename (stage D-5 B3); the root statement
+                # survives in AGENTS.md, its generated twin in the template
+                # specification until that file retires in B4.
                 "closes member writing",
-                ("docs/agent/SPEC_PRESERVED_PLANS.md",
+                ("AGENTS.md",
                  "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"),
             ),
         ):

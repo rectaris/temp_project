@@ -9541,29 +9541,12 @@ COUPLED_ACCEPTANCE_CLAUSES: tuple[dict[str, object], ...] = (
     },
 )
 
-CLAUSE_POLICY_HEADING = "#### Acceptance Clauses"
-CLAUSE_POLICY_FILES = (
-    ROOT / "docs/agent/SPEC_PRESERVED_PLANS.md",
-    ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
-)
-
-
 class CoupledLineageAcceptanceCoverageTest(unittest.TestCase):
     """Bind the coupled reconstruction acceptance clauses to enforcement and tests."""
 
     @staticmethod
     def clause_ids() -> list[str]:
         return [str(clause["id"]) for clause in COUPLED_ACCEPTANCE_CLAUSES]
-
-    @staticmethod
-    def policy_clause_ids(text: str) -> list[str]:
-        start = text.index(CLAUSE_POLICY_HEADING) + len(CLAUSE_POLICY_HEADING)
-        end = len(text)
-        for index in range(start, len(text)):
-            if text.startswith("\n#", index) and not text.startswith("\n#####", index):
-                end = index
-                break
-        return re.findall(r"^- `([a-z_]+)`:", text[start:end], re.MULTILINE)
 
     def test_clause_ids_are_unique_and_ordered_with_bound_evidence(self) -> None:
         ids = self.clause_ids()
@@ -9606,12 +9589,13 @@ class CoupledLineageAcceptanceCoverageTest(unittest.TestCase):
                     f"clause {clause['id']} lost its covering test {name}",
                 )
 
-    def test_clause_decomposition_matches_root_and_generated_policy(self) -> None:
-        expected = self.clause_ids()
-        for path in CLAUSE_POLICY_FILES:
-            text = path.read_text(encoding="utf-8")
-            self.assertIn(CLAUSE_POLICY_HEADING, text, str(path))
-            self.assertEqual(self.policy_clause_ids(text), expected, str(path))
+    # Retired (stage D-5, review finding on the B3 specification rename):
+    # test_clause_decomposition_matches_root_and_generated_policy asserted
+    # that the root and generated preserved-plans specifications decompose
+    # into the same acceptance clauses. B3 retired that policy text at the
+    # root when the specification was renamed, so the parity subject no
+    # longer exists; the clause bindings to enforcement functions and
+    # regression tests above are retained.
 
 
 if __name__ == "__main__":
