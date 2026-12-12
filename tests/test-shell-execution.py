@@ -1129,7 +1129,6 @@ class SuppliedScriptTest(ExecutionGraphSupportTest):
             "tests/smoke.sh": "run_root_python",
             "scripts/lint-project-workflow.sh": "python3",
             "scripts/lint-github-actions.sh": "awk",
-            "tests/root-plan-lifecycle.sh": "grep",
         }
         for relative, name in expected.items():
             with self.subTest(relative=relative):

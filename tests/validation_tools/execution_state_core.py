@@ -60,6 +60,7 @@ if "--installed-scripts" in sys.argv:
 # Amendment 8, Q5): the managed toolset and the scaffolding pair.
 ERA_FIXTURES = ROOT / "tests/fixtures/execution-state-era"
 ERA_MANAGED = ERA_FIXTURES / "managed"
+ERA_ROOT_MANAGED = ERA_FIXTURES / "root-managed"
 ERA_SCAFFOLDING = ERA_FIXTURES / "scaffolding"
 SCENARIOS = ROOT / "tests/fixtures/orchestration/plan-restructuring-scenarios.json"
 HOLDOUT = ROOT / "tests/fixtures/orchestration/plan-restructuring-holdout.json"
@@ -1071,6 +1072,21 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # copy is the live template one.
             shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template/.project-agent-workflow/scripts")
                          / "plan_validation_commands.py", managed_scripts / "plan_validation_commands.py")
+            if not INSTALLED_SCRIPTS:
+                # Stage D-5R B5 follow-through (#136, Amendment 10): the
+                # era root completion chain is the root transitions, not
+                # the generated ones — the root scripts never invoked
+                # the generated manifest lint, whose allowlist rejects
+                # the suite's era fixture plans. Install the pinned
+                # root transitions at the fixture's scripts/ (replacing
+                # the generated pins the common install placed there),
+                # plus the era plan library at the canonical path the
+                # root transitions read it from.
+                for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+                    shutil.copy2(ERA_ROOT_MANAGED / name, self.repo / "scripts" / name)
+                shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
+                shared_planlib.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ERA_MANAGED / "planlib.py", shared_planlib)
             # The era lint reads the routing index from the managed
             # docs path; the fixture's routing is the root index the
             # control copy installed, mirrored there.
@@ -3038,11 +3054,19 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def lifecycle_script(self, name):
         # Stage D-5R B3 (#136) retired the root lifecycle entrypoints, so
-        # the real driver no longer has them as siblings; the fixture
-        # repository's installed generated copies are the surviving ones.
+        # the real driver no longer has them as siblings. Resolution
+        # order: the driver's siblings (installed trees), then the
+        # fixture's own scripts/ — where setup_policy installs the era
+        # transitions each layout actually ran (root pins for
+        # root-layout fixtures, Amendment 10; the generated pins for
+        # generated fixtures, byte-identical to the managed copies) —
+        # then the fixture's managed scripts directory.
         sibling = self.driver.with_name(name)
         if sibling.is_file():
             return sibling
+        fixture_script = self.repo / "scripts" / name
+        if fixture_script.is_file():
+            return fixture_script
         return self.repo / ".project-agent-workflow/scripts" / name
 
     def accept_and_archive(self, path):

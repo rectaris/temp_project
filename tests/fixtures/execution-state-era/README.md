@@ -22,6 +22,22 @@ fix shape; consultation Q5).
 | parallel-plan-state.py | 9b87e6c7c529a0c7ea690ad79e016c509a0b6f268fa2b73ba4485ff9b3fcef5b |
 | planlib.py | 00f40a2331c27210e6fcbae6ab80a1f3b23df6bdeb561896ef49989e087489dd |
 
+## root-managed/ — the era root lifecycle transitions
+
+Source: commit 9c9711a6 (the last head whose root tree carried the root
+lifecycle transitions, retired in stage D-5R B3). The era root
+completion chain never invoked the generated manifest lint: it gated
+through planlib, the parallel group authority and the live-evidence
+verifier. Root-layout fixtures therefore install these root bytes at
+`scripts/` (Amendment 10, consultation
+2026-12-12-stageD5-impl-b5-followthrough), while generated-layout
+fixtures keep the template toolset from `managed/`.
+
+| file | sha256 |
+| --- | --- |
+| complete-plan.sh | 5c2c8bba829183c1965e79190a9d078f5b90cb413cb6811419fe3f55ea79f0e8 |
+| finalize-active-plan.sh | d141b0ec4c79be7481673e04f957c770936b247d93778bcfbcc9cdbd9b7a49af |
+
 ## scaffolding/ — the borrowed setUp driver pair
 
 Source: commit eb6158b4 (the B4 head; the last pre-B5 bytes), path

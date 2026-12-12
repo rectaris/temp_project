@@ -77,7 +77,6 @@ DIRECT_SCRIPT_ARGUMENTS = {
     "scripts/lint-project-workflow.sh": {()},
     "tests/copier-minimum.sh": {()},
     "tests/copier-update.sh": {(), ("--require-copier",)},
-    "tests/root-plan-lifecycle.sh": {()},
     "tests/smoke.sh": {()},
 }
 NPM_VALIDATION_SCRIPTS = frozenset({"build", "test", "test:unit", "lint", "typecheck", "verify"})

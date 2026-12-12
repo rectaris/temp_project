@@ -8,7 +8,6 @@ import unittest
 from validation_tools.changes import ValidateChangesTest
 from validation_tools.execution_state_core import (
     NecessityExecutionTest,
-    RetainedEvidenceStatusTest,
     SpecificationAliasTest,
 )
 from validation_tools.external import RootExternalServicePolicyTest

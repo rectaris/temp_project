@@ -1,13 +1,16 @@
 """Pre-tool and stop-gate behavior tests."""
 
 import fcntl
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from .support import (
     CODEX_HOOK_CONFIG,
@@ -746,8 +749,22 @@ class TaskWorktreeGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             repo = init_guarded_repository(base / "repo")
-            shutil.copy2(ROOT / "scripts/parallel-plan-state.py", repo / "scripts/parallel-plan-state.py")
-            group = worktree_guard().parallel_group_module()
+            shutil.copy2(ROOT / "tests/fixtures/execution-state-era/managed/parallel-plan-state.py",
+                         repo / "scripts/parallel-plan-state.py")
+            # The live tree retired its group authority in stage D-5R
+            # B5 (#136), so the guard no longer resolves one beside
+            # itself; load the fixture's pinned era copy directly, the
+            # same bytes the guard loads when a repository provides one.
+            group_spec = importlib.util.spec_from_file_location(
+                "gate_parallel_group", repo / "scripts/parallel-plan-state.py")
+            group = importlib.util.module_from_spec(group_spec)
+            with mock.patch.object(sys, "dont_write_bytecode", True):
+                group_spec.loader.exec_module(group)
+                # session_state_path imports the fixture's worktree
+                # manager; keep that import from leaving bytecode in
+                # the fixture, whose group admission requires a clean
+                # repository.
+                state = group.session_state_path(repo, "hooks")
             label = "docs/plan/execution-groups/hooks.json"
             members = []
             for number in ("284", "285"):
@@ -769,7 +786,6 @@ class TaskWorktreeGateTest(unittest.TestCase):
             subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-qm", "session fixture"], cwd=repo, check=True)
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-            state = group.session_state_path(repo, "hooks")
             own_records(self, [state, state.with_name(state.name + ".lock")])
             subprocess.run([
                 "python3", str(repo / "scripts/parallel-plan-state.py"), "group-init", str(state),

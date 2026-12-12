@@ -13221,6 +13221,8 @@ class DelegatedCloudReviewTest(unittest.TestCase):
 if __name__ == "__main__":
     # Stage D-5R B2 relocated NecessityExecutionTest, RetainedEvidenceStatusTest
     # and SpecificationAliasTest to tests/validation_tools/execution_state_core.py.
+    # Stage D-5R B5 retired RetainedEvidenceStatusTest with its subject
+    # (Amendment 8 Q3), so only the surviving classes are re-exported.
     # The entrypoint re-exports them so scripted consumers
     # (tests/copier-update.sh and the installed-scripts runs) keep the
     # original suite surface, with this module's --installed-scripts
@@ -13237,6 +13239,5 @@ if __name__ == "__main__":
     if INSTALLED_SCRIPTS is not None:
         _esc._adopt_installed_scripts(INSTALLED_SCRIPTS)
     NecessityExecutionTest = _esc.NecessityExecutionTest
-    RetainedEvidenceStatusTest = _esc.RetainedEvidenceStatusTest
     SpecificationAliasTest = _esc.SpecificationAliasTest
     unittest.main()
