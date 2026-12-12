@@ -82,6 +82,22 @@ def load_state_module(script=STATE_SCRIPT):
 
 
 STATE_MODULE = load_state_module()
+
+
+def load_parallel_plan_module(script: Path) -> ModuleType:
+    # Mirror of the era wrapper's loader (same module name and sibling
+    # semantics): since B5 the retained core no longer exposes the
+    # wrapper's load_parallel_plan_module, so consumers that need the
+    # group authority load the fixture's installed era pin directly
+    # (stage D-5R round 7, Amendment 18).
+    spec = importlib.util.spec_from_file_location("plan_execution_state_group", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("could not load the parallel plan group authority")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(module)
+    return module
 PLAN_STANDING_WORDS = "4回目のレビューまで、この計画の続行を承認する。"
 
 
@@ -2902,7 +2918,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         group.write_text(json.dumps(description))
         self.source = self.commit("Publish externally enrolled serial-looking plans")
         with chdir(self.repo):
-            enrollment = STATE_MODULE.load_parallel_plan_module().enrolled_member(self.repo, "docs/plan/active/001-test.md")
+            enrollment = load_parallel_plan_module(self.repo / "scripts/parallel-plan-state.py").enrolled_member(self.repo, "docs/plan/active/001-test.md")
         self.assertEqual(enrollment["schema_version"], 1)
         result = self.initialize(check=False)
         self.assertNotEqual(result.returncode, 0)
@@ -3983,11 +3999,47 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         marker = self.base / "unadopted-verifier-executed"
         verifier.write_text(verifier.read_text() + "\nfrom pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('unadopted verifier executed')\n")
         self.driver = self.repo / "scripts/execution-state-core.py"
-        self.assertNotEqual(self.initialize_plan(repair_path, "invalid-unadopted-verifier", check=False).returncode, 0)
+        # Stage D-5R round 7 (#136, Amendment 18): since B5 the
+        # transition verifier is a published-only dependency — init
+        # executes the adopted-commit bytes and never the live file —
+        # so a tampered working-tree copy is inert: init succeeds and
+        # the marker is never written. The refusal witness for the
+        # binding itself is the next segment, whose adoption commit
+        # omits the verifier entirely. The probe's own execution is
+        # removed afterwards (index pointer restored, probe files
+        # deleted) so the scenario below resumes the source exactly
+        # as it did when this probe refused.
+        index_path = STATE_MODULE.necessity_index(self.repo)
+        index_bytes = index_path.read_bytes() if index_path.exists() else None
+        self.assertEqual(self.initialize_plan(repair_path, "tampered-verifier-adopted-bytes", check=False).returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertTrue(self.state.exists())
+        if index_bytes is None:
+            index_path.unlink(missing_ok=True)
+        else:
+            index_path.write_bytes(index_bytes)
+        for probe_file in self.base.glob("tampered-verifier-adopted-bytes*"):
+            if probe_file.is_dir():
+                shutil.rmtree(probe_file)
+            else:
+                probe_file.unlink()
+        verifier.write_bytes(original_verifier)
+        saved_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        policy_path = self.repo / "docs/agent/delegation-policy.json"
+        policy = json.loads(policy_path.read_text())
+        subprocess.run(["git", "rm", "-q", "--", "scripts/restructure-plan.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Omit the transition verifier from the adopted tree"], cwd=self.repo, check=True)
+        policy["controller_adoption_commit"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        policy_path.write_text(json.dumps(policy))
+        subprocess.run(["git", "add", "--", "docs/agent/delegation-policy.json"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Adopt the verifier-omitting tree"], cwd=self.repo, check=True)
+        verifier.write_text(original_verifier.decode() + "\nfrom pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('unadopted verifier executed')\n")
+        self.assertNotEqual(self.initialize_plan(repair_path, "unadopted-verifier-refused", check=False).returncode, 0)
         self.assertFalse(marker.exists())
         self.assertFalse(self.state.exists())
-        verifier.write_bytes(original_verifier)
         self.driver = original_driver
+        subprocess.run(["git", "reset", "-q", "--hard", saved_head], cwd=self.repo, check=True)
         self.initialize_plan(repair_path, "separate-repair")
         self.validation_commands = ["git diff --check"]
         (self.repo / "allowed.txt").write_text("repaired\n")
@@ -6013,6 +6065,23 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             subprocess.run(["git", "add", "--", "scripts/restructure-plan.py", "scripts/plan_validation_commands.py"],
                            cwd=builder.repo, check=True)
             subprocess.run(["git", "commit", "-qm", "Use actual installed activation readers", "--allow-empty"],
+                           cwd=builder.repo, check=True)
+            builder.spec = builder.make_spec()
+            builder.write_spec()
+        else:
+            # Stage D-5R round 7 (#136, Amendment 18): the borrowed
+            # builder's setUp installs the live routing index, which
+            # names the renamed SPEC_EXECUTION_STATE.md, while the era
+            # restructure tool and the borrowed successor manifests
+            # route planning work to SPEC_PRESERVED_PLANS.md. The
+            # fixture is era-shaped, so its routing index is the pinned
+            # era index (mirrors the setup_policy staging in this
+            # module).
+            (builder.repo / "docs/agent/spec-index.yaml").write_bytes(
+                (ERA_FIXTURES / "spec-index.yaml").read_bytes())
+            subprocess.run(["git", "add", "--", "docs/agent/spec-index.yaml"],
+                           cwd=builder.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "Use the era routing index for the coupled fixture"],
                            cwd=builder.repo, check=True)
             builder.spec = builder.make_spec()
             builder.write_spec()
