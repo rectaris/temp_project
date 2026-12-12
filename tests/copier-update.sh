@@ -2197,7 +2197,9 @@ python_lint_deleted=$(fixture_git "$python_lint_out" diff --diff-filter=D --name
 # the Orca bridge, and the former worktree-manager path; Stage D-5R B4
 # retired the template plan machinery itself. Exactly the
 # classified v1.4.5 set below may be deleted. Any other tracked
-# deletion still fails this scenario. planlib.py is not in the set:
+# deletion still fails this scenario. The list is compared as an
+# exact string, so it is kept in git diff --name-only (path-sorted)
+# order. planlib.py is not in the set:
 # Amendment 12 restored it to the template because the retained
 # plan_validation_commands validator loads it in generated projects.
 if [ "$python_lint_deleted" != "$(printf '%s\n' \
@@ -2206,8 +2208,8 @@ if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .codex/agents/sequential_plan_worker.toml \
   .github/hooks/plan-lifecycle.json \
   .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md \
-  .project-agent-workflow/scripts/create-plan.sh \
   .project-agent-workflow/scripts/complete-plan.sh \
+  .project-agent-workflow/scripts/create-plan.sh \
   .project-agent-workflow/scripts/finalize-active-plan.sh \
   .project-agent-workflow/scripts/format-plan-docs.py \
   .project-agent-workflow/scripts/format-plan-docs.sh \

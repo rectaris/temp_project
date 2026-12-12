@@ -2207,6 +2207,31 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def prepare_serial_publication(self):
         self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
                           validation=["git diff --check"], single=True)
+        if INSTALLED_SCRIPTS is None:
+            # Stage D-5R B5 follow-through round 6 (#136, Amendment 15):
+            # the base adoption publishes the era wrapper beside the
+            # live core (Amendment 12 item 8), and the manager's
+            # canonical publication gate can never execute that pin —
+            # the wrapper binds the cut maintenance-admission name from
+            # the adjacent live core. Amendment 14 resolved the same
+            # pairing for the repair publishes by adopting a core-only
+            # descendant before the initialize that binds the policy;
+            # this composition's subject is the plain serial publish,
+            # so it adopts its core-only descendant the same way. The
+            # era-wrapper pin stays in place for the compositions that
+            # authenticate it.
+            (self.repo / "scripts/plan-execution-state.py").unlink()
+            subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "Offline core-only controller adoption"],
+                           cwd=self.repo, check=True)
+            pin = subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                          cwd=self.repo, text=True).strip()
+            self.policy["controller_adoption_commit"] = pin
+            self.policy_file.write_text(json.dumps(self.policy))
+            subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "Offline adoption"], cwd=self.repo, check=True)
+            self.source = subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                                  cwd=self.repo, text=True).strip()
         guard = self.governed_checkout()
         self.initialize()
         (self.repo / "allowed.txt").write_text("accepted product\n")
@@ -6078,9 +6103,27 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         """Synthetic parent observations test protocol, not runtime or service authenticity."""
         self.setup_policy(generated=generated, validation=["git diff --check"])
         if workflow_required and not generated:
-            self.f.plan.write_text(self.f.plan.read_text().replace("required_specs:\n  - AGENTS.md\n",
-                "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PRESERVED_PLANS.md\n"))
-            self.source = self.commit("Declare the canonical workflow as a protected source specification")
+            # Stage D-5R B5 follow-through round 6 (#136, Amendment 15):
+            # setup_policy already expands the root fixture's
+            # required_specs from the era routing index, which routes
+            # planning work to SPEC_PRESERVED_PLANS.md, and the expanded
+            # block still begins with the AGENTS.md anchor — the blind
+            # append below used to insert a duplicate entry, which the
+            # core's unique-list check then refused at review time.
+            # Declare the workflow spec only when it is not already
+            # declared; the declaration commit is skipped in that case
+            # because it would be empty.
+            plan_text = self.f.plan.read_text()
+            entries = []
+            for line in plan_text.split("required_specs:\n", 1)[1].splitlines():
+                if line.startswith("  - "):
+                    entries.append(line[4:])
+                elif entries:
+                    break
+            if "docs/agent/SPEC_PRESERVED_PLANS.md" not in entries:
+                self.f.plan.write_text(plan_text.replace("required_specs:\n  - AGENTS.md\n",
+                    "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PRESERVED_PLANS.md\n"))
+                self.source = self.commit("Declare the canonical workflow as a protected source specification")
         self.initialize()
         if large_history:
             with chdir(self.repo):
@@ -6527,7 +6570,15 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     product.write_text("unrecorded target changed after the initial admission check\n")
                 yield lock
 
-        args = controller.parser().parse_args(["init", str(self.state), "--run-id", self.run_id,
+        # Stage D-5R B5 follow-through round 6 (#136, Amendment 15):
+        # the argparse factory's name differs by driver generation —
+        # the era wrapper exposes parser(), the standalone live core
+        # exposes core_parser() — while necessity_init, the admission
+        # path under test, is the driver's own in both modes. Resolve
+        # the factory lazily: an eager getattr default would evaluate
+        # core_parser on the wrapper, which does not have one.
+        parser = controller.parser if hasattr(controller, "parser") else controller.core_parser
+        args = parser().parse_args(["init", str(self.state), "--run-id", self.run_id,
             "--plan", "docs/plan/active/001-test.md", "--plan-digest", digest(self.f.plan.read_bytes()),
             "--source-head", self.source, "--primary-invariant-digest", digest("one invariant"),
             "--lifecycle-state", str(self.lifecycle), "--implementation-mode", "parent_direct",
@@ -6642,8 +6693,11 @@ def mutate_after_initial_private_read(path, **kwargs):
             os.link(registry, alias)
     return value
 controller.read_reviewer_registry = mutate_after_initial_private_read
+# Amendment 15 (round 6): the argparse factory is parser() on the era
+# wrapper driver and core_parser() on the standalone live core.
+parser = controller.parser if hasattr(controller, "parser") else controller.core_parser
 try:
-    controller.necessity_init(controller.parser().parse_args())
+    controller.necessity_init(parser().parse_args())
 except (controller.StateError, OSError):
     raise SystemExit(77)
 """)

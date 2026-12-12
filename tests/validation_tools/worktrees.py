@@ -3682,6 +3682,30 @@ class PlanIdentifierReservationTest(unittest.TestCase):
 
 def _installed_accepted_base_case(project: Path) -> None:
     script = project / ".project-agent-workflow/scripts/manage-task-worktrees.py"
+    # Stage D-5R B5 follow-through round 6 (#136, Amendment 15): the
+    # installed manager's guard requires the parallel group authority
+    # beside the manager whenever the repository under test carries
+    # group records, and the template no longer ships the authority
+    # (it retired with the plan machinery). The suite's own layout
+    # pairs the pinned era authority with the live manager and guard
+    # for the same reason (Amendment 11), so stage the era authority
+    # at the guard's sibling search location inside this disposable
+    # project — its validation-command parser sibling is shipped by
+    # the template in the same directory — and remove it again on
+    # exit so the project returns to its rendered state.
+    authority = project / ".project-agent-workflow/scripts/parallel-plan-state.py"
+    staged = False
+    if not authority.exists():
+        shutil.copy2(ERA_FIXTURES / "managed/parallel-plan-state.py", authority)
+        staged = True
+    try:
+        _run_installed_accepted_base_cases(script)
+    finally:
+        if staged:
+            authority.unlink()
+
+
+def _run_installed_accepted_base_cases(script: Path) -> None:
     cases = [
         TaskPublicationTest('test_accepted_base_renewal_never_widens_default_history'),
         TaskPublicationTest('test_accepted_base_supported_partial_and_unused_selectors'),
