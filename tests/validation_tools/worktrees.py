@@ -46,6 +46,10 @@ def _authority_directory() -> Path:
         ERA_FIXTURES / "root-managed/run-parallel-plans.py",
         ROOT / "scripts/manage-task-worktrees.py",
         ROOT / "scripts/check-agent-log-manifest.py",
+        # The pinned authority reads its validation-command parser as
+        # a sibling when checking members' validation inputs; stage
+        # the surviving root parser beside it.
+        ROOT / "scripts/plan_validation_commands.py",
     ):
         shutil.copy2(source, directory / source.name)
     package = directory / "project_workflow"
