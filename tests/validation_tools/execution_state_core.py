@@ -4201,10 +4201,46 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                             journal.unlink()
 
 
+        if not generated and not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 follow-through round 4 (#136, Amendment
+            # 13): the bind's repair controller authenticates the era
+            # wrapper against the adoption pin carried by the shared
+            # publication branch's policy, and recovery requires the
+            # actor checkout to descend from that pin with a
+            # digest-matching policy. Publish the era closure as an
+            # adoption first, so the declaration prepared below
+            # descends from it: its tree carries the era core and
+            # its policy already adopts the era pin.
+            era_adoption, era_adoption_record = prepare(
+                "versioned-repair-era-adoption", "versioned-era-adoption-owner", direct=True)
+            for relative, data in installed.items():
+                (era_adoption / prefix / relative).write_bytes(data)
+            (era_adoption / prefix / "execution-state-core.py").write_bytes(
+                (ERA_ROOT_MANAGED / "execution-state-core.py").read_bytes())
+            era_pin = commit(era_adoption, "Publish the era repair closure for the versioned bind")
+            era_policy_path = era_adoption / "docs/agent/delegation-policy.json"
+            era_policy = json.loads(era_policy_path.read_bytes())
+            era_policy["controller_adoption_commit"] = era_pin
+            era_policy_path.write_text(json.dumps(era_policy))
+            commit(era_adoption, "Adopt the era repair closure for the versioned bind")
+            publish("versioned-repair-era-adoption", "versioned-era-adoption-owner",
+                    era_adoption, era_adoption_record, direct=True)
         declaration, declaration_record = prepare("versioned-repair-declaration", "versioned-declaration-owner", direct=True)
         proposal = self.repair_proposal_content.replace("status: in_progress\n", "status: deferred\n"
             "completion_deferred_reason: publish the classified source prerequisite before admitting this repair\n", 1)
         (declaration / repair_path).write_text(proposal)
+        if not generated and not INSTALLED_SCRIPTS:
+            # Amendment 13: the era pin publishes the full repair
+            # implementation (above), but the first bind below must
+            # still meet the control the fixture actually published
+            # at setup time — for the legacy-control compositions
+            # that is the seeded compatibility baseline, whose
+            # restructure entry point refuses repair metadata.
+            # Restore the setup-published entry point in the
+            # declaration's working tree until the implementation
+            # installation below replaces it for real.
+            (declaration / prefix / "restructure-plan.py").write_bytes(
+                (source / prefix / "restructure-plan.py").read_bytes())
         request = self.file("versioned-repair-metadata", {
             "schema_version": 3, "operation": "bind_independent_repair",
             "source_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=declaration, text=True).strip(),
@@ -4219,11 +4255,37 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         assert_source_held()
         for relative, data in installed.items():
             (declaration / prefix / relative).write_bytes(data)
+        if not generated and not INSTALLED_SCRIPTS:
+            # Amendment 13: the implementation commit itself carries
+            # the live core, so the snapshot the adoption phase later
+            # adopts by number publishes the same core every
+            # descending worktree physically runs. The era core is a
+            # working-tree overlay for the bind window only (below).
+            (declaration / prefix / "execution-state-core.py").write_bytes(
+                (ROOT / "scripts/execution-state-core.py").read_bytes())
         code_commit = commit(declaration, "Install the actual repair-metadata and pin-inheritance implementation")
         value = json.loads(request.read_bytes())
         value["source_head"] = code_commit
-        value["repair"]["control_worktree"] = str(source)
+        if not generated and not INSTALLED_SCRIPTS:
+            # Amendment 13: the declaration is its own control. The
+            # spec validation accepts the actor checkout as control,
+            # and the repair controller then skips the
+            # actor-dependency comparison, authenticating the
+            # declaration's era pair against the era pin it descends
+            # from. The source checkout keeps the live core its
+            # driver flows require and is never the control here.
+            value["repair"]["control_worktree"] = None
+        else:
+            value["repair"]["control_worktree"] = str(source)
         request.write_text(json.dumps(value))
+        if not generated and not INSTALLED_SCRIPTS:
+            # Amendment 13: overlay the era core for the bind window.
+            # The repair controller authenticates the declaration's
+            # physical core against the era pin and executes the era
+            # wrapper against it; the live core is restored before
+            # the declaration's publication commit below.
+            (declaration / prefix / "execution-state-core.py").write_bytes(
+                (ERA_ROOT_MANAGED / "execution-state-core.py").read_bytes())
         spec = importlib.util.spec_from_file_location("versioned_actual_repair_metadata", declaration / prefix / "restructure-plan.py")
         reader = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = reader
@@ -4270,6 +4332,13 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 guard_path.write_bytes(guard_bytes)
             assert_source_held()
             exercise_metadata_recovery(reader, declaration, request, value, [source_state], before)
+        if not generated and not INSTALLED_SCRIPTS:
+            # Amendment 13: the bind window is over. Restore the
+            # live core so the declaration's publication commit adds
+            # no core change and every worktree descending from the
+            # shared publication branch runs the live driver.
+            (declaration / prefix / "execution-state-core.py").write_bytes(
+                (ROOT / "scripts/execution-state-core.py").read_bytes())
         commit(declaration, "Publish the exact non-runnable classified repair prerequisite")
         publish("versioned-repair-declaration", "versioned-declaration-owner", declaration, declaration_record, direct=True)
         assert_source_held()
