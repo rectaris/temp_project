@@ -956,6 +956,12 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             destination = self.repo / "scripts" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2((INSTALLED_SCRIPTS or ERA_MANAGED) / name, destination)
+        # The group adapter retired with the same machinery; group
+        # member operations in the retained tests drive the pinned era
+        # adapter rather than a live copy (Amendment 12).
+        destination = self.repo / "scripts" / "run-parallel-plans.py"
+        shutil.copy2((INSTALLED_SCRIPTS or ERA_ROOT_MANAGED) / "run-parallel-plans.py",
+                     destination)
         for name in ("complete-plan.sh", "finalize-active-plan.sh"):
             destination = self.repo / "scripts" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -970,14 +976,18 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
         for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PRESERVED_PLANS.md"):
             # Stage D-5R B3 (#136) renamed the root canonical spec to
-            # SPEC_EXECUTION_STATE.md; the generated side keeps its own
-            # preserved-plans name until that specification retires in B4.
-            installed_name = (
+            # SPEC_EXECUTION_STATE.md. The fixture's base plans declare
+            # the current name while adopted era plans declare the era
+            # spelling, and the era machinery resolves only the
+            # SPEC_PLAN_WORKFLOW alias, so root fixtures install the
+            # current canonical bytes under BOTH names (Amendment 12).
+            # The generated side keeps its own preserved-plans name.
+            source_name = (
                 "SPEC_EXECUTION_STATE.md"
                 if name == "SPEC_PRESERVED_PLANS.md" and not generated and not INSTALLED_SCRIPTS
                 else name
             )
-            destination = self.repo / "docs/agent" / installed_name
+            destination = self.repo / "docs/agent" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             source_specs = (INSTALLED_SCRIPTS.parent / "docs/agent" if INSTALLED_SCRIPTS else
                             ROOT / "template/.project-agent-workflow/docs/agent" if generated else ROOT / "docs/agent")
@@ -986,12 +996,15 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # is the pinned fixture bytes, as in MemberSnapshotsTest.
             spec_source = (ROOT / "tests/fixtures/member-snapshots/SPEC_PRESERVED_PLANS.md"
                            if generated and not INSTALLED_SCRIPTS and name == "SPEC_PRESERVED_PLANS.md"
-                           else source_specs / installed_name)
+                           else source_specs / source_name)
             shutil.copy2(spec_source, destination)
             if generated:
                 managed_spec = self.repo / ".project-agent-workflow/docs/agent" / name
                 managed_spec.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(spec_source, managed_spec)
+            elif name == "SPEC_PRESERVED_PLANS.md" and not INSTALLED_SCRIPTS:
+                shutil.copy2(spec_source,
+                             self.repo / "docs/agent" / "SPEC_EXECUTION_STATE.md")
         if generated:
             prefix = ".project-agent-workflow/scripts/"
             shutil.copytree(INSTALLED_SCRIPTS or ROOT / "template" / prefix,
@@ -1005,7 +1018,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 # pinned fixture set, installed over the surviving
                 # template scripts the copytree brought.
                 for name in ("complete-plan.sh", "finalize-active-plan.sh", "lint-plan-docs.py",
-                             "planlib.py", "parallel-plan-state.py"):
+                             "planlib.py", "parallel-plan-state.py", "run-parallel-plans.py"):
                     shutil.copy2(ERA_MANAGED / name, self.repo / prefix / name)
                 shutil.copy2(ERA_SCAFFOLDING / "restructure-plan.py", self.repo / prefix / "restructure-plan.py")
                 shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
@@ -1056,6 +1069,23 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 destination = self.repo / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical, destination)
+            if not INSTALLED_SCRIPTS:
+                # The repair controller authenticates the adopted
+                # wrapper at the adoption pin; the live control paths
+                # no longer publish one (the core is the driver since
+                # B5), so the fixture publishes the pinned era wrapper
+                # beside the live core (Amendment 12).
+                shutil.copy2(ERA_ROOT_MANAGED / "plan-execution-state.py",
+                             self.repo / "scripts/plan-execution-state.py")
+                # Stage D-5R B5 follow-through round 3 (#136, Amendment
+                # 12): the live routing index now names the renamed
+                # SPEC_EXECUTION_STATE.md, while the era machinery and
+                # the borrowed successor manifests route planning work
+                # to SPEC_PRESERVED_PLANS.md. The root fixture is
+                # era-shaped, so its routing index is the pinned era
+                # index (the last index routing the era name).
+                shutil.copy2(ERA_FIXTURES / "spec-index.yaml",
+                             self.repo / "docs/agent/spec-index.yaml")
             for relative in ("scripts/project_workflow/plan_authoring.py",):
                 shutil.copy2(ROOT / relative, self.repo / relative)
             # Stage D-5R B5 (#136, Amendment 4 addendum 2): the root
@@ -1072,6 +1102,12 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # copy is the live template one.
             shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template/.project-agent-workflow/scripts")
                          / "plan_validation_commands.py", managed_scripts / "plan_validation_commands.py")
+            # The file-edit startup gate binds the group authority's
+            # sibling worktree manager as a published dependency; the
+            # manager survives, so the managed copy is the live
+            # template one, as with the validation-command table above.
+            shutil.copy2((INSTALLED_SCRIPTS or ROOT / "template/.project-agent-workflow/scripts")
+                         / "manage-task-worktrees.py", managed_scripts / "manage-task-worktrees.py")
             if not INSTALLED_SCRIPTS:
                 # Stage D-5R B5 follow-through (#136, Amendment 10): the
                 # era root completion chain is the root transitions, not
@@ -4020,7 +4056,15 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         runtime = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if generated else "scripts")
         helper_relative = "repair_validation.py" if generated else "project_workflow/repair_validation.py"
         installed = {relative: (runtime / relative).read_bytes()
-                     for relative in ("restructure-plan.py", helper_relative)}
+                     for relative in (helper_relative,)}
+        # Stage D-5R B4/B5 (#136) retired both live restructure-plan.py
+        # copies; the versioned implementation this composition installs
+        # is the pinned era tool (Amendment 12). An installed-scripts
+        # tree is an era installation and keeps its own bytes.
+        restructure_source = (runtime / "restructure-plan.py") if INSTALLED_SCRIPTS else (
+            ERA_SCAFFOLDING / "restructure-plan.py" if generated
+            else ERA_ROOT_MANAGED / "restructure-plan.py")
+        installed["restructure-plan.py"] = restructure_source.read_bytes()
         if maintenance_mode is not None:
             nested_repair = True
             self.maintenance_native_support(generated=generated)

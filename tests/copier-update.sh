@@ -620,9 +620,6 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
       NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
-      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
-      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
-      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
       PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
@@ -636,9 +633,6 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
       NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
       NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
-      NecessityExecutionTest.test_accepted_maintenance_source_reaches_versioned_dependent \
-      NecessityExecutionTest.test_accepted_maintenance_rejects_invalid_first_packet_without_resend \
-      NecessityExecutionTest.test_accepted_maintenance_rejects_reused_global_reviewer_session \
       PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
@@ -1633,25 +1627,21 @@ run_go_transport_case "$fresh_refresh_out"
 echo "fresh installed Go default-path HTTP boundary passed" >&2
 run_go_resource_case "$fresh_refresh_out"
 echo "fresh installed owned-resource request and explicit pre-transport refusal passed" >&2
-run_serial_publication_case "$fresh_refresh_out"
-echo "fresh installed canonical serial publication checks passed" >&2
-PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
-  --installed-scripts "$fresh_refresh_out/.project-agent-workflow/scripts" \
-  NecessityExecutionTest.test_generated_parent_timeout_fresh_execution_contract \
-  NecessityExecutionTest.test_generated_parent_timeout_preparation_contract \
-  NecessityExecutionTest.test_generated_timeout_option_preserves_first_preparation_registry_creation \
-  NecessityExecutionTest.test_generated_parent_timeout_accepts_only_separately_adopted_workflow_delta \
-  NecessityExecutionTest.test_generated_parent_timeout_refuses_operational_lock_inputs_and_output_ancestry \
-  NecessityExecutionTest.test_generated_parent_timeout_large_history_and_retained_restoration \
-  NecessityExecutionTest.test_generated_parent_timeout_refuses_retained_medium_findings \
-  NecessityExecutionTest.test_generated_parent_timeout_direct_init_rejects_registry_before_filesystem_effects \
-  NecessityExecutionTest.test_generated_parent_timeout_direct_init_requires_existing_private_registry_and_lock \
-  NecessityExecutionTest.test_generated_parent_timeout_rechecks_current_target_under_admission_locks \
-  NecessityExecutionTest.test_generated_parent_timeout_rejects_fifo_evidence_without_effects \
-  NecessityExecutionTest.test_generated_parent_timeout_registry_races_refuse_without_recreating_locks \
-  NecessityExecutionTest.test_generated_parent_timeout_rejects_unsafe_existing_state_locks \
-  NecessityExecutionTest.test_generated_parent_timeout_binds_explicit_published_context_without_reusing_old_credit
-echo "fresh installed parent-timeout and default registry contracts passed" >&2
+# Stage D-5R B5 follow-through round 3 (#136, Amendment 12): the
+# generated-mode serial-publication run against this fresh copy is
+# retired. Its subject was a current template that ships the
+# execution-state toolset; the template no longer does, so the strict
+# --installed-scripts entrypoint has no wrapper to load here.
+# Installed-layout coverage of the era toolset stands on the
+# relocated suite's internal generated fixtures and on the v1.4.1
+# preservation section (06-future-preservation); the root-mode runs
+# above stay.
+echo "fresh installed canonical serial publication checks retired with the toolset (Amendment 12)" >&2
+# The generated-mode parent-timeout run against this fresh copy is
+# retired for the same reason (Amendment 12): its subject was the
+# shipped execution-state toolset, and its contracts stand on the
+# relocated suite's internal generated fixtures.
+echo "fresh installed parent-timeout contracts retired with the toolset (Amendment 12)" >&2
 assert_capability_distribution() {
   capability_out=$1
   capability_bridge_mode=${2:-managed_bridge}
@@ -2023,12 +2013,13 @@ done <"$preserved_manifest"
 grep -q '^_commit: v1.4.1$' "$preserved_project_out/.copier-answers.yml"
 private_evidence_before="$tmp/v141-private-evidence-before.txt"
 private_evidence_after="$tmp/v141-private-evidence-after.txt"
-# Ask the installed verifier where private evidence lives, so the snapshot
+# Ask the verifier where private evidence lives, so the snapshot
 # covers the directories the gate actually reads rather than a guessed path.
-# The installed verifier is the preserved project's own: stage D-5R B5
-# retired the root copy, and the pre-update installation defines the
-# evidence layout whose preservation is under test (Amendment 11).
-private_evidence_directories=$(python3 - "$preserved_project_out/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py" <<'EOF_PRIVATE_EVIDENCE_DIRECTORIES'
+# The v1.4.1 installation never shipped the verifier (it entered the
+# template after v1.4.1) and stage D-5R retired both live copies, so the
+# pinned era verifier is the surviving implementation of the evidence
+# layout whose preservation is under test (Amendments 11 and 12).
+private_evidence_directories=$(python3 - "$root/tests/fixtures/execution-state-era/managed/verify-parallel-plan-sessions.py" <<'EOF_PRIVATE_EVIDENCE_DIRECTORIES'
 import importlib.util
 import sys
 from pathlib import Path
@@ -2206,7 +2197,9 @@ python_lint_deleted=$(fixture_git "$python_lint_out" diff --diff-filter=D --name
 # the Orca bridge, and the former worktree-manager path; Stage D-5R B4
 # retired the template plan machinery itself. Exactly the
 # classified v1.4.5 set below may be deleted. Any other tracked
-# deletion still fails this scenario.
+# deletion still fails this scenario. planlib.py is not in the set:
+# Amendment 12 restored it to the template because the retained
+# plan_validation_commands validator loads it in generated projects.
 if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .agents/skills/plan-archive/SKILL.md \
   .agents/skills/sequential-plan-orchestrator/SKILL.md \
@@ -2226,7 +2219,6 @@ if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .project-agent-workflow/scripts/orca-coordinator.py \
   .project-agent-workflow/scripts/parallel-plan-state.py \
   .project-agent-workflow/scripts/plan-execution-state.py \
-  .project-agent-workflow/scripts/planlib.py \
   .project-agent-workflow/scripts/plan_overview.py \
   .project-agent-workflow/scripts/promote-plan.sh \
   .project-agent-workflow/scripts/render-plan-overview.py \

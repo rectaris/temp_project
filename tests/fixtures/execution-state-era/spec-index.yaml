@@ -1,0 +1,193 @@
+version: 1
+
+project:
+  name: project-agent-workflow
+  role: template-development-repository
+
+default_reads:
+  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
+  - docs/agent/SPEC_USER_COMMUNICATION.md
+
+task_types:
+  current_work:
+    summary: Conversation-free startup, resume, pending work, current continuation policy and retained execution findings.
+    required:
+      - docs/agent/SPEC_PRESERVED_PLANS.md
+      - docs/agent/SPEC_SECURITY.md
+      - docs/agent/SPEC_AGENT_LOGGING.md
+    conditional:
+      - path: docs/agent/delegation-policy.json
+        when: project-owned continuation policy exists; a generated seed grants no owner authority.
+
+  read_only_delegation:
+    summary: Bounded repository_exploration, evidence_synthesis, documentation_research or deep_review helper requests by capability name.
+    required:
+      - .agents/skills/capability-delegate/SKILL.md
+      - references/orchestration.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional:
+      - path: docs/agent/SPEC_EXTERNAL_SERVICES.md
+        when: an explicitly enabled process implementation requires an external inference call.
+
+  planning_docs:
+    summary: Root or template plan files, plan indexes, checked archives, or plan workflow policy.
+    required:
+      - docs/agent/SPEC_PRESERVED_PLANS.md
+    conditional:
+      - path: docs/agent/SPEC_DECISION_AUDIT.md
+        when: unstated decisions, approach comparisons, recommendations, or plan preflight choices are in scope.
+      - path: docs/agent/SPEC_AGENT_LOGGING.md
+        when: raw logs, run manifests, .agent-logs, .agent-artifacts, or plan-linked run evidence are in scope.
+      - path: docs/agent/SPEC_CONTEXT_COMPRESSION.md
+        when: context compression, Headroom, large logs, CI logs, or compressed run views are in scope.
+
+  work_log:
+    summary: Recording a root development work item as an Issue, a pull request, and a completion record under docs/work-log/.
+    required:
+      - docs/agent/SPEC_WORK_LOG.md
+    conditional:
+      - path: docs/agent/SPEC_PRESERVED_PLANS.md
+        when: the Tier 0 small-work exception or an existing plan lifecycle is in scope.
+
+  template_workflow:
+    summary: Copier template files, generated agent docs, generated scripts, smoke tests, or template checks.
+    required:
+      - docs/agent/SPEC_PRESERVED_PLANS.md
+    conditional:
+      - path: docs/agent/SPEC_DECISION_AUDIT.md
+        when: meaningful template design, storage, validation, lifecycle, security, or artifact-boundary choices remain open.
+      - path: docs/agent/SPEC_AGENT_LOGGING.md
+        when: raw local logs or large artifacts are kept as evidence for template work.
+      - path: docs/agent/SPEC_CONTEXT_COMPRESSION.md
+        when: large generated logs, CI logs, or local evidence need compressed views.
+      - path: references/orchestration.md
+        when: a Copier v1.4.5 before-update or after-update validation-witness migration step is in scope.
+
+  security:
+    summary: Secrets, credentials, permissions, hooks, logs, external access, dependency execution, or CI write behavior.
+    required:
+      - docs/agent/SPEC_SECURITY.md
+    conditional:
+      - path: docs/agent/SPEC_AGENT_LOGGING.md
+        when: agent logs, transcripts, redaction, manifests, or local evidence are in scope.
+      - path: docs/agent/SPEC_CONTEXT_COMPRESSION.md
+        when: compressed logs or derived evidence are in scope.
+
+  git_retirement:
+    summary: Read-only inventory or explicit local removal of linked worktrees and their checked-out local branches.
+    required:
+      - docs/agent/SPEC_GIT_RETIREMENT.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional: []
+
+  task_worktrees:
+    summary: Preparing, resuming, publishing, or gating the task-bound linked worktree that every repository-changing task writes in.
+    required:
+      - docs/agent/SPEC_PRESERVED_PLANS.md
+      - docs/agent/SPEC_GIT_RETIREMENT.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional:
+      - path: references/orchestration.md
+        when: delegated implementation, worker clones, or grouped member dispatch are in scope.
+
+  external_services:
+    summary: MCP, Linear, graph memory, GitHub, external issue sync, or external write policy.
+    required:
+      - docs/agent/SPEC_EXTERNAL_SERVICES.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional:
+      - path: docs/agent/SPEC_PRESERVED_PLANS.md
+        when: external service state is linked to plan lifecycle files.
+
+  browser_automation:
+    summary: JavaScript-rendered page state, browser-produced artifacts, DOM inspection, or browser interaction; not a plain URL lookup.
+    required:
+      - .codex/skills/browser-ops/SKILL.md
+      - .codex/skills/browser-ops/references/browser-run-policy.md
+      - docs/agent/SPEC_SECURITY.md
+    conditional: []
+
+  skill_authoring:
+    summary: Root or template Codex skills, SKILL.md files, skill references, skill scripts, or skill UI metadata.
+    required:
+      - docs/agent/SPEC_SKILL_AUTHORING.md
+    conditional:
+      - path: docs/agent/SPEC_DECISION_AUDIT.md
+        when: meaningful skill trigger, storage, validation, external-service, or generated-template boundary choices remain open.
+
+  user_communication:
+    summary: User-facing progress updates, proposals, explanations, blocking reports, review summaries, or completion messages.
+    required:
+      - docs/agent/SPEC_USER_COMMUNICATION.md
+    conditional:
+      - path: docs/agent/SPEC_JAPANESE_TECH_WRITING.md
+        when: the user-facing message is written in Japanese.
+      - path: docs/agent/SPEC_REFERENT_FIRST.md
+        when: the message introduces a new or compressed label that could hide multiple concrete referents.
+
+  referent_first:
+    summary: New domain terms, workflow labels, state or event naming, investigation reports, causal summaries, or remediation proposals where one label could hide multiple concrete referents.
+    required:
+      - docs/agent/SPEC_REFERENT_FIRST.md
+    conditional:
+      - path: docs/agent/SPEC_DECISION_AUDIT.md
+        when: unresolved referents change design, storage, validation, lifecycle, security, or artifact boundaries.
+
+  harness_evaluation:
+    summary: Comparing a model change or an instruction change from paired local harness run records; not general benchmarking, planning, or validation work.
+    required:
+      - docs/agent/SPEC_HARNESS_EVALUATION.md
+    conditional:
+      - path: docs/agent/SPEC_AGENT_LOGGING.md
+        when: run manifests, raw transcripts, or other local run evidence back the comparison.
+      - path: docs/agent/SPEC_SECURITY.md
+        when: provider access, credentials, or external execution are in scope.
+
+  harness_profiles:
+    summary: Selecting, rendering, adopting, retiring, or rolling back explicitly pinned optional harness instruction revisions.
+    required:
+      - docs/agent/SPEC_HARNESS_PROFILES.md
+    conditional: []
+
+  template_feedback:
+    summary: Recording, drafting, or persisting template improvement evidence observed while working in this repository.
+    required:
+      - docs/agent/SPEC_TEMPLATE_FEEDBACK.md
+    conditional:
+      - path: docs/agent/SPEC_SECURITY.md
+        when: report evidence could carry credentials, private data, or other non-shareable content.
+
+  template_requirements:
+    summary: Importing held improvement reports, deriving traceable requirement candidates, or inspecting them.
+    required:
+      - docs/agent/SPEC_TEMPLATE_REQUIREMENTS.md
+    conditional:
+      - path: docs/agent/SPEC_TEMPLATE_FEEDBACK.md
+        when: the exact record shape or the non-sensitive evidence policy of an imported report is in scope.
+      - path: docs/agent/SPEC_SECURITY.md
+        when: imported text could carry credentials, private data, or embedded instructions.
+
+  development_direction:
+    summary: Recording owner requirement decisions, rendering the development direction, or emitting adopted requirement references.
+    required:
+      - docs/agent/SPEC_DEVELOPMENT_DIRECTION.md
+    conditional:
+      - path: docs/agent/SPEC_TEMPLATE_REQUIREMENTS.md
+        when: the requirement candidate a decision binds to is in scope.
+      - path: docs/agent/SPEC_PRESERVED_PLANS.md
+        when: an adopted requirement is being carried toward numbered plan admission.
+
+  japanese_prose:
+    summary: Japanese README text, documentation, plans, prompts, issues, review comments, or prose.
+    required:
+      - docs/agent/SPEC_JAPANESE_TECH_WRITING.md
+      - .codex/skills/natural-japanese/SKILL.md
+
+rules:
+  - Start with AGENTS.md and the smallest set of routes that covers the task.
+  - Union required entries from every matching route and add conditional entries only when their condition matches.
+  - Read normative instructions directly; do not compress AGENTS.md or docs/agent files.
+  - Use decision audit before non-trivial active-plan creation or material plan updates when meaningful choices remain open.
+  - Apply SPEC_USER_COMMUNICATION before submitting a substantive user-facing message.
+  - Keep full decision-audit output out of docs/plan/active.
+  - Keep raw logs and large artifacts local under .agent-logs/ and .agent-artifacts/.

@@ -46,7 +46,9 @@ ALLOWED_TRACKED_DELETIONS = {
     ".project-agent-workflow/scripts/lint-plan-docs.sh",
     ".project-agent-workflow/scripts/parallel-plan-state.py",
     ".project-agent-workflow/scripts/plan-execution-state.py",
-    ".project-agent-workflow/scripts/planlib.py",
+    # planlib.py is not listed: Amendment 12 restored it to the
+    # template, because the retained plan_validation_commands
+    # validator loads it in generated projects.
     ".project-agent-workflow/scripts/restructure-plan.py",
     ".project-agent-workflow/scripts/run-parallel-plans.py",
     ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py",

@@ -1,5 +1,12 @@
 # Pinned execution-state era fixtures (stage D-5R B5, Amendment 8)
 
+Round 3 (Amendment 12) also pinned the era routing index at
+`spec-index.yaml` (source: 20110bad, path `docs/agent/spec-index.yaml`;
+sha256 568ff7950920d92f2342e8b4ee0ad48b41a928532329a033d08619fd515f0bf3):
+the last index routing planning work to SPEC_PRESERVED_PLANS.md,
+before the live index was renamed to SPEC_EXECUTION_STATE.md. The
+relocated suite's root fixtures install it as their routing index.
+
 These offline fixtures are not live plan activation or execution
 evidence. They preserve the last bytes of the plan-execution era so
 the retained execution-state tests can build era-shaped fixture
@@ -32,6 +39,42 @@ source eb6158b4^ (the last template bytes before the B4 retirement).
 | format-plan-docs.py | c78426afde7b0cb411152a596ee7e5ee3831ba618b7fd90f0fc067eba64a1325 |
 | format-plan-docs.sh | 691de3b73fcf1b0a65fca87d6b274d31f1dfb309436195f1e531463ec10b9627 |
 
+Round 3 (Amendment 12) added the live-evidence verifier: the
+Copier-update preservation scenario resolves the private evidence
+directories through it. The v1.4.1 installation never shipped the
+verifier (it entered the template after v1.4.1) and both live copies
+retired in B4/B5, so the pin is the surviving implementation of the
+evidence-layout contract. Source: commit dc2c19e1 (the last head
+containing the full template era set), path
+`template/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py`.
+
+| file | sha256 |
+| --- | --- |
+| verify-parallel-plan-sessions.py | 1bf0cc22cbb2778321df5f3814d8ca0ee17f5c473b0a1fc146a4ae2d9ca3cd42 |
+
+Round 3 also added the group adapter for generated-layout fixtures:
+the retained group tests drive `member-start` through the installed
+adapter, whose live template copy retired in B4. Source: commit
+dc2c19e1, path
+`template/.project-agent-workflow/scripts/run-parallel-plans.py`
+(byte-identical to the root copy already pinned under
+`root-managed/`).
+
+| file | sha256 |
+| --- | --- |
+| run-parallel-plans.py | b6e325934638bdc04017f68a3de0ce007064188a04d8181807e8fc683ded514a |
+
+Round 3 also pinned the era wrapper for both layouts: the repair
+controller authenticates the adopted wrapper at the adoption pin, and
+the live control paths no longer publish one (the core is the driver
+since B5). Source: commit dc2c19e1 (the root and template copies were
+byte-identical); the root copy was already pinned under
+`root-managed/`.
+
+| file | sha256 |
+| --- | --- |
+| plan-execution-state.py | 1de9042e581324f3245f04d54801a23bab8e211543f6444fa9ff6898390b7a16 |
+
 ## root-managed/ — the era root lifecycle transitions
 
 Source: commit 9c9711a6 (the last head whose root tree carried the root
@@ -56,6 +99,16 @@ eb6158b4 (the last root bytes before the B5 retirement);
 plan-execution-state.py and execution-state-core.py from dc2c19e1
 (the extracted wrapper/core pair the root tree carried into the
 retirement batches).
+
+Round 3 (Amendment 12) added the group authority beside the wrapper:
+the pinned wrapper loads `parallel-plan-state.py` from its own
+directory at `init`, and the root-managed set did not carry it (the
+same bytes were already pinned under `managed/` and `scaffolding/`).
+Source: dc2c19e1, path `scripts/parallel-plan-state.py`.
+
+| file | sha256 |
+| --- | --- |
+| parallel-plan-state.py | 9b87e6c7c529a0c7ea690ad79e016c509a0b6f268fa2b73ba4485ff9b3fcef5b |
 
 | file | sha256 |
 | --- | --- |

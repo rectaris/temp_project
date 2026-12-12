@@ -39,7 +39,7 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 
 # Line ranges of the fixture (1-based, inclusive). The prologue (1-147)
 # prepares the scratch directory, the update source, and the exit
-# handler. The shared definitions (534-1584) hold the installed-case
+# handler. The shared definitions (534-1578) hold the installed-case
 # helpers the root-and-fresh section calls; the first section does not
 # use them. Each range is anchored to the exact text of its first
 # line, and the runner refuses to extract when an anchor no longer
@@ -48,14 +48,14 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 range_of() {
   case "$1" in
     01-update-boundaries) echo "148 533" ;;
-    02-root-cases) echo "1585 1596" ;;
-    02-root-serial) echo "1597 1598" ;;
-    02-root-timeout) echo "1599 1615" ;;
-    02-fresh-cases) echo "1616 1635" ;;
-    02-fresh-serial) echo "1636 1637" ;;
-    02-fresh-timeout) echo "1638 1654" ;;
-    02-opencode) echo "1655 1733" ;;
-    06-future-preservation) echo "1734 2272" ;;
+    02-root-cases) echo "1579 1590" ;;
+    02-root-serial) echo "1591 1592" ;;
+    02-root-timeout) echo "1593 1609" ;;
+    02-fresh-cases) echo "1610 1629" ;;
+    02-fresh-serial) echo "1630 1639" ;;
+    02-fresh-timeout) echo "1640 1644" ;;
+    02-opencode) echo "1645 1723" ;;
+    06-future-preservation) echo "1724 2271" ;;
   esac
 }
 
@@ -66,8 +66,8 @@ anchor_of() {
     02-root-serial) echo 'run_serial_publication_case "$root"' ;;
     02-root-timeout) echo 'PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \' ;;
     02-fresh-cases) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
-    02-fresh-serial) echo 'run_serial_publication_case "$fresh_refresh_out"' ;;
-    02-fresh-timeout) echo 'PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \' ;;
+    02-fresh-serial) echo '# Stage D-5R B5 follow-through round 3 (#136, Amendment 12): the' ;;
+    02-fresh-timeout) echo '# The generated-mode parent-timeout run against this fresh copy is' ;;
     02-opencode) echo 'assert_capability_distribution() {' ;;
     06-future-preservation) echo 'future_source="$update_source"' ;;
   esac
@@ -75,11 +75,11 @@ anchor_of() {
 
 # Ranges that must precede a section's own range because the section
 # acts on state an earlier section created. The fresh-copy creation
-# (1616-1619) opens 02-fresh-cases; the two fresh sub-sections that can
+# (1610-1613) opens 02-fresh-cases; the two fresh sub-sections that can
 # run without it repeat it, in their own scratch directory.
 prefix_of() {
   case "$1" in
-    02-fresh-serial|02-fresh-timeout) echo "1616 1619" ;;
+    02-fresh-serial|02-fresh-timeout) echo "1610 1613" ;;
     *) echo "" ;;
   esac
 }
@@ -133,7 +133,7 @@ emit_section() {
   echo "echo \"copier-update section $1 started at \$(date +%s)\" >&2"
   prefix=$(prefix_of "$1")
   if [ -n "$prefix" ]; then
-    check_anchor 1616 "$(anchor_of 02-fresh-cases)"
+    check_anchor 1610 "$(anchor_of 02-fresh-cases)"
     extract ${prefix% *} ${prefix#* }
   fi
   extract "$first" "$last"
@@ -156,7 +156,7 @@ trap 'rm -f "$slice"' EXIT HUP INT TERM
   done
   if [ "$needs_helpers" -eq 1 ]; then
     check_anchor 534 'run_pr_refresh_case() {'
-    extract 534 1584
+    extract 534 1578
   fi
   for name in 02-root-cases 02-root-serial 02-root-timeout 02-fresh-cases 02-fresh-serial 02-fresh-timeout 02-opencode 06-future-preservation; do
     if section_selected "$name"; then
