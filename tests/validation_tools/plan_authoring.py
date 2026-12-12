@@ -19,7 +19,7 @@ from .support import PLAN_AUTHORING_MODULES, PLANLIB, ROOT, load_module
 
 
 FIXTURES = ROOT / "tests/fixtures/plan-authoring"
-ROOT_COMMAND = ROOT / "scripts/create-root-plan.py"
+ROOT_COMMAND = ROOT / "scripts/project_workflow/plan_authoring.py"
 
 
 def _python_source_rows(report: str) -> list[dict]:
@@ -45,8 +45,7 @@ def _instrumented_scope_cli(program: str, arguments: list[str], root: Path):
 
 def _scope_cli(script: Path, profile: str, root: Path, source: Path, *, inspect: bool = True):
     command = [sys.executable, "-B", str(script), "--root", str(root), "check"]
-    if profile == "generated":
-        command.extend(["--profile", "generated"])
+    command.extend(["--profile", profile])
     command.extend(["--input", str(source)])
     if inspect:
         command.append("--scope-candidates")
@@ -329,8 +328,7 @@ def _exercise_catalog_scope_cli(script: Path, profile: str) -> None:
             before = snapshot()
             if guard_references:
                 # Audit the real data reader inside its isolated process, not its parent.
-                helper = (script.parent / "project_workflow/plan_scope_candidates.py"
-                          if profile == "root" else script.with_name("plan_scope_candidates.py"))
+                helper = script.with_name("plan_scope_candidates.py")
                 guard = (
                     "import json,os,runpy,sys\n"
                     "from pathlib import Path\n"
@@ -447,12 +445,12 @@ def _exercise_catalog_scope_cli(script: Path, profile: str) -> None:
 def _copy_scope_cli(root: Path, profile: str, script: Path) -> Path:
     if profile == "root":
         copies = {
-            "scripts/create-root-plan.py": script,
-            "scripts/plan_validation_commands.py": script.parent / "plan_validation_commands.py",
-            **{f"scripts/project_workflow/{name}": script.parent / "project_workflow" / name
-               for name in ("plan_authoring.py", "plan_scope_candidates.py", "worktree_guard.py")},
+            "scripts/project_workflow/plan_authoring.py": script,
+            "scripts/plan_validation_commands.py": ROOT / "scripts/plan_validation_commands.py",
+            **{f"scripts/project_workflow/{name}": ROOT / "scripts/project_workflow" / name
+               for name in ("plan_scope_candidates.py", "worktree_guard.py")},
         }
-        selected = root / "scripts/create-root-plan.py"
+        selected = root / "scripts/project_workflow/plan_authoring.py"
     else:
         copies = {f".project-agent-workflow/scripts/{name}": script.parent / name
                   for name in ("plan_authoring.py", "plan_scope_candidates.py",
@@ -541,8 +539,7 @@ def _exercise_scope_success_group_cli(script: Path, profile: str, *, closed_stdi
         root = Path(temporary)
         _, source = case.scope_fixture(root, "src/observed.py", profile)
         selected = _copy_scope_cli(root, profile, script)
-        helper = (selected.parent / "project_workflow/plan_scope_candidates.py" if profile == "root"
-                  else selected.with_name("plan_scope_candidates.py"))
+        helper = selected.with_name("plan_scope_candidates.py")
         group, lock = root / "success-child-group", root / "success-child-lock"
         close_streams = "    for fd in (0,1,2): os.close(fd)\n" if closed_stdio else ""
         helper.write_text(
@@ -559,8 +556,7 @@ def _exercise_scope_success_group_cli(script: Path, profile: str, *, closed_stdi
         before = source.read_bytes()
         try:
             command = [sys.executable, "-B", str(selected), "--root", str(root), "check"]
-            if profile == "generated":
-                command.extend(["--profile", profile])
+            command.extend(["--profile", profile])
             result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
                                     cwd=root, capture_output=True, text=True, timeout=60)
             case.assertEqual(0, result.returncode, result.stderr)
@@ -678,7 +674,7 @@ def _exercise_runtime_metadata_paths(script: Path, helper: Path, profile: str) -
         'renderer=runpy.run_path(helper)["render_candidates"]\n'
         'spec=importlib.util.spec_from_file_location("typed_runtime_fixture",module_path)\n'
         'module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
-        'args=["--root",root,"check"]+(["--profile",profile] if profile=="generated" else [])+["--input",source]\n'
+        'args=["--root",root,"check"]+["--profile",profile]+["--input",source]\n'
         'with contextlib.redirect_stdout(io.StringIO()):\n'
         '    if consumer=="cli":control=entry["main"](args+["--scope-candidates"])\n'
         '    else:renderer(Path(root),["src/runtime.bin"],profile);control=0\n'
@@ -783,6 +779,8 @@ class PlanAuthoringTest(unittest.TestCase):
         return directory
 
     def run_command(self, root: Path, *args: str):
+        if args:
+            args = (args[0], "--profile", "root", *args[1:])
         return subprocess.run(
             [sys.executable, str(ROOT_COMMAND), "--root", str(root), *args],
             capture_output=True,
@@ -876,8 +874,7 @@ class PlanAuthoringTest(unittest.TestCase):
                     before = {str(path.relative_to(root)): path.read_bytes()
                               for path in root.rglob("*") if path.is_file()}
                     command = [str(python), "-I", "-B", str(script), "--root", str(root), "check"]
-                    if profile == "generated":
-                        command.extend(["--profile", profile])
+                    command.extend(["--profile", profile])
                     result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
                                             cwd=root, capture_output=True, text=True, timeout=10)
                     self.assertEqual(0, result.returncode, result.stderr)
@@ -982,7 +979,7 @@ class PlanAuthoringTest(unittest.TestCase):
                 environment = os.environ.copy()
                 for key in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH"):
                     environment.pop(key, None)
-                command = [sys.executable, str(selected), "--root", str(root), "check", "--input", str(source)]
+                command = [sys.executable, str(selected), "--root", str(root), "check", "--profile", "root", "--input", str(source)]
                 if inspect:
                     command.append("--scope-candidates")
                 result = subprocess.run(command, cwd=root, env=environment,
@@ -1212,7 +1209,7 @@ class PlanAuthoringTest(unittest.TestCase):
             'def audit(event,args):\n'
             "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
             'sys.addaudithook(audit)\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "sys.argv=[script,'--root',root,'check']+['--profile',profile]+['--input',source,'--scope-candidates']\n"
             "runpy.run_path(script,run_name='__main__')\n"
         )
         for profile, script in (
@@ -1222,8 +1219,7 @@ class PlanAuthoringTest(unittest.TestCase):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
                 base = Path(temporary)
                 selected = _copy_scope_cli(base / "tools", profile, script)
-                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                            if profile == "root" else "plan_scope_candidates.py")
+                helper = selected.with_name("plan_scope_candidates.py")
                 root = base / "project"
                 _, source = self.scope_fixture(root, "data/alias.bin", profile)
                 target = root / "data/alias.bin"
@@ -1256,7 +1252,7 @@ class PlanAuthoringTest(unittest.TestCase):
             '    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
             '    assert module.__cached__==cache and module.VALUE==1\n'
             'sys.path.insert(0,os.path.dirname(script))\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "sys.argv=[script,'--root',root,'check']+['--profile',profile]+['--input',source,'--scope-candidates']\n"
             "runpy.run_path(script,run_name='__main__')\n"
         )
         for profile, script in (
@@ -1267,8 +1263,7 @@ class PlanAuthoringTest(unittest.TestCase):
                 with self.subTest(profile=profile, role=role), tempfile.TemporaryDirectory() as temporary:
                     base = Path(temporary)
                     selected = _copy_scope_cli(base / "tools", profile, script)
-                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                                if profile == "root" else "plan_scope_candidates.py")
+                    helper = selected.with_name("plan_scope_candidates.py")
                     root = base / "project"
                     _, source = self.scope_fixture(root, "data/runtime.bin", profile)
                     target = root / "data/runtime.bin"
@@ -1332,7 +1327,7 @@ class PlanAuthoringTest(unittest.TestCase):
             'module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)\n'
             'assert not Path(marker).exists()\n'
             'sys.path.insert(0,os.path.dirname(script))\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "sys.argv=[script,'--root',root,'check']+['--profile',profile]+['--input',source,'--scope-candidates']\n"
             "runpy.run_path(script,run_name='__main__')\n"
         )
         for profile, script in (
@@ -1372,7 +1367,7 @@ class PlanAuthoringTest(unittest.TestCase):
             'module=DeferredNamespace("deferred_namespace_fixture");module.__file__=target\n'
             'sys.modules[module.__name__]=module\n'
             'if consumer=="shared":renderer(Path(root),["src/deferred.py"],profile)\n'
-            'else:raise SystemExit(entry["main"](["--root",root,"check"]+(["--profile",profile] if profile=="generated" else [])+["--input",source,"--scope-candidates"]))\n'
+            'else:raise SystemExit(entry["main"](["--root",root,"check"]+["--profile",profile]+["--input",source,"--scope-candidates"]))\n'
         )
         for profile, script in (
             ("root", ROOT_COMMAND),
@@ -1382,8 +1377,7 @@ class PlanAuthoringTest(unittest.TestCase):
                 with self.subTest(profile=profile, consumer=consumer), tempfile.TemporaryDirectory() as temporary:
                     base = Path(temporary)
                     selected = _copy_scope_cli(base / "tools", profile, script)
-                    helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                                if profile == "root" else "plan_scope_candidates.py")
+                    helper = selected.with_name("plan_scope_candidates.py")
                     root = base / "project"
                     _, source = self.scope_fixture(root, "src/deferred.py", profile)
                     target = root / "src/deferred.py"
@@ -1451,8 +1445,7 @@ class PlanAuthoringTest(unittest.TestCase):
                 root = Path(temporary)
                 _, source = self.scope_fixture(root, "src/observed.py", profile)
                 command = [sys.executable, "-B", str(script), "--root", str(root), "check"]
-                if profile == "generated":
-                    command.extend(["--profile", profile])
+                command.extend(["--profile", profile])
                 command.extend(["--input", str(source), "--scope-candidates", "--print-digest"])
                 before = source.read_bytes()
                 result = subprocess.run(command, cwd=root, capture_output=True, text=True)
@@ -1485,8 +1478,7 @@ class PlanAuthoringTest(unittest.TestCase):
                        + "raise ImportError('declared future runtime source')\n").encode()
                 target.write_bytes(raw)
                 command = [str(python), "-B", str(script), "--root", str(root), "check"]
-                if profile == "generated":
-                    command.extend(["--profile", profile])
+                command.extend(["--profile", profile])
                 before = source.read_bytes()
                 refused = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
                                          cwd=root, capture_output=True, text=True, timeout=60)
@@ -1522,7 +1514,6 @@ class PlanAuthoringTest(unittest.TestCase):
                 runtime_paths = [helper, str((selected.parent / "plan_authoring.py").relative_to(root))]
                 if profile == "root":
                     runtime_paths[1] = "scripts/project_workflow/plan_authoring.py"
-                    runtime_paths.append("scripts/create-root-plan.py")
                 for relative in runtime_paths:
                     document["write_paths"][0]["path"] = relative
                     source = self.write_input(root, document)
@@ -1552,8 +1543,7 @@ class PlanAuthoringTest(unittest.TestCase):
                     root = Path(temporary)
                     _, source = self.scope_fixture(root, "src/observed.py", profile)
                     selected = _copy_scope_cli(root, profile, accepted)
-                    helper = (selected.parent / "project_workflow/plan_scope_candidates.py" if profile == "root"
-                              else selected.with_name("plan_scope_candidates.py"))
+                    helper = selected.with_name("plan_scope_candidates.py")
                     group, lock, progress = (root / name for name in ("child-group", "child-lock", "child-progress"))
                     # A real process tree, not a mocked subprocess: the direct
                     # child can exit while its descendant retains both pipes.
@@ -1574,8 +1564,7 @@ class PlanAuthoringTest(unittest.TestCase):
                     )
                     try:
                         command = [sys.executable, "-B", str(selected), "--root", str(root), "check"]
-                        if profile == "generated":
-                            command.extend(["--profile", profile])
+                        command.extend(["--profile", profile])
                         result = subprocess.run(command + ["--input", str(source), "--scope-candidates"],
                                                 cwd=root, capture_output=True, text=True, timeout=60)
                         self.assertNotEqual(0, result.returncode)
@@ -2670,17 +2659,26 @@ class PlanAuthoringTest(unittest.TestCase):
                 ),
             )
 
-    def test_root_entrypoint_is_bound_to_its_profile_and_interface(self):
+    def test_root_cli_requires_an_explicit_profile(self):
+        # The retired root entry wrapper baked the root profile in. The
+        # library CLI that replaces it takes the profile as an explicit
+        # input: omitting it is a usage error, and stating a different
+        # profile (or the legacy interface) for a root input is refused.
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_repository(Path(tmp))
             source = self.write_input(root, self.accepted_case("root"))
+            omitted = subprocess.run(
+                [sys.executable, str(ROOT_COMMAND), "--root", str(root),
+                 "check", "--input", str(source)],
+                capture_output=True, text=True)
+            self.assertEqual(omitted.returncode, 2, omitted.stderr)
             for extra in (
                 ["--profile", "generated"],
                 ["--authoring-interface", "legacy_arguments"],
             ):
                 with self.subTest(extra=extra):
                     result = self.run_command(root, "check", "--input", str(source), *extra)
-                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
             self.assertEqual(list((root / "docs/plan/active").iterdir()), [])
 
     def test_both_titles_receive_the_same_legacy_treatment(self):
@@ -2816,7 +2814,7 @@ class PlanAuthoringTest(unittest.TestCase):
             'def audit(event,args):\n'
             "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
             'sys.addaudithook(audit)\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "sys.argv=[script,'--root',root,'check']+['--profile',profile]+['--input',source,'--scope-candidates']\n"
             "runpy.run_path(script,run_name='__main__')\n"
         )
         for profile, script in (
@@ -2826,8 +2824,7 @@ class PlanAuthoringTest(unittest.TestCase):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
                 base = Path(temporary)
                 selected = _copy_scope_cli(base / "tools", profile, script)
-                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                            if profile == "root" else "plan_scope_candidates.py")
+                helper = selected.with_name("plan_scope_candidates.py")
                 root = base / "project"
                 _, source = self.scope_fixture(root, "data/ast-alias.bin", profile)
                 python, stdlib = self._scope_runtime(base / "runtime")
@@ -2860,7 +2857,7 @@ class PlanAuthoringTest(unittest.TestCase):
             'def audit(event,args):\n'
             "    if event=='subprocess.Popen' and helper in args[1]: Path(effect).write_text('started')\n"
             'sys.addaudithook(audit)\n'
-            "sys.argv=[script,'--root',root,'check']+(['--profile',profile] if profile=='generated' else [])+['--input',source,'--scope-candidates']\n"
+            "sys.argv=[script,'--root',root,'check']+['--profile',profile]+['--input',source,'--scope-candidates']\n"
             "runpy.run_path(script,run_name='__main__')\n"
         )
         for profile, script in (
@@ -2870,8 +2867,7 @@ class PlanAuthoringTest(unittest.TestCase):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
                 base = Path(temporary)
                 selected = _copy_scope_cli(base / "tools", profile, script)
-                helper = selected.parent / ("project_workflow/plan_scope_candidates.py"
-                                            if profile == "root" else "plan_scope_candidates.py")
+                helper = selected.with_name("plan_scope_candidates.py")
                 root = base / "project"
                 _, source = self.scope_fixture(root, "data/exit-alias.bin", profile)
                 python, stdlib = self._scope_runtime(base / "runtime")
@@ -3138,6 +3134,8 @@ class PlanAuthoringInRepositoryTest(unittest.TestCase):
         raise AssertionError(f"no accepted {profile} case")
 
     def run_command(self, *args: str) -> subprocess.CompletedProcess:
+        if args:
+            args = (args[0], "--profile", "root", *args[1:])
         return subprocess.run(
             [sys.executable, str(ROOT_COMMAND), "--root", str(self.root), *args],
             capture_output=True,

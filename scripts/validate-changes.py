@@ -403,7 +403,6 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         "template/.project-agent-workflow/scripts/process_runtime.py",
         "scripts/project_workflow/parent_authority.py",
         "template/.project-agent-workflow/scripts/parent_authority.py",
-        "scripts/build-plan-question-set.py",
         "scripts/project_workflow/publication_preflight.py",
         "template/.project-agent-workflow/scripts/publication_preflight.py",
         "scripts/project_workflow/native_review_execution.py",
@@ -423,7 +422,6 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         "tests/validation_tools/generated.py",
         "tests/test-validation-tools.py",
         "tests/validation_tools/parent_authority.py",
-        "tests/validation_tools/question_set.py",
     }]
     choose(
         ["python3", "tests/test-validation-tools.py"], callers,

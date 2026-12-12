@@ -60,10 +60,9 @@ def require_plan_authoring_entrypoint_alignment(
     ):
         if marker not in authoring_text:
             fail(f"plan authoring library missing marker: {marker}")
-    root_plan_entry = read("scripts/create-root-plan.py")
-    for marker in ("plan_authoring", "PROFILE_ROOT"):
-        if marker not in root_plan_entry:
-            fail(f"root plan authoring command missing marker: {marker}")
+    for marker in ('"--profile"', "PROFILE_ROOT", "default_profile"):
+        if marker not in authoring_text:
+            fail(f"plan authoring CLI missing marker: {marker}")
 
 
 def require_plan_execution_state_alignment(

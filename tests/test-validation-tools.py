@@ -7,7 +7,6 @@ import unittest
 
 from validation_tools.changes import ValidateChangesTest
 from validation_tools.external import RootExternalServicePolicyTest
-from validation_tools.feature_scoring import CommittedFeatureScoringCasesTest, FeatureScoringTest
 from validation_tools.generated import (
     GeneratedCiTest,
     LegacyExternalServiceMigrationTest,
@@ -22,7 +21,6 @@ from validation_tools.publication_preflight import PublicationPreflightTest
 from validation_tools.process_runtime import ProcessRuntimeTest
 from validation_tools.pr_review_intake import PrReviewIntakeTest
 from validation_tools.python_lint import PythonLintTest
-from validation_tools.question_set import CommittedQuestionCasesTest, QuestionSetBuilderTest
 from validation_tools.plan_authoring import PlanAuthoringInRepositoryTest, PlanAuthoringTest
 from validation_tools.release_skill import (
     ReleaseRunbookExampleTest,
