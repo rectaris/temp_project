@@ -126,13 +126,12 @@ authority, branch rules and conflicts; add no push, fallback, registry or budget
 Run this preflight before writing long plan prose, not after.
 
 Use the repository's existing shared plan authoring check rather than a new
-form. Both the root and the generated plan creation commands route into
-`plan_authoring.py`, which derives the correspondence and the digests.
+form. The retained `plan_authoring.py` derives the correspondence and the
+digests.
 
 After maintained-state restoration and the existing operation gate permit
-diagnostic work, run the existing root `create-root-plan.py check` or generated
-`create-plan.sh --check`, as applicable, with
-`--input <authoring-input.json> --scope-candidates`.
+diagnostic work, run the retained `plan_authoring.py check`, as applicable,
+with `--input <authoring-input.json> --scope-candidates`.
 Compare the ordinary report's candidate paths and source locations with the
 explicit write_scope before admitting the plan. Existing wildcard coverage
 needs no extra literal entry; absent, unsupported and dynamic correspondence

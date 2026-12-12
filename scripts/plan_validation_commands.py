@@ -26,13 +26,24 @@ ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 PYTHON_SCRIPT_ARGUMENTS = {
     "scripts/check-root-agent-policy.py": {(), ("--include-holdout",)},
     "scripts/check-codex-toml.py": {()},
+    # Retained under the B7 entry pruning (Amendment 5, consultation
+    # 2026-12-13-stageD5-impl-b7-prose-sweep Q1b): the root
+    # validate-changes selector still emits these commands for a tree
+    # that keeps a managed plan index and the helpers, and
+    # ValidateChangesTest binds selector-to-allowlist admission. The
+    # helpers themselves retired in B5; the entries are the selector's
+    # contract, not a live root command surface.
     "scripts/lint-plan-docs.py": {()},
     "scripts/format-plan-docs.py": {("--check",)},
     "scripts/security-static-check.py": {(), ("--changed",), ("--managed",)},
     "scripts/structure-map.py": {("--check",)},
     "scripts/plan_validation_commands.py": {("--self-test",)},
-    "scripts/run-sandboxed-plan-worker.py": {("self-test",)},
     "scripts/check-copier-template.py": {()},
+    # Retained under the B7 entry pruning (Amendment 5, consultation
+    # 2026-12-13-stageD5-impl-b7-prose-sweep Q1b): reconstructed historical
+    # plan manifests declare this exact command, and the retained
+    # reconstructed-command tests bind its acceptance. The tool itself is
+    # retired; the entry is historical-manifest data, not a live command.
     "scripts/restructure-plan.py": {("--verify",)},
     "scripts/project_workflow/copier_fixture.py": {("--check", "tests/copier-update.sh")},
     "scripts/project_workflow/copier_fixture_validator.py": {("--check", "tests/copier-update.sh")},
@@ -46,9 +57,6 @@ PYTHON_SCRIPT_ARGUMENTS = {
     "tests/copier_fixture_validator/execution.py": {()},
     "tests/copier_fixture_validator/grammar.py": {()},
     "tests/copier_fixture_validator/placement.py": {()},
-    "tests/test-plan-restructure.py": {()},
-    "tests/test-plan-execution-state.py": {()},
-    "tests/test-sandboxed-plan-worker.py": {()},
     "tests/test-copier-migration.py": {()},
     "tests/test-git-retirement.py": {()},
     "tests/test-validation-tools.py": {()},
@@ -69,6 +77,7 @@ PYTHON_ISOLATED_SCRIPT_ARGUMENTS = {
 VALIDATE_CHANGES_FLAGS = frozenset({"--all", "--staged", "--print-only", "--json"})
 COPIER_FIXTURE_VALIDATOR_SELECTOR = "tests/select-copier-fixture-validator-tests.py"
 SHELL_SCRIPT_ARGUMENTS = {
+    # Shell spellings of the retained lint/format family above.
     "scripts/lint-plan-docs.sh": {()},
     "scripts/format-plan-docs.sh": {("--check",)},
     "scripts/check-agent-completion.sh": {()},

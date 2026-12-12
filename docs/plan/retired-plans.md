@@ -12,6 +12,14 @@ verification credit. Its work continues, if at all, as the successor
 Issue named in its entry, under the work-log system
 (`docs/agent/SPEC_WORK_LOG.md`).
 
+Reading the records themselves: a plan file's manifest fields keep the
+meanings they had when the plan was written. Checked archives created
+with the previous manifest may contain `task_type`, `target_files`, and
+`expected_output`; those are legacy archive history only, not fields of
+any current system. A `replanned` record is historical replacement
+evidence, not completion evidence, and a plan marked `replan_required`
+stopped execution while its requirement baseline was preserved.
+
 The machine-readable twin is `docs/plan/retired-plans.json`; the two
 must agree entry for entry. The ongoing integrity obligation for this
 archive is the archive-consistency check (exactly these entries, each

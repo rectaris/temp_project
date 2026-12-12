@@ -107,8 +107,8 @@ and a hold or formal failure still follows its existing diagnosis gates.
 Keep actual detection stage, late formal outcomes and added diagnostic burden
 in ordinary results; selection completion alone establishes no efficiency gain.
 
-Before admitting a plan, run the existing root `create-root-plan.py check` or
-generated `create-plan.sh --check`, as applicable, with
+Before admitting a plan, run the retained authoring check
+(`plan_authoring.py check`), as applicable, with
 `--input <authoring-input.json> --scope-candidates` after the same maintained-state
 and operation checks permit diagnostic work.
 Compare its candidate paths, registered source locations and covered or unknown
@@ -350,7 +350,7 @@ When the installed command supports `--scope-candidates`, explicitly request it
 with the existing check command, not the write command:
 
 ```sh
-python3 scripts/create-root-plan.py check --input authoring-input.json --scope-candidates
+python3 scripts/project_workflow/plan_authoring.py check --input authoring-input.json --scope-candidates
 ```
 
 The option adds advisory `scope-candidate` rows from fixed registration sources.

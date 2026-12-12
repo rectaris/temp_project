@@ -90,8 +90,13 @@ def require_plan_validation_witness_alignment(
     # Stage D-5R B4: the witness-map validators lived in the template
     # planlib, which retired with the template plan machinery; their
     # marker assertions retire with it. The plan_validation_commands
-    # copies survive, and their load_planlib / witness-check surface is
-    # pruned in B7 (design Amendment 5).
+    # copies survive with their load_planlib / witness-check surface:
+    # Amendment 5 assigned that surface's pruning to B7, but Amendment 12
+    # superseded the pruning — the documented check-plan surface stays,
+    # serving witness validation over historical manifests through the
+    # restored template planlib and the pinned era planlib (B7,
+    # consultation 2026-12-13-stageD5-impl-b7-prose-sweep Q1a). It is not
+    # a live numbered-plan workflow; new root work creates no plans.
     for relative in (
         "scripts/plan_validation_commands.py",
         "template/.project-agent-workflow/scripts/plan_validation_commands.py",

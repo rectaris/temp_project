@@ -852,21 +852,14 @@ def check_reusable_skill_parity() -> None:
                 # specification retired in B4. This normalization maps
                 # the generated names onto the root name for the parity
                 # comparison: the orchestration name for the moved
-                # route, and the retired name for this reference's
-                # remaining prose mentions, which are B7 sweep material.
-                # The whole normalization retires with B5's root
-                # retirement like the other side-difference allowances.
+                # route. (The retired name's remaining prose mentions
+                # were repointed to the same homes in B7, so no
+                # retired-name mapping remains.)
                 template_text = template_text.replace(
                     "docs/agent/SPEC_ORCHESTRATION.md",
                     "docs/agent/SPEC_EXECUTION_STATE.md",
                 ).replace(
                     "`SPEC_ORCHESTRATION.md`",
-                    "`SPEC_EXECUTION_STATE.md`",
-                ).replace(
-                    "docs/agent/SPEC_PRESERVED_PLANS.md",
-                    "docs/agent/SPEC_EXECUTION_STATE.md",
-                ).replace(
-                    "`SPEC_PRESERVED_PLANS.md`",
                     "`SPEC_EXECUTION_STATE.md`",
                 )
             if root_path.read_text(encoding="utf-8") != template_text:
@@ -932,7 +925,7 @@ def check_read_only_capability_routing() -> None:
     # SPEC_EXECUTION_STATE.md since B3; generated SPEC_ORCHESTRATION.md
     # since the preserved-plans specification retired in B4). Map the
     # generated name onto the root name for this comparison; the
-    # allowance retires with B5's root retirement.
+    # mapping stands while the two sides keep different canonical names.
     generated_section = generated_section.replace(
         "docs/agent/SPEC_ORCHESTRATION.md",
         "docs/agent/SPEC_EXECUTION_STATE.md",
@@ -1603,16 +1596,6 @@ def check_namespaced_documentation_targets() -> None:
     if "`SPEC_EXTERNAL_SERVICES.md`" in skill:
         fail("SKILL.md still references stale external-services spec path: `SPEC_EXTERNAL_SERVICES.md`")
 
-    planning = read("references/planning.md")
-    planning_required = (
-        "`.project-agent-workflow/scripts/check-agent-completion.sh`",
-    )
-    for marker in planning_required:
-        if marker not in planning:
-            fail(f"references/planning.md missing managed path marker: {marker}")
-
-    require_current_plan_manifest_reference(planning)
-
     validation = read("references/validation.md")
     validation_required = (
         "`.project-agent-workflow/scripts/validate-changes.py`: selects validation commands from staged or unstaged paths.",
@@ -1679,54 +1662,6 @@ def check_locked_validation_environment() -> None:
         for marker in stale:
             if marker in text:
                 fail(f"{relative} still names unlocked validation: {marker}")
-
-
-def require_current_plan_manifest_reference(planning: str) -> None:
-    required_fields = (
-        "status",
-        "task_types",
-        "review_class",
-        "human_design_required",
-        "human_approval_status",
-        "write_scope",
-        "context_files",
-        "required_specs",
-        "validation",
-        "acceptance",
-        "checked_summary_ja",
-    )
-    optional_fields = (
-        "target_json",
-        "acceptance_focus",
-        "completion_deferred_reason",
-        "implementation_tier",
-        "primary_invariant",
-        "integration_gates",
-        "replan_source",
-        "replan_contract",
-        "successor_plans",
-        "inherited_acceptance_digests",
-        "replan_reason_codes",
-    )
-    legacy_fields = ("task_type", "target_files", "expected_output")
-    try:
-        manifest_reference, _ = planning.split("## Lifecycle Scripts", 1)
-        required_section, optional_section = manifest_reference.split(
-            "Optional fields for new active and backlog plans:", 1
-        )
-    except ValueError:
-        fail("references/planning.md missing current active-plan manifest sections")
-    for field in required_fields:
-        if f"- `{field}`" not in required_section:
-            fail(f"references/planning.md missing required active-plan field: {field}")
-    for field in optional_fields:
-        if f"- `{field}`" not in optional_section:
-            fail(f"references/planning.md missing optional active-plan field: {field}")
-    for field in legacy_fields:
-        if f"- `{field}`" in manifest_reference:
-            fail(f"references/planning.md recommends removed active-plan field: {field}")
-        if f"`{field}`" not in optional_section:
-            fail(f"references/planning.md missing legacy archive note for: {field}")
 
 
 def validate_paired_runner_evidence(

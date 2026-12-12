@@ -29,7 +29,6 @@ SOURCE_REQUIRED = [
     "SKILL.md",
     "agents/openai.yaml",
     "references/routing.md",
-    "references/planning.md",
     "references/validation.md",
     "references/file-management.md",
     "references/orchestration.md",

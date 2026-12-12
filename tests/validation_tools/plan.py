@@ -2968,7 +2968,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         for command in (
             "python3 tests/test-validation-tools.py",
             "python3 tests/test-verify-copier-update.py",
-            "python3 scripts/run-sandboxed-plan-worker.py self-test",
             "python3 scripts/check-copier-template.py",
             "tests/copier-update.sh --require-copier",
         ):
