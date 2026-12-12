@@ -88,9 +88,13 @@ class MemberSnapshotsTest(unittest.TestCase):
                          "scripts/plan_validation_commands.py"):
             # The wrapper retired at the root in stage D-5R B5; the
             # fixture keeps its historical path and writes the pinned
-            # era bytes (see setUpClass).
-            source = (ROOT / "tests/fixtures/member-snapshots/plan-execution-state.py"
-                      if relative == "scripts/plan-execution-state.py"
+            # era bytes (see setUpClass). The core is pinned beside it:
+            # the era wrapper binds the era core's full surface (incl.
+            # admit_maintenance_reviewer_session), which the narrowed
+            # live core no longer carries (round 7, Amendment 18).
+            source = (ROOT / "tests/fixtures/member-snapshots" / Path(relative).name
+                      if relative in ("scripts/plan-execution-state.py",
+                                      "scripts/execution-state-core.py")
                       else ROOT / relative)
             self.write(relative, source.read_bytes())
         # The snapshot's parser sits at its historical template path,
