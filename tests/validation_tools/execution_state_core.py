@@ -906,17 +906,37 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.f.plan.write_text(self.f.plan.read_text() + "\n## Tasks\n\n- [ ] implement\n\n## Validation Notes\n\n")
         (self.repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
         (self.repo / ".git/info/exclude").write_text(".agent-logs/\n.agent-artifacts/\n")
-        for name in ("complete-plan.sh", "finalize-active-plan.sh", "parallel-plan-state.py"):
+        for name in ("parallel-plan-state.py",):
             destination = self.repo / "scripts" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2((INSTALLED_SCRIPTS or ROOT / "scripts") / name, destination)
+        # Stage D-5R B3 (#136) retired the root lifecycle entrypoints.
+        # The fixture never executes its root-layout copies — the core
+        # names them as control paths, so their presence is the fixture
+        # contract — and the generated copies are the surviving source
+        # of those bytes until they retire in B4.
+        for name in ("complete-plan.sh", "finalize-active-plan.sh"):
+            destination = self.repo / "scripts" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                (INSTALLED_SCRIPTS or ROOT / "template/.project-agent-workflow/scripts") / name,
+                destination,
+            )
         (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
         for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PRESERVED_PLANS.md"):
-            destination = self.repo / "docs/agent" / name
+            # Stage D-5R B3 (#136) renamed the root canonical spec to
+            # SPEC_EXECUTION_STATE.md; the generated side keeps its own
+            # preserved-plans name until that specification retires in B4.
+            installed_name = (
+                "SPEC_EXECUTION_STATE.md"
+                if name == "SPEC_PRESERVED_PLANS.md" and not generated and not INSTALLED_SCRIPTS
+                else name
+            )
+            destination = self.repo / "docs/agent" / installed_name
             destination.parent.mkdir(parents=True, exist_ok=True)
             source_specs = (INSTALLED_SCRIPTS.parent / "docs/agent" if INSTALLED_SCRIPTS else
                             ROOT / "template/.project-agent-workflow/docs/agent" if generated else ROOT / "docs/agent")
-            shutil.copy2(source_specs / name, destination)
+            shutil.copy2(source_specs / installed_name, destination)
             if generated:
                 managed_spec = self.repo / ".project-agent-workflow/docs/agent" / name
                 managed_spec.parent.mkdir(parents=True, exist_ok=True)
@@ -928,13 +948,11 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             self.driver = self.repo / prefix / "plan-execution-state.py"
             if not INSTALLED_SCRIPTS:
-                # Stage D-3 (#136) removed the generated lifecycle
-                # entrypoints from the template; the fixture's completion
-                # transitions run the retained root entrypoints, and the
-                # canonical plan library path they resolve is installed
-                # alongside.
-                for name in ("complete-plan.sh", "finalize-active-plan.sh"):
-                    shutil.copy2(ROOT / "scripts" / name, self.repo / prefix / name)
+                # Stage D-5R B3 (#136) retired the root lifecycle
+                # entrypoints; the fixture's completion transitions are
+                # the generated ones the copytree already installed, and
+                # the canonical plan library path they resolve is
+                # installed alongside.
                 shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
                 shared_planlib.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / "template/.project-agent-workflow/scripts/planlib.py",
@@ -2930,6 +2948,15 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             "--implementation-mode", "parent_direct", "--reviewer-registry", self.f.registry,
             "--execution-policy", "docs/agent/delegation-policy.json", "--execution-policy-commit", self.source, check=check)
 
+    def lifecycle_script(self, name):
+        # Stage D-5R B3 (#136) retired the root lifecycle entrypoints, so
+        # the real driver no longer has them as siblings; the fixture
+        # repository's installed generated copies are the surviving ones.
+        sibling = self.driver.with_name(name)
+        if sibling.is_file():
+            return sibling
+        return self.repo / ".project-agent-workflow/scripts" / name
+
     def accept_and_archive(self, path):
         self.record("focused_validation", self.capture("focused_validation"))
         self.record("authoritative_validation", self.capture("authoritative_validation"))
@@ -2942,11 +2969,11 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         if "\n## Validation Notes\n" not in text:
             text += "\n## Validation Notes\n\n"
         plan.write_text(text + "- Actual declared validation and independent offline-fixture review passed.\n")
-        completed = subprocess.run([str(self.driver.with_name("complete-plan.sh")), path], cwd=self.repo, capture_output=True, text=True,
+        completed = subprocess.run([str(self.lifecycle_script("complete-plan.sh")), path], cwd=self.repo, capture_output=True, text=True,
                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.gate("archive", check=True)
-        archived = subprocess.run([str(self.driver.with_name("finalize-active-plan.sh")), path], cwd=self.repo, capture_output=True, text=True,
+        archived = subprocess.run([str(self.lifecycle_script("finalize-active-plan.sh")), path], cwd=self.repo, capture_output=True, text=True,
                                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(archived.returncode, 0, archived.stderr)
         archive = next(line for line in archived.stdout.splitlines() if line.startswith("docs/plan/checked/"))

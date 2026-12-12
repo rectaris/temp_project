@@ -448,10 +448,6 @@ jobs:
         if: always() && matrix.group == 'rest'
         run: python3 tests/test-verify-copier-update.py
 
-      - name: Test root plan lifecycle
-        if: always() && matrix.group == 'rest'
-        run: tests/root-plan-lifecycle.sh
-
   validate-smoke:
     runs-on: ubuntu-latest
     steps:

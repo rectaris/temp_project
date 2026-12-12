@@ -887,32 +887,6 @@ class TaskWorktreeGateTest(unittest.TestCase):
         self.assertIn(str(worktree), output)
         self.assertIn("publish", output)
 
-    def test_lifecycle_commands_refuse_a_governed_run_outside_a_task_worktree(self) -> None:
-        commands = {
-            "scripts/complete-plan.sh": "completing this plan",
-            "scripts/finalize-active-plan.sh": "finalizing this plan",
-            "scripts/shelve-plan.sh": "shelving this plan",
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = init_guarded_repository(Path(tmp))
-            plan = repo / "docs/plan/active/001-x.md"
-            plan.parent.mkdir(parents=True)
-            plan.write_text("status: in_progress\n", encoding="utf-8")
-            for relative, action in commands.items():
-                shutil.copy2(ROOT / relative, repo / Path(relative).name)
-                with self.subTest(command=relative):
-                    result = subprocess.run(
-                        ["sh", str(repo / Path(relative).name), "docs/plan/active/001-x.md"],
-                        cwd=repo,
-                        text=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        check=False,
-                    )
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(action, result.stderr)
-                    self.assertIn("pre-existing checkout", result.stderr)
-
     def test_stop_gate_reminds_from_the_pre_existing_checkout(self) -> None:
         """Another session's retained task must not prevent a conversational reply."""
 

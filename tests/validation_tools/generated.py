@@ -907,7 +907,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         plan: bool = True,
     ) -> None:
         (directory / "scripts").mkdir(parents=True)
-        for name in ("check-agent-completion.sh", "complete-plan.sh"):
+        for name in ("check-agent-completion.sh",):
             (directory / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         (directory / "docs/plan/active").mkdir(parents=True)
         rows = ["# Active Plan", ""]
@@ -931,24 +931,6 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             stderr=subprocess.PIPE,
             check=False,
         )
-
-    def test_gate_rejects_a_completed_in_progress_plan(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw)
-            self.build_gate_tree(directory)
-            completed = self.run_gate(directory)
-        self.assertEqual(completed.returncode, 1, completed.stdout)
-        self.assertIn("completed plan is not marked ready", completed.stderr)
-        self.assertIn("scripts/complete-plan.sh", completed.stderr)
-
-    def test_gate_rejects_a_ready_to_archive_plan_with_the_finalization_command(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw)
-            self.build_gate_tree(directory, lifecycle="ready_to_archive", indexed="ready_to_archive")
-            completed = self.run_gate(directory)
-        self.assertEqual(completed.returncode, 1, completed.stdout)
-        self.assertIn("ready-to-archive plan blocks completion", completed.stderr)
-        self.assertIn("scripts/finalize-active-plan.sh", completed.stderr)
 
     def test_gate_accepts_sampled_unfinished_states(self) -> None:
         samples = {

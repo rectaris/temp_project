@@ -4511,15 +4511,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     COMPLETION_SPEC = ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
     COMPLETION_GATE_VARIANTS = (
         {
-            "name": "root",
-            "source": "scripts",
-            "install": "scripts",
-            "linted": False,
-            "rejects_extra_arguments": False,
-            "ready_returncode": 1,
-            "ready_message": "cannot mark plan ready from status: ready_to_archive",
-        },
-        {
             "name": "generated",
             "source": "template/.project-agent-workflow/scripts",
             "install": ".project-agent-workflow/scripts",
