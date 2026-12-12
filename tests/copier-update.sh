@@ -613,7 +613,7 @@ PY_GO_RESOURCE
 
 run_serial_publication_case() {
   if [ "$1" = "$root" ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/validation_tools/execution_state_core.py" \
       NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
@@ -625,7 +625,7 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
       NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
   else
-    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/validation_tools/execution_state_core.py" \
       --installed-scripts "$1/.project-agent-workflow/scripts" \
       NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
@@ -1590,7 +1590,7 @@ run_go_resource_case "$root" scripts/project_workflow/opencode_go_backend.py
 echo "root owned-resource request and explicit pre-transport refusal passed" >&2
 run_serial_publication_case "$root"
 echo "root canonical serial publication checks passed" >&2
-PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/validation_tools/execution_state_core.py" \
   NecessityExecutionTest.test_parent_timeout_fresh_execution_contract \
   NecessityExecutionTest.test_parent_timeout_preparation_contract \
   NecessityExecutionTest.test_timeout_option_preserves_first_preparation_registry_creation \
@@ -2260,7 +2260,7 @@ echo "copier update test passed"
 # v1.2.2-to-v1.2.3 conflict fixture is not an updated consumer: its
 # update is refused, and that refusal is already proven above.
 run_serial_file_edit_startup_case() {
-  PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \
+  PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/validation_tools/execution_state_core.py" \
     --installed-scripts "$1/.project-agent-workflow/scripts" \
     NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
     NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \

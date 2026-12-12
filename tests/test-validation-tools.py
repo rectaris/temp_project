@@ -33,6 +33,28 @@ from validation_tools.release_skill import (
 )
 from validation_tools.selector_agreement import SelectorAgreementTest
 from validation_tools.smoke_source import SmokeCopySelectionTest, SmokeSourceTest
+from opencode_go_helpers import (
+    OpenCodeGoConfigurationTests,
+    OpenCodeGoSandboxTests,
+    ReadOnlyEvidenceTests,
+    ReadOnlyInputSnapshotTests,
+    ReadOnlyInvocationTests,
+    ReadOnlyLayoutTests,
+    ReadOnlyResolutionTests,
+    RealOpenCodeConformanceTests,
+)
+from opencode_go_transport import (
+    AuthorizationGateTests,
+    BoundaryConfigurationTests,
+    BudgetTests,
+    CredentialBoundaryTests,
+    OrdinaryInferencePathTests,
+    ProcessLifetimeTests,
+    RequestAdmissionTests,
+    SandboxedCredentialIsolationTests,
+    UpstreamOutcomeTests,
+)
+from validation_tools.worker_backend_registry import WorkerBackendRegistryTests
 from validation_tools.worktrees import (
     ManagedPlanWorktreesTest,
     ParentDirectMemberHandoffTest,

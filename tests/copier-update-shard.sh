@@ -64,7 +64,7 @@ anchor_of() {
     01-update-boundaries) echo 'validator="$root/scripts/validate-copier-update.py"' ;;
     02-root-cases) echo '# The declared update witness also exercises a genuinely fresh copy, not only' ;;
     02-root-serial) echo 'run_serial_publication_case "$root"' ;;
-    02-root-timeout) echo 'PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/test-plan-execution-state.py" \' ;;
+    02-root-timeout) echo 'PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/validation_tools/execution_state_core.py" \' ;;
     02-fresh-cases) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
     02-fresh-serial) echo '# Stage D-5R B5 follow-through round 3 (#136, Amendment 12): the' ;;
     02-fresh-timeout) echo '# The generated-mode parent-timeout run against this fresh copy is' ;;

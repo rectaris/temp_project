@@ -3239,7 +3239,7 @@ def _installed_repair_case(project: Path) -> None:
         # its GET-only fake provider; never bypass the real local policy gate.
         policy.write_bytes((ROOT / "docs/agent/external-services.yaml").read_bytes())
         observed = subprocess.run([
-            sys.executable, "-B", str(ROOT / "tests/test-plan-execution-state.py"),
+            sys.executable, "-B", str(ROOT / "tests/validation_tools/execution_state_core.py"),
             "--installed-scripts", str(project / ".project-agent-workflow/scripts"),
             "NecessityExecutionTest.test_generated_pr_candidate_mapping_preserves_source_and_formal_history",
         ], cwd=project, capture_output=True, text=True, timeout=180)

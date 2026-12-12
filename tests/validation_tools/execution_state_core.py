@@ -100,8 +100,15 @@ def verdict_message(severities: list[str] | None = None) -> str:
 
 
 def _load_suite_class(name: str):
+    # Stage D-5R B6 (#136, Amendment 16): the live suite file retired
+    # with its CI lane; the borrowed scaffolding is loaded from the
+    # pinned era bytes under tests/fixtures/execution-state-era/
+    # scaffolding/. The module is still presented under its original
+    # tests/ path, so every path the suite derives from __file__
+    # resolves exactly as it did for the live file.
     suite_path = ROOT / "tests/test-plan-execution-state.py"
-    source = suite_path.read_text(encoding="utf-8")
+    pin_path = (ERA_SCAFFOLDING / "test-plan-execution-state.py")
+    source = pin_path.read_text(encoding="utf-8")
     # Stage D-5R B5 (#136): the borrowed setUp scaffolding builds a
     # legacy-era state, so its driver is the pinned era wrapper under
     # tests/fixtures/execution-state-era/scaffolding/; the suite file's
@@ -124,11 +131,29 @@ def _load_suite_class(name: str):
 PlanExecutionStateTest = _load_suite_class("PlanExecutionStateTest")
 
 
+def _load_restructure_fixtures(name: str):
+    # Stage D-5R B6 (#136, Amendment 16): the live restructure suite
+    # retired with its CI lane; the fixture builder is loaded from the
+    # pinned era bytes, presented under its original tests/ path so
+    # its __file__-derived paths resolve as they did for the live
+    # file. Its SCRIPT global names the retired live restructure
+    # tool; following the PES suite's own fallback pattern, it
+    # repoints to the pinned era tool when the live file is absent.
+    spec = importlib.util.spec_from_file_location(
+        name, ERA_SCAFFOLDING / "test-plan-restructure.py")
+    module = importlib.util.module_from_spec(spec)
+    module.__file__ = str(ROOT / "tests/test-plan-restructure.py")
+    spec.loader.exec_module(module)
+    if not module.SCRIPT.is_file():
+        module.SCRIPT = ERA_ROOT_MANAGED / "restructure-plan.py"
+    return module
+
+
 def _adopt_installed_scripts(installed: Path) -> None:
     """Adopt an entrypoint-parsed --installed-scripts selection.
 
-    tests/test-plan-execution-state.py consumes the argument before it
-    re-exports this module, so the selection is handed over explicitly and
+    The pinned suite module consumes the argument before this module
+    is loaded, so the selection is handed over explicitly and
     propagated to the borrowed suite module.
     """
     global INSTALLED_SCRIPTS, STATE_SCRIPT, STATE_MODULE
@@ -2540,9 +2565,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         retained_bytes = retained.read_bytes()
         with chdir(self.repo):
             module = STATE_MODULE.necessity_reconstruction_module()
-        spec_loader = importlib.util.spec_from_file_location("necessity_promoted_fixtures", ROOT / "tests/test-plan-restructure.py")
-        fixture_module = importlib.util.module_from_spec(spec_loader)
-        spec_loader.loader.exec_module(fixture_module)
+        fixture_module = _load_restructure_fixtures("necessity_promoted_fixtures")
         builder = fixture_module.PlanRestructureTest()
         builder.repo, builder.base = self.repo, self.base
         source_path = "docs/plan/active/001-test.md"
@@ -3236,9 +3259,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.initialize()
         with chdir(self.repo):
             module = STATE_MODULE.necessity_reconstruction_module()
-        spec_loader = importlib.util.spec_from_file_location("necessity_restructure_fixtures", ROOT / "tests/test-plan-restructure.py")
-        fixture_module = importlib.util.module_from_spec(spec_loader)
-        spec_loader.loader.exec_module(fixture_module)
+        fixture_module = _load_restructure_fixtures("necessity_restructure_fixtures")
         builder = fixture_module.PlanRestructureTest()
         builder.repo, builder.base = self.repo, self.base
         source_path = "docs/plan/active/001-test.md"
@@ -5981,10 +6002,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                            cwd=source_root, check=True)
 
     def test_independent_activation_history_reader_preserves_source_without_callbacks(self):
-        spec = importlib.util.spec_from_file_location(
-            "independent_activation_reader_fixtures", ROOT / "tests/test-plan-restructure.py")
-        fixtures = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(fixtures)
+        fixtures = _load_restructure_fixtures("independent_activation_reader_fixtures")
         builder = fixtures.PlanRestructureTest()
         builder.setUp()
         self.addCleanup(builder.tearDown)

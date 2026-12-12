@@ -11,8 +11,7 @@ name: CI
 # - Formal-list suites that CI runs: every test file invoked by
 #   lint-project-workflow.sh (grouped under validate-tests-*), the shell
 #   parsing suites and tests/test-copier-fixture.py (shell-and-fixture), and
-#   the plan-execution-state, sandboxed-plan-worker, plan-restructure, and
-#   Copier fixture validator suites (their own jobs). The Copier update flow
+#   the Copier fixture validator suite (its own job). The Copier update flow
 #   (tests/copier-update.sh) is a CI-only addition run as the copier-update
 #   matrix job: tests/copier-update-shard.sh extracts the fixture's scenario
 #   sections so the shards run in parallel, while the fixture itself stays a
@@ -80,8 +79,6 @@ jobs:
       classification: ${{ steps.classify.outputs.classification }}
       full: ${{ steps.classify.outputs.full }}
       run_tools: ${{ steps.classify.outputs.run_tools }}
-      run_plan: ${{ steps.classify.outputs.run_plan }}
-      run_sandboxed: ${{ steps.classify.outputs.run_sandboxed }}
       run_copier: ${{ steps.classify.outputs.run_copier }}
       run_minimum: ${{ steps.classify.outputs.run_minimum }}
       run_fixture_validator: ${{ steps.classify.outputs.run_fixture_validator }}
@@ -135,8 +132,6 @@ jobs:
               echo "classification=LIGHT"
               echo "full=false"
               echo "run_tools=false"
-              echo "run_plan=false"
-              echo "run_sandboxed=false"
               echo "run_copier=false"
               echo "run_minimum=false"
               echo "run_fixture_validator=false"
@@ -150,8 +145,6 @@ jobs:
               echo "classification=FULL"
               echo "full=true"
               echo "run_tools=true"
-              echo "run_plan=true"
-              echo "run_sandboxed=true"
               echo "run_copier=true"
               echo "run_minimum=true"
               echo "run_fixture_validator=true"
@@ -632,132 +625,6 @@ jobs:
       - name: Test the Copier fixture contract
         run: python3 tests/test-copier-fixture-validator.py
 
-  plan-restructure:
-    needs: classify
-    if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_plan == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Test plan restructuring
-        run: python3 tests/test-plan-restructure.py
-
-  plan-execution-state:
-    # Heavy job: does not run for pull requests from forks.
-    needs: classify
-    if: (needs.classify.outputs.full == 'true' || needs.classify.outputs.run_plan == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        run: python -m pip install --upgrade uv
-
-      - name: Sync dependencies
-        run: UV_CACHE_DIR=.uv-cache uv sync --python "$(command -v python3)"
-
-      - name: Use the synced environment
-        run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-
-      - name: Test plan execution state (shard ${{ matrix.shard }} of 4)
-        env:
-          SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_COUNT: "4"
-        run: |
-          python3 - <<'PYEOF'
-          import importlib.util
-          import os
-          import sys
-          import unittest
-
-          # Script execution puts the script's directory on sys.path; the
-          # suite imports tests/validation_tools lazily, so mirror that.
-          sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
-          spec = importlib.util.spec_from_file_location(
-              "test_plan_execution_state", "tests/test-plan-execution-state.py"
-          )
-          module = importlib.util.module_from_spec(spec)
-          sys.modules[spec.name] = module
-          spec.loader.exec_module(module)
-          suite = unittest.defaultTestLoader.loadTestsFromModule(module)
-
-          def flatten(suite):
-              for item in suite:
-                  if isinstance(item, unittest.TestSuite):
-                      yield from flatten(item)
-                  else:
-                      yield item
-
-          tests = sorted(flatten(suite), key=lambda test: test.id())
-          shard = int(os.environ["SHARD_INDEX"])
-          count = int(os.environ["SHARD_COUNT"])
-          selected = unittest.TestSuite(
-              test for index, test in enumerate(tests) if index % count == shard
-          )
-          print(f"shard {shard}: {selected.countTestCases()} of {len(tests)} tests")
-          result = unittest.TextTestRunner(verbosity=1).run(selected)
-          sys.exit(0 if result.wasSuccessful() else 1)
-          PYEOF
-
-  sandboxed-plan-worker:
-    # Contains the isolation tests: does not run for pull requests from forks.
-    needs: classify
-    if: (needs.classify.outputs.full == 'true' || needs.classify.outputs.run_sandboxed == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        run: python -m pip install --upgrade uv
-
-      - name: Sync dependencies
-        run: UV_CACHE_DIR=.uv-cache uv sync --python "$(command -v python3)"
-
-      - name: Use the synced environment
-        run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-
-      - name: Install and probe bubblewrap
-        run: |
-          set -eu
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
-          probe() {
-            bwrap --unshare-all --share-net --unshare-user --new-session \
-              --disable-userns --cap-drop ALL --die-with-parent --clearenv \
-              --ro-bind / / --proc /proc --dev /dev -- /bin/true
-          }
-          if ! probe; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-            probe
-          fi
-
-      - name: Test the sandboxed plan worker
-        run: python3 tests/test-sandboxed-plan-worker.py
-
   minimum-compatibility:
     needs: classify
     if: needs.classify.outputs.full == 'true' || needs.classify.outputs.run_minimum == 'true'
@@ -804,9 +671,6 @@ jobs:
       - copier-update
       - shell-and-fixture
       - copier-fixture-validator
-      - plan-restructure
-      - plan-execution-state
-      - sandboxed-plan-worker
       - minimum-compatibility
     runs-on: ubuntu-latest
     steps:
@@ -826,8 +690,6 @@ jobs:
             --classify-result "$CLASSIFY_RESULT" \
             --full "${{ needs.classify.outputs.full }}" \
             --run-tools "${{ needs.classify.outputs.run_tools }}" \
-            --run-plan "${{ needs.classify.outputs.run_plan }}" \
-            --run-sandboxed "${{ needs.classify.outputs.run_sandboxed }}" \
             --run-copier "${{ needs.classify.outputs.run_copier }}" \
             --run-minimum "${{ needs.classify.outputs.run_minimum }}" \
             --run-fixture-validator "${{ needs.classify.outputs.run_fixture_validator }}" \

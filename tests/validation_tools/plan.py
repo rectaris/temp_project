@@ -2966,9 +2966,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def test_root_accepts_bounded_workflow_behavior_tests(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_behavior_tests")
         for command in (
-            "python3 tests/test-plan-restructure.py",
-            "python3 tests/test-plan-execution-state.py",
-            "python3 tests/test-sandboxed-plan-worker.py",
             "python3 tests/test-validation-tools.py",
             "python3 tests/test-verify-copier-update.py",
             "python3 scripts/run-sandboxed-plan-worker.py self-test",

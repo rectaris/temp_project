@@ -162,8 +162,6 @@ REQUIRED_ROOT_FILES = [
     "scripts/sync-plan-to-linear.sh",
     "scripts/validate-changes.py",
     "scripts/update_agent_model_profiles.py",
-    "tests/test-plan-restructure.py",
-    "tests/test-plan-execution-state.py",
     "tests/test-agent-model-profiles.py",
     "tests/fixtures/write-for-reader/scenarios.json",
     "tests/fixtures/mcp-ops/scenarios.json",

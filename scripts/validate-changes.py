@@ -436,9 +436,9 @@ def early_commands(paths: list[str], diff_mode: str) -> tuple[list[list[str]], l
         "template/.project-agent-workflow/scripts/process_runtime.py",
     }]
     choose(
-        ["python3", "tests/test-sandboxed-plan-worker.py"], backend_fixtures,
+        ["python3", "tests/test-validation-tools.py"], backend_fixtures,
         "Existing read-only invocation/backend consumers; full validation and unresolved correspondence remain required.",
-        "tests/test-sandboxed-plan-worker.py:read-only invocation test classes", covers=False,
+        "tests/test-validation-tools.py:read-only invocation test classes", covers=False,
     )
     defaults = select_commands(paths, diff_mode)
     validate_selected_commands(defaults)

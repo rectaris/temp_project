@@ -426,30 +426,16 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
 
     def test_large_python_suites_run_as_independent_root_ci_jobs(self) -> None:
         jobs = self.root_workflow_jobs()
-        dedicated = {
-            "plan-restructure": "python3 tests/test-plan-restructure.py",
-            "sandboxed-plan-worker": "python3 tests/test-sandboxed-plan-worker.py",
-        }
-        for job, command in dedicated.items():
-            with self.subTest(job=job):
-                self.assertIn(job, jobs)
-                self.assertIn(f"        run: {command}\n", jobs[job])
-                self.assertIn("    runs-on: ubuntu-latest\n", jobs[job])
-                self.assertIn("        uses: actions/checkout@v4\n", jobs[job])
-                self.assert_only_classify_needs(jobs[job])
-                self.assertNotIn(command, jobs["validate-static"])
-        self.assertIn("bubblewrap", jobs["sandboxed-plan-worker"])
-        # The plan-execution-state suite runs as one matrix job split into
-        # four shards instead of one direct command.
-        self.assertIn("plan-execution-state", jobs)
-        shard_job = jobs["plan-execution-state"]
-        self.assertIn("    runs-on: ubuntu-latest\n", shard_job)
-        self.assertIn("        uses: actions/checkout@v4\n", shard_job)
-        self.assert_only_classify_needs(shard_job)
-        self.assertIn("        shard: [0, 1, 2, 3]\n", shard_job)
-        self.assertIn("tests/test-plan-execution-state.py", shard_job)
-        self.assertIn('SHARD_COUNT: "4"', shard_job)
-        self.assertNotIn("tests/test-plan-execution-state.py", jobs["validate-static"])
+        # Stage D-5R B6 (#136): the three dedicated plan lanes retired
+        # with their subjects; their suites are gone from the live
+        # tree and no job may name them. The ci-gate job keeps its
+        # name and aggregator identity (the protect-main required
+        # check) and must not need any retired lane.
+        for retired in ("plan-restructure", "plan-execution-state", "sandboxed-plan-worker"):
+            with self.subTest(job=retired):
+                self.assertNotIn(retired, jobs)
+                self.assertNotIn(f"      - {retired}\n", jobs["ci-gate"])
+        self.assertIn("ci-gate", jobs)
         # The Copier update flow runs as one matrix job split into four
         # section shards instead of one serial script run inside
         # validate-smoke.

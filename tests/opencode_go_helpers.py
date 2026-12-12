@@ -13,7 +13,7 @@ A real OpenCode conformance case runs whenever an OpenCode 2 binary is
 installed. CI installs none, so there it is skipped, and no case installs,
 upgrades or authenticates a CLI.
 
-`tests/test-sandboxed-plan-worker.py` imports the test classes, so they run
+`tests/test-validation-tools.py` imports the test classes, so they run
 under that entrypoint.
 """
 

@@ -154,3 +154,20 @@ file adjacent to itself.
 the legacy-repair baseline and the maintenance-transaction fixtures
 overlay onto their era repositories (the live repair validation is
 narrowed; the era closure is not).
+
+B6 (Amendment 16) pinned the two dedicated CI suites whose fixture
+scaffolding the retained execution-state suite still borrows: the
+live `tests/test-plan-execution-state.py` and
+`tests/test-plan-restructure.py` files retired with their CI lanes,
+and the relocated suite now loads these pinned bytes instead.
+Source: commit ef5f4955 (the last head carrying the live suites),
+paths `tests/test-plan-execution-state.py` and
+`tests/test-plan-restructure.py`. The loaders present the pinned
+module under its original `tests/` path, so every path the suites
+derive from `__file__` resolves exactly as it did for the live
+files.
+
+| file | sha256 |
+| --- | --- |
+| test-plan-execution-state.py | cb4b1d6dd9f423cfa20c0b8d7a50357098cfd9ba835f0142b06d276c20bcf187 |
+| test-plan-restructure.py | 8f54f9d140ec84d363e3810f148d93f4c46289e76adfc2b43c649bf65a4b4c97 |
