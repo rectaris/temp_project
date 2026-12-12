@@ -111,12 +111,15 @@ def _adopt_installed_scripts(installed: Path) -> None:
     global INSTALLED_SCRIPTS, STATE_SCRIPT, STATE_MODULE
     INSTALLED_SCRIPTS = installed
     STATE_SCRIPT = installed / "plan-execution-state.py"
-    STATE_MODULE = load_state_module()
+    # Both loaders bind script=STATE_SCRIPT as a default argument at
+    # definition time, so the adopted selection must be passed explicitly;
+    # a no-argument call would still load the root implementation.
+    STATE_MODULE = load_state_module(STATE_SCRIPT)
     suite = sys.modules.get("plan_execution_state_suite")
     if suite is not None:
         suite.INSTALLED_SCRIPTS = installed
         suite.STATE_SCRIPT = STATE_SCRIPT
-        suite.STATE_MODULE = suite.load_state_module()
+        suite.STATE_MODULE = suite.load_state_module(suite.STATE_SCRIPT)
 
 
 class NecessityExecutionTest(unittest.TestCase):
@@ -8836,7 +8839,7 @@ class SpecificationAliasTest(unittest.TestCase):
         return module
 
     def test_core_and_group_resolvers(self) -> None:
-        state = load_state_module()
+        state = load_state_module(STATE_SCRIPT)
         group = self.load_group_module()
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -8865,7 +8868,7 @@ class SpecificationAliasTest(unittest.TestCase):
         # spec entries against the accepted control commit, whose tree
         # carries the renamed spelling; the declared entry must resolve
         # to the spelling that commit contains (Amendment P).
-        state = load_state_module()
+        state = load_state_module(STATE_SCRIPT)
 
         def git(root: Path, *args: str) -> str:
             return subprocess.run(["git", "-C", str(root), *args], check=True,
