@@ -37,7 +37,7 @@ preservation_scope:
   - none
 context_files:
   - docs/plan/active/445-implement-issue18-owner-delegation-and-shared-review-budget.md
-  - scripts/manage-plan-worktrees.py
+  - scripts/manage-task-worktrees.py
   - scripts/project_workflow/worktree_guard.py
   - docs/agent/SPEC_SECURITY.md
 required_specs:

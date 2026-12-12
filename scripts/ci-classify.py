@@ -213,8 +213,8 @@ def self_test():
         (
             [
                 "CHANGELOG.md",
-                "docs/agent/SPEC_PLAN_WORKFLOW.md",
-                "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+                "docs/agent/SPEC_PRESERVED_PLANS.md",
+                "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
             ],
             None,
             True,

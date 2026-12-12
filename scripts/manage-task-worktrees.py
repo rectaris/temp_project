@@ -116,7 +116,7 @@ ROOT_PRE_COMMIT_HOOK = PurePosixPath(".githooks/pre-commit")
 SOURCE_TEMPLATE_PRE_COMMIT_HOOK = PurePosixPath("template/.githooks/pre-commit")
 SUPPORTED_PROFILE_MARKERS = (
     PurePosixPath("scripts/check-copier-template.py"),
-    PurePosixPath(".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"),
+    PurePosixPath(".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"),
 )
 
 # A new task worktree of a uv-locked project gets its own environment synced
@@ -1957,8 +1957,8 @@ def canonical_serial_publication(
     script_repository = Path(git_text(physical.parent, "rev-parse", "--show-toplevel"))
     relative = physical.relative_to(script_repository).as_posix()
     if relative not in {
-        "scripts/manage-plan-worktrees.py",
-        ".project-agent-workflow/scripts/manage-plan-worktrees.py",
+        "scripts/manage-task-worktrees.py",
+        ".project-agent-workflow/scripts/manage-task-worktrees.py",
     }:
         raise WorktreeError("publication has no supported physical script layout")
     controller_path = str(PurePosixPath(relative).with_name("plan-execution-state.py"))

@@ -328,7 +328,13 @@ def maintenance_managed_operation(api: ModuleType, reference: Any) -> tuple[dict
     row = capture["commands"][number - 1]
     argv = row["argv"]
     root = Path(reference["cwd"])
-    scripts = {str(root / "scripts/manage-plan-worktrees.py"): "scripts/manage-plan-worktrees.py",
+    scripts = {str(root / "scripts/manage-task-worktrees.py"): "scripts/manage-task-worktrees.py",
+               str(root / ".project-agent-workflow/scripts/manage-task-worktrees.py"):
+                   ".project-agent-workflow/scripts/manage-task-worktrees.py",
+               # Invocations recorded before the stage D-4 rename name the
+               # manager by its former path; both spellings resolve to the
+               # path the actor commit itself published.
+               str(root / "scripts/manage-plan-worktrees.py"): "scripts/manage-plan-worktrees.py",
                str(root / ".project-agent-workflow/scripts/manage-plan-worktrees.py"):
                    ".project-agent-workflow/scripts/manage-plan-worktrees.py"}
     if (row["exit_status"] != 0 or len(argv) < 6 or argv[1] != "-B"
@@ -2759,17 +2765,43 @@ def retirement_successor_transition(api: ModuleType, transition: Any, retired: d
                 "retirement successor records an adopted advancement for an unchanged product baseline")
         verify_retirement_advancement(api, advancement, retired, child, scope)
     specifications = module.items(before, "required_specs")
-    workflow = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
-                else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
-    if workflow not in specifications:
-        specifications.append(workflow)
+    prefix = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+              else "")
+    # The workflow specification was renamed (SPEC_PLAN_WORKFLOW.md ->
+    # SPEC_PRESERVED_PLANS.md, #136 D-4 B5); the two spellings name one
+    # specification across the rename, so each commit is read under
+    # whichever spelling it contains.
+    workflow_names = {prefix + "docs/agent/SPEC_PLAN_WORKFLOW.md",
+                      prefix + "docs/agent/SPEC_PRESERVED_PLANS.md"}
+
+    def specification_bytes(head: str, relative: str) -> bytes | None:
+        try:
+            return api.git_output(root, "show", f"{head}:{relative}")
+        except api.StateError:
+            return None
+
+    def workflow_bytes(head: str) -> bytes | None:
+        for relative in sorted(workflow_names):
+            content = specification_bytes(head, relative)
+            if content is not None:
+                return content
+        return None
+
+    if not workflow_names.intersection(specifications):
+        specifications.append(prefix + "docs/agent/SPEC_PRESERVED_PLANS.md")
     adopted = child["execution_policy"]["value"]["controller_adoption_commit"]
     for relative in specifications:
+        if relative in workflow_names:
+            old = workflow_bytes(retired["source_head"])
+            new = workflow_bytes(child["source_head"])
+            if old is None or new is None or (
+                    old != new and workflow_bytes(adopted) != new):
+                raise api.StateError(
+                    "retirement successor changed a protected required specification: " + relative)
+            continue
         old = api.git_output(root, "show", f"{retired['source_head']}:{relative}")
         new = api.git_output(root, "show", f"{child['source_head']}:{relative}")
-        if old != new and (relative not in {"docs/agent/SPEC_PLAN_WORKFLOW.md",
-                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"}
-                or api.git_output(root, "show", f"{adopted}:{relative}") != new):
+        if old != new:
             raise api.StateError(
                 "retirement successor changed a protected required specification: " + relative)
     published_policy(api, retired["execution_policy"], child["execution_policy"])

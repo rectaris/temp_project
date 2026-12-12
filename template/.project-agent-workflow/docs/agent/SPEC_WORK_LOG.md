@@ -4,10 +4,10 @@ This specification governs how development work in this project is recorded: an 
 
 It is the standard recording workflow for new development work in this project.
 It replaces new numbered plans as the record of development work.
-Numbered plans are the pre-migration record: existing plan files keep their lifecycle under `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`, and they stay readable as history.
+Numbered plans are the pre-migration record: existing plan files keep their lifecycle under `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md`, and they stay readable as history.
 A project that still holds plan files adopts this workflow by freezing those plans and converting open work to Issues; the migration guide shipped with this template (`.project-agent-workflow/docs/agent/WORK_LOG_MIGRATION.md`) describes that procedure.
 
-Tier classification (Implementation Tiers in `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`) still applies to new work for the small-work exception in this specification and for review depth; it no longer creates a plan artifact for new work.
+Tier classification (Implementation Tiers in `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md`) still applies to new work for the small-work exception in this specification and for review depth; it no longer creates a plan artifact for new work.
 An existing active plan converted to an Issue is frozen: its state and remaining work are tracked in the corresponding Issue, and no new execution starts from the plan file.
 
 ## Purpose
@@ -47,9 +47,9 @@ The completion record is what preserves that state inside the repository, at the
 
 ### Small-Work Exception
 
-A change that satisfies every Tier 0 condition in `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md` (one file, reversible, already covered by an existing validation command, no new external effect, unchanged security boundary) may proceed with a pull request only and no Issue.
+A change that satisfies every Tier 0 condition in `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md` (one file, reversible, already covered by an existing validation command, no new external effect, unchanged security boundary) may proceed with a pull request only and no Issue.
 In that case the pull request body states, in its task section, that no Issue was created and why the change qualifies for the exception.
-Counting one exact mirrored pair as one Tier 0 file follows the same rule as in `.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md`.
+Counting one exact mirrored pair as one Tier 0 file follows the same rule as in `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md`.
 
 ## The Pull Request Is The Implementation Record
 

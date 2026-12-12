@@ -31,7 +31,7 @@ A checked release plan records what one past release did. It is evidence about h
 
 Resolve the requested phase, the previous stable tag, the candidate commit, and the intended version from live repository state before proposing anything. Do not carry version, branch, or ref assumptions over from a past release plan.
 
-Do the repository-changing part in a task-bound worktree through `scripts/manage-plan-worktrees.py`, and finish it with `publish` before any remote operation.
+Do the repository-changing part in a task-bound worktree through `scripts/manage-task-worktrees.py`, and finish it with `publish` before any remote operation.
 
 Let the existing checks decide version agreement. `scripts/check-copier-template.py` derives the released version from the newest dated `CHANGELOG.md` heading and refuses a disagreeing `README.md` pin, so it replaces any broad textual search-and-replace.
 

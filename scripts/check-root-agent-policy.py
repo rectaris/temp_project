@@ -128,8 +128,6 @@ REQUIRED_ROOT_FILES = [
     ".codex/skills/mcp-ops/SKILL.md",
     ".codex/skills/mcp-ops/agents/openai.yaml",
     ".codex/skills/mcp-ops/references/provider-call-execution-context.md",
-    ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-    ".codex/skills/sequential-plan-orchestrator/agents/openai.yaml",
     ".codex/skills/write-for-reader/SKILL.md",
     ".codex/skills/write-for-reader/agents/openai.yaml",
     ".codex/skills/browser-ops/SKILL.md",
@@ -142,7 +140,6 @@ REQUIRED_ROOT_FILES = [
     ".codex/skills/natural-japanese/scripts/check-japanese-prose.py",
     ".codex/skills/natural-japanese/LICENSE",
     ".agents/skills/natural-japanese/SKILL.md",
-    ".codex/agents/sequential_plan_worker.toml",
     "docs/agent/spec-index.yaml",
     "docs/agent/SPEC_GIT_RETIREMENT.md",
     "docs/agent/git-retirement.yaml",
@@ -151,7 +148,7 @@ REQUIRED_ROOT_FILES = [
     "docs/agent/SPEC_AGENT_LOGGING.md",
     "docs/agent/SPEC_CONTEXT_COMPRESSION.md",
     "docs/agent/SPEC_DECISION_AUDIT.md",
-    "docs/agent/SPEC_PLAN_WORKFLOW.md",
+    "docs/agent/SPEC_PRESERVED_PLANS.md",
     "docs/agent/SPEC_REFERENT_FIRST.md",
     "docs/agent/SPEC_SKILL_AUTHORING.md",
     "docs/agent/SPEC_USER_COMMUNICATION.md",
@@ -161,7 +158,6 @@ REQUIRED_ROOT_FILES = [
     "scripts/check-codex-toml.py",
     "scripts/complete-plan.sh",
     "scripts/context-compress.sh",
-    "scripts/migrate-sequential-plan-worker.py",
     "scripts/plan_validation_commands.py",
     "scripts/referent-contract.py",
     "scripts/run-sandboxed-plan-worker.py",
@@ -193,7 +189,6 @@ REUSABLE_SKILLS = (
     "linear-ops",
     "mcp-ops",
     "natural-japanese",
-    "sequential-plan-orchestrator",
     "write-for-reader",
 )
 
@@ -321,8 +316,8 @@ VALIDATION_WITNESS_MAP_ORCHESTRATION_MARKERS = (
 )
 
 TIER_ZERO_PAIR_SPECS = (
-    "docs/agent/SPEC_PLAN_WORKFLOW.md",
-    "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+    "docs/agent/SPEC_PRESERVED_PLANS.md",
+    "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
 )
 
 # The mirrored-pair exception counts two physical files as one Tier 0 change,
@@ -794,13 +789,6 @@ def check_agent_model_profiles() -> None:
             'name = "scoped_worker"',
             "Do not commit changes",
         ),
-        ".codex/agents/sequential_plan_worker.toml": (
-            "gpt-5.6-terra",
-            "medium",
-            'name = "sequential_plan_worker"',
-            "Do not process the next active plan",
-            "Do not commit changes",
-        ),
     }
     for relative, (model, effort, *role_markers) in contracts.items():
         text = read(relative)
@@ -896,7 +884,6 @@ def check_sandboxed_worker_fallback() -> None:
     for relative in (
         "AGENTS.md",
         "references/orchestration.md",
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
         for marker in (
@@ -919,7 +906,6 @@ def check_sandboxed_worker_fallback() -> None:
                 fail(f"{relative} missing candidate review identity marker: {marker}")
     for relative in (
         "references/orchestration.md",
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
         for marker in (
@@ -1078,7 +1064,7 @@ def require_decision_reuse_instructions(relative: str, reference: str) -> None:
 def check_owner_return_conditions() -> None:
     """Check the shared source and references, not identity or agent judgment."""
     _ensure_shared_contracts()
-    source = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    source = "docs/agent/SPEC_PRESERVED_PLANS.md"
     completed = subprocess.run(
         [
             sys.executable,
@@ -1572,8 +1558,8 @@ def check_git_retirement_policy() -> None:
         "`.project-agent-workflow/scripts/retire-merged-worktrees.py",
         "`scripts/retire-merged-worktrees.py",
     ).replace(
-        "`.project-agent-workflow/scripts/manage-plan-worktrees.py",
-        "`scripts/manage-plan-worktrees.py",
+        "`.project-agent-workflow/scripts/manage-task-worktrees.py",
+        "`scripts/manage-task-worktrees.py",
     ).replace(
         "`.project-agent-workflow/scripts/retire-stale-worktree-records.py",
         "`scripts/retire-stale-worktree-records.py",
@@ -1747,7 +1733,7 @@ LOCKED_VALIDATION_ENVIRONMENT_MARKERS = {
         "Run `uv run --locked tests/smoke.sh`.",
         "Run `uv run --locked tests/copier-update.sh`",
     ),
-    "docs/agent/SPEC_PLAN_WORKFLOW.md": (
+    "docs/agent/SPEC_PRESERVED_PLANS.md": (
         "`prepare`, and likewise the explicit `create`, runs `uv sync --locked --no-python-downloads` with the worktree as its working directory",
         "never re-syncs",
         "an explicit `--cache-dir` naming the default user uv cache that `uv --no-config cache dir` reports without `UV_CONFIG_FILE`",
@@ -1771,8 +1757,8 @@ def check_locked_validation_environment() -> None:
     """Root validation runs in the task worktree's own uv-locked environment."""
 
     markers = dict(LOCKED_VALIDATION_ENVIRONMENT_MARKERS)
-    markers["template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"] = markers[
-        "docs/agent/SPEC_PLAN_WORKFLOW.md"
+    markers["template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"] = markers[
+        "docs/agent/SPEC_PRESERVED_PLANS.md"
     ]
     for relative, required in markers.items():
         text = read(relative)
@@ -2713,7 +2699,7 @@ def has_exact_review_continuation_clause(policy: str) -> bool:
 def check_review_continuation_clause(policy: str) -> None:
     if not has_exact_review_continuation_clause(policy):
         fail(
-            "SPEC_PLAN_WORKFLOW.md review-finding budget section does not contain "
+            "SPEC_PRESERVED_PLANS.md review-finding budget section does not contain "
             "the exact one-or-two-review continuation clause"
         )
     old_clause = REVIEW_CONTINUATION_CLAUSE.replace(
@@ -2769,12 +2755,10 @@ def check_owner_resolution_boundary() -> None:
     )
     for relative in (
         "AGENTS.md", "template/.project-agent-workflow/AGENTS.md.jinja",
-        "docs/agent/SPEC_PLAN_WORKFLOW.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
         "references/orchestration.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         policy = read(relative)
         for marker in (
@@ -2785,8 +2769,8 @@ def check_owner_resolution_boundary() -> None:
             if marker not in policy:
                 fail(f"{relative} missing standing-authorization rule: {marker}")
         if relative in {
-            "docs/agent/SPEC_PLAN_WORKFLOW.md",
-            "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+            "docs/agent/SPEC_PRESERVED_PLANS.md",
+            "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
             "references/orchestration.md",
             "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
         }:
@@ -2813,8 +2797,8 @@ def check_owner_resolution_boundary() -> None:
             fail(f"execution ledger missing owner-resolution refusal: {marker}")
 
     for relative in (
-        "docs/agent/SPEC_PLAN_WORKFLOW.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     ):
         policy = read(relative).lower()
         for marker in (
@@ -2983,7 +2967,7 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         if marker not in agents:
             fail(f"AGENTS.md missing orchestration ownership marker: {marker}")
 
-    plan_workflow = read("docs/agent/SPEC_PLAN_WORKFLOW.md").lower()
+    plan_workflow = read("docs/agent/SPEC_PRESERVED_PLANS.md").lower()
     for marker in (
         "plan admission contract",
         "plan_purpose",
@@ -3017,7 +3001,7 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         "security-boundary change is not an independent repair",
     ):
         if marker not in plan_workflow:
-            fail(f"SPEC_PLAN_WORKFLOW.md missing independent-repair marker: {marker}")
+            fail(f"SPEC_PRESERVED_PLANS.md missing independent-repair marker: {marker}")
     check_review_continuation_clause(plan_workflow)
 
     diagnosis_fixture = json.loads(

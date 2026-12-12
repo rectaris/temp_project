@@ -389,7 +389,7 @@ class PythonLintTest(unittest.TestCase):
         allowed = self.base / f"managed-{generated}"
         allowed.mkdir(mode=0o700)
         target = allowed / "lint-task"
-        manager = ROOT / "scripts/manage-plan-worktrees.py"
+        manager = ROOT / "scripts/manage-task-worktrees.py"
         prepared = subprocess.run(
             [
                 sys.executable, str(manager), "prepare", "--direct-task", "lint-fixture",

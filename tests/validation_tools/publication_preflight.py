@@ -181,7 +181,7 @@ class PublicationPreflightTest(unittest.TestCase):
         allowed = self.base / ("managed-cli-" + suffix)
         allowed.mkdir(mode=0o700)
         target = allowed / "task"
-        manager = ROOT / "scripts/manage-plan-worktrees.py"
+        manager = ROOT / "scripts/manage-task-worktrees.py"
         arguments = ["--direct-task", "publication-boundary", "--owner-id", "publication-boundary-test",
                      "--allowed-root", str(allowed)]
         prepared = subprocess.run(

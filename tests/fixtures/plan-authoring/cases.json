@@ -97,7 +97,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -213,7 +213,7 @@
           "AGENTS.md"
         ],
         "required_specs": [
-          "docs/agent/SPEC_PLAN_WORKFLOW.md"
+          "docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "tests/smoke.sh"
@@ -322,7 +322,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -452,7 +452,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -577,7 +577,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -709,7 +709,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -830,7 +830,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -952,7 +952,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -1073,7 +1073,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -1189,7 +1189,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -1305,7 +1305,7 @@
           "AGENTS.md"
         ],
         "required_specs": [
-          "docs/agent/SPEC_PLAN_WORKFLOW.md"
+          "docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "tests/smoke.sh"
@@ -1410,7 +1410,7 @@
           "AGENTS.md"
         ],
         "required_specs": [
-          "docs/agent/SPEC_PLAN_WORKFLOW.md"
+          "docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "tests/smoke.sh"
@@ -1520,7 +1520,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"
@@ -1641,7 +1641,7 @@
           "config/loader.json"
         ],
         "required_specs": [
-          ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+          ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ],
         "validation": [
           "git diff --check"

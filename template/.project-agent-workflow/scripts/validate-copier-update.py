@@ -34,6 +34,19 @@ ALLOWED_TRACKED_DELETIONS = {
     # legacy-bridge verification requires the managed formatter to exist
     # for v0-adopted projects with preserved open plans.
     ".agents/skills/plan-archive/SKILL.md",
+    # Managed sequential plan-execution chain retired in stage D-4
+    # (#136): its migration script and the orchestrator skill are
+    # deleted from generated projects by a Copier update to this
+    # template. The worker profile is not listed here: agent profiles
+    # are project-customizable, so its deletion is classified by
+    # pre-update content in RETIRED_AGENT_PROFILE_DELETIONS below.
+    ".agents/skills/sequential-plan-orchestrator/SKILL.md",
+    ".project-agent-workflow/scripts/migrate-sequential-plan-worker.py",
+    ".project-agent-workflow/scripts/orca-coordinator.py",
+    ".github/hooks/plan-lifecycle.json",
+    ".project-agent-workflow/scripts/manage-plan-worktrees.py",
+    ".project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
+    ".project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml",
     ".project-agent-workflow/scripts/create-plan.sh",
     ".project-agent-workflow/scripts/next-plan-id.sh",
     ".project-agent-workflow/scripts/plan_overview.py",
@@ -127,6 +140,62 @@ RETIRED_SCAFFOLD_DELETIONS = {
         }
     ),
 }
+
+# Retired agent profile (stage D-4, #136): the template shipped
+# sequential_plan_worker.toml until stage D-4 removed it, and a Copier
+# update deletes the file from generated projects even though agent
+# profiles are project-customizable content (copier.yml's
+# _skip_if_exists does not stop the deletion). An exact-path allowlist
+# would bless the loss of a customized profile, so — like the retired
+# scaffolds above — a tracked deletion at this path is accepted only
+# when the pre-update HEAD blob hashes to one of the known shipped
+# contents (SHA-256 over the blob bytes, enumerated mechanically from
+# every release tag that shipped the file). Any other content,
+# customized or updater-transformed, is rejected as unrecognized, and
+# an unreadable HEAD blob fails closed.
+RETIRED_AGENT_PROFILE_DELETIONS = {
+    ".codex/agents/sequential_plan_worker.toml": frozenset(
+        {
+            "6011c848311f59e18a37f511af8620cc025e8cad72a54fc767a83dd8da7837d1",
+            "744ed4f634e13ec1de27076dfa9f12411a8b01ff56ba27cfbc5151086fbe1ccb",
+            "dc6538bcdb23421a76adc6d59b8f3d699eec50a28a8997368a695568025603b9",
+            "f4d370f20e5fc622ff5067674a8d2f06e57ccb72f7f5701a657b21509e6edef7",
+        }
+    ),
+}
+
+# The pre-split workflow specification, retired by the D-4 split into
+# SPEC_PRESERVED_PLANS.md. The B5 update rehearsal showed that Copier
+# deletes a locally modified copy without a conflict, so — like the
+# retired scaffolds and profile above — the deletion is accepted only
+# when the pre-update HEAD blob hashes to one of the known shipped
+# contents (SHA-256 over the blob bytes, enumerated mechanically from
+# every release tag that shipped the file). A downstream project that
+# customized its workflow specification is rejected instead of losing
+# its customizations silently, and an unreadable HEAD blob fails
+# closed.
+RETIRED_SPEC_DELETIONS = {
+    ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md": frozenset(
+        {
+            "0220ebe884ad05d91fdbec977e3a970bd29ccf014bde2a71480a3005973606b5",
+            "221e8089b6ee3816b38f8dd396adfafdf40e1a10e7de03f3c4e34526bb9d46c6",
+            "36e903ba5308b3d23a890de5524615ab109e1251922b7cbd3b5f16d048f35a46",
+            "79cc3743cca15b2409bf74625dd17ce6ecd5a8f10e9fa43ac6047c117d8f9012",
+            "9578925dcc97fddbee2ae1327c0b9c05981e127b5004ff5aa6ab5e91d4d18c26",
+            "9bf0ecc2911e6e9e29c71f30d85829dbe452040ce9178adb396dc1ec3419ce87",
+            "ba083eeef42d9be2a851df6dcd25cf95156736a10272d822c431123f2e36f4e3",
+            "e935d6cac1e3abe29a896a9395e95dd863cf7b2eb93fadf539c822636adc0edb",
+        }
+    ),
+}
+# Every deletion classified by pre-update content rather than by path
+# alone: the retired plan scaffolds, the retired agent profile,
+# and the retired workflow specification.
+CONTENT_CLASSIFIED_DELETIONS = {
+    **RETIRED_SCAFFOLD_DELETIONS,
+    **RETIRED_AGENT_PROFILE_DELETIONS,
+    **RETIRED_SPEC_DELETIONS,
+}
 NON_REPOSITORY_DIAGNOSIS = (
     b"fatal: not a git repository (or any of the parent directories): .git\n"
 )
@@ -138,7 +207,7 @@ FILESYSTEM_BOUNDARY_SUFFIX = (
     b"(GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
 )
 OWNERSHIP_PATH = ".project-agent-workflow/ownership.yaml"
-CURRENT_OWNERSHIP_SHA256 = "d1636ee986e7f2f1272a3462c6661603a006b38ab6e61f3fdeaa7ab56c505208"
+CURRENT_OWNERSHIP_SHA256 = "b874598cfab61eb7d5b830d5432d7a708e0be1e41d07c255900292c19f3c9275"
 OWNERSHIP_MAX_BYTES = 64 * 1024
 JAPANESE_ROUTING_PATH = ".agents/skills/natural-japanese/SKILL.md"
 JAPANESE_ROUTING_LINES = frozenset(
@@ -175,8 +244,6 @@ def markdown_indentation(line: str) -> tuple[int, str]:
         )
         index += 1
     return columns, line[index:]
-LEGACY_SEQUENTIAL_WORKER_SHA256 = "744ed4f634e13ec1de27076dfa9f12411a8b01ff56ba27cfbc5151086fbe1ccb"
-READ_ONLY_SEQUENTIAL_WORKER_SHA256 = "f4d370f20e5fc622ff5067674a8d2f06e57ccb72f7f5701a657b21509e6edef7"
 SEEDED_AGENT_PROFILES = {
     "change_reviewer": ("gpt-5.6-sol", "high"),
     "docs_researcher": ("gpt-5.6-luna", "medium"),
@@ -184,7 +251,6 @@ SEEDED_AGENT_PROFILES = {
     "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
     "repo_explorer": ("gpt-5.6-luna", "low"),
     "scoped_worker": ("gpt-5.6-terra", "medium"),
-    "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
 }
 # A declared retired model is not a project choice. Its successor may replace
 # it, a declared reasoning effort must survive, and an absent effort may appear
@@ -288,8 +354,8 @@ def _inspect_git_root(repository: Path, *, initial_copy: bool = False) -> bool:
     return True
 
 
-def retired_scaffold_deletion_is_known(repository: Path, path: str) -> bool:
-    """Whether a deleted scaffold's pre-update bytes are a shipped variant.
+def content_classified_deletion_is_known(repository: Path, path: str) -> bool:
+    """Whether a content-classified deletion's pre-update bytes are shipped.
 
     The update wrapper requires a clean worktree before Copier starts, so
     the committed HEAD blob is the pre-update content. A blob that cannot
@@ -300,10 +366,10 @@ def retired_scaffold_deletion_is_known(repository: Path, path: str) -> bool:
     if blob.returncode != 0:
         diagnosis = blob.stderr.decode("utf-8", errors="replace").strip()
         raise UpdateValidationError(
-            f"could not read the pre-update content of retired scaffold {path}: "
+            f"could not read the pre-update content of retired file {path}: "
             + (diagnosis or f"git exited {blob.returncode}")
         )
-    return hashlib.sha256(blob.stdout).hexdigest() in RETIRED_SCAFFOLD_DELETIONS[path]
+    return hashlib.sha256(blob.stdout).hexdigest() in CONTENT_CLASSIFIED_DELETIONS[path]
 
 
 def classify_tracked_deletion(repository: Path, path: str) -> bool:
@@ -311,8 +377,8 @@ def classify_tracked_deletion(repository: Path, path: str) -> bool:
 
     if path in ALLOWED_TRACKED_DELETIONS:
         return True
-    if path in RETIRED_SCAFFOLD_DELETIONS:
-        return retired_scaffold_deletion_is_known(repository, path)
+    if path in CONTENT_CLASSIFIED_DELETIONS:
+        return content_classified_deletion_is_known(repository, path)
     return False
 
 
@@ -352,15 +418,15 @@ def inspect_git(repository: Path, *, initial_copy: bool = False) -> bool:
     for path in sorted(deleted):
         if path in ALLOWED_TRACKED_DELETIONS:
             continue
-        if path in RETIRED_SCAFFOLD_DELETIONS:
-            if retired_scaffold_deletion_is_known(repository, path):
+        if path in CONTENT_CLASSIFIED_DELETIONS:
+            if content_classified_deletion_is_known(repository, path):
                 continue
             unrecognized.append(path)
             continue
         unclassified.append(path)
     if unrecognized:
         raise UpdateValidationError(
-            "Copier update deleted retired plan scaffold paths whose "
+            "Copier update deleted retired paths whose "
             "pre-update content is not a known shipped variant: "
             + ", ".join(unrecognized)
             + ". The content is unrecognized, so the validator cannot prove "
@@ -606,14 +672,6 @@ def validate_agent_profile_bytes(
 
 
 def validate_agent_profile_transition(path: str, before: bytes, after: bytes) -> None:
-    if path == ".codex/agents/sequential_plan_worker.toml":
-        before_digest = hashlib.sha256(before).hexdigest()
-        after_digest = hashlib.sha256(after).hexdigest()
-        if (
-            before_digest == LEGACY_SEQUENTIAL_WORKER_SHA256
-            and after_digest == READ_ONLY_SEQUENTIAL_WORKER_SHA256
-        ):
-            return
     try:
         before_text = before.decode("utf-8")
         after_text = after.decode("utf-8")

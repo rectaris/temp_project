@@ -110,23 +110,6 @@ def normalized_template_core(path: str) -> str:
     )
 
 
-def require_sequential_worker() -> None:
-    path = ROOT / "template/.codex/agents/sequential_plan_worker.toml"
-    text = path.read_text(encoding="utf-8")
-    required = (
-        'name = "sequential_plan_worker"',
-        'model = "gpt-5.6-terra"',
-        'model_reasoning_effort = "medium"',
-        'sandbox_mode = "read-only"',
-        "Do not process the next active plan",
-        "Do not spawn descendant agents",
-        "Do not edit the assigned plan's status",
-        "Do not commit changes",
-        ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py run <plan>",
-    )
-    for marker in required:
-        if marker not in text:
-            fail(f"sequential worker missing required contract: {marker}")
 
 
 def require_spark_named_only_as_retired(relative: str, text: str) -> None:
@@ -146,7 +129,6 @@ def require_agent_model_profiles() -> None:
         "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
         "repo_explorer": ("gpt-5.6-luna", "low"),
         "scoped_worker": ("gpt-5.6-terra", "medium"),
-        "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
     }
     for name, (model, effort) in expected.items():
         text = read(f"template/.codex/agents/{name}.toml")
@@ -194,7 +176,7 @@ def require_evidence_synthesizer() -> None:
 def require_orchestration_policy_markers() -> None:
     template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md").lower()
     template_agents = read("template/.project-agent-workflow/AGENTS.md.jinja").lower()
-    template_plan_workflow = read("template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md").lower()
+    template_plan_workflow = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md").lower()
     root_orchestration = read("references/orchestration.md").lower()
     shared_markers = (
         "per-task user instruction",
@@ -362,7 +344,7 @@ def require_orchestration_policy_markers() -> None:
         "owner_continuation_authorization",
     ):
         if marker not in template_plan_workflow:
-            fail(f"template SPEC_PLAN_WORKFLOW missing independent-repair marker: {marker}")
+            fail(f"template SPEC_PRESERVED_PLANS missing independent-repair marker: {marker}")
     for marker in (
         "per-task user instruction",
         "without waiting for a per-task user instruction",
@@ -1450,8 +1432,8 @@ def require_git_retirement_alignment() -> None:
         "`scripts/retire-merged-worktrees.py",
         "`.project-agent-workflow/scripts/retire-merged-worktrees.py",
     ).replace(
-        "`scripts/manage-plan-worktrees.py",
-        "`.project-agent-workflow/scripts/manage-plan-worktrees.py",
+        "`scripts/manage-task-worktrees.py",
+        "`.project-agent-workflow/scripts/manage-task-worktrees.py",
     ).replace(
         "`scripts/retire-stale-worktree-records.py",
         "`.project-agent-workflow/scripts/retire-stale-worktree-records.py",
@@ -1510,8 +1492,8 @@ def require_parent_worktree_alignment() -> None:
         fail("root and generated parallel-session authority differ")
     if (root_group.stat().st_mode & 0o777) != (template_group.stat().st_mode & 0o777):
         fail("root and generated parallel-session authority modes differ")
-    root_cli = ROOT / "scripts/manage-plan-worktrees.py"
-    template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-plan-worktrees.py"
+    root_cli = ROOT / "scripts/manage-task-worktrees.py"
+    template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"
     if root_cli.read_bytes() != template_cli.read_bytes():
         fail("root and generated parent-worktree CLIs differ")
     if (root_cli.stat().st_mode & 0o777) != (template_cli.stat().st_mode & 0o777):
@@ -1530,7 +1512,7 @@ def require_parent_worktree_alignment() -> None:
         "def prepare",
         "select exactly one of a committed active plan or --direct-task",
     ):
-        if marker not in read("scripts/manage-plan-worktrees.py"):
+        if marker not in read("scripts/manage-task-worktrees.py"):
             fail(f"parent-worktree CLI missing safety marker: {marker}")
     guard_text = read("scripts/project_workflow/worktree_guard.py")
     for marker in (
@@ -1558,12 +1540,12 @@ def require_parent_worktree_alignment() -> None:
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
     )
     for marker in (
-        "manage-plan-worktrees.py create",
-        "manage-plan-worktrees.py inspect",
-        "manage-plan-worktrees.py resume",
-        "manage-plan-worktrees.py prepare",
-        "manage-plan-worktrees.py publish",
-        "manage-plan-worktrees.py retire",
+        "manage-task-worktrees.py create",
+        "manage-task-worktrees.py inspect",
+        "manage-task-worktrees.py resume",
+        "manage-task-worktrees.py prepare",
+        "manage-task-worktrees.py publish",
+        "manage-task-worktrees.py retire",
         "--direct-task",
         "does not sandbox an unrestricted parent process",
         "does not isolate host ports",
@@ -1672,9 +1654,6 @@ def require_shared_human_report_boundary() -> None:
 
 
 PLAN_WORKFLOW_ALIGNED_SECTIONS = (
-    "Plan Admission Contract",
-    "Implementation Tiers",
-    "Parallel Execution Groups",
     "Bounded Descope",
     "Review-Finding Budgets",
     "Successor Backlog Deferral",
@@ -1793,8 +1772,8 @@ def plan_workflow_section(text: str, heading: str, source: str) -> str:
 
 
 def require_plan_workflow_alignment() -> None:
-    root_spec = read("docs/agent/SPEC_PLAN_WORKFLOW.md")
-    template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md")
+    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
+    template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
     for heading in PLAN_WORKFLOW_ALIGNED_SECTIONS:
         root_section = plan_workflow_section(root_spec, heading, "root plan-workflow specification")
         template_section = plan_workflow_section(
@@ -1900,18 +1879,6 @@ def require_plan_admission_alignment() -> None:
     if (seed["owner_instruction"] is not None or seed["owner_source"] is not None
             or seed["controller_adoption_commit"] is not None or seed["historical_references"] != []):
         fail("generated execution policy must carry no foreign owner authorization or history")
-    for relative in (
-        ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
-    ):
-        skill = read(relative).lower()
-        for marker in (
-            "at most two independent review events",
-            "one bounded rereview",
-            "after one rejected correction",
-        ):
-            if marker not in skill:
-                fail(f"{relative} missing review-limit marker: {marker}")
 
 
 def require_sandboxed_plan_worker_alignment() -> None:
@@ -1993,20 +1960,9 @@ def require_sandboxed_plan_worker_alignment() -> None:
     ):
         if marker not in template_runner:
             fail(f"sandboxed plan worker missing model fallback marker: {marker}")
-    pairs = (
-        (
-            ".codex/skills/sequential-plan-orchestrator/SKILL.md",
-            "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
-        ),
-    )
-    for root_path, template_path in pairs:
-        template_text = normalized_template_core(template_path)
-        if read(root_path) != template_text:
-            fail(f"sandboxed plan worker orchestration text differs: {root_path} != {template_path}")
     for relative in (
         "template/.project-agent-workflow/AGENTS.md.jinja",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
     ):
         text = read(relative).lower()
         for marker in (
@@ -2021,42 +1977,6 @@ def require_sandboxed_plan_worker_alignment() -> None:
     copier_plan_alignment.require_plan_validation_witness_alignment(read, fail)
 
 
-def require_orca_coordinator_alignment() -> None:
-    root_bridge = ROOT / "scripts/orca-coordinator.py"
-    template_bridge = (
-        ROOT / "template/.project-agent-workflow/scripts/orca-coordinator.py"
-    )
-    if root_bridge.read_bytes() != template_bridge.read_bytes():
-        fail("Orca coordinator root/template scripts differ")
-    root_mode = root_bridge.stat().st_mode & 0o777
-    template_mode = template_bridge.stat().st_mode & 0o777
-    if root_mode != template_mode:
-        fail("Orca coordinator root/template script modes differ")
-    if root_mode & 0o111 == 0:
-        fail("Orca coordinator scripts must be executable")
-    bridge = root_bridge.read_text(encoding="utf-8")
-    for marker in (
-        '"ensure-worker"',
-        '"worker-entry"',
-        "shlex.join(entry)",
-        "verified_member(",
-        "require_member_worktree(",
-        '"terminal_creation_unverified"',
-        "subprocess.run(command, check=False, cwd=worktree)",
-    ):
-        if marker not in bridge:
-            fail(f"Orca coordinator bridge missing safety marker: {marker}")
-    root_policy = read("references/orchestration.md")
-    generated_policy = read(
-        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-    )
-    root_marker = "optional `scripts/orca-coordinator.py ensure-worker` bridge"
-    generated_marker = (
-        "optional `.project-agent-workflow/scripts/orca-coordinator.py "
-        "ensure-worker` bridge"
-    )
-    if root_marker not in root_policy or generated_marker not in generated_policy:
-        fail("Orca coordinator policy markers are not aligned")
 
 
 def run_hook_payload(script_path: str, run_id: str, payload: dict[str, Any], cwd: Path) -> dict[str, Any]:
@@ -2293,7 +2213,6 @@ def require_update_boundaries(copier_yml: str) -> None:
         "version: v1.2.2",
         "scripts/validate-copier-update.py",
         "version: v1.4.2",
-        "scripts/migrate-sequential-plan-worker.py",
         'when: "[[ _stage == \'before\' ]]"',
         'when: "[[ _stage == \'after\' ]]"',
     )
@@ -2978,8 +2897,7 @@ def require_plan_standing_authorization_alignment() -> None:
     for relative in (
         "template/.project-agent-workflow/AGENTS.md.jinja",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
-        "template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     ):
         text = read(relative)
         for marker in ("`standing_continuation_authorization`", "verbatim words", "infer"):
@@ -3000,7 +2918,7 @@ def require_plan_standing_authorization_alignment() -> None:
         if marker not in read(relative):
             fail(f"{relative} missing plan-recorded standing authorization support: {marker}")
     for relative in (
-        "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
     ):
         for marker in (
@@ -3149,12 +3067,11 @@ def load_script_module(name: str, path: Path) -> Any:
     return module
 
 
-def require_retired_model_transition_alignment(validator_path: Path, migration_path: Path) -> None:
+def require_retired_model_transition_alignment(validator_path: Path) -> None:
     validator = load_script_module("copier_template_update_validator", validator_path)
     updater = load_script_module(
         "copier_template_profile_updater", ROOT / "scripts/update_agent_model_profiles.py"
     )
-    migration = load_script_module("copier_template_worker_migration", migration_path)
     if validator.SEEDED_AGENT_PROFILES != updater.PROFILES:
         fail("Copier update validator seeded profiles differ from the profile updater")
     if (validator.RETIRED_AGENT_MODEL, validator.RETIRED_AGENT_MODEL_REPLACEMENT) != (
@@ -3166,18 +3083,6 @@ def require_retired_model_transition_alignment(validator_path: Path, migration_p
         fail("retired model line form differs between the updater and the validator")
     if any(model == updater.RETIRED_MODEL for model, _ in updater.PROFILES.values()):
         fail("a seeded agent profile still selects the retired model")
-    legacy_digest = hashlib.sha256(migration.LEGACY_PROFILE.encode("utf-8")).hexdigest()
-    read_only_digest = hashlib.sha256(migration.READ_ONLY_PROFILE.encode("utf-8")).hexdigest()
-    if not (
-        validator.LEGACY_SEQUENTIAL_WORKER_SHA256
-        == updater.LEGACY_SEQUENTIAL_WORKER_SHA256
-        == legacy_digest
-    ):
-        fail("legacy sequential worker digest differs from the migration input")
-    if validator.READ_ONLY_SEQUENTIAL_WORKER_SHA256 != read_only_digest:
-        fail("read-only sequential worker digest differs from the migration output")
-    if migration.READ_ONLY_PROFILE != read("template/.codex/agents/sequential_plan_worker.toml"):
-        fail("sequential worker migration output differs from the seeded read-only profile")
 
 
 def require_copier_documentation_contract() -> None:
@@ -3235,7 +3140,6 @@ def require_copier_documentation_contract() -> None:
             "the template supplies those two fields only when they are absent",
             "may replace only a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`",
             "keeps a declared `model_reasoning_effort` and supplies `medium` only when the field is absent",
-            "leaves the exact v1.2.1 workspace-write `sequential_plan_worker.toml` for the v1.4.2 migration",
             "preserve every other declared model field, instructions, and every unrelated project-owned field",
         ),
         "template/.project-agent-workflow/docs/agent/SPEC_COPIER_ADOPTION.md": (
@@ -3281,16 +3185,6 @@ def require_copier_documentation_contract() -> None:
         not in source_validator.read_text(encoding="utf-8")
     ):
         fail("Copier update validator ownership digest differs from the current inventory")
-    source_worker_migration = ROOT / "scripts/migrate-sequential-plan-worker.py"
-    generated_worker_migration = (
-        ROOT / "template/.project-agent-workflow/scripts/migrate-sequential-plan-worker.py"
-    )
-    if source_worker_migration.read_bytes() != generated_worker_migration.read_bytes():
-        fail("source and generated sequential worker migrations must be byte-identical")
-    if (source_worker_migration.stat().st_mode & 0o777) != (
-        generated_worker_migration.stat().st_mode & 0o777
-    ):
-        fail("source and generated sequential worker migration modes differ")
 
     wrapper = read("template/.project-agent-workflow/scripts/update-from-copier.sh")
     for marker in (
@@ -3325,7 +3219,7 @@ def require_copier_documentation_contract() -> None:
         if marker not in update_helper:
             fail(f"generated Copier update helper missing marker: {marker}")
 
-    require_retired_model_transition_alignment(source_validator, source_worker_migration)
+    require_retired_model_transition_alignment(source_validator)
 
 
 def workflow_job(text: str, job_name: str) -> str:
@@ -3922,7 +3816,7 @@ def require_completion_gate_distribution() -> None:
 
     for root_path, template_path in (
         (".githooks/pre-commit", "template/.githooks/pre-commit"),
-        (".github/hooks/plan-lifecycle.json", "template/.github/hooks/plan-lifecycle.json"),
+        (".github/hooks/stop-review-gate.json", "template/.github/hooks/stop-review-gate.json"),
     ):
         root_file = ROOT / root_path
         template_file = ROOT / template_path
@@ -3960,7 +3854,7 @@ def require_completion_gate_distribution() -> None:
         if forbidden in hook:
             fail(f"Git pre-commit hook must not perform: {forbidden}")
 
-    copilot_text = read(".github/hooks/plan-lifecycle.json")
+    copilot_text = read(".github/hooks/stop-review-gate.json")
     copilot = json.loads(copilot_text)
     if copilot.get("version") != 1:
         fail("Copilot hook configuration must declare version 1")
@@ -4034,19 +3928,19 @@ def require_completion_gate_distribution() -> None:
         fail("copier.yml must document the manual Git hook activation command after copy")
 
     ownership = read("template/.project-agent-workflow/ownership.yaml")
-    for marker in ("  - .githooks/pre-commit", "  - .github/hooks/plan-lifecycle.json"):
+    for marker in ("  - .githooks/pre-commit", "  - .github/hooks/stop-review-gate.json"):
         if marker not in ownership:
             fail(f"Copier ownership does not reserve the completion-gate surface: {marker.strip()}")
 
-    root_spec = read("docs/agent/SPEC_PLAN_WORKFLOW.md")
-    generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md")
+    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
+    generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
     for marker in (
         "## Completion Gate Boundaries",
         "## Separate Sessions",
         "Ending a conversation turn is not a completion claim",
         "git config core.hooksPath .githooks",
         "git commit --no-verify",
-        "`.github/hooks/plan-lifecycle.json`",
+        "`.github/hooks/stop-review-gate.json`",
         "`subagentStop`",
     ):
         if marker not in root_spec:
@@ -4304,7 +4198,6 @@ def main() -> int:
     if "_copier_answers|to_nice_yaml" not in answers_template:
         fail("answers template must persist _copier_answers for future updates")
 
-    require_sequential_worker()
     require_agent_model_profiles()
     require_fast_scoped_worker()
     require_evidence_synthesizer()
@@ -4326,7 +4219,6 @@ def main() -> int:
     require_active_index_grammar_alignment()
     require_plan_admission_alignment()
     require_sandboxed_plan_worker_alignment()
-    require_orca_coordinator_alignment()
     require_hook_logging_parity()
     require_root_pre_tool_hardening()
     require_plan_standing_authorization_alignment()

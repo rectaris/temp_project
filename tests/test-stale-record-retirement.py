@@ -672,7 +672,7 @@ class RetiredVisibilityTest(unittest.TestCase):
         self.assertEqual(guard.retired_record_paths(), [])
 
     def test_both_creation_paths_refuse_a_retired_task(self) -> None:
-        manager = (ROOT / "scripts/manage-plan-worktrees.py").read_text(encoding="utf-8")
+        manager = (ROOT / "scripts/manage-task-worktrees.py").read_text(encoding="utf-8")
         self.assertEqual(manager.count("reject_retired_record(paths)"), 2)
         self.assertIn("retired as unreachable", manager)
 
@@ -714,7 +714,7 @@ class RetiredVisibilityTest(unittest.TestCase):
         self.assertIn("retired as unreachable", message)
         self.assertIn("retired", message)
         self.assertNotIn("publish", message)
-        self.assertNotIn("manage-plan-worktrees.py retire", message)
+        self.assertNotIn("manage-task-worktrees.py retire", message)
 
     def test_the_stop_gate_still_names_publish_for_a_live_record(self) -> None:
         message = self.gate_message(self.entry())

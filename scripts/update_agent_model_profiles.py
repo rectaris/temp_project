@@ -20,7 +20,6 @@ PROFILES = {
     "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
     "repo_explorer": ("gpt-5.6-luna", "low"),
     "scoped_worker": ("gpt-5.6-terra", "medium"),
-    "sequential_plan_worker": ("gpt-5.6-terra", "medium"),
 }
 
 # A retired model is no longer a project choice: Codex no longer serves it, so a
@@ -33,11 +32,6 @@ RETIRED_MODEL_LINE = re.compile(
     r"(?P<quote>[\"'])gpt-5\.3-codex-spark(?P=quote)"
     r"(?P<suffix>[ \t]*(?:#.*)?)$"
 )
-# The exact v1.2.1 workspace-write sequential worker. Its v1.4.2 migration
-# replaces the whole profile with the read-only contract only while these bytes
-# are intact, so this task leaves that input for the migration.
-LEGACY_SEQUENTIAL_WORKER_SHA256 = "744ed4f634e13ec1de27076dfa9f12411a8b01ff56ba27cfbc5151086fbe1ccb"
-
 PROFILE_FIELDS = ("model", "model_reasoning_effort", "name", "description")
 FIELD_PATTERNS = {
     field: re.compile(
@@ -247,11 +241,6 @@ def normalize_destination(destination: Path, *, check: bool = False) -> list[Pat
             raise ProfileError(f"agent profile resolves outside the destination: {relative}")
         with path.open("r", encoding="utf-8", newline="") as handle:
             original = handle.read()
-        if (
-            name == "sequential_plan_worker"
-            and hashlib.sha256(original.encode("utf-8")).hexdigest() == LEGACY_SEQUENTIAL_WORKER_SHA256
-        ):
-            continue
         try:
             rendered = render_profile(original, model, effort)
         except ProfileError as exc:

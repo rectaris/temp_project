@@ -30,7 +30,7 @@ def _adopted_core_differs(core_path: Path) -> bool:
     """Whether the filesystem core differs from the adopted controller bytes.
 
     Callers that execute this wrapper from the adoption pin (for example
-    manage-plan-worktrees.py and restructure-plan.py) authenticate the
+    manage-task-worktrees.py and restructure-plan.py) authenticate the
     wrapper's Git bytes before running them, and executing the wrapper
     immediately loads the adjacent core. When this checkout's wrapper is
     byte-identical to the adopted one, the core must be identical to the
@@ -330,6 +330,7 @@ reject_unassigned_verification = _EXECUTION_STATE_CORE.reject_unassigned_verific
 plan_list_field = _EXECUTION_STATE_CORE.plan_list_field
 plan_write_scope = _EXECUTION_STATE_CORE.plan_write_scope
 applicable_specification_digests = _EXECUTION_STATE_CORE.applicable_specification_digests
+resolve_specification_path = _EXECUTION_STATE_CORE.resolve_specification_path
 review_candidate_identity_digest = _EXECUTION_STATE_CORE.review_candidate_identity_digest
 review_route_manifest_digest = _EXECUTION_STATE_CORE.review_route_manifest_digest
 recorded_lifecycle_path = _EXECUTION_STATE_CORE.recorded_lifecycle_path
@@ -550,9 +551,47 @@ def addition_git_entry(root: Path, commit: str, path: str) -> bytes:
     return git_output(root, "ls-tree", "-z", commit, "--", path)
 
 
+def addition_commit_spelling(root: Path, commit: str, relative: str) -> str:
+    # The workflow specification was renamed in #136 D-4 B5
+    # (SPEC_PLAN_WORKFLOW.md -> SPEC_PRESERVED_PLANS.md). A preserved
+    # plan declares the spelling of its era; resolve the entry to the
+    # spelling the given commit actually contains, never rewriting the
+    # plan bytes. Any other entry, and a declared spelling the commit
+    # does contain, passes through unchanged.
+    if Path(relative).name != "SPEC_PLAN_WORKFLOW.md":
+        return relative
+    if addition_git_entry(root, commit, relative):
+        return relative
+    renamed = relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md"
+    if addition_git_entry(root, commit, renamed):
+        return renamed
+    return relative
+
+
 CLOUD_ADDITION_CORE_PATHS = (
     "scripts/execution-state-core.py",
     "template/.project-agent-workflow/scripts/execution-state-core.py",
+)
+
+# (historical, current) pairs for inventory members renamed after the
+# frozen inventory was accepted: the template worktree manager became
+# manage-task-worktrees.py in stage D-4 (#136). The root manager path
+# needs no pair — the root keeps a compatibility entrypoint there.
+CLOUD_ADDITION_RENAMED_PATHS = (
+    ("template/.project-agent-workflow/scripts/manage-plan-worktrees.py",
+     "template/.project-agent-workflow/scripts/manage-task-worktrees.py"),
+)
+
+# Executable dependencies of pinned inventory members that did not
+# exist when the frozen inventory was accepted: the sandbox runtime
+# the pinned worker loads (extracted in stage D-4 B1x, #136) and the
+# real worktree manager the pinned root entrypoint forwards to (stage
+# D-4 B4). Like the extracted core, they join the effective inventory
+# only for control commits whose tree actually publishes them.
+CLOUD_ADDITION_DERIVED_PATHS = (
+    "scripts/project_workflow/sandbox_runtime.py",
+    "template/.project-agent-workflow/scripts/sandbox_runtime.py",
+    "scripts/manage-task-worktrees.py",
 )
 
 
@@ -565,12 +604,27 @@ def addition_control_paths(root: Path, commit: str) -> set[str]:
     control commits whose tree actually publishes it: a post-extraction
     control commit gets the same executable-dependency pinning the
     combined controller had, while a pre-extraction control commit
-    keeps the exact historical closure.
+    keeps the exact historical closure. The same per-commit derivation
+    covers the stage D-4 worktree-manager rename: a control commit
+    whose tree publishes only the current manager name is pinned under
+    that name, while a tree that still publishes the historical name
+    (or neither) keeps the frozen entry unchanged. Executable
+    dependencies that pinned members acquired after the inventory was
+    accepted (CLOUD_ADDITION_DERIVED_PATHS) join the same way, only
+    for trees that publish them.
     """
     paths = set(CLOUD_ADDITION_CONTROL_PATHS)
     for relative in CLOUD_ADDITION_CORE_PATHS:
         if addition_git_entry(root, commit, relative):
             paths.add(relative)
+    for relative in CLOUD_ADDITION_DERIVED_PATHS:
+        if addition_git_entry(root, commit, relative):
+            paths.add(relative)
+    for historical, current in CLOUD_ADDITION_RENAMED_PATHS:
+        if (not addition_git_entry(root, commit, historical)
+                and addition_git_entry(root, commit, current)):
+            paths.discard(historical)
+            paths.add(current)
     return paths
 
 
@@ -629,9 +683,16 @@ def require_addition_control(proof: dict[str, Any], source: dict[str, Any]) -> N
     # Pin the actual executable and every fixed runtime/validation dependency.
     # Candidate bytes or an unaccepted dependency cannot self-certify admission.
     paths = set(control_paths)
-    paths.update(path for path in addition_plan_list(accepted_plan, "context_files") if path != source["plan_path"])
-    paths.update(path for path in addition_plan_list(accepted_plan, "required_specs") if path != "references/orchestration.md")
-    paths.update(("AGENTS.md", "references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"))
+    paths.update(addition_commit_spelling(root, commit, path)
+                 for path in addition_plan_list(accepted_plan, "context_files") if path != source["plan_path"])
+    paths.update(addition_commit_spelling(root, commit, path)
+                 for path in addition_plan_list(accepted_plan, "required_specs") if path != "references/orchestration.md")
+    # The workflow specification was renamed in #136 D-4 B5; pin the
+    # spelling the control commit actually contains.
+    paths.update(("AGENTS.md", "references/orchestration.md",
+                  "docs/agent/SPEC_PRESERVED_PLANS.md"
+                  if addition_git_entry(root, commit, "docs/agent/SPEC_PRESERVED_PLANS.md")
+                  else "docs/agent/SPEC_PLAN_WORKFLOW.md"))
     script = Path(__file__).resolve()
     if script.read_bytes() != git_output(root, "show", f"{commit}:scripts/plan-execution-state.py"):
         raise StateError("finite admission requires the independently accepted controller bytes")
@@ -845,8 +906,15 @@ def require_addition_runtime_control(state: dict[str, Any], proof: dict[str, Any
     root = repository_root()
     control_paths = addition_control_paths(root, proof["accepted_control"]["commit"])
     paths = control_paths - set(CLOUD_ADDITION_PRODUCT_PATHS)
-    paths.update({"AGENTS.md", "references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md"})
-    paths.update(path for path in plan_list_field(state, "required_specs") if path not in CLOUD_ADDITION_PRODUCT_PATHS)
+    # The workflow specification was renamed in #136 D-4 B5; pin the
+    # spelling the accepted control commit actually contains.
+    paths.update({"AGENTS.md", "references/orchestration.md",
+                  "docs/agent/SPEC_PRESERVED_PLANS.md"
+                  if addition_git_entry(root, proof["accepted_control"]["commit"],
+                                        "docs/agent/SPEC_PRESERVED_PLANS.md")
+                  else "docs/agent/SPEC_PLAN_WORKFLOW.md"})
+    paths.update(addition_commit_spelling(root, proof["accepted_control"]["commit"], path)
+                 for path in plan_list_field(state, "required_specs") if path not in CLOUD_ADDITION_PRODUCT_PATHS)
     entries = git_output(root, "ls-tree", "-r", "-z", proof["accepted_control"]["commit"], "--", *sorted(paths))
     expected = {}
     for entry in entries.split(b"\0"):

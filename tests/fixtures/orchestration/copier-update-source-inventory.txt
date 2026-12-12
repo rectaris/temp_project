@@ -1,5 +1,4 @@
 copier.yml
-scripts/migrate-sequential-plan-worker.py
 scripts/snapshot-validation-witness-provenance.py
 scripts/update_agent_model_profiles.py
 scripts/normalize_generated_modes.py
@@ -18,18 +17,18 @@ docs/agent/harness-instructions.json
 template/AGENTS.md.jinja
 template/README.md.jinja
 template/.githooks/pre-commit
-template/.github/hooks/plan-lifecycle.json
+template/.github/hooks/stop-review-gate.json
 template/.github/workflows/project-agent-workflow.yml
 template/.project-agent-workflow/scripts/lint-python.py
 template/.project-agent-workflow/scripts/compare-harness-runs.py
 template/.project-agent-workflow/scripts/import-codex-transcript.py
 template/.project-agent-workflow/scripts/plan-execution-state.py
 template/.project-agent-workflow/scripts/parallel-plan-state.py
-template/.project-agent-workflow/scripts/manage-plan-worktrees.py
+template/.project-agent-workflow/scripts/manage-task-worktrees.py
 template/docs/agent/delegation-policy.json.jinja
 template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py
 template/.project-agent-workflow/hooks/semantic_guard_advisory.py
-template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md
+template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md
 template/.project-agent-workflow/docs/agent/SPEC_HARNESS_EVALUATION.md
 template/.project-agent-workflow/docs/agent/harness-instructions.json
 template/.project-agent-workflow/tools/python-quality/requirements.txt
@@ -43,7 +42,6 @@ template/.project-agent-workflow/docs/agent/SPEC_JAPANESE_TECH_WRITING.md
 template/.project-agent-workflow/docs/agent/SPEC_SKILL_AUTHORING.md
 template/.project-agent-workflow/scripts/run-copier-update.sh
 template/.project-agent-workflow/scripts/update-from-copier.sh
-template/.project-agent-workflow/scripts/migrate-sequential-plan-worker.py
 template/.project-agent-workflow/scripts/validate-copier-update.py
 template/.project-agent-workflow/docs/agent/SPEC_SECURITY.md
 template/.project-agent-workflow/scripts/check-external-service-policy.py
@@ -89,7 +87,6 @@ template/.project-agent-workflow/skills/verify-copier-update/SKILL.md
 template/.project-agent-workflow/skills/verify-copier-update/agents/openai.yaml
 template/.project-agent-workflow/skills/verify-copier-update/references/verification-contract.md
 template/.project-agent-workflow/skills/verify-copier-update/scripts/verify-copier-update.py
-template/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md
 template/.project-agent-workflow/skills/graph-memory/SKILL.md
 template/.project-agent-workflow/skills/linear-ops/SKILL.md
 template/.project-agent-workflow/skills/mcp-ops/SKILL.md

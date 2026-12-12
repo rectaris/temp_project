@@ -3884,9 +3884,22 @@ def plan_write_scope(state: dict[str, Any]) -> list[str]:
     return plan_list_field(state, "write_scope")
 
 
+def resolve_specification_path(root: Path, relative: str) -> str:
+    # SPEC_PLAN_WORKFLOW.md is a permanent alias of SPEC_PRESERVED_PLANS.md
+    # (#136 D-4 B5): a preserved plan declares the name its era shipped,
+    # while the tree carries the current name. Only this pair resolves,
+    # and only when the declared spelling is absent from the tree.
+    if Path(relative).name == "SPEC_PLAN_WORKFLOW.md" and not (root / relative).is_file():
+        renamed = relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md"
+        if (root / renamed).is_file():
+            return renamed
+    return relative
+
+
 def applicable_specification_digests(state: dict[str, Any]) -> list[str]:
     root = repository_root()
-    return [file_digest(root / path) for path in plan_list_field(state, "required_specs")]
+    return [file_digest(root / resolve_specification_path(root, path))
+            for path in plan_list_field(state, "required_specs")]
 
 
 def review_candidate_identity_digest(
@@ -5551,16 +5564,41 @@ def necessity_parent_timeout_reference(
         raise StateError(str(exc)) from exc
     adopted = child["execution_policy"]["value"]["controller_adoption_commit"]
     specifications = plan_list_field(source, "required_specs")
-    workflow = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
-                else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
-    if workflow not in specifications:
-        specifications.append(workflow)
+    prefix = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+              else "")
+    # The workflow specification was renamed (SPEC_PLAN_WORKFLOW.md ->
+    # SPEC_PRESERVED_PLANS.md, #136 D-4 B5); the two spellings name one
+    # specification across the rename, so each commit is read under
+    # whichever spelling it contains.
+    workflow_names = {prefix + "docs/agent/SPEC_PLAN_WORKFLOW.md",
+                      prefix + "docs/agent/SPEC_PRESERVED_PLANS.md"}
+
+    def specification_bytes(head: str, relative: str) -> bytes | None:
+        try:
+            return git_output(root, "show", f"{head}:{relative}")
+        except StateError:
+            return None
+
+    def workflow_bytes(head: str) -> bytes | None:
+        for relative in sorted(workflow_names):
+            content = specification_bytes(head, relative)
+            if content is not None:
+                return content
+        return None
+
+    if not workflow_names.intersection(specifications):
+        specifications.append(prefix + "docs/agent/SPEC_PRESERVED_PLANS.md")
     for relative in specifications:
+        if relative in workflow_names:
+            old = workflow_bytes(source["source_head"])
+            new = workflow_bytes(child["source_head"])
+            if old is None or new is None or (
+                    old != new and workflow_bytes(adopted) != new):
+                raise StateError("parent timeout changed a protected required specification: " + relative)
+            continue
         old = git_output(root, "show", f"{source['source_head']}:{relative}")
         new = git_output(root, "show", f"{child['source_head']}:{relative}")
-        if old != new and (relative not in {"docs/agent/SPEC_PLAN_WORKFLOW.md",
-                ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"}
-                or git_output(root, "show", f"{adopted}:{relative}") != new):
+        if old != new:
             raise StateError("parent timeout changed a protected required specification: " + relative)
     return value
 

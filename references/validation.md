@@ -41,7 +41,7 @@ Run the declared root validation commands unchanged inside the task worktree's
 own environment, through `uv run --locked` or an activated `.venv` of that
 worktree. Never borrow another checkout's environment, for example by putting
 the main checkout's `.venv/bin` on `PATH`, because its packages need not match
-this worktree's `uv.lock`. `scripts/manage-plan-worktrees.py prepare` creates
+this worktree's `uv.lock`. `scripts/manage-task-worktrees.py prepare` creates
 the environment of a new task worktree that carries both `pyproject.toml` and
 `uv.lock` with `uv sync --locked --no-python-downloads`, pinned to the default
 user uv cache through an explicit `--cache-dir`. A failed sync makes

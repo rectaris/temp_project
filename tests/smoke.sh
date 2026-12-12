@@ -232,13 +232,13 @@ assert_generated_inventory() {
 assert_generated_hook_surfaces() {
   out=$1
   hook="$out/.githooks/pre-commit"
-  copilot="$out/.github/hooks/plan-lifecycle.json"
+  copilot="$out/.github/hooks/stop-review-gate.json"
   if [ ! -x "$hook" ]; then
     echo "generated project is missing an executable pre-commit hook: $out" >&2
     exit 1
   fi
   cmp "$root/template/.githooks/pre-commit" "$hook"
-  cmp "$root/template/.github/hooks/plan-lifecycle.json" "$copilot"
+  cmp "$root/template/.github/hooks/stop-review-gate.json" "$copilot"
   grep -q '.project-agent-workflow/hooks/stop_review_gate.py' "$copilot"
   grep -q 'agentStop' "$copilot"
   if grep -q 'subagentStop' "$copilot"; then
@@ -1421,9 +1421,8 @@ rm "$tmp/typescript/$bad_plan"
 test -f "$tmp/typescript/.codex/agents/repo_explorer.toml"
 test -f "$tmp/typescript/.codex/agents/evidence_synthesizer.toml"
 test -f "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
-test -f "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-test -f "$tmp/typescript/.project-agent-workflow/scripts/manage-plan-worktrees.py"
+test -f "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.py"
 test -f "$root/tests/fixtures/orchestration/worker-contract-evidence.json"
 grep -q '"suite": "worker-execution-contract-integration"' "$root/tests/fixtures/orchestration/worker-contract-evidence.json"
 test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-scenarios.json"
@@ -1434,11 +1433,11 @@ test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-evidence.j
 test -x "$root/scripts/run-sandboxed-plan-worker.py"
 test -x "$root/template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 test -x "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-test -x "$root/scripts/manage-plan-worktrees.py"
-test -x "$root/template/.project-agent-workflow/scripts/manage-plan-worktrees.py"
-test -x "$tmp/typescript/.project-agent-workflow/scripts/manage-plan-worktrees.py"
-python3 "$tmp/typescript/.project-agent-workflow/scripts/manage-plan-worktrees.py" --help >/dev/null
-grep -q 'manage-plan-worktrees.py create' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
+test -x "$root/scripts/manage-task-worktrees.py"
+test -x "$root/template/.project-agent-workflow/scripts/manage-task-worktrees.py"
+test -x "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.py"
+python3 "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.py" --help >/dev/null
+grep -q 'manage-task-worktrees.py create' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'remove worktrees or branches' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q '^model = "gpt-5.6-sol"$' "$tmp/typescript/.codex/agents/change_reviewer.toml"
 grep -q '^model_reasoning_effort = "high"$' "$tmp/typescript/.codex/agents/change_reviewer.toml"
@@ -1456,18 +1455,10 @@ grep -q '^model = "gpt-5.6-terra"$' "$tmp/typescript/.codex/agents/fast_scoped_w
 grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q 'Require an explicit write scope and predetermined validation' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q 'Do not commit, tag, push, release' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
-grep -q '^model = "gpt-5.6-terra"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q '^sandbox_mode = "read-only"$' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q 'Do not process the next active plan' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q 'Do not spawn descendant agents' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q "Do not edit the assigned plan's status" "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q 'Do not commit changes' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
-grep -q '.project-agent-workflow/scripts/run-sandboxed-plan-worker.py run <plan>' "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"
 python3 "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py" --help >/dev/null
 grep -q '^DEFAULT_CODEX_MODEL = "gpt-5.6-terra"$' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 if grep -qi 'spark' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py" \
-  "$tmp/typescript/.codex/agents/fast_scoped_worker.toml" "$tmp/typescript/.codex/agents/sequential_plan_worker.toml"; then
+  "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"; then
   echo "generated writable routing or helper profile still selects the retired gpt-5.3-codex-spark" >&2
   exit 1
 fi
@@ -1597,7 +1588,6 @@ grep -q 'main agent owns' "$tmp/typescript/.project-agent-workflow/docs/agent/SP
 grep -q 'non-delegation' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Do not delegate short deterministic commands' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'external writes' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-grep -q 'sequential_plan_worker.*exactly one assigned active plan' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q '.project-agent-workflow/scripts/run-sandboxed-plan-worker.py run' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'primary_invariant' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'exact file paths' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
@@ -1658,8 +1648,6 @@ test -f "$tmp/typescript/.project-agent-workflow/skills/mcp-ops/references/provi
 test -f "$tmp/typescript/.project-agent-workflow/skills/linear-ops/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/graph-memory/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/implementation-guidelines/SKILL.md"
-test -f "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-test -f "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml"
 test -f "$tmp/typescript/.project-agent-workflow/skills/write-for-reader/SKILL.md"
 test -f "$tmp/typescript/.project-agent-workflow/skills/write-for-reader/agents/openai.yaml"
 test -f "$tmp/typescript/.agents/skills/write-for-reader/SKILL.md"
@@ -1693,18 +1681,9 @@ grep -q 'provider, command execution boundary, and credential source' "$tmp/type
 grep -q 'name: linear-ops' "$tmp/typescript/.project-agent-workflow/skills/linear-ops/SKILL.md"
 grep -q 'name: graph-memory' "$tmp/typescript/.project-agent-workflow/skills/graph-memory/SKILL.md"
 grep -q 'name: implementation-guidelines' "$tmp/typescript/.project-agent-workflow/skills/implementation-guidelines/SKILL.md"
-grep -q 'name: sequential-plan-orchestrator' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
 grep -q 'name: write-for-reader' "$tmp/typescript/.project-agent-workflow/skills/write-for-reader/SKILL.md"
 grep -q 'SPEC_USER_COMMUNICATION.md' "$tmp/typescript/.project-agent-workflow/skills/write-for-reader/SKILL.md"
-grep -q 'sequential_plan_worker' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q '.project-agent-workflow/scripts/run-sandboxed-plan-worker.py run' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'gpt-5.6-luna.*max fallback' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'gpt-5.6-terra' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -qi 'admissible implementation slice' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -qi 'state path outside the repository' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'run-sandboxed-plan-worker.py correct' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -q 'run-sandboxed-plan-worker.py validate' "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
-grep -qi 'worker completion receipt' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md" "$tmp/typescript/.project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md"
+grep -qi 'worker completion receipt' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Generic Codex skills: installed by default' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'SPEC_SKILL_AUTHORING.md' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'Union the `required` docs from every matching route' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
@@ -1882,7 +1861,7 @@ grep -q 'SPEC_DECISION_AUDIT.md' "$tmp/typescript/.project-agent-workflow/docs/a
 grep -q 'SPEC_SKILL_AUTHORING.md' "$tmp/typescript/.project-agent-workflow/docs/agent/spec-index.yaml"
 grep -q 'Skill Authoring' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_SKILL_AUTHORING.md"
 grep -q 'Keep `SKILL.md` concise' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_SKILL_AUTHORING.md"
-grep -q 'Decision Audit Preflight' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+grep -q 'Decision Audit Preflight' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
 grep -q 'Run decision audit before creating or materially updating active plans' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'Full decision-audit output does not belong in `docs/plan/active`' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/plan_validation_commands.py"
@@ -1924,7 +1903,7 @@ cat > "$authoring_input" <<'JSON'
   ],
   "context_files": [".project-agent-workflow/docs/agent/SPEC_VALIDATION.md"],
   "target_json": ["config/loader.json"],
-  "required_specs": [".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"],
+  "required_specs": [".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"],
   "validation": ["git diff --check"],
   "acceptance_focus": ["Negative retry counts."],
   "problem": ["The loader accepts a configuration whose retry count is negative."],
@@ -1984,8 +1963,8 @@ if (cd "$tmp/broad" && .project-agent-workflow/scripts/sync-plan-to-linear.sh do
 fi
 grep -q 'check-external-service-policy.py with provider, current-task, target, effect, and confirmation facts' "$tmp/broad-linear.err"
 grep -q 'Plan Validation Commands' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_VALIDATION.md"
-grep -q 'Linear sync dry-run' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
-grep -q 'Machine-readable workflow status' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+grep -q 'Linear sync dry-run' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
+grep -q 'Machine-readable workflow status' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
 grep -q 'Next: .project-agent-workflow/scripts/finalize-active-plan.sh' "$tmp/typescript/.project-agent-workflow/scripts/check-agent-completion.sh"
 grep -q 'generic template script still fails closed' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
 
@@ -2003,7 +1982,7 @@ if (cd "$tmp/typescript" && .project-agent-workflow/scripts/context-compress.sh 
   echo "context-compress.sh accepted validation policy" >&2
   exit 1
 fi
-if (cd "$tmp/typescript" && HEADROOM_DISABLED=1 .project-agent-workflow/scripts/context-compress.sh .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md namespaced-policy >/dev/null 2>&1); then
+if (cd "$tmp/typescript" && HEADROOM_DISABLED=1 .project-agent-workflow/scripts/context-compress.sh .project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md namespaced-policy >/dev/null 2>&1); then
   echo "context-compress.sh accepted namespaced normative policy" >&2
   exit 1
 fi
@@ -2013,8 +1992,6 @@ test ! -e "$tmp/typescript/.agent-logs/namespaced-policy"
 # committed execution group description across its own lint and lifecycle paths.
 test -f "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
 test -x "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
-test -f "$tmp/typescript/.project-agent-workflow/scripts/orca-coordinator.py"
-test -x "$tmp/typescript/.project-agent-workflow/scripts/orca-coordinator.py"
 # Integration owns assembly, publication and member retirement, so the adapter
 # and the live-evidence verifier install alongside the group authority and every
 # lifecycle gate consults the verifier rather than the plan's own manifest.
@@ -2028,8 +2005,7 @@ for parallel_gate in check-agent-completion.sh; do
 done
 grep -q 'under an integration authorization' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'Parallel Session Evidence' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md"
-grep -q 'optional `.project-agent-workflow/scripts/orca-coordinator.py ensure-worker` bridge' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-grep -q 'Parallel Execution Groups' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+grep -q 'Parallel Execution Groups' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
 # The obligation the verifier enforces is private evidence about the project,
 # so the generated project resolves it under the account home rather than
 # inside its own tree, and it installs the transfer that carries the obligation
@@ -2068,7 +2044,7 @@ if (cd "$tmp/typescript" && python3 \
 fi
 grep -q 'transfer requires --source-plan' "$tmp/generated-transfer.err"
 grep -q 'records custody, never completed live acceptance' \
-  "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+  "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
 grep -q 'Do not delegate the live-evidence obligation transfer' \
   "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-execution-groups >/dev/null)

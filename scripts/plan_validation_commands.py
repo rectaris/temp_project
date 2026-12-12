@@ -51,7 +51,6 @@ PYTHON_SCRIPT_ARGUMENTS = {
     "tests/test-sandboxed-plan-worker.py": {()},
     "tests/test-copier-migration.py": {()},
     "tests/test-git-retirement.py": {()},
-    "tests/test-orca-coordinator.py": {()},
     "tests/test-validation-tools.py": {()},
     "tests/test-harness-comparison.py": {(), ("--generated",)},
     "tests/test-harness-profiles.py": {()},

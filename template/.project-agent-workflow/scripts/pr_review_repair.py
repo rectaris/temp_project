@@ -70,7 +70,7 @@ def _support(scripts: Path, *, tool_root: Path, manifest_path: Path, manifest_di
         processes=_load(common / "process_runtime.py", "processes"),
         native=_load(common / "native_review_execution.py", "native"),
         inputs=_load(common / "worker_backends.py", "inputs"),
-        runner=_load(scripts / "run-sandboxed-plan-worker.py", "runner"),
+        runner=_load(common / "sandbox_runtime.py", "runner"),
     )
 
 

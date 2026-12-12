@@ -27,7 +27,7 @@ PRE_TOOL = ROOT / "template/.project-agent-workflow/hooks/pre_tool_hardening_gat
 ROOT_PRE_TOOL = ROOT / ".project-agent-workflow/hooks/pre_tool_hardening_gate.py"
 TOOL_COMMAND_CONTEXT = ROOT / "template/.project-agent-workflow/scripts/tool_command_context.py"
 ROOT_GUARD = ROOT / "scripts/project_workflow/worktree_guard.py"
-ROOT_WORKTREE_MANAGER = ROOT / "scripts/manage-plan-worktrees.py"
+ROOT_WORKTREE_MANAGER = ROOT / "scripts/manage-task-worktrees.py"
 PRE_COMMIT = ROOT / ".githooks/pre-commit"
 TEMPLATE_PRE_COMMIT = ROOT / "template/.githooks/pre-commit"
 STOP_REVIEW = ROOT / "template/.project-agent-workflow/hooks/stop_review_gate.py"
@@ -35,8 +35,8 @@ ROOT_STOP_REVIEW = ROOT / ".project-agent-workflow/hooks/stop_review_gate.py"
 LEGACY_STOP_BRIDGE = ROOT / "template/.codex/hooks/stop_review_gate.py"
 SEMANTIC_GUARD = ROOT / "template/.project-agent-workflow/hooks/semantic_guard_advisory.py"
 CODEX_HOOK_CONFIG = ROOT / ".codex/hooks.json"
-COPILOT_HOOK_CONFIG = ROOT / ".github/hooks/plan-lifecycle.json"
-TEMPLATE_COPILOT_HOOK_CONFIG = ROOT / "template/.github/hooks/plan-lifecycle.json"
+COPILOT_HOOK_CONFIG = ROOT / ".github/hooks/stop-review-gate.json"
+TEMPLATE_COPILOT_HOOK_CONFIG = ROOT / "template/.github/hooks/stop-review-gate.json"
 
 
 def init_gate_repository(repo: Path, gate: str | None = "#!/bin/sh\nexit 0\n") -> Path:
@@ -77,7 +77,7 @@ def init_guarded_repository(
     package = repo / "scripts/project_workflow"
     package.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT_GUARD, package / "worktree_guard.py")
-    shutil.copy2(ROOT_WORKTREE_MANAGER, repo / "scripts/manage-plan-worktrees.py")
+    shutil.copy2(ROOT_WORKTREE_MANAGER, repo / "scripts/manage-task-worktrees.py")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(
         ["git", "commit", "-qm", "baseline", "--no-verify"], cwd=repo, check=True
@@ -111,7 +111,7 @@ def bind_direct_task_worktree(
     result = subprocess.run(
         [
             "python3",
-            str(repo / "scripts/manage-plan-worktrees.py"),
+            str(repo / "scripts/manage-task-worktrees.py"),
             "prepare",
             "--direct-task",
             task_id,

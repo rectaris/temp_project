@@ -22,9 +22,8 @@ name: CI
 #   measured section time; the sub-sections partition the former section
 #   exactly, so no scenario case is dropped.
 # - Formal-list suites CI does not run per pull request:
-#   tests/test-git-retirement.py and tests/test-orca-coordinator.py are
-#   registered in the formal list and run under plan validation, not per
-#   pull request.
+#   tests/test-git-retirement.py is registered in the formal list and
+#   runs under plan validation, not per pull request.
 # - Stage-1 speedup (classification): a classify job maps the changed
 #   paths to categories A-F (see scripts/ci-classify.py) and each
 #   non-baseline job runs only when its category requires it. The ci-gate

@@ -37,7 +37,7 @@ from project_workflow import worker_backends
 
 
 SCHEMA_VERSION = 1
-RUNNER_COMMAND = "scripts/run-sandboxed-plan-worker.py"
+RUNNER_COMMAND = "scripts/project_workflow/sandbox_runtime.py"
 RUNS_DIRECTORY = "runs"
 EXECUTION_RECORD = "execution.json"
 EVENTS_RECORD = "events.jsonl"

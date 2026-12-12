@@ -10275,7 +10275,7 @@ class ParallelPlanGroupTest(unittest.TestCase):
                 "stdout=subprocess.PIPE,stderr=subprocess.PIPE)\n"
                 " print(json.dumps({'returncode':result.returncode,"
                 "'stdout':result.stdout,'stderr':result.stderr}),flush=True)\n",
-                str(ROOT / "scripts/manage-plan-worktrees.py"), identity,
+                str(ROOT / "scripts/manage-task-worktrees.py"), identity,
             ],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
@@ -10366,7 +10366,7 @@ class ParallelPlanGroupTest(unittest.TestCase):
         before = self.state.read_bytes()
         for operation in ("prepare", "resume"):
             rejected = subprocess.run([
-                sys.executable, str(ROOT / "scripts/manage-plan-worktrees.py"),
+                sys.executable, str(ROOT / "scripts/manage-task-worktrees.py"),
                 operation, self.alpha_path, "--allowed-root", str(self.managed),
                 "--owner-id", "parent", "--session-id", "different-session",
                 "--session-pid", str(os.getpid()),
@@ -10426,7 +10426,7 @@ class ParallelPlanGroupTest(unittest.TestCase):
         crash = self.base / "interrupt-session-binding.py"
         crash.write_text(
             "import importlib.util,sys\n"
-            f"spec=importlib.util.spec_from_file_location('manager',{str(ROOT / 'scripts/manage-plan-worktrees.py')!r})\n"
+            f"spec=importlib.util.spec_from_file_location('manager',{str(ROOT / 'scripts/manage-task-worktrees.py')!r})\n"
             "manager=importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(manager)\n"
             "original=manager.guard.parallel_group_module\n"
@@ -13265,17 +13265,27 @@ class FiniteCloudAdditionTest(unittest.TestCase):
             "  - scripts/plan-execution-state.py\n"
             "  - template/.project-agent-workflow/scripts/plan-execution-state.py\n"))
         self.c.f.plan.write_text(self.c.f.plan.read_text() + "\n## Validation Notes\n\n- Bounded offline control validation.\n")
+        renamed = dict(STATE_MODULE.CLOUD_ADDITION_RENAMED_PATHS)
         for path in STATE_MODULE.CLOUD_ADDITION_CONTROL_PATHS:
+            if path in renamed:
+                continue  # The current tree publishes this member under its D-4 name.
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
         # The post-extraction control tree also publishes the extracted
         # core, so the finite runtime verifier must pin it (stage D-2).
-        for path in STATE_MODULE.CLOUD_ADDITION_CORE_PATHS:
+        # It likewise publishes the worktree manager under the name
+        # stage D-4 gave it, so the verifier pins that path instead of
+        # the frozen inventory's historical one, and it publishes the
+        # executable dependencies the pinned members acquired in
+        # stage D-4 (the sandbox runtime and the real manager).
+        for path in (*STATE_MODULE.CLOUD_ADDITION_CORE_PATHS,
+                     *STATE_MODULE.CLOUD_ADDITION_DERIVED_PATHS,
+                     *renamed.values()):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
-        for path in ("references/orchestration.md", "docs/agent/SPEC_PLAN_WORKFLOW.md",
+        for path in ("references/orchestration.md", "docs/agent/SPEC_PRESERVED_PLANS.md",
                      "scripts/complete-plan.sh", "scripts/finalize-active-plan.sh"):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -13418,7 +13428,7 @@ class FiniteCloudAdditionTest(unittest.TestCase):
         return subprocess.run(["git", *map(str, args)], cwd=cwd or self.repository, check=True, capture_output=True, text=True)
 
     def manager(self, *args, check=True):
-        result = subprocess.run([sys.executable, str(ROOT / "scripts/manage-plan-worktrees.py"), *map(str, args)],
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/manage-task-worktrees.py"), *map(str, args)],
                                 cwd=self.repository, capture_output=True, text=True)
         if check:
             detail = result.stderr
@@ -14340,7 +14350,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         transport, transported = prepare("accepted-maintenance-exact-transport", "accepted-maintenance-transport-owner", direct=True)
         advanced = subprocess.run(["git", "merge", "--ff-only", closing], cwd=transport, capture_output=True, text=True)
         self.assertEqual(advanced.returncode, 0, advanced.stderr)
-        declaration = [{"argv": [sys.executable, "-B", str(transport / prefix / "manage-plan-worktrees.py"),
+        declaration = [{"argv": [sys.executable, "-B", str(transport / prefix / "manage-task-worktrees.py"),
             "publish", "--direct-task", "accepted-maintenance-exact-transport", "--owner-id",
             "accepted-maintenance-transport-owner", "--accepted-commit", closing],
             "declared_command": "normal exact-owner offline no-edit publication and transport retirement"}]
@@ -14348,7 +14358,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             declaration, {"owner": transport_owner, "accepted_commit": closing})
         self.assertEqual(publication_result["exit_status"], 0)
         self.assertFalse(transport.exists())
-        declaration = [{"argv": [sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+        declaration = [{"argv": [sys.executable, "-B", str(publication / prefix / "manage-task-worktrees.py"),
             "retire", plan, "--owner-id", "accepted-maintenance-product-owner"],
             "declared_command": "normal original accepted-maintenance implementation retirement"}]
         retirement_capture, retirement_result = self.maintenance_capture_commands("maintenance-normal-retirement", publication,
@@ -14552,7 +14562,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual(subprocess.check_output(["git", "show", retained + ":allowed.txt"], cwd=source_checkout), failed_product)
         advanced = subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source_checkout, capture_output=True, text=True)
         self.assertEqual(advanced.returncode, 0, advanced.stderr)
-        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-plan-worktrees.py"),
+        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-task-worktrees.py"),
             "resume", repair_path, "--owner-id", "versioned-repair-owner"], cwd=source_checkout,
             env=environment, capture_output=True, text=True)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
@@ -14644,7 +14654,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2((INSTALLED_SCRIPTS or ROOT / "scripts") / name, destination)
         (self.repo / "docs/plan/replanned.md").write_text("# Replanned Plan Index\n\nid\tpath\tcontract\n")
-        for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PLAN_WORKFLOW.md"):
+        for name in ("SPEC_JAPANESE_TECH_WRITING.md", "SPEC_USER_COMMUNICATION.md", "SPEC_PRESERVED_PLANS.md"):
             destination = self.repo / "docs/agent" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             source_specs = (INSTALLED_SCRIPTS.parent / "docs/agent" if INSTALLED_SCRIPTS else
@@ -15285,7 +15295,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         managed = (self.repo / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
         prefix = Path(".project-agent-workflow/scripts" if managed else "scripts")
         sources = INSTALLED_SCRIPTS or ROOT / ("template/.project-agent-workflow/scripts" if managed else "scripts")
-        manager = self.repo / prefix / "manage-plan-worktrees.py"
+        manager = self.repo / prefix / "manage-task-worktrees.py"
         shutil.copy2(sources / manager.name, manager)
         if managed:
             hook = self.repo / ".githooks/pre-commit"
@@ -15549,7 +15559,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 text = text.replace(
                     "required_specs:\n  - AGENTS.md\n",
                     "required_specs:\n  - AGENTS.md\n"
-                    "  - docs/agent/SPEC_PLAN_WORKFLOW.md\n", 1)
+                    "  - docs/agent/SPEC_PRESERVED_PLANS.md\n", 1)
             plan.write_text(text)
         (self.repo / "docs/plan/plan.md").write_text(
             "# Active Plan\n\nid\tpath\tstatus\n"
@@ -15608,8 +15618,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             if member["plan_id"] == "001":
                 ownership = paths["record"]
         workflow = self.repo / (
-            ".project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md" if managed
-            else "docs/agent/SPEC_PLAN_WORKFLOW.md")
+            ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md" if managed
+            else "docs/agent/SPEC_PRESERVED_PLANS.md")
         workflow_before = workflow.read_bytes(), stat.S_IMODE(workflow.stat().st_mode)
         description_before = description.read_bytes()
         source_target = self.repo / "allowed.txt"
@@ -15773,7 +15783,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def publish_serial_candidate(self, *, environment=None):
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         return subprocess.run(
-            [sys.executable, str(self.driver.with_name("manage-plan-worktrees.py")),
+            [sys.executable, str(self.driver.with_name("manage-task-worktrees.py")),
              "publish", "docs/plan/active/001-test.md",
              "--owner-id", "necessity-fixture-owner", "--accepted-commit", head],
             cwd=self.publication_repo, text=True, capture_output=True,
@@ -16126,7 +16136,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertNotEqual(held.returncode, 0)
         self.assertFalse(self.state.exists())
         self.state, self.lifecycle, self.run_id = old_state, old_lifecycle, old_run
-        published = subprocess.run([sys.executable, str(self.driver.with_name("manage-plan-worktrees.py")),
+        published = subprocess.run([sys.executable, str(self.driver.with_name("manage-task-worktrees.py")),
             "publish", source_path, "--owner-id", "necessity-fixture-owner", "--accepted-commit", transition_tip,
             "--retain-worktree", "--transition-journal", str(journal)],
             cwd=self.repo, text=True, capture_output=True,
@@ -16191,7 +16201,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         subprocess.run(["git", "commit", "-qm", "Publish only second promoted lifecycle", "--only", "--", *operations],
                        cwd=self.repo, check=True)
         tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
-        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-plan-worktrees.py"),
+        published = subprocess.run([sys.executable, str(self.repo / "scripts/manage-task-worktrees.py"),
             "publish", context["source_path"], "--owner-id", "necessity-fixture-owner", "--accepted-commit", tip,
             "--retain-worktree", "--transition-journal", str(journal)], cwd=self.repo, text=True, capture_output=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -17663,7 +17673,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
         def prepare(task, owner, *, direct=False):
             selector = ["--direct-task", task] if direct else [task]
-            process = subprocess.run([sys.executable, "-B", str(publication / prefix / "manage-plan-worktrees.py"),
+            process = subprocess.run([sys.executable, "-B", str(publication / prefix / "manage-task-worktrees.py"),
                 "prepare", *selector, "--source-ref", source_ref, "--allowed-root", str(self.base / "managed-tasks"),
                 "--owner-id", owner, "--purpose", "Exercise versioned separate-repair metadata with original stopped evidence."],
                 cwd=publication, text=True, capture_output=True, env=environment)
@@ -17684,7 +17694,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def publish(task, owner, checkout, prepared, *, direct=False):
             tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
             selector = ["--direct-task", task] if direct else [task]
-            process = subprocess.run([sys.executable, "-B", str(checkout / prefix / "manage-plan-worktrees.py"),
+            process = subprocess.run([sys.executable, "-B", str(checkout / prefix / "manage-task-worktrees.py"),
                 "publish", *selector, "--owner-id", owner, "--accepted-commit", tip],
                 cwd=checkout, text=True, capture_output=True, env=environment)
             self.assertEqual(process.returncode, 0, process.stderr)
@@ -17934,7 +17944,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 repair_stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=repair, text=True).strip()
                 self.assertEqual(subprocess.check_output(["git", "show", repair_stash + ":allowed.txt"], cwd=repair), failed_product)
                 subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=repair, check=True, capture_output=True)
-                resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-plan-worktrees.py"), "resume", repair_path,
+                resumed = subprocess.run([sys.executable, str(repair / prefix / "manage-task-worktrees.py"), "resume", repair_path,
                     "--owner-id", "versioned-repair-owner"], cwd=repair, text=True, capture_output=True, env=environment)
                 self.assertEqual(resumed.returncode, 0, resumed.stderr)
                 select(repair)
@@ -18140,7 +18150,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         stash = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source, text=True).strip()
         self.assertEqual(subprocess.check_output(["git", "show", stash + ":allowed.txt"], cwd=source), candidate)
         subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source, check=True, capture_output=True)
-        resumed = subprocess.run([sys.executable, str(source / prefix / "manage-plan-worktrees.py"), "resume", task_path,
+        resumed = subprocess.run([sys.executable, str(source / prefix / "manage-task-worktrees.py"), "resume", task_path,
                                   "--owner-id", "necessity-fixture-owner"], cwd=source, text=True, capture_output=True, env=environment)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         select(source)
@@ -19449,7 +19459,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         def prepare_task(task, owner, *, direct=False):
             selector = ["--direct-task", task] if direct else [task]
             process = subprocess.run(
-                [sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+                [sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
                  "prepare", *selector, "--source-ref", source_ref,
                  "--allowed-root", str(self.base / "managed-tasks"), "--owner-id", owner,
                  "--purpose", "Exercise the bounded managed checked-repair history fixture."],
@@ -19467,7 +19477,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
             selector = ["--direct-task", task] if direct else [task]
             process = subprocess.run(
-                [sys.executable, "-B", str(worktree / "scripts/manage-plan-worktrees.py"),
+                [sys.executable, "-B", str(worktree / "scripts/manage-task-worktrees.py"),
                  "publish", *selector, "--owner-id", owner, "--accepted-commit", head],
                 cwd=worktree, text=True, capture_output=True, env=environment)
             self.assertEqual(process.returncode, 0, process.stderr)
@@ -19651,7 +19661,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             policy_path.write_text(json.dumps(policy))
             self.source = self.commit("Separately adopt the compatible descendant in this offline fixture")
         if managed:
-            prepared = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+            prepared = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
                 "prepare", child_path, "--allowed-root", str(self.base / "managed-tasks"),
                 "--source-ref", "refs/heads/independent-metadata",
                 "--owner-id", "independent-fixture-owner"], cwd=publication, capture_output=True, text=True,
@@ -19733,7 +19743,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         accepted_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         self.cli("check", self.state, "--run-id", self.run_id, "--operation", "archive")
         accepted_state_bytes = self.state.read_bytes()
-        published = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-plan-worktrees.py"),
+        published = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-task-worktrees.py"),
             "publish", fixture["child"], "--owner-id", "independent-fixture-owner",
             "--accepted-commit", accepted_head], cwd=self.repo, capture_output=True, text=True,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -19742,7 +19752,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertTrue(publication_result["worktree_removed"])
         self.assertTrue(publication_result["branch_removed"])
         publication = fixture["publication"]
-        fresh = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-plan-worktrees.py"),
+        fresh = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
             "prepare", "--direct-task", "independent-read-only-restoration",
             "--purpose", "Read-only restoration of accepted independent work and retained source obligations.",
             "--source-ref", "refs/heads/independent-metadata", "--allowed-root", str(self.base / "managed-tasks"),
@@ -19957,7 +19967,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         source = self.snapshot()
         source_ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"],
                                              cwd=self.repo, text=True).strip()
-        prepared = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-plan-worktrees.py"),
+        prepared = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/manage-task-worktrees.py"),
             "prepare", "docs/plan/active/002-child.md", "--source-ref", source_ref,
             "--allowed-root", str(self.base / "managed-tasks"), "--owner-id", "unrelated-snapshot-owner"],
             cwd=self.repo, capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -20198,7 +20208,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.setup_policy(generated=generated, validation=["git diff --check"])
         if workflow_required and not generated:
             self.f.plan.write_text(self.f.plan.read_text().replace("required_specs:\n  - AGENTS.md\n",
-                "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PLAN_WORKFLOW.md\n"))
+                "required_specs:\n  - AGENTS.md\n  - docs/agent/SPEC_PRESERVED_PLANS.md\n"))
             self.source = self.commit("Declare the canonical workflow as a protected source specification")
         self.initialize()
         if large_history:
@@ -20587,7 +20597,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
 
     def exercise_timeout_adopted_workflow(self, *, generated=False):
         fixture = self.parent_timeout_fixture(generated=generated, workflow_required=True)
-        relative = (".project-agent-workflow/" if generated else "") + "docs/agent/SPEC_PLAN_WORKFLOW.md"
+        relative = (".project-agent-workflow/" if generated else "") + "docs/agent/SPEC_PRESERVED_PLANS.md"
         spec = self.repo / relative
         spec.write_text(spec.read_text() + "\nOffline separately adopted timeout-control procedure.\n")
         subprocess.run(["git", "add", "--", relative], cwd=self.repo, check=True)
@@ -21125,7 +21135,7 @@ except (controller.StateError, OSError):
             ["git", "show", f"{plan_head}:docs/plan/plan.md"], cwd=self.repo)
         agents_bytes = subprocess.check_output(["git", "show", f"{plan_head}:AGENTS.md"], cwd=self.repo)
         spec_bytes = subprocess.check_output(
-            ["git", "show", f"{plan_head}:docs/agent/SPEC_PLAN_WORKFLOW.md"], cwd=self.repo)
+            ["git", "show", f"{plan_head}:docs/agent/SPEC_PRESERVED_PLANS.md"], cwd=self.repo)
         policy_bytes = subprocess.check_output(
             ["git", "show", f"{plan_head}:docs/agent/delegation-policy.json"], cwd=self.repo)
         subprocess.run(["git", "checkout", "--", "allowed.txt"], cwd=self.repo, check=True)
@@ -21142,10 +21152,10 @@ except (controller.StateError, OSError):
         (self.repo / "docs/plan/plan.md").write_bytes(index_bytes)
         (self.repo / "AGENTS.md").write_bytes(agents_bytes)
         (self.repo / "docs/agent").mkdir(parents=True, exist_ok=True)
-        (self.repo / "docs/agent/SPEC_PLAN_WORKFLOW.md").write_bytes(spec_bytes)
+        (self.repo / "docs/agent/SPEC_PRESERVED_PLANS.md").write_bytes(spec_bytes)
         (self.repo / "allowed.txt").write_text(allowed_content, encoding="utf-8")
         subprocess.run(["git", "add", "--", "docs/plan/active/001-test.md", "docs/plan/plan.md",
-                        "AGENTS.md", "docs/agent/SPEC_PLAN_WORKFLOW.md", "allowed.txt"],
+                        "AGENTS.md", "docs/agent/SPEC_PRESERVED_PLANS.md", "allowed.txt"],
                        cwd=self.repo, check=True)
         subprocess.run(["git", "commit", "-qm", "Diverged successor baseline"], cwd=self.repo, check=True)
         advancement = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
@@ -22549,6 +22559,87 @@ class RetainedEvidenceStatusTest(unittest.TestCase):
             self.assertEqual(item["reported_result"], expected)
             self.assertEqual(item["formal_admission"], "not_established_by_report")
             self.assertFalse(root["report_grants_authority"])
+
+
+class SpecificationAliasTest(unittest.TestCase):
+    """Every reader resolves the renamed workflow specification (#136 D-4).
+
+    A preserved plan declares SPEC_PLAN_WORKFLOW.md; an updated project
+    carries only SPEC_PRESERVED_PLANS.md. The execution-state core and
+    the parallel group authority must both resolve the alias, leave a
+    declared spelling that exists untouched, and pass non-pair paths
+    through unchanged.
+    """
+
+    def load_group_module(self):
+        spec = importlib.util.spec_from_file_location("alias_group_state", GROUP_SCRIPT)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("could not load parallel plan state module")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_core_and_group_resolvers(self) -> None:
+        state = load_state_module()
+        group = self.load_group_module()
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "docs" / "agent").mkdir(parents=True)
+            (root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md").write_text(
+                "# preserved plans\n", encoding="utf-8")
+            (root / "docs" / "agent" / "SPEC_VALIDATION.md").write_text(
+                "# validation\n", encoding="utf-8")
+            declared = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            self.assertEqual(state.resolve_specification_path(root, declared),
+                             "docs/agent/SPEC_PRESERVED_PLANS.md")
+            self.assertEqual(group.resolve_specification_path(root, declared),
+                             root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md")
+            unchanged = "docs/agent/SPEC_VALIDATION.md"
+            self.assertEqual(state.resolve_specification_path(root, unchanged), unchanged)
+            self.assertEqual(group.resolve_specification_path(root, unchanged),
+                             root / "docs" / "agent" / "SPEC_VALIDATION.md")
+            (root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md").write_text(
+                "# historical spelling present\n", encoding="utf-8")
+            self.assertEqual(state.resolve_specification_path(root, declared), declared)
+            self.assertEqual(group.resolve_specification_path(root, declared),
+                             root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md")
+
+    def test_addition_commit_spelling(self) -> None:
+        # The finite-admission routes pin a preserved plan's declared
+        # spec entries against the accepted control commit, whose tree
+        # carries the renamed spelling; the declared entry must resolve
+        # to the spelling that commit contains (Amendment P).
+        state = load_state_module()
+
+        def git(root: Path, *args: str) -> str:
+            return subprocess.run(["git", "-C", str(root), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.email", "test@example.invalid")
+            git(root, "config", "user.name", "Test")
+            (root / "docs" / "agent").mkdir(parents=True)
+            (root / "docs" / "agent" / "SPEC_PRESERVED_PLANS.md").write_text(
+                "# preserved plans\n", encoding="utf-8")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "renamed tree")
+            commit = git(root, "rev-parse", "HEAD")
+            declared = "docs/agent/SPEC_PLAN_WORKFLOW.md"
+            self.assertEqual(state.addition_commit_spelling(root, commit, declared),
+                             "docs/agent/SPEC_PRESERVED_PLANS.md")
+            self.assertEqual(
+                state.addition_commit_spelling(root, commit, "docs/agent/SPEC_VALIDATION.md"),
+                "docs/agent/SPEC_VALIDATION.md")
+            (root / "docs" / "agent" / "SPEC_PLAN_WORKFLOW.md").write_text(
+                "# historical spelling present\n", encoding="utf-8")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "both spellings")
+            commit = git(root, "rev-parse", "HEAD")
+            self.assertEqual(state.addition_commit_spelling(root, commit, declared), declared)
 
 
 if __name__ == "__main__":

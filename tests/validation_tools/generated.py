@@ -25,8 +25,8 @@ from .support import (
 
 ROOT_HOOK = ROOT / ".githooks/pre-commit"
 TEMPLATE_HOOK = ROOT / "template/.githooks/pre-commit"
-ROOT_COPILOT_HOOKS = ROOT / ".github/hooks/plan-lifecycle.json"
-TEMPLATE_COPILOT_HOOKS = ROOT / "template/.github/hooks/plan-lifecycle.json"
+ROOT_COPILOT_HOOKS = ROOT / ".github/hooks/stop-review-gate.json"
+TEMPLATE_COPILOT_HOOKS = ROOT / "template/.github/hooks/stop-review-gate.json"
 GATE_PLAN_BODY = (
     "# Fixture plan\n\n"
     "status: {lifecycle}\n"
@@ -576,6 +576,43 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                 ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py", text, name
             )
 
+    def test_every_command_the_template_gate_names_is_shipped(self) -> None:
+        # Stage D-4 (#136) class guard: the completion gate's remedies
+        # name the commands a preserved plan needs (the evidence probe,
+        # the completer, the finalizer, the live-evidence verifier).
+        # If a future deletion removes one of them, a preserved plan
+        # blocks forever on a "restore the command" remedy that can
+        # never be satisfied, so the gate text and the shipped template
+        # are pinned together here: every script path the template gate
+        # names must exist in the template scripts directory, and shell
+        # commands must be executable there (a fresh generation copies
+        # those bytes and modes verbatim).
+        gate = (
+            ROOT / "template/.project-agent-workflow/scripts/check-agent-completion.sh"
+        ).read_text(encoding="utf-8")
+        named = set(
+            re.findall(r"\.project-agent-workflow/scripts/([A-Za-z0-9._-]+\.(?:sh|py))", gate)
+        )
+        self.assertTrue(
+            {
+                "check-completion-evidence.sh",
+                "complete-plan.sh",
+                "finalize-active-plan.sh",
+                "verify-parallel-plan-sessions.py",
+            }
+            <= named,
+            f"the gate no longer names its preserved-plan commands: {sorted(named)}",
+        )
+        scripts = ROOT / "template/.project-agent-workflow/scripts"
+        for name in sorted(named):
+            candidate = scripts / name
+            self.assertTrue(candidate.is_file(), f"gate-named command not shipped: {name}")
+            if name.endswith(".sh"):
+                self.assertTrue(
+                    candidate.stat().st_mode & 0o111,
+                    f"gate-named shell command not executable: {name}",
+                )
+
     def test_generated_live_evidence_records_stay_outside_the_project(self) -> None:
         """The obligation record is evidence about a project, not project bytes.
 
@@ -616,7 +653,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
     def test_generated_policy_documents_the_obligation_transfer(self) -> None:
         workflow = (
             ROOT
-            / "template/.project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md"
+            / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
         ).read_text(encoding="utf-8")
         self.assertIn(
             ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py transfer",
@@ -949,13 +986,13 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         )
         for path in (
             ".githooks/pre-commit",
-            ".github/hooks/plan-lifecycle.json",
+            ".github/hooks/stop-review-gate.json",
             "template/.githooks/pre-commit",
-            "template/.github/hooks/plan-lifecycle.json",
+            "template/.github/hooks/stop-review-gate.json",
         ):
             with self.subTest(path=path):
                 self.assertIn(path, inventory.SOURCE_REQUIRED)
-        for path in (".githooks/pre-commit", ".github/hooks/plan-lifecycle.json"):
+        for path in (".githooks/pre-commit", ".github/hooks/stop-review-gate.json"):
             with self.subTest(path=path):
                 self.assertIn(path, inventory.GENERATED_REQUIRED)
         self.assertIn(".githooks/pre-commit", inventory.SOURCE_SHELL_LINT)
@@ -976,7 +1013,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             ROOT / "template/.project-agent-workflow/ownership.yaml"
         ).read_text(encoding="utf-8")
         self.assertIn("  - .githooks/pre-commit", ownership)
-        self.assertIn("  - .github/hooks/plan-lifecycle.json", ownership)
+        self.assertIn("  - .github/hooks/stop-review-gate.json", ownership)
         inventory = load_module(
             ROOT / "scripts/project_workflow/copier_inventory.py", "gate_inventory_detector"
         )

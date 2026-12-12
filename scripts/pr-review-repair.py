@@ -78,7 +78,7 @@ def inventory(scripts: Path) -> tuple:
     paths = [prefix + "pr-review-repair.py", prefix + "run-sandboxed-plan-worker.py",
              prefix + "check-external-service-policy.py", "docs/agent/external-services.yaml"]
     paths += [common + name for name in ("pr_review_repair.py", "pr_review_intake.py",
-              "parent_authority.py", "process_runtime.py", "native_review_execution.py", "worker_backends.py",
+              "parent_authority.py", "process_runtime.py", "native_review_execution.py", "worker_backends.py", "sandbox_runtime.py",
               "worktree_guard.py", "repair_validation.py")]
     paths += [prefix + name for name in ("plan-execution-state.py", "execution-state-core.py", "check-agent-log-manifest.py",
               "plan_validation_commands.py", "restructure-plan.py", "parallel-plan-state.py")]

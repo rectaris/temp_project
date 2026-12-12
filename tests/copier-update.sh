@@ -411,6 +411,9 @@ fi
 # gpt-5.3-codex-spark is retired, so an update replaces exactly that declared
 # model with gpt-5.6-terra in place. A declared non-medium reasoning effort
 # survives, and every other project-owned byte stays as committed.
+# Stage D-4 (#136) retired the sequential plan worker profile itself: the
+# synthetic v1.4.2 tag is built from the current template, which no longer
+# ships it, so this same update deletes the profile from the project.
 retired_model_out="$tmp/v141-to-current-retired-model"
 run_copier copy -q -f --trust --defaults --vcs-ref v1.4.1 \
   --data-file "$root/tests/fixtures/docs.answers.yml" "$update_source" "$retired_model_out" >/dev/null
@@ -429,13 +432,13 @@ grep -q '^model = "gpt-5.3-codex-spark"$' "$retired_sequential_worker"
 grep -q '^sandbox_mode = "read-only"$' "$retired_sequential_worker"
 retired_fast_expected="$tmp/v141-retired-fast-scoped-worker.toml"
 sed 's/^model = "gpt-5.3-codex-spark"$/model = "gpt-5.6-terra"/' "$retired_fast_worker" >"$retired_fast_expected"
-retired_sequential_expected="$tmp/v141-retired-sequential-worker.toml"
-sed 's/^model = "gpt-5.3-codex-spark"$/model = "gpt-5.6-terra"/' "$retired_sequential_worker" >"$retired_sequential_expected"
 run_copier update -q --trust --defaults --vcs-ref v1.4.2 "$retired_model_out" >/dev/null
 grep -q '^_commit: v1.4.2$' "$retired_model_out/.copier-answers.yml"
 cmp "$retired_fast_expected" "$retired_fast_worker"
-cmp "$retired_sequential_expected" "$retired_sequential_worker"
-cmp "$root/template/.codex/agents/sequential_plan_worker.toml" "$retired_sequential_worker"
+if [ -e "$retired_sequential_worker" ]; then
+  echo "retired-model update kept the retired sequential plan worker profile" >&2
+  exit 1
+fi
 retired_changed_profiles=$(fixture_git "$retired_model_out" diff --name-only HEAD -- .codex/agents)
 if [ "$retired_changed_profiles" != "$(printf '%s\n%s' \
   .codex/agents/fast_scoped_worker.toml .codex/agents/sequential_plan_worker.toml)" ]; then
@@ -2259,12 +2262,21 @@ if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' "$python_lint_out" --exclude-dir=.
 fi
 python_lint_deleted=$(fixture_git "$python_lint_out" diff --diff-filter=D --name-only)
 # Stage D-3 (#136) retired the plan entrypoints, the plan-archive skill,
-# and the plan scaffolds, so exactly the classified v1.4.5 set below may
-# be deleted. Any other tracked deletion still fails this scenario.
+# and the plan scaffolds; Stage D-4 retired the sequential worker chain,
+# the Orca bridge, and the former worktree-manager path. Exactly the
+# classified v1.4.5 set below may be deleted. Any other tracked
+# deletion still fails this scenario.
 if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .agents/skills/plan-archive/SKILL.md \
+  .agents/skills/sequential-plan-orchestrator/SKILL.md \
+  .codex/agents/sequential_plan_worker.toml \
+  .github/hooks/plan-lifecycle.json \
+  .project-agent-workflow/docs/agent/SPEC_PLAN_WORKFLOW.md \
   .project-agent-workflow/scripts/create-plan.sh \
+  .project-agent-workflow/scripts/manage-plan-worktrees.py \
+  .project-agent-workflow/scripts/migrate-sequential-plan-worker.py \
   .project-agent-workflow/scripts/next-plan-id.sh \
+  .project-agent-workflow/scripts/orca-coordinator.py \
   .project-agent-workflow/scripts/plan_overview.py \
   .project-agent-workflow/scripts/promote-plan.sh \
   .project-agent-workflow/scripts/render-plan-overview.py \
@@ -2272,6 +2284,8 @@ if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .project-agent-workflow/scripts/shelve-plan.sh \
   .project-agent-workflow/skills/plan-archive/SKILL.md \
   .project-agent-workflow/skills/plan-archive/agents/openai.yaml \
+  .project-agent-workflow/skills/sequential-plan-orchestrator/SKILL.md \
+  .project-agent-workflow/skills/sequential-plan-orchestrator/agents/openai.yaml \
   docs/plan/README.md \
   docs/plan/backlog/README.md \
   docs/plan/checked.md \
