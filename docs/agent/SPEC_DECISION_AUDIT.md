@@ -545,4 +545,3 @@ When audit outcomes affect an active plan:
 - Do not copy approach matrices, debate transcripts, or long recommendation rationale into `docs/plan/active`.
 - After the direction is settled, record only final accepted decisions in the active plan.
 - Skip the preflight for small, mechanical, or already-determined changes.
-

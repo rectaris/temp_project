@@ -251,4 +251,3 @@ Stop reminders about repository-wide work grant no authority to continue or fina
 - An existing task checkout can be resumed, but only after its previous session has stopped writing. Preparation does not prove the old session is idle; it is not permission for two sessions to write the same task concurrently. Keep an explicitly assigned owner id consistent when resuming.
 - Different direct authoring tasks may coexist with a plan worktree. Shared identifier allocation still applies; two numbered plans may run together only through the existing execution-group admission.
 - Publish tasks serially. A dirty or drifted source checkout still refuses publication; a new session does not waive that refusal or reset execution and review budgets.
-

@@ -123,4 +123,3 @@ Count one exact mirrored pair as one Tier 0 file. A single mechanical edit and t
 - Never lower a recorded tier without explicit user authorization.
 - Do not route Tier 0 or Tier 1 work through the restructuring contract.
 - A Tier 1 plan carries one acceptance item, so it cannot partition that item and cannot take a bounded descope. When such work must stop, stop it for the owner with its single requirement intact: keep the existing stopped or deferred state and its evidence, and never split, rewrite, or drop the requirement to make a descope look feasible.
-
