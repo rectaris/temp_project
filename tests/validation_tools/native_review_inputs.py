@@ -539,7 +539,10 @@ for line in sys.stdin:
 
     def test_one_canonical_reservation_cannot_dispatch_twice_even_when_first_attempt_has_no_terminal_record(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "native_claim_reader")
-        controller = load_module(ROOT / "scripts/plan-execution-state.py", "native_claim_control")
+        # Stage D-5R round 7 (#136, Amendment 18): the root wrapper
+        # retired in B5; this case uses only the digest helpers, which
+        # the retained core carries identically.
+        controller = load_module(ROOT / "scripts/execution-state-core.py", "native_claim_control")
         for generated in (False, True):
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)

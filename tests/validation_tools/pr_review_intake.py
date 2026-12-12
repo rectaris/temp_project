@@ -3234,19 +3234,51 @@ def _installed_repair_case(project: Path) -> None:
         raise AssertionError("installed acceptance fixture must target its disposable project")
     policy = project / "docs/agent/external-services.yaml"
     original_policy = policy.read_bytes()
+    scripts = project / ".project-agent-workflow/scripts"
+    staged: dict[str, bytes | None] = {}
+    if not (scripts / "plan-execution-state.py").exists():
+        # Stage D-5R round 7 (#136, Amendment 18): a fresh render of the
+        # current template ships no plan-execution-state.py (the wrapper
+        # retired from the template in B4), so the borrowed suite's
+        # installed mode has no driver to load. Stage the era toolset
+        # pins an era installed tree carried, for this case only, and
+        # restore the render's own files afterwards (the Amendment 15
+        # B1 staging pattern). Era projects already carry the wrapper
+        # and are left untouched.
+        era = ROOT / "tests/fixtures/execution-state-era"
+        pins = {
+            "plan-execution-state.py": era / "managed/plan-execution-state.py",
+            "execution-state-core.py": era / "root-managed/execution-state-core.py",
+            "parallel-plan-state.py": era / "managed/parallel-plan-state.py",
+            "run-parallel-plans.py": era / "root-managed/run-parallel-plans.py",
+            "complete-plan.sh": era / "managed/complete-plan.sh",
+            "finalize-active-plan.sh": era / "managed/finalize-active-plan.sh",
+            "restructure-plan.py": era / "scaffolding/restructure-plan.py",
+        }
+        for name, pin in pins.items():
+            target = scripts / name
+            staged[name] = target.read_bytes() if target.exists() else None
+            target.write_bytes(pin.read_bytes())
+            os.chmod(target, pin.stat().st_mode & 0o7777)
     try:
         # Match the installed refresh fixture's explicit, restored grant for
         # its GET-only fake provider; never bypass the real local policy gate.
         policy.write_bytes((ROOT / "docs/agent/external-services.yaml").read_bytes())
         observed = subprocess.run([
             sys.executable, "-B", str(ROOT / "tests/validation_tools/execution_state_core.py"),
-            "--installed-scripts", str(project / ".project-agent-workflow/scripts"),
+            "--installed-scripts", str(scripts),
             "NecessityExecutionTest.test_generated_pr_candidate_mapping_preserves_source_and_formal_history",
         ], cwd=project, capture_output=True, text=True, timeout=180)
         if observed.returncode:
             raise AssertionError(observed.stderr or observed.stdout)
     finally:
         policy.write_bytes(original_policy)
+        for name, original in staged.items():
+            target = scripts / name
+            if original is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(original)
 
 
 def _installed_repair_restart_case(project: Path) -> None:
