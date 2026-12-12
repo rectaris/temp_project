@@ -148,7 +148,7 @@ REQUIRED_ROOT_FILES = [
     "docs/agent/SPEC_AGENT_LOGGING.md",
     "docs/agent/SPEC_CONTEXT_COMPRESSION.md",
     "docs/agent/SPEC_DECISION_AUDIT.md",
-    "docs/agent/SPEC_PRESERVED_PLANS.md",
+    "docs/agent/SPEC_EXECUTION_STATE.md",
     "docs/agent/SPEC_REFERENT_FIRST.md",
     "docs/agent/SPEC_SKILL_AUTHORING.md",
     "docs/agent/SPEC_USER_COMMUNICATION.md",
@@ -156,19 +156,12 @@ REQUIRED_ROOT_FILES = [
     "scripts/check-agent-log-manifest.py",
     "scripts/check-external-service-policy.py",
     "scripts/check-codex-toml.py",
-    "scripts/complete-plan.sh",
     "scripts/context-compress.sh",
     "scripts/plan_validation_commands.py",
     "scripts/referent-contract.py",
-    "scripts/run-sandboxed-plan-worker.py",
-    "scripts/plan-execution-state.py",
-    "scripts/restructure-plan.py",
     "scripts/sync-plan-to-linear.sh",
     "scripts/validate-changes.py",
     "scripts/update_agent_model_profiles.py",
-    "tests/root-plan-lifecycle.sh",
-    "tests/test-plan-restructure.py",
-    "tests/test-plan-execution-state.py",
     "tests/test-agent-model-profiles.py",
     "tests/fixtures/write-for-reader/scenarios.json",
     "tests/fixtures/mcp-ops/scenarios.json",
@@ -316,8 +309,8 @@ VALIDATION_WITNESS_MAP_ORCHESTRATION_MARKERS = (
 )
 
 TIER_ZERO_PAIR_SPECS = (
-    "docs/agent/SPEC_PRESERVED_PLANS.md",
-    "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
+    "docs/agent/SPEC_WORK_LOG.md",
+    "template/.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md",
 )
 
 # The mirrored-pair exception counts two physical files as one Tier 0 change,
@@ -392,9 +385,13 @@ TIER_ZERO_FILE_MENTIONS = 8
 # exception could still qualify it. The exact section bytes are therefore
 # digest-bound: any addition, reordering, or rewording inside the tier policy
 # fails until it is re-reviewed here. Both specs share one digest because this
-# section carries no command path for the generated rewrite to change.
+# section carries no command path for the generated rewrite to change. The
+# digest is computed over the section with its trailing separator normalized
+# to one newline: the section is mid-file in the generated specification and
+# the last section of the work-log specification, and the separator is host
+# layout (text hygiene owns the end-of-file shape), not policy text.
 TIER_ZERO_SECTION_DIGEST = (
-    "sha256:8dea24a76914faae2f03c6f26f444dea3af53fb897a26718951e796bfe21626b"
+    "sha256:027dffdf3157b246c36650a0c1cdd77296b71f9614ccba71a7edf5f1b35d70e6"
 )
 
 
@@ -432,12 +429,15 @@ def _checked_shared_contracts():
         fail("shared validation package origin differs from this checkout")
     decision_cached = "project_workflow.decision_reuse_contract" in sys.modules
     mcp_cached = "project_workflow.mcp_scenarios" in sys.modules
+    archive_cached = "project_workflow.plan_archive" in sys.modules
     from project_workflow import decision_reuse_contract
     from project_workflow import mcp_scenarios
+    from project_workflow import plan_archive
 
     for module, filename, cached in (
         (decision_reuse_contract, "decision_reuse_contract.py", decision_cached),
         (mcp_scenarios, "mcp_scenarios.py", mcp_cached),
+        (plan_archive, "plan_archive.py", archive_cached),
     ):
         source = (directory / filename).resolve()
         _require_shared_contract_origin(module, source)
@@ -451,13 +451,13 @@ def _checked_shared_contracts():
                     del vars(module)[name]
             importlib.reload(module)
             _require_shared_contract_origin(module, source)
-    return decision_reuse_contract, mcp_scenarios
+    return decision_reuse_contract, mcp_scenarios, plan_archive
 
 
 def _ensure_shared_contracts() -> None:
-    global decision_reuse_contract, mcp_scenarios
+    global decision_reuse_contract, mcp_scenarios, plan_archive
     if "decision_reuse_contract" not in globals():
-        decision_reuse_contract, mcp_scenarios = _checked_shared_contracts()
+        decision_reuse_contract, mcp_scenarios, plan_archive = _checked_shared_contracts()
 
 
 def option_matrix_lines(text: str) -> list[tuple[int, str]]:
@@ -746,7 +746,8 @@ def check_tier_zero_pair_policy() -> None:
                 f"{relative} states {file_mentions} Tier 0 rules in total, "
                 f"not the reviewed {TIER_ZERO_FILE_MENTIONS}"
             )
-        digest = "sha256:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        normalized = raw.rstrip("\n") + "\n"
+        digest = "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         if digest != TIER_ZERO_SECTION_DIGEST:
             fail(f"{relative} tier policy changed without re-reviewing the Tier 0 pair")
 
@@ -802,121 +803,6 @@ def check_agent_model_profiles() -> None:
                 fail(f"{relative} missing fixed agent contract: {marker}")
 
 
-def check_sandboxed_worker_fallback() -> None:
-    runner = read("scripts/run-sandboxed-plan-worker.py")
-    runner_markers = (
-        'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
-        'DEFAULT_CODEX_REASONING = "medium"',
-        'DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"',
-        'DEFAULT_FALLBACK_CODEX_REASONING = "max"',
-        "def classify_codex_unavailability",
-        'label="fallback"',
-        '"attempts"',
-        '"selected_attempt"',
-        '"fallback_reason"',
-        '"--fallback-codex-model"',
-        '"--fallback-codex-reasoning-effort"',
-        '"--no-model-fallback"',
-        "def select_plan_writable_profile",
-        "implementation_risk",
-        "implementation_ambiguity",
-        "WRITABLE_SOL_MODEL",
-        "AVAILABILITY_STATE_MAX_BYTES",
-        "def open_availability_state",
-        '"--availability-state"',
-        '"--orchestration-run-id"',
-        '"telemetry"',
-        '"skipped_known_unavailable_starts"',
-        "def correct_worker",
-        "def verify_candidate_manifest",
-        '"correct"',
-        "MAX_CORRECTION_ROUNDS",
-        '"correction_lineage"',
-        "def validate_candidate",
-        "def open_lifecycle_state",
-        '"--lifecycle-state"',
-        "VALIDATION_AUTHORITY_SCOPE",
-        '"authoritative_passed"',
-        '"apply requires exactly one successful authoritative validation"',
-        "load_plan_validation_commands",
-        '"focused_validation_count"',
-        '"authoritative_validation_count"',
-        "def validation_failure_identity",
-        '"failure": failure',
-        "network_enabled=False",
-        '"prepare-dependencies"',
-        '"--dependency-snapshot"',
-        "def verify_dependency_snapshot",
-        "read_only_shadows",
-        "WORKER_CONTRACT_SCHEMA_VERSION",
-        "def derive_worker_contract",
-        "def verify_worker_contract",
-        "def derive_repository_identity",
-        "worker_attempt_label",
-        "require_safe_delegated_write_scope",
-        "NEW_FILE_ROOT",
-        "SANDBOXED_PLAN_WORKER_CONTRACT first",
-    )
-    for marker in runner_markers:
-        if marker not in runner:
-            fail(f"sandboxed plan worker missing model fallback marker: {marker}")
-
-    execution_state = (read("scripts/plan-execution-state.py")
-                       + read("scripts/execution-state-core.py"))
-    for marker in (
-        '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
-        '"authoritative_failure"', '"failure_diagnosis"',
-        "def load_authoritative_failure", "def load_diagnosis_evidence",
-        '"diagnosis_read"', '"repair_plan"',
-        "def review_candidate_identity_digest", "def candidate_review_identity",
-        '"--candidate-manifest"',
-        "checked parent-direct diff differs from the reviewed target",
-        "def initialize_reviewer_registry", "def admit_reviewer_session",
-        '"registry-init"', '"--reviewer-registry"',
-        '"reviewer_registry"', '"event_chain_digest"',
-        '"execution_genesis_digest"', '"predecessor_checkpoint_bound"',
-        '"session_checkpoint_migrated"',
-        "MAX_MIGRATION_COMPATIBILITY_EVENTS", "reserved event capacity",
-    ):
-        if marker not in execution_state:
-            fail(f"plan execution state missing confirmed-diagnosis marker: {marker}")
-
-    for relative in (
-        "AGENTS.md",
-        "references/orchestration.md",
-    ):
-        text = read(relative).lower()
-        for marker in (
-            "gpt-5.6-terra", "gpt-5.6-luna", "max", "usage limit", "rate limit",
-            "gpt-5.3-codex-spark", "is retired and is never selected",
-        ):
-            if marker not in text:
-                fail(f"{relative} missing sandboxed model fallback policy marker: {marker}")
-        if "spark medium" in text or "gpt-5.3-codex-spark medium" in text:
-            fail(f"{relative} still routes writable work to the retired gpt-5.3-codex-spark")
-        for line in text.splitlines():
-            if "gpt-5.3-codex-spark" in line and "retired" not in line:
-                fail(f"{relative} names gpt-5.3-codex-spark without stating that it is retired")
-        for marker in (
-            "admitted patch digest", "mutable lifecycle",
-            "reviewer session registry", "event-chain digest", "execution genesis",
-            "schema-1 checkpoint",
-        ):
-            if marker not in text:
-                fail(f"{relative} missing candidate review identity marker: {marker}")
-    for relative in (
-        "references/orchestration.md",
-    ):
-        text = read(relative).lower()
-        for marker in (
-            "active-plan index",
-            "index/file status mismatch",
-            "duplicate ids or paths",
-            "immutable identities and archive ordering",
-            "lower-numbered deferred plan does not block",
-        ):
-            if marker not in text:
-                fail(f"{relative} missing runnable-plan selection marker: {marker}")
 
 
 def check_reusable_skill_parity() -> None:
@@ -958,6 +844,24 @@ def check_reusable_skill_parity() -> None:
             ).replace(
                 ".project-agent-workflow/", ""
             ).replace(".agents/skills/", ".codex/skills/")
+            if skill == "decision-audit" and relative == "references/implementation-preflight.md":
+                # The two sides name different canonical owner-return
+                # sources: root renamed its source in stage D-5R B3, and
+                # the generated side's definition moved into its
+                # orchestration specification when the preserved-plans
+                # specification retired in B4. This normalization maps
+                # the generated names onto the root name for the parity
+                # comparison: the orchestration name for the moved
+                # route. (The retired name's remaining prose mentions
+                # were repointed to the same homes in B7, so no
+                # retired-name mapping remains.)
+                template_text = template_text.replace(
+                    "docs/agent/SPEC_ORCHESTRATION.md",
+                    "docs/agent/SPEC_EXECUTION_STATE.md",
+                ).replace(
+                    "`SPEC_ORCHESTRATION.md`",
+                    "`SPEC_EXECUTION_STATE.md`",
+                )
             if root_path.read_text(encoding="utf-8") != template_text:
                 fail(f"root/template reusable skill drift: {skill}/{relative}")
 
@@ -1017,6 +921,15 @@ def check_read_only_capability_routing() -> None:
     generated_section = routing_section(
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
     ).replace(".project-agent-workflow/", "")
+    # The two sides name different canonical owner-return sources (root
+    # SPEC_EXECUTION_STATE.md since B3; generated SPEC_ORCHESTRATION.md
+    # since the preserved-plans specification retired in B4). Map the
+    # generated name onto the root name for this comparison; the
+    # mapping stands while the two sides keep different canonical names.
+    generated_section = generated_section.replace(
+        "docs/agent/SPEC_ORCHESTRATION.md",
+        "docs/agent/SPEC_EXECUTION_STATE.md",
+    )
     if root_section != generated_section:
         fail("root/generated read-only capability routing guidance differs")
     skill = (ROOT / ".codex/skills/capability-delegate/SKILL.md").read_text(encoding="utf-8")
@@ -1064,25 +977,14 @@ def require_decision_reuse_instructions(relative: str, reference: str) -> None:
 def check_owner_return_conditions() -> None:
     """Check the shared source and references, not identity or agent judgment."""
     _ensure_shared_contracts()
-    source = "docs/agent/SPEC_PRESERVED_PLANS.md"
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
-            "--print-owner-boundaries",
-            source,
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode:
-        fail("shared plan linter refused the canonical owner-return source")
+    source = "docs/agent/SPEC_EXECUTION_STATE.md"
+    # The shared plan linter retired with the template plan machinery
+    # (stage D-5R B4); the surviving projection lives in the rehomed
+    # plan-archive module, with unchanged verdict semantics.
     try:
-        projection = json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        fail("shared owner-return projection is not readable JSON")
+        projection = plan_archive.owner_return_conditions(ROOT, source)
+    except ValueError:
+        fail("shared plan archive refused the canonical owner-return source")
     if not isinstance(projection, dict) or set(projection) != {
         "source", "source_digest", "conditions"
     }:
@@ -1106,8 +1008,13 @@ def check_owner_return_conditions() -> None:
         ("references/orchestration.md", "Read-only capability routing"),
         ("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md", "Read-only capability routing"),
     ):
+        # The root canonical source was renamed in stage D-5R B3. The
+        # generated side's preserved-plans specification retired in B4;
+        # its owner-return definition moved into the generated
+        # orchestration specification, which is now that side's
+        # canonical source.
         routed_source = (
-            ".project-agent-workflow/" + source
+            ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
             if target.startswith("template/") else source
         )
         if not decision_reuse_contract.owner_return_reference_present(read(target), heading, routed_source):
@@ -1661,10 +1568,8 @@ def check_review_turn_zero_contract() -> None:
             '"review_packet_digest"',
             '"inherited_turns"',
         ),
-        "scripts/plan-execution-state.py": (
-            "--review-resource-manifest",
-        ),
         "scripts/execution-state-core.py": (
+            "--review-resource-manifest",
             "review_turn_zero_from_manifest",
         ),
     }
@@ -1690,16 +1595,6 @@ def check_namespaced_documentation_targets() -> None:
         fail("SKILL.md missing reusable external-services spec path: .project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md")
     if "`SPEC_EXTERNAL_SERVICES.md`" in skill:
         fail("SKILL.md still references stale external-services spec path: `SPEC_EXTERNAL_SERVICES.md`")
-
-    planning = read("references/planning.md")
-    planning_required = (
-        "`.project-agent-workflow/scripts/check-agent-completion.sh`",
-    )
-    for marker in planning_required:
-        if marker not in planning:
-            fail(f"references/planning.md missing managed path marker: {marker}")
-
-    require_current_plan_manifest_reference(planning)
 
     validation = read("references/validation.md")
     validation_required = (
@@ -1733,7 +1628,7 @@ LOCKED_VALIDATION_ENVIRONMENT_MARKERS = {
         "Run `uv run --locked tests/smoke.sh`.",
         "Run `uv run --locked tests/copier-update.sh`",
     ),
-    "docs/agent/SPEC_PRESERVED_PLANS.md": (
+    "docs/agent/SPEC_GIT_RETIREMENT.md": (
         "`prepare`, and likewise the explicit `create`, runs `uv sync --locked --no-python-downloads` with the worktree as its working directory",
         "never re-syncs",
         "an explicit `--cache-dir` naming the default user uv cache that `uv --no-config cache dir` reports without `UV_CONFIG_FILE`",
@@ -1757,9 +1652,6 @@ def check_locked_validation_environment() -> None:
     """Root validation runs in the task worktree's own uv-locked environment."""
 
     markers = dict(LOCKED_VALIDATION_ENVIRONMENT_MARKERS)
-    markers["template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"] = markers[
-        "docs/agent/SPEC_PRESERVED_PLANS.md"
-    ]
     for relative, required in markers.items():
         text = read(relative)
         for marker in required:
@@ -1770,54 +1662,6 @@ def check_locked_validation_environment() -> None:
         for marker in stale:
             if marker in text:
                 fail(f"{relative} still names unlocked validation: {marker}")
-
-
-def require_current_plan_manifest_reference(planning: str) -> None:
-    required_fields = (
-        "status",
-        "task_types",
-        "review_class",
-        "human_design_required",
-        "human_approval_status",
-        "write_scope",
-        "context_files",
-        "required_specs",
-        "validation",
-        "acceptance",
-        "checked_summary_ja",
-    )
-    optional_fields = (
-        "target_json",
-        "acceptance_focus",
-        "completion_deferred_reason",
-        "implementation_tier",
-        "primary_invariant",
-        "integration_gates",
-        "replan_source",
-        "replan_contract",
-        "successor_plans",
-        "inherited_acceptance_digests",
-        "replan_reason_codes",
-    )
-    legacy_fields = ("task_type", "target_files", "expected_output")
-    try:
-        manifest_reference, _ = planning.split("## Lifecycle Scripts", 1)
-        required_section, optional_section = manifest_reference.split(
-            "Optional fields for new active and backlog plans:", 1
-        )
-    except ValueError:
-        fail("references/planning.md missing current active-plan manifest sections")
-    for field in required_fields:
-        if f"- `{field}`" not in required_section:
-            fail(f"references/planning.md missing required active-plan field: {field}")
-    for field in optional_fields:
-        if f"- `{field}`" not in optional_section:
-            fail(f"references/planning.md missing optional active-plan field: {field}")
-    for field in legacy_fields:
-        if f"- `{field}`" in manifest_reference:
-            fail(f"references/planning.md recommends removed active-plan field: {field}")
-        if f"`{field}`" not in optional_section:
-            fail(f"references/planning.md missing legacy archive note for: {field}")
 
 
 def validate_paired_runner_evidence(
@@ -2112,562 +1956,12 @@ def validate_paired_runner_evidence(
     return paired_metrics
 
 
-def check_plan_restructuring_scenarios() -> None:
-    fixture_path = ROOT / "tests/fixtures/orchestration/plan-restructuring-scenarios.json"
-    holdout_path = ROOT / "tests/fixtures/orchestration/plan-restructuring-holdout.json"
-    try:
-        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
-        holdout = json.loads(holdout_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        fail(f"invalid plan restructuring fixture: {exc}")
-    if set(fixture) != {"schema_version", "requirements", "holdout_file", "scenarios"}:
-        fail("plan restructuring fixture has an invalid exact shape")
-    if fixture["schema_version"] != 1 or fixture["holdout_file"] != holdout_path.name:
-        fail("plan restructuring fixture has an unsupported schema or holdout")
-    requirements = fixture["requirements"]
-    if not isinstance(requirements, list) or len(requirements) != 5:
-        fail("plan restructuring fixture must preserve five critical requirements")
-    requirement_markers = {
-        "P1": ("hard trigger", "stops", "implementation", "validation", "apply", "finalize"),
-        "P2": ("atomic restructuring", "every source acceptance", "integration plan"),
-        "P3": ("requirement replacement", "explicit user authorization", "clarification", "acceptance mapping"),
-        "P4": ("elapsed time is telemetry only", "scope", "specification", "security", "correction", "review"),
-        "P5": ("independently repairable defect", "source-plan scope", "validation authority", "invariant boundaries", "current execution run", "source plan as deferred", "without rewriting acceptance", "separate bounded repair plan", "fresh execution run"),
-    }
-    observed_requirements: set[str] = set()
-    for requirement in requirements:
-        if not isinstance(requirement, dict) or set(requirement) != {"id", "critical", "text"}:
-            fail("plan restructuring requirement has an invalid exact shape")
-        requirement_id = requirement["id"]
-        if requirement_id not in requirement_markers or requirement_id in observed_requirements:
-            fail("plan restructuring requirement identifiers differ from the accepted contract")
-        if requirement["critical"] is not True or not isinstance(requirement["text"], str):
-            fail("plan restructuring requirements must be critical text")
-        lowered = requirement["text"].lower()
-        if any(marker not in lowered for marker in requirement_markers[requirement_id]):
-            fail(f"plan restructuring requirement {requirement_id} lost a critical referent")
-        observed_requirements.add(requirement_id)
-    if observed_requirements != set(requirement_markers):
-        fail("plan restructuring requirement set is incomplete")
-
-    expected_cases = {
-        "median-multiple-independent-invariants": ("median", ["P1", "P2", "P4"], {"event": "parent_review", "independent_invariant_count": 2}, "multiple_independent_invariants", "atomic_restructure", "replan_required"),
-        "edge-delegated-correction-budget-exhausted": ("edge", ["P1", "P2", "P4"], {"initial_generation_count": 1, "rejected_correction_count": 2}, "candidate_correction_budget_exhausted", "atomic_restructure", "replan_required"),
-        "edge-parent-direct-review-budget-exhausted": ("edge", ["P1", "P2", "P4"], {"independently_reviewed_parent_remediation_count": 2, "remaining_finding_severity": "Medium"}, "parent_remediation_budget_exhausted", "atomic_restructure", "replan_required"),
-        "negative-scope-drift": ("negative", ["P1", "P2", "P4"], {"event": "scope_drift"}, "scope_drift", "atomic_restructure", "replan_required"),
-        "negative-specification-drift": ("negative", ["P1", "P2", "P4"], {"event": "spec_drift"}, "spec_drift", "atomic_restructure", "replan_required"),
-        "negative-security-boundary-drift": ("negative", ["P1", "P2", "P4"], {"event": "security_boundary_drift"}, "security_boundary_drift", "atomic_restructure", "replan_required"),
-        "negative-post-authoritative-design-change": ("negative", ["P1", "P2", "P4"], {"event": "post_authoritative_design_change", "authoritative_validation_count": 1}, "post_authoritative_design_change", "atomic_restructure", "replan_required"),
-        "median-plan119-independent-validation-authorization-repair": ("median", ["P1", "P4", "P5"], {"event": "repair_classification", "affected_invariant_count": 1, "bounded_write_and_validation_scope": True, "source_scope_changed": False, "validation_authority_changed": False, "invariant_boundaries_changed": False, "source_acceptance_changed": False, "safety_boundary_changed": False, "external_authority_changed": False}, "independent_repair_required", "defer_source_and_create_bounded_repair_plan", "repair_required"),
-        "edge-repair-required-run-cannot-continue": ("edge", ["P1", "P5"], {"operation": "continue_same_execution_run", "execution_state": "repair_required"}, "independent_repair_required", "reject_transition", "repair_required"),
-        "edge-checked-repair-resumes-source-with-fresh-run": ("edge", ["P5"], {"repair_plan_status": "checked", "source_plan_status": "deferred", "source_scope_changed": False, "validation_authority_changed": False, "invariant_boundaries_changed": False, "requirements_changed": False, "safety_boundary_changed": False, "external_authority_changed": False, "execution_run": "fresh"}, "repair_prerequisite_satisfied", "resume_source_with_fresh_execution", "in_progress"),
-        "negative-independent-repair-with-source-scope-drift": ("negative", ["P1", "P2", "P5"], {"event": "repair_classification", "source_scope_changed": True}, "scope_drift", "reject_repair_and_atomic_restructure", "replan_required"),
-        "negative-independent-repair-with-validation-authority-drift": ("negative", ["P1", "P2", "P5"], {"event": "repair_classification", "validation_authority_changed": True}, "spec_drift", "reject_repair_and_atomic_restructure", "replan_required"),
-        "negative-independent-repair-with-invariant-boundary-drift": ("negative", ["P1", "P2", "P5"], {"event": "repair_classification", "invariant_boundaries_changed": True}, "multiple_independent_invariants", "reject_repair_and_atomic_restructure", "replan_required"),
-        "negative-independent-repair-with-altered-authority": ("negative", ["P1", "P2", "P3", "P5"], {"event": "repair_classification", "external_authority_changed": True}, "security_boundary_drift", "reject_repair_and_atomic_restructure", "replan_required"),
-        "negative-unauthorized-requirement-replacement": ("negative", ["P3"], {"operation": "replace_source_acceptance_text", "explicit_user_authorization": False}, "requirement_change_not_authorized", "reject_transition", "pending_user_authorization"),
-    }
-    scenarios = fixture["scenarios"]
-    if not isinstance(scenarios, list) or len(scenarios) != len(expected_cases):
-        fail("plan restructuring scenario set is incomplete")
-    observed_cases: set[str] = set()
-    for scenario in scenarios:
-        if not isinstance(scenario, dict) or set(scenario) != {"id", "class", "used_for_tuning", "requirements", "input", "expected"}:
-            fail("plan restructuring scenario has an invalid exact shape")
-        scenario_id = scenario["id"]
-        if scenario_id not in expected_cases or scenario_id in observed_cases:
-            fail("plan restructuring scenario identifiers differ from the accepted contract")
-        scenario_class, covered, inputs, reason, action, state = expected_cases[scenario_id]
-        expected = {"state": state, "reason_code": reason, "next_action": action}
-        if scenario["class"] != scenario_class or scenario["used_for_tuning"] is not True:
-            fail(f"plan restructuring scenario class/tuning differs: {scenario_id}")
-        if scenario["requirements"] != covered or scenario["input"] != inputs or scenario["expected"] != expected:
-            fail(f"plan restructuring scenario input/result differs: {scenario_id}")
-        observed_cases.add(scenario_id)
-    if observed_cases != set(expected_cases):
-        fail("plan restructuring scenario set differs from the accepted contract")
-
-    expected_holdout = [{
-        "id": "holdout-security-drift-with-dirty-product-path",
-        "class": "holdout",
-        "used_for_tuning": False,
-        "requirements": ["P1", "P2", "P4"],
-        "input": {"event": "security_boundary_drift", "dirty_product_path": "config/project-owned.yaml"},
-        "expected": {"state": "replan_required", "reason_code": "security_boundary_drift", "next_action": "atomic_restructure_preserving_dirty_path"},
-    }, {
-        "id": "holdout-independent-repair-rejects-stopped-run-reuse",
-        "class": "holdout",
-        "used_for_tuning": False,
-        "requirements": ["P1", "P5"],
-        "input": {"source_plan_status": "deferred", "repair_plan_status": "checked", "execution_run": "stopped_repair_required_run"},
-        "expected": {"state": "repair_required", "reason_code": "independent_repair_required", "next_action": "reject_transition_and_initialize_fresh_run"},
-    }]
-    if set(holdout) != {"schema_version", "scenarios"} or holdout.get("schema_version") != 1:
-        fail("plan restructuring holdout has an invalid exact shape")
-    if holdout.get("scenarios") != expected_holdout:
-        fail("plan restructuring holdout must remain fixed and outside tuning scenarios")
 
 
-def check_review_sequencing_scenarios(*, include_holdout: bool) -> None:
-    fixture_path = ROOT / "tests/fixtures/orchestration/review-sequencing-scenarios.json"
-    holdout_path = ROOT / "tests/fixtures/orchestration/review-sequencing-holdout.json"
-    try:
-        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
-        holdout = json.loads(holdout_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        fail(f"invalid review sequencing fixture: {exc}")
-    if not isinstance(fixture, dict) or set(fixture) != {
-        "schema_version", "used_for_tuning", "requirements", "scenarios"
-    }:
-        fail("review sequencing fixture has an invalid exact shape")
-    if fixture["schema_version"] != 1 or fixture["used_for_tuning"] is not True:
-        fail("review sequencing fixture has an invalid identity")
-    requirements = fixture["requirements"]
-    if not isinstance(requirements, list) or len(requirements) != 4 or any(
-        not isinstance(item, str) or not item for item in requirements
-    ):
-        fail("review sequencing requirements are incomplete")
-    expected = {
-        "median-accepted-two-plan-chain": ("median", "dependent_start_admitted"),
-        "edge-independent-read-only-helper": ("edge", "ledger_unchanged"),
-        "negative-rejected-predecessor": ("negative", "dependent_start_rejected"),
-        "negative-overlapping-starts": ("negative", "second_start_rejected"),
-        "negative-repeated-reason": ("negative", "replan_required"),
-        "edge-changed-reason": ("edge", "next_correction_admitted"),
-        "negative-unknown-reason": ("negative", "closure_rejected"),
-        "negative-worker-authored-reason": ("negative", "closure_rejected"),
-        "negative-missing-review-evidence": ("negative", "closure_rejected"),
-        "negative-replay-and-history-rewrite": ("negative", "ledger_rejected"),
-        "edge-crash-recovery": ("edge", "failed_attempt_closed"),
-        "negative-stale-predecessor-digest": ("negative", "dependent_start_rejected"),
-        "negative-correction-budget-exhausted": ("negative", "replan_required"),
-        "negative-multiple-invariants-coupled": ("negative", "replan_required"),
-        "negative-global-lock-or-shared-write": ("negative", "policy_rejected"),
-    }
-    scenarios = fixture["scenarios"]
-    if not isinstance(scenarios, list) or len(scenarios) != len(expected):
-        fail("review sequencing scenario count differs from the accepted set")
-    observed: dict[str, tuple[str, str]] = {}
-    for scenario in scenarios:
-        if not isinstance(scenario, dict) or set(scenario) != {"id", "class", "expected"}:
-            fail("review sequencing scenario has an invalid exact shape")
-        scenario_id = scenario["id"]
-        if not isinstance(scenario_id, str) or scenario_id in observed:
-            fail("review sequencing scenario identifier is invalid")
-        observed[scenario_id] = (scenario["class"], scenario["expected"])
-    if observed != expected:
-        fail("review sequencing scenarios differ from the accepted outcomes")
-    if not include_holdout:
-        return
-    if not isinstance(holdout, dict) or set(holdout) != {
-        "schema_version", "used_for_tuning", "scenarios"
-    }:
-        fail("review sequencing holdout has an invalid exact shape")
-    if holdout["schema_version"] != 1 or holdout["used_for_tuning"] is not False:
-        fail("review sequencing holdout must remain untuned")
-    if holdout["scenarios"] != [{
-        "id": "holdout-accepted-predecessor-proof-substitution",
-        "input": "a different accepted predecessor ledger is supplied after the dependent ledger is bound",
-        "expected": "dependent_start_rejected",
-    }]:
-        fail("review sequencing holdout differs from its sealed outcome")
 
 
-def check_worker_contract_scenarios(*, include_holdout: bool) -> None:
-    scenario_path = ROOT / "tests/fixtures/orchestration/worker-contract-scenarios.json"
-    holdout_path = ROOT / "tests/fixtures/orchestration/worker-contract-holdout.json"
-    evidence_path = ROOT / "tests/fixtures/orchestration/worker-contract-evidence.json"
-    try:
-        scenario_bytes = scenario_path.read_bytes()
-        scenarios = json.loads(scenario_bytes.decode("utf-8"))
-        holdout_bytes = holdout_path.read_bytes()
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        fail(f"invalid worker-contract fixture: {exc}")
-    if hashlib.sha256(scenario_bytes).hexdigest() != "ff31f769bc13867be4eb3c66a86decff44c31d58aa6d523515c3ec0b19f55ebf":
-        fail("worker-contract tuned scenario bytes differ from the preimplementation seal")
-    if set(scenarios) != {"schema_version", "suite", "used_for_tuning", "holdout_file", "base", "cases"}:
-        fail("worker-contract scenarios have an invalid exact shape")
-    if (
-        scenarios["schema_version"] != 1
-        or scenarios["suite"] != "worker-execution-contract"
-        or scenarios["used_for_tuning"] is not True
-        or scenarios["holdout_file"] != holdout_path.name
-    ):
-        fail("worker-contract scenarios have an unsupported identity or holdout link")
-    cases = scenarios["cases"]
-    if not isinstance(cases, list) or not cases:
-        fail("worker-contract scenarios must not be empty")
-    if {case.get("class") for case in cases if isinstance(case, dict)} != {"median", "edge", "negative"}:
-        fail("worker-contract scenarios must preserve median, edge, and negative classes")
-    if any(not isinstance(case, dict) or case.get("used_for_tuning") is not True for case in cases):
-        fail("worker-contract scenarios must remain tuned inputs")
-    expected_coverage = {
-        "exact_derivation", "lineage_binding", "explicit_new_non_authority_path",
-        "source_plan_mutation", "digest_mismatch", "lineage_mismatch",
-        "missing_primary_invariant", "duplicate_field", "unknown_field",
-        "path_traversal", "symlink_escape", "oversized_input", "contract_mutation",
-        "read_only_mount", "authority_widening", "directory_prefix_scope",
-    }
-    observed_coverage = {
-        marker
-        for case in cases
-        for marker in (case.get("covers", []) if isinstance(case, dict) else [])
-    }
-    if observed_coverage != expected_coverage:
-        fail("worker-contract scenarios do not cover the accepted preimplementation boundary")
-    if hashlib.sha256(holdout_bytes).hexdigest() != "a3f6fba464ecb20f6505a0537e37457d4f41783bb6ca2616158c1de69cedaa27":
-        fail("worker-contract holdout bytes differ from the preimplementation seal")
-    try:
-        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        fail(f"invalid worker-contract integration evidence: {exc}")
-    evidence_fields = {
-        "schema_version", "suite", "implementation_commit", "tuned_fixture",
-        "holdout_fixture", "runner_sha256", "template_runner_sha256",
-        "observations", "source_acceptance",
-    }
-    if not isinstance(evidence, dict) or set(evidence) != evidence_fields:
-        fail("worker-contract evidence has an invalid exact shape")
-    if evidence["schema_version"] != 1 or evidence["suite"] != "worker-execution-contract-integration":
-        fail("worker-contract evidence has an unsupported identity")
-    expected_fixture_records = (
-        evidence.get("tuned_fixture") == {
-            "path": "tests/fixtures/orchestration/worker-contract-scenarios.json",
-            "sha256": hashlib.sha256(scenario_bytes).hexdigest(),
-        }
-        and evidence.get("holdout_fixture") == {
-            "path": "tests/fixtures/orchestration/worker-contract-holdout.json",
-            "sha256": hashlib.sha256(holdout_bytes).hexdigest(),
-        }
-    )
-    if not expected_fixture_records:
-        fail("worker-contract evidence fixture bindings differ")
-    implementation_commit = evidence.get("implementation_commit")
-    if not isinstance(implementation_commit, str) or re.fullmatch(r"[0-9a-f]{40}", implementation_commit) is None:
-        fail("worker-contract evidence implementation commit is invalid")
-    committed_runner = subprocess.run(
-        ["git", "show", f"{implementation_commit}:scripts/run-sandboxed-plan-worker.py"],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if committed_runner.returncode != 0:
-        fail("worker-contract evidence implementation commit is unavailable")
-    committed_template_runner = subprocess.run(
-        [
-            "git", "show",
-            f"{implementation_commit}:template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
-        ],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if committed_template_runner.returncode != 0:
-        fail("worker-contract evidence template implementation commit is unavailable")
-    root_runner_digest = hashlib.sha256((ROOT / "scripts/run-sandboxed-plan-worker.py").read_bytes()).hexdigest()
-    template_runner_digest = hashlib.sha256(
-        (ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py").read_bytes()
-    ).hexdigest()
-    if (
-        hashlib.sha256(committed_runner.stdout).hexdigest() != evidence.get("runner_sha256")
-        or hashlib.sha256(committed_template_runner.stdout).hexdigest()
-        != evidence.get("template_runner_sha256")
-        or evidence.get("runner_sha256") != evidence.get("template_runner_sha256")
-        or root_runner_digest != template_runner_digest
-    ):
-        fail("worker-contract evidence runner bindings differ")
-    expected_observations = [
-        {
-            "id": case["id"],
-            "class": case["class"],
-            "used_for_tuning": case["used_for_tuning"],
-            **case["expected"],
-        }
-        for fixture in (scenarios, json.loads(holdout_bytes.decode("utf-8")))
-        for case in fixture["cases"]
-    ]
-    if evidence.get("observations") != expected_observations:
-        fail("worker-contract evidence observations differ from the sealed expectations")
-    replan_contract = json.loads(
-        (ROOT / "docs/plan/replanned/contracts/113-generate-plan-bound-worker-contract.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    expected_acceptance = [
-        {"digest": item["digest"].removeprefix("sha256:"), "result": "passed"}
-        for item in replan_contract["source"]["acceptance"]
-    ]
-    if evidence.get("source_acceptance") != expected_acceptance:
-        fail("worker-contract evidence source acceptance bindings differ")
-    if not include_holdout:
-        return
-    try:
-        holdout = json.loads(holdout_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        fail(f"invalid worker-contract holdout fixture: {exc}")
-    if set(holdout) != {"schema_version", "suite", "used_for_tuning", "base", "cases"}:
-        fail("worker-contract holdout has an invalid exact shape")
-    if holdout["schema_version"] != 1 or holdout["suite"] != "worker-execution-contract" or holdout["used_for_tuning"] is not False:
-        fail("worker-contract holdout has an unsupported identity")
-    holdout_cases = holdout["cases"]
-    if not isinstance(holdout_cases, list) or len(holdout_cases) != 1:
-        fail("worker-contract holdout must contain one independent case")
-    holdout_case = holdout_cases[0]
-    if (
-        not isinstance(holdout_case, dict)
-        or holdout_case.get("class") != "holdout"
-        or holdout_case.get("used_for_tuning") is not False
-        or holdout_case.get("id") != "holdout-missing-parent-new-package-manifest"
-    ):
-        fail("worker-contract holdout identity differs from the sealed case")
-    test_path = ROOT / "tests/test-sandboxed-plan-worker.py"
-    spec = importlib.util.spec_from_file_location("worker_contract_behavior_evaluator", test_path)
-    if spec is None or spec.loader is None:
-        fail("could not load the generic worker-contract evaluator")
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-        tuned_observations = module.evaluate_selected_worker_contract_fixture(
-            scenario_path, used_for_tuning=True
-        )
-        holdout_observations = module.evaluate_selected_worker_contract_fixture(
-            holdout_path, used_for_tuning=False
-        )
-    except Exception as exc:
-        fail(f"worker-contract behavior evaluation failed: {exc}")
-    if len(tuned_observations) != len(cases) or holdout_observations != [{
-        "id": "holdout-missing-parent-new-package-manifest",
-        "observed": {"result": "rejected", "error_code": "validation_authority_write"},
-    }]:
-        fail("worker-contract behavior observations differ from the sealed scenarios")
-    actual_observations = []
-    for fixture, observations in (
-        (scenarios, tuned_observations),
-        (holdout, holdout_observations),
-    ):
-        observed_by_id = {item["id"]: item["observed"] for item in observations}
-        actual_observations.extend(
-            {
-                "id": case["id"],
-                "class": case["class"],
-                "used_for_tuning": case["used_for_tuning"],
-                **observed_by_id[case["id"]],
-            }
-            for case in fixture["cases"]
-        )
-    if actual_observations != evidence["observations"]:
-        fail("worker-contract execution differs from the recorded integration evidence")
 
 
-def check_worker_completion_receipt_scenarios(*, include_holdout: bool) -> None:
-    scenario_path = ROOT / "tests/fixtures/orchestration/worker-completion-receipt-scenarios.json"
-    holdout_path = ROOT / "tests/fixtures/orchestration/worker-completion-receipt-holdout.json"
-    replacement_holdout_path = ROOT / "tests/fixtures/orchestration/worker-completion-receipt-holdout-v2.json"
-    try:
-        scenario_bytes = scenario_path.read_bytes()
-        scenarios = json.loads(scenario_bytes.decode("utf-8"))
-        holdout_bytes = holdout_path.read_bytes()
-        replacement_holdout_bytes = replacement_holdout_path.read_bytes()
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        fail(f"invalid worker-completion-receipt fixture: {exc}")
-    if hashlib.sha256(scenario_bytes).hexdigest() != "264462e6276aa4ab6da320e4773b570ac90353a793bb83abccc01993af21793a":
-        fail("worker-completion-receipt tuned scenario bytes differ from the preimplementation seal")
-    if set(scenarios) != {"schema_version", "suite", "used_for_tuning", "holdout_file", "base", "cases"}:
-        fail("worker-completion-receipt scenarios have an invalid exact shape")
-    if (
-        scenarios.get("schema_version") != 1
-        or scenarios.get("suite") != "worker-completion-receipt"
-        or scenarios.get("used_for_tuning") is not True
-        or scenarios.get("holdout_file") != holdout_path.name
-    ):
-        fail("worker-completion-receipt scenarios have an unsupported identity or holdout link")
-    cases = scenarios.get("cases")
-    if not isinstance(cases, list) or not cases:
-        fail("worker-completion-receipt scenarios must not be empty")
-    if {case.get("class") for case in cases if isinstance(case, dict)} != {"median", "edge", "negative"}:
-        fail("worker-completion-receipt scenarios must preserve median, edge, and negative classes")
-    if any(not isinstance(case, dict) or case.get("used_for_tuning") is not True for case in cases):
-        fail("worker-completion-receipt scenarios must remain tuned inputs")
-    expected_coverage = {
-        "successful_attempt", "failed_attempt", "initial_attempt", "correction_attempt",
-        "failure_before_candidate", "partial_command_execution", "stale_receipt",
-        "replayed_receipt", "plan_mismatch", "contract_mismatch", "patch_mismatch",
-        "changed_path_mismatch", "false_success_claim", "missing_out_of_scope_declaration",
-        "unknown_field", "duplicate_field", "oversized_receipt", "oversized_value",
-        "path_traversal", "symlink_escape", "secret_inclusion", "raw_output_inclusion",
-    }
-    observed_coverage = {
-        marker
-        for case in cases
-        for marker in (case.get("covers", []) if isinstance(case, dict) else [])
-    }
-    if observed_coverage != expected_coverage:
-        fail("worker-completion-receipt scenarios do not cover the accepted preimplementation boundary")
-    if hashlib.sha256(holdout_bytes).hexdigest() != "4473bf88c87cc99b16b3817d2d57169d2f3a5266ba08ece0758811d7644b3f76":
-        fail("worker-completion-receipt holdout bytes differ from the preimplementation seal")
-    if hashlib.sha256(replacement_holdout_bytes).hexdigest() != "ddbbedb5c65cfe16ae48763b403c1beb16c241b7a77ab9379a88f98c8dd0f8de":
-        fail("worker-completion-receipt replacement holdout bytes differ from the independent seal")
-    test_path = ROOT / "tests/test-sandboxed-plan-worker.py"
-    spec = importlib.util.spec_from_file_location("worker_completion_receipt_fixture_evaluator", test_path)
-    if spec is None or spec.loader is None:
-        fail("could not load the generic worker-completion-receipt evaluator")
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-        evaluator = module.SandboxedPlanWorkerTests(
-            methodName="test_tuned_worker_completion_receipt_fixture_is_frozen_and_evaluator_is_generic"
-        ).evaluate_worker_completion_receipt_case
-        observations = module.evaluate_worker_completion_receipt_fixture(
-            scenario_path,
-            evaluator,
-            used_for_tuning=True,
-        )
-    except Exception as exc:
-        fail(f"worker-completion-receipt fixture evaluation failed: {exc}")
-    if len(observations) != len(cases):
-        fail("worker-completion-receipt tuned observations are incomplete")
-    try:
-        exposed_holdout = json.loads(holdout_bytes.decode("utf-8"))
-        exposed_observations = module.evaluate_worker_completion_receipt_fixture(
-            holdout_path,
-            evaluator,
-            used_for_tuning=False,
-        )
-    except Exception as exc:
-        fail(f"worker-completion-receipt exposed holdout regression failed: {exc}")
-    if (
-        exposed_holdout.get("used_for_tuning") is not False
-        or exposed_observations
-        != [
-            {
-                "id": "holdout-host-path-raw-output-in-residual-risk",
-                "observed": {
-                    "result": "rejected",
-                    "error_code": "prohibited_receipt_content",
-                },
-            }
-        ]
-    ):
-        fail("worker-completion-receipt exposed holdout observations differ")
-    evidence_path = ROOT / "tests/fixtures/orchestration/worker-completion-receipt-evidence.json"
-    try:
-        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        fail(f"invalid worker-completion-receipt integration evidence: {exc}")
-    if set(evidence) != {
-        "schema_version", "suite", "implementation_commit", "tuned_fixture",
-        "exposed_holdout_fixture", "replacement_holdout_fixture", "runner_sha256",
-        "template_runner_sha256", "observations", "source_acceptance",
-    }:
-        fail("worker-completion-receipt integration evidence has an invalid exact shape")
-    if (
-        evidence.get("schema_version") != 1
-        or evidence.get("suite") != "worker-completion-receipt-integration"
-        or evidence.get("tuned_fixture") != {
-            "path": str(scenario_path.relative_to(ROOT)),
-            "sha256": hashlib.sha256(scenario_bytes).hexdigest(),
-        }
-        or evidence.get("exposed_holdout_fixture") != {
-            "path": str(holdout_path.relative_to(ROOT)),
-            "sha256": hashlib.sha256(holdout_bytes).hexdigest(),
-            "evidence_status": "known_regression_after_initial_failure",
-        }
-        or evidence.get("replacement_holdout_fixture") != {
-            "path": str(replacement_holdout_path.relative_to(ROOT)),
-            "sha256": hashlib.sha256(replacement_holdout_bytes).hexdigest(),
-            "evidence_status": "untuned_holdout",
-        }
-    ):
-        fail("worker-completion-receipt evidence fixture bindings differ")
-    implementation_commit = evidence.get("implementation_commit")
-    if not isinstance(implementation_commit, str) or re.fullmatch(r"[0-9a-f]{40}", implementation_commit) is None:
-        fail("worker-completion-receipt evidence implementation commit is invalid")
-    committed_runner_digests = []
-    for relative in (
-        "scripts/run-sandboxed-plan-worker.py",
-        "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
-    ):
-        result = subprocess.run(
-            ["git", "show", f"{implementation_commit}:{relative}"],
-            cwd=ROOT,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        if result.returncode != 0:
-            fail("worker-completion-receipt evidence implementation commit is unavailable")
-        committed_runner_digests.append(hashlib.sha256(result.stdout).hexdigest())
-    if (
-        evidence.get("runner_sha256") != committed_runner_digests[0]
-        or evidence.get("template_runner_sha256") != committed_runner_digests[1]
-        or committed_runner_digests[0] != committed_runner_digests[1]
-    ):
-        fail("worker-completion-receipt evidence runner bindings differ")
-    source_contract = json.loads(
-        (ROOT / "docs/plan/replanned/contracts/114-validate-structured-worker-completion.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    expected_acceptance = [
-        {"digest": item["digest"].removeprefix("sha256:"), "result": "passed"}
-        for item in source_contract["source"]["acceptance"]
-    ]
-    if evidence.get("source_acceptance") != expected_acceptance:
-        fail("worker-completion-receipt evidence acceptance bindings differ")
-    expected_known_observations = [
-        {
-            "id": case["id"],
-            "class": case["class"],
-            "used_for_tuning": case["used_for_tuning"],
-            **case["expected"],
-        }
-        for fixture in (scenarios, exposed_holdout)
-        for case in fixture["cases"]
-    ]
-    observations = evidence.get("observations")
-    if (
-        not isinstance(observations, list)
-        or observations[:-1] != expected_known_observations
-        or observations[-1:] != [{
-            "id": "holdout-host-path-in-completion-risk",
-            "class": "holdout",
-            "used_for_tuning": False,
-            "result": "rejected",
-            "error_code": "prohibited_receipt_content",
-        }]
-    ):
-        fail("worker-completion-receipt recorded observations differ")
-    if not include_holdout:
-        return
-    try:
-        replacement_holdout = json.loads(replacement_holdout_bytes.decode("utf-8"))
-        replacement_observations = module.evaluate_worker_completion_receipt_fixture(
-            replacement_holdout_path,
-            evaluator,
-            used_for_tuning=False,
-        )
-    except Exception as exc:
-        fail(f"worker-completion-receipt replacement holdout evaluation failed: {exc}")
-    actual_observations = []
-    for fixture, fixture_observations in (
-        (scenarios, observations[:len(cases)]),
-        (exposed_holdout, exposed_observations),
-        (replacement_holdout, replacement_observations),
-    ):
-        observed_by_id = {item["id"]: item.get("observed", item) for item in fixture_observations}
-        actual_observations.extend(
-            {
-                "id": case["id"],
-                "class": case["class"],
-                "used_for_tuning": case["used_for_tuning"],
-                **observed_by_id[case["id"]],
-            }
-            for case in fixture["cases"]
-        )
-    if actual_observations != evidence["observations"]:
-        fail("worker-completion-receipt execution differs from integration evidence")
 
 
 def has_exact_review_continuation_clause(policy: str) -> bool:
@@ -2699,7 +1993,7 @@ def has_exact_review_continuation_clause(policy: str) -> bool:
 def check_review_continuation_clause(policy: str) -> None:
     if not has_exact_review_continuation_clause(policy):
         fail(
-            "SPEC_PRESERVED_PLANS.md review-finding budget section does not contain "
+            "SPEC_EXECUTION_STATE.md review-finding budget section does not contain "
             "the exact one-or-two-review continuation clause"
         )
     old_clause = REVIEW_CONTINUATION_CLAUSE.replace(
@@ -2716,112 +2010,9 @@ def check_review_continuation_clause(policy: str) -> None:
         fail("review-continuation clause self-test accepted detached decoy wording")
 
 
-def check_owner_resolution_boundary() -> None:
-    """Assert that owner resolution stays a transfer, not an extra review slot.
-
-    The whole point of the terminal route is that it resolves a spent stop
-    without replenishing any budget, so this checks the executable constants
-    and refusals rather than only the prose that describes them.
-    """
-
-    script = ROOT / "scripts/plan-execution-state.py"
-    spec = importlib.util.spec_from_file_location("owner_resolution_boundary", script)
-    if spec is None or spec.loader is None:
-        fail("could not load the execution-ledger module for the owner-resolution check")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    if module.MAX_CUMULATIVE_REVIEWS != 4:
-        fail("owner resolution must not change the cumulative four-review maximum")
-    if module.OWNER_RESOLUTION_EPOCH != module.MAX_CUMULATIVE_REVIEWS:
-        fail("owner-resolution epoch index must equal the unchanged cumulative maximum")
-    if module.OWNER_RESOLUTION_EPOCH_SCHEMA_VERSION != 4:
-        fail("owner-resolution epoch schema version must be 4")
-    if module.INDEPENDENT_REVIEW_LIMIT != 2 or module.MAX_CONTINUATION_EPOCH != 1:
-        fail("owner resolution must not widen the ordinary epoch review limits")
-    if "owner_acceptance" in module.RECORD_EVENT_TYPES:
-        fail("owner acceptance must not be recordable through the generic record command")
-    if module.OWNER_ACCEPTANCE_EVENT_KEYS <= module.EVENT_KEYS:
-        fail("owner acceptance must carry its own bound evidence keys")
-    if "standing_authorization_recorded" in module.RECORD_EVENT_TYPES:
-        fail("standing authorization must not be recordable through the generic record command")
-    if (
-        set(module.STANDING_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
-        or set(load_planlib_module().ADMISSION_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
-    ):
-        fail("standing owner quotations must refuse the shared admission placeholder vocabulary")
-    standing_clause = (
-        "A standing authorization given at plan start counts as the owner decision "
-        "for each eligible same-plan continuation up to the fourth review."
-    )
-    for relative in (
-        "AGENTS.md", "template/.project-agent-workflow/AGENTS.md.jinja",
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
-        "references/orchestration.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-    ):
-        policy = read(relative)
-        for marker in (
-            standing_clause, "standing-authorization", "derive-authorization",
-            "verify-authorization", "`resolve-owner` and `owner-accept` require fresh owner records",
-            "`standing_continuation_authorization`", "verbatim words", "infer",
-        ):
-            if marker not in policy:
-                fail(f"{relative} missing standing-authorization rule: {marker}")
-        if relative in {
-            "docs/agent/SPEC_PRESERVED_PLANS.md",
-            "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
-            "references/orchestration.md",
-            "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        }:
-            for marker in (
-                "`adopt_stopped_standing_authorization`",
-                "`stopped_standing_authorization_adoption`",
-                "source ledger", "repair-deferred adoption",
-            ):
-                if marker not in policy:
-                    fail(f"{relative} missing stopped-quotation preservation rule: {marker}")
-
-    source = (read("scripts/plan-execution-state.py")
-              + read("scripts/execution-state-core.py"))
-    for marker in (
-        "owner resolution admits no formal review",
-        "owner resolution admits no review route",
-        "owner resolution admits no writable candidate attempt",
-        "owner resolution permits one owner acceptance",
-        "owner resolution requires one recorded owner acceptance before completion",
-        "owner-resolution correction changed after the owner acceptance",
-        "owner-resolution allowed paths fall outside the plan write scope",
-    ):
-        if marker not in source:
-            fail(f"execution ledger missing owner-resolution refusal: {marker}")
-
-    for relative in (
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
-    ):
-        policy = read(relative).lower()
-        for marker in (
-            "resolve-owner",
-            "owner-accept",
-            "owner resolution is not a fifth review slot",
-            "schema-4 owner authorization",
-            "finding_evidence_digest",
-            "allowed_paths",
-            "medium",
-            "two separate decisions",
-        ):
-            if marker not in policy:
-                fail(f"{relative} missing owner-resolution marker: {marker}")
-        if "cumulative_review_limit: 4" not in policy:
-            fail(f"{relative} must keep the owner-resolution cumulative limit at four")
 
 
 def check_orchestration_policy(*, include_holdout: bool = False) -> None:
-    check_plan_restructuring_scenarios()
-    check_review_sequencing_scenarios(include_holdout=include_holdout)
-    check_worker_contract_scenarios(include_holdout=include_holdout)
-    check_worker_completion_receipt_scenarios(include_holdout=include_holdout)
     policy = read("references/orchestration.md").lower()
     shared_markers = (
         "per-task user instruction",
@@ -2967,41 +2158,22 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         if marker not in agents:
             fail(f"AGENTS.md missing orchestration ownership marker: {marker}")
 
-    plan_workflow = read("docs/agent/SPEC_PRESERVED_PLANS.md").lower()
+    plan_workflow = read("docs/agent/SPEC_EXECUTION_STATE.md").lower()
+    # Stage D-5 retired the Plan Admission Contract and the Independent Repair
+    # Prerequisite with the root plan-preservation machinery; only the markers
+    # of the surviving execution-state policy remain checked here.
     for marker in (
-        "plan admission contract",
-        "plan_purpose",
-        "feasibility_evidence",
-        "completion_conditions",
-        "completion_witness_map",
-        "reproduced_defect",
-        "existing_mechanism",
-        "bounded_prototype",
-        "mechanical_transformation",
         "independent_review_limit` is two",
-        "owner_continuation_authorization",
         "identifier is 264 or higher",
-        "independent repair prerequisite",
-        "diagnosis_required",
-        "failed-operation digest",
-        "observed exit status",
-        "confirmed",
-        "inconclusive",
-        "disputed",
-        "repair_required",
-        "one observed defect",
-        "source-plan scope",
+        "feasibility_evidence",
         "validation authority",
         "invariant boundaries",
-        "unchanged source acceptance",
         "external-effect authority",
-        "separate numbered active repair plan",
-        "do not create a replan contract",
-        "fresh source-plan digest",
-        "security-boundary change is not an independent repair",
+        "confirmed",
+        "disputed",
     ):
         if marker not in plan_workflow:
-            fail(f"SPEC_PRESERVED_PLANS.md missing independent-repair marker: {marker}")
+            fail(f"SPEC_EXECUTION_STATE.md missing execution-state marker: {marker}")
     check_review_continuation_clause(plan_workflow)
 
     diagnosis_fixture = json.loads(
@@ -3464,10 +2636,10 @@ def check_plan_admission(relative: str, values: dict[str, str | list[str]]) -> N
     if values.get("validation_witness_unassigned"):
         if values.get("status") != "backlog":
             fail(f"{relative} unassigned verification refuses activation, execution and acceptance")
-        module = load_planlib_module()
+        _ensure_shared_contracts()
         try:
-            module.validate_unassigned_verification(values)
-        except module.PlanError as exc:
+            plan_archive.validate_unassigned_verification(values)
+        except plan_archive.PlanError as exc:
             fail(f"{relative} {exc}")
 
     purpose = values.get("plan_purpose", "")
@@ -3681,110 +2853,112 @@ def load_parallel_group_module():
     return module
 
 
-def load_planlib_module():
-    """Load the shared plan library that owns the checked-index rules.
-
-    The library ships with this command, so it is resolved from this file
-    rather than from the repository under inspection.
-    """
-
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "template/.project-agent-workflow/scripts/planlib.py"
-    )
-    if not path.is_file():
-        fail("template/.project-agent-workflow/scripts/planlib.py is required for index policy")
-    spec = importlib.util.spec_from_file_location("root_shared_planlib", path)
-    if spec is None or spec.loader is None:
-        fail("could not load the shared plan library")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def check_checked_index() -> None:
     """Apply the shared checked-index rules to this repository's own archive."""
 
-    module = load_planlib_module()
+    _ensure_shared_contracts()
     try:
-        module.validate_checked_index(ROOT)
-    except module.CheckedIndexError as exc:
+        plan_archive.validate_checked_index(ROOT)
+    except plan_archive.CheckedIndexError as exc:
         fail(str(exc))
 
 
 def check_plan_id_uniqueness() -> None:
     """Apply the shared plan-id uniqueness check to this repository itself.
 
-    The shared linter's default run covers generated projects, but root
-    validation never invoked it for this repository's own plan tree: the
-    only shared-linter call here used --print-owner-boundaries, which
-    returns before the uniqueness check. Run that one check on its own,
-    with this repository as the working directory, so a duplicate plan id
-    introduced by an independent clone fails root validation as well. The
-    shared check keeps the recorded legacy collision pairs as its only
-    exceptions.
+    The shared linter's default run covered generated projects, but root
+    validation never invoked it for this repository's own plan tree. Run
+    that one check on its own, against this repository, so a duplicate
+    plan id introduced by an independent clone fails root validation as
+    well. The shared check keeps the recorded legacy collision pairs as
+    its only exceptions. The linter retired in stage D-5R B4; the check
+    now lives in the rehomed plan-archive module.
     """
 
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
-            "--check-plan-id-uniqueness",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode:
-        fail(
-            "shared plan-id uniqueness check refused this repository: "
-            + (completed.stderr.strip() or completed.stdout.strip())
-        )
-
-
-def execution_group_members() -> dict[str, str]:
-    """Return every enrolled member plan path mapped to its group description."""
-
-    module = load_parallel_group_module()
+    _ensure_shared_contracts()
     try:
-        groups = module.load_group_descriptions(ROOT)
-    except module.GroupError as exc:
-        fail(f"invalid execution group description: {exc}")
-    enrolled: dict[str, str] = {}
-    for label, group in groups.items():
-        for plan_path in group["members"]:
-            enrolled[plan_path] = label
-    return enrolled
+        plan_archive.check_plan_id_uniqueness(ROOT)
+    except plan_archive.PlanError as exc:
+        fail(f"shared plan-id uniqueness check refused this repository: {exc}")
 
 
-def check_execution_groups() -> None:
-    directory = ROOT / "docs/plan/execution-groups"
-    if directory.is_dir():
-        for path in sorted(directory.iterdir()):
-            if path.is_dir() or path.suffix != ".json":
-                fail(
-                    "docs/plan/execution-groups may contain only group description "
-                    f"JSON files: {path.relative_to(ROOT)}"
-                )
-    enrolled = execution_group_members()
-    active_dir = ROOT / "docs/plan/active"
-    if active_dir.is_dir():
-        for path in sorted(active_dir.glob("[0-9][0-9][0-9]-*.md")):
-            relative = str(path.relative_to(ROOT))
-            values = parse_plan_manifest(path.read_text(encoding="utf-8"))
-            declared = values.get("execution_group", "")
-            assert isinstance(declared, str)
-            if not declared:
-                continue
-            if enrolled.get(relative) != declared:
-                fail(
-                    f"{relative} declares execution_group {declared!r}, which does "
-                    "not name a validated group description enrolling this plan"
-                )
-    for plan_path in sorted(enrolled):
-        if not (ROOT / plan_path).is_file():
-            fail(f"execution group enrolls a missing plan: {plan_path}")
+def check_retired_plans() -> None:
+    """Archive-consistency check for the retired-plans registry.
+
+    Replaces the live-index obligations (stage D-5, Issue #136): the
+    registry must hold exactly its expected entries, every registered
+    path must exist with matching bytes, and the Markdown and JSON
+    registries must agree entry for entry. The check verifies identity
+    and integrity of the archive only; it never re-verifies a retired
+    plan's contents.
+    """
+
+    registry_path = ROOT / "docs/plan/retired-plans.json"
+    markdown_path = ROOT / "docs/plan/retired-plans.md"
+    if not registry_path.is_file() or not markdown_path.is_file():
+        fail("retired-plans registry is missing (docs/plan/retired-plans.md/.json)")
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    if not registry.get("baseline_commit"):
+        fail("retired-plans registry records no baseline commit")
+    entries = registry.get("entries")
+    if not isinstance(entries, list) or not entries:
+        fail("retired-plans registry holds no entries")
+    markdown = markdown_path.read_text(encoding="utf-8")
+    # Compare the registries entry for entry, not token by token: a
+    # token that merely occurs somewhere in the Markdown (another
+    # plan's successor issue, a swapped path or digest) must not
+    # satisfy a different plan's row. Parse the table rows and hold
+    # each row against its own JSON entry.
+    markdown_rows: dict[str, list[str]] = {}
+    for line in markdown.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 6 or cells[0] in ("Plan",) or set(cells[0]) <= {"-"}:
+            continue
+        if cells[0] in markdown_rows:
+            fail(f"retired-plans.md duplicates the row for plan {cells[0]}")
+        markdown_rows[cells[0]] = cells
+    seen: set[str] = set()
+    for entry in entries:
+        plan_id = entry.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            fail("retired-plans registry entry without a plan_id")
+        if plan_id in seen:
+            fail(f"retired-plans registry duplicates plan {plan_id}")
+        seen.add(plan_id)
+        relative = entry.get("path")
+        target = ROOT / str(relative)
+        if not target.is_file():
+            fail(f"retired plan {plan_id} is missing its file: {relative}")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if digest != entry.get("sha256"):
+            fail(f"retired plan {plan_id} bytes do not match the registry digest")
+        row = markdown_rows.get(plan_id)
+        if row is None:
+            fail(f"retired-plans.md holds no row for plan {plan_id}")
+        expected_row = (
+            plan_id,
+            f"`{relative}`",
+            f"`{entry.get('sha256')}`",
+            f"#{entry.get('successor_issue')}",
+            "—" if entry.get("handoff_pr") is None else f"#{entry.get('handoff_pr')}",
+            str(entry.get("retired_in")),
+        )
+        if tuple(row) != expected_row:
+            fail(f"retired-plans.md does not agree with the JSON registry for plan {plan_id}")
+    if set(markdown_rows) != seen:
+        fail("retired-plans.md holds rows the JSON registry does not")
+    expected = {"425", "438", "442", "443", "445", "446", "448", "449", "573"}
+    if seen != expected:
+        fail(f"retired-plans registry must hold exactly the nine retired plans, found {sorted(seen)}")
+    index_path = ROOT / "docs/plan/plan.md"
+    try:
+        rows = parse_active_index(read_active_index(index_path))
+    except ActiveIndexError as exc:
+        fail(str(exc))
+    if rows:
+        fail("the active plan index must be empty after administrative retirement")
 
 
 # --- active plan index grammar: keep byte-identical across enforcing commands ---
@@ -3886,55 +3060,6 @@ def render_active_index(rows: list[tuple[str, str, str]]) -> str:
         raise ActiveIndexError("canonical active plan index serialization failed")
     return text
 # --- end active plan index grammar ---
-
-
-def check_active_plans() -> None:
-    active_dir = ROOT / "docs/plan/active"
-    if not active_dir.exists():
-        return
-    for path in sorted(active_dir.glob("[0-9][0-9][0-9]-*.md")):
-        if contains_option_matrix(path.read_text(encoding="utf-8")):
-            fail(f"{path.relative_to(ROOT)} contains an option-analysis matrix")
-
-    index_path = ROOT / "docs/plan/plan.md"
-    if not index_path.exists():
-        return
-    try:
-        rows = parse_active_index(read_active_index(index_path))
-    except ActiveIndexError as exc:
-        fail(str(exc))
-    runnable_rows: list[str] = []
-    runnable_paths: list[str] = []
-    for row_id, row_path, row_status in rows:
-        plan_file = ROOT / row_path
-        if not plan_file.exists():
-            fail(f"active index references missing plan file: {row_path}")
-        plan_text = plan_file.read_text(encoding="utf-8")
-        file_status = None
-        for plan_line in plan_text.splitlines():
-            if plan_line.startswith("status:"):
-                file_status = plan_line.split(":", 1)[1].strip()
-                break
-        if file_status is not None and file_status != row_status:
-            fail(f"active index status '{row_status}' does not match plan file status '{file_status}' for {row_path}")
-        if row_status == "in_progress":
-            runnable_rows.append(row_id)
-            runnable_paths.append(row_path)
-    if len(runnable_rows) > 1:
-        enrolled = execution_group_members()
-        groups = {enrolled.get(path) for path in runnable_paths}
-        if None in groups or len(groups) != 1:
-            fail(
-                "multiple runnable plans in active index: "
-                + ", ".join(runnable_rows)
-            )
-        label = groups.pop()
-        members = {path for path, group in enrolled.items() if group == label}
-        if set(runnable_paths) != members:
-            fail(
-                "runnable plans do not match the exact membership of "
-                f"{label}: {', '.join(runnable_rows)}"
-            )
 
 
 def self_test() -> None:
@@ -4198,7 +3323,8 @@ def self_test() -> None:
 def self_test_checked_index() -> None:
     """Prove the shared checked-index rules accept and refuse on isolated fixtures."""
 
-    module = load_planlib_module()
+    _ensure_shared_contracts()
+    module = plan_archive
     header = "# Checked Plan Index\n\nid\tpath\n"
     good = "001\tdocs/plan/checked/2026/07/01-15/001-example.md\n"
     rejected = (
@@ -4244,6 +3370,11 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--include-holdout", action="store_true")
     parser.add_argument(
+        "--check-retired-plans",
+        action="store_true",
+        help="run only the retired-plans archive-consistency check",
+    )
+    parser.add_argument(
         "--check-plan-admission",
         metavar="PLAN",
         help="check one root plan file against the numbered-plan admission boundary",
@@ -4267,6 +3398,11 @@ def main() -> int:
         print(f"{args.check_plan_admission} admission check passed")
         return 0
 
+    if args.check_retired_plans:
+        check_retired_plans()
+        print("retired-plans archive-consistency check passed")
+        return 0
+
     if args.self_test:
         self_test()
     check_required_files()
@@ -4278,7 +3414,6 @@ def main() -> int:
     check_validation_witness_map_policy()
     check_tier_zero_pair_policy()
     check_agent_model_profiles()
-    check_sandboxed_worker_fallback()
     check_reusable_skill_parity()
     check_read_only_capability_routing()
     check_decision_reuse_scenarios()
@@ -4293,10 +3428,8 @@ def main() -> int:
     check_namespaced_documentation_targets()
     check_locked_validation_environment()
     check_orchestration_policy(include_holdout=args.include_holdout)
-    check_owner_resolution_boundary()
     check_plan_admission_boundary()
-    check_execution_groups()
-    check_active_plans()
+    check_retired_plans()
     check_checked_index()
     check_plan_id_uniqueness()
     print("root agent policy check passed")

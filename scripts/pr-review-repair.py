@@ -75,13 +75,13 @@ def inventory(scripts: Path) -> tuple:
     root = scripts.parent.parent if installed else scripts.parent
     prefix = ".project-agent-workflow/scripts/" if installed else "scripts/"
     common = prefix if installed else prefix + "project_workflow/"
-    paths = [prefix + "pr-review-repair.py", prefix + "run-sandboxed-plan-worker.py",
+    paths = [prefix + "pr-review-repair.py",
              prefix + "check-external-service-policy.py", "docs/agent/external-services.yaml"]
     paths += [common + name for name in ("pr_review_repair.py", "pr_review_intake.py",
               "parent_authority.py", "process_runtime.py", "native_review_execution.py", "worker_backends.py", "sandbox_runtime.py",
               "worktree_guard.py", "repair_validation.py")]
-    paths += [prefix + name for name in ("plan-execution-state.py", "execution-state-core.py", "check-agent-log-manifest.py",
-              "plan_validation_commands.py", "restructure-plan.py", "parallel-plan-state.py")]
+    paths += [prefix + name for name in ("execution-state-core.py", "check-agent-log-manifest.py",
+              "plan_validation_commands.py")]
     paths += ([prefix + "agent_log_manifest.py", ".project-agent-workflow/docs/agent/spec-index.yaml"]
               if installed else ["template/.project-agent-workflow/scripts/agent_log_manifest.py",
                                  "template/.project-agent-workflow/scripts/check-agent-log-manifest.py",

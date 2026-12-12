@@ -29,8 +29,17 @@ class MemberSnapshotsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.module = load_module(ROOT / "scripts/project_workflow/member_snapshots.py", "member_snapshots_tests")
         cls.a = cls.module.a
-        cls.planlib = load_module(ROOT / "template/.project-agent-workflow/scripts/planlib.py", "member_snapshot_fixture_planlib")
-        cls.state = load_module(ROOT / "scripts/plan-execution-state.py", "member_snapshot_fixture_state")
+        # Stage D-5R B4 (#136): the template planlib retired with the
+        # template plan machinery. The fixture parser is the pinned
+        # v1.6.0 bytes under tests/fixtures/member-snapshots/ — the
+        # parser a member snapshot of that era contains — so this
+        # class no longer depends on any live planlib.
+        cls.planlib = load_module(ROOT / "tests/fixtures/member-snapshots/planlib.py", "member_snapshot_fixture_planlib")
+        # Stage D-5R B5 retired the root wrapper; the snapshots are
+        # built with the era initial_state, so the state module is the
+        # pinned wrapper/core pair beside the fixture planlib
+        # (Amendment 11).
+        cls.state = load_module(ROOT / "tests/fixtures/member-snapshots/plan-execution-state.py", "member_snapshot_fixture_state")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="member-snapshot-fixture-")
@@ -54,14 +63,19 @@ class MemberSnapshotsTest(unittest.TestCase):
             self.plans[number] = (path, raw, plan)
             for relative in plan["required_specs"]:
                 # The historical plans declare the workflow spec by its
-                # pre-rename name; the repository now ships it as
-                # SPEC_PRESERVED_PLANS.md (#136 D-4 B5). Resolve the
-                # source lookup only — the fixture keeps the declared
-                # path, plan bytes, and digests untouched.
+                # pre-rename name; it shipped as SPEC_PRESERVED_PLANS.md
+                # (#136 D-4 B5) until the root copy retired in D-5R B3
+                # and the template copy in B4. Resolve the source
+                # lookup only — the fixture keeps the declared path,
+                # plan bytes, and digests untouched — and fall back to
+                # the pinned fixture bytes (stage D-5R B4, Amendment 7)
+                # when no live tree ships the spec under either name.
                 source = ROOT / relative
                 if not source.exists() and Path(relative).name == "SPEC_PLAN_WORKFLOW.md":
                     source = ROOT / (relative[: -len("SPEC_PLAN_WORKFLOW.md")]
                                      + "SPEC_PRESERVED_PLANS.md")
+                if not source.exists() and Path(relative).name == "SPEC_PLAN_WORKFLOW.md":
+                    source = ROOT / "tests/fixtures/member-snapshots/SPEC_PRESERVED_PLANS.md"
                 self.write(relative, source.read_bytes())
             for relative in plan["write_scope"]:
                 if not (self.repo / relative).exists():
@@ -71,9 +85,18 @@ class MemberSnapshotsTest(unittest.TestCase):
                     if "/" in token and not (self.repo / token).exists():
                         self.write(token, b"# offline reference fixture; never executed\n")
         for relative in ("scripts/plan-execution-state.py", "scripts/execution-state-core.py",
-                         "scripts/plan_validation_commands.py",
-                         "template/.project-agent-workflow/scripts/planlib.py"):
-            self.write(relative, (ROOT / relative).read_bytes())
+                         "scripts/plan_validation_commands.py"):
+            # The wrapper retired at the root in stage D-5R B5; the
+            # fixture keeps its historical path and writes the pinned
+            # era bytes (see setUpClass).
+            source = (ROOT / "tests/fixtures/member-snapshots/plan-execution-state.py"
+                      if relative == "scripts/plan-execution-state.py"
+                      else ROOT / relative)
+            self.write(relative, source.read_bytes())
+        # The snapshot's parser sits at its historical template path,
+        # with the pinned v1.6.0 fixture bytes (see setUpClass).
+        self.write("template/.project-agent-workflow/scripts/planlib.py",
+                   (ROOT / "tests/fixtures/member-snapshots/planlib.py").read_bytes())
         self.run_git("add", ".")
         self.run_git("commit", "-qm", "Explicit offline exact-plan fixture")
         self.source = self.run_git("rev-parse", "HEAD").strip()

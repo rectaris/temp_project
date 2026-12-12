@@ -1,23 +1,17 @@
-# active の使い方
+# active（閉鎖済み）
 
-このディレクトリには、実行中の計画と、着手後に条件解決まで延期した計画を置きます。
+このディレクトリは閉鎖されています。
+番号付き計画の仕組みは廃止され、新しい計画はここへ入りません。
 
-## 基本方針
+残っている計画ファイルは、すべて管理上の退役が済んだ歴史記録です。
+各計画の退役の内容（元のパス、内容の要約値、後継の Issue）は
+`docs/plan/retired-plans.md` と `docs/plan/retired-plans.json` に記録されています。
+計画の仕事は、後継の Issue として、作業記録の仕組み
+（`docs/agent/SPEC_WORK_LOG.md`）で進めます。
 
-- 実行中の計画の一覧は `docs/plan/plan.md` が持ちます。このディレクトリを走査して一覧を作り直さないでください。
-- まだ着手しない作業候補は `docs/plan/backlog/` に置きます。
-- 新しい計画は `scripts/create-root-plan.py` で作ります。番号は active、backlog、checked、replanned、shelved で共通の連番です。
-- 完了した計画は `scripts/complete-plan.sh` で条件を確認してから `scripts/finalize-active-plan.sh` で `docs/plan/checked/` へ移します。
-- 実行中の計画は既定で1件です。複数を同時に進めるには `docs/plan/execution-groups/` の記述が要ります。
+このディレクトリと README が残るのは、退役した計画ファイルの置き場所を
+変えないためです。
+計画ファイルのバイト列は退役後も変更しません。
 
-## このファイルがある理由
-
-Git は空のディレクトリを追跡しません。この README がないと、最後の計画を `checked` へ移した時点で `active/` が消え、次に計画を作るたびに作り直されます。手順書も規定も `docs/plan/active/` を常設の置き場として書いているため、あるときと無いときが混在すると、読む側が毎回「無いことに意味があるのか」を確かめ直すことになります。
-
-このファイルは計画ではありません。計画を選ぶ処理はすべて `[0-9][0-9][0-9]-*.md` で絞るため、`docs/plan/backlog/README.md` と同じく走査の対象外です。
-
-計画が実行中かどうかは、このディレクトリの有無では判定しません。`docs/plan/plan.md` の内容だけで決まります。
-
-## AI エージェント向け情報
-
-詳しい運用ルールは `docs/agent/SPEC_PLAN_WORKFLOW.md` を参照してください。
+進行中の一覧（`docs/plan/plan.md`）は空です。
+ここにファイルがあることは、実行中の計画があることを意味しません。

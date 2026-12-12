@@ -28,7 +28,7 @@ from .support import ROOT, load_module
 class NativeReviewInputsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.execution = load_module(ROOT / "tests/test-plan-execution-state.py",
+        cls.execution = load_module(ROOT / "tests/validation_tools/execution_state_core.py",
                                     "review_input_execution_fixtures")
 
     def setUp(self):
@@ -64,9 +64,16 @@ class NativeReviewInputsTest(unittest.TestCase):
             for name in ("run-sandboxed-plan-worker.py", "native_review_inputs.py",
                          "native_review_execution.py", "process_runtime.py", "parent_authority.py", "plan_authoring.py",
                          "sandbox_runtime.py"):
-                source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
-                          else ROOT / "scripts" / (Path(name) if name.startswith("run-")
-                                                    else Path("project_workflow") / name))
+                if name == "run-sandboxed-plan-worker.py":
+                    # Stage D-5R B5 retired the worker in both trees;
+                    # the suite drives its prepare-native-review CLI,
+                    # so the fixture installs the pinned era bytes of
+                    # the layout under test (Amendment 11).
+                    source = ROOT / "tests/fixtures/execution-state-era" / (
+                        "managed" if generated else "root-managed") / name
+                else:
+                    source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
+                              else ROOT / "scripts" / Path("project_workflow") / name)
                 destination = fixture.repo / prefix / (
                     Path(name) if generated or name.startswith("run-") else Path("project_workflow") / name)
                 destination.parent.mkdir(parents=True, exist_ok=True)

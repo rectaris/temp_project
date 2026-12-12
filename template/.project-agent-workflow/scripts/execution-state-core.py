@@ -3716,55 +3716,6 @@ def admit_reviewer_session(
         return event
 
 
-def admit_maintenance_reviewer_session(
-    path: Path, *, reviewer_session_digest: str, source_genesis_digest: str,
-    maintenance_request_digest: str, maintenance_receipt_digest: str,
-    predecessor_reference: dict[str, Any],
-) -> dict[str, Any]:
-    """Admit an actual standalone request, never a maintenance execution genesis."""
-    identity = {
-        "reviewer_session_digest": reviewer_session_digest,
-        "source_genesis_digest": source_genesis_digest,
-        "maintenance_request_digest": maintenance_request_digest,
-        "maintenance_receipt_digest": maintenance_receipt_digest,
-    }
-    for field, value in identity.items():
-        require_digest(value, field)
-    with with_lock(path) as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        return _admit_maintenance_reviewer_session_locked(
-            path, identity=identity, predecessor_reference=predecessor_reference)
-
-
-def _admit_maintenance_reviewer_session_locked(
-    path: Path, *, identity: dict[str, str], predecessor_reference: dict[str, Any],
-) -> dict[str, Any]:
-    """Append after the caller validates identity and holds the canonical EX lock."""
-    registry = read_reviewer_registry(path, require_private=True)
-    validate_reviewer_registry_reference(predecessor_reference, registry, exact=False)
-    prior = registry["reviewers"].get(identity["reviewer_session_digest"])
-    if prior is not None:
-        if (prior["record_type"] == "accepted_maintenance_review_admission"
-                and all(prior[key] == value for key, value in identity.items())):
-            return prior
-        raise StateError("reviewer session cannot be reused across admission purposes")
-    event = {
-        "record_type": "accepted_maintenance_review_admission",
-        "schema_version": REVIEWER_REGISTRY_SCHEMA_VERSION,
-        "sequence": len(registry["events"]) + 1,
-        "registry_id": registry["header"]["registry_id"],
-        **identity,
-        "previous_event_digest": registry["event_chain_digest"],
-    }
-    event["event_digest"] = canonical_digest(event)
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW)
-    with os.fdopen(descriptor, "ab") as handle:
-        handle.write(canonical_registry_record(event))
-        handle.flush()
-        os.fsync(handle.fileno())
-    return event
-
-
 def initial_state(
     *,
     run_id: str,
@@ -3884,22 +3835,34 @@ def plan_write_scope(state: dict[str, Any]) -> list[str]:
     return plan_list_field(state, "write_scope")
 
 
-def resolve_specification_path(root: Path, relative: str) -> str:
+def resolve_specification_path(root: Path, relative: str, commit: str | None = None) -> str:
     # SPEC_PLAN_WORKFLOW.md is a permanent alias of SPEC_PRESERVED_PLANS.md
-    # (#136 D-4 B5): a preserved plan declares the name its era shipped,
-    # while the tree carries the current name. Only this pair resolves,
-    # and only when the declared spelling is absent from the tree.
-    if Path(relative).name == "SPEC_PLAN_WORKFLOW.md" and not (root / relative).is_file():
+    # (#136 D-4): a preserved plan declares the name its era shipped.
+    # Since stage D-5R B5 the live tree carries neither spelling, so the
+    # alias resolves only against a historical commit's tree (the state's
+    # own era), never by live-tree presence. Only this pair resolves.
+    if Path(relative).name == "SPEC_PLAN_WORKFLOW.md" and commit is not None:
         renamed = relative[: -len("SPEC_PLAN_WORKFLOW.md")] + "SPEC_PRESERVED_PLANS.md"
-        if (root / renamed).is_file():
+        present = git_output(root, "ls-tree", "-z", "--name-only", commit, "--", relative, renamed).split(b"\0")
+        if renamed.encode() in present and relative.encode() not in present:
             return renamed
     return relative
 
 
 def applicable_specification_digests(state: dict[str, Any]) -> list[str]:
     root = repository_root()
-    return [file_digest(root / resolve_specification_path(root, path))
-            for path in plan_list_field(state, "required_specs")]
+    digests = []
+    for path in plan_list_field(state, "required_specs"):
+        live = root / path
+        if live.is_file():
+            digests.append(file_digest(live))
+            continue
+        # The declared spelling is absent from the live tree: the state's
+        # own era commit is the only remaining authority for its bytes.
+        commit = state["source_head"]
+        resolved = resolve_specification_path(root, path, commit)
+        digests.append(digest(git_output(root, "show", f"{commit}:{resolved}")))
+    return digests
 
 
 def review_candidate_identity_digest(
@@ -4184,11 +4147,11 @@ def necessity_policy(path: str, commit: str | None, *, adopted: bool) -> dict[st
 
 def necessity_control_paths(root: Path) -> list[tuple[str, Path]]:
     physical = Path(__file__).resolve().parent
-    managed = (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+    managed = (root / ".project-agent-workflow/scripts/execution-state-core.py").is_file()
     prefix = ".project-agent-workflow/scripts/" if managed else "scripts/"
     paths = [(prefix + name, physical / name) for name in (
-        "plan-execution-state.py", "execution-state-core.py", "check-agent-log-manifest.py",
-        "plan_validation_commands.py", "restructure-plan.py", "parallel-plan-state.py"
+        "execution-state-core.py", "check-agent-log-manifest.py",
+        "plan_validation_commands.py"
     )]
     guard = next((candidate for candidate in (physical / "worktree_guard.py",
         physical / "project_workflow/worktree_guard.py") if candidate.is_file()),
@@ -4199,11 +4162,6 @@ def necessity_control_paths(root: Path) -> list[tuple[str, Path]]:
         physical / "project_workflow/repair_validation.py") if candidate.is_file()),
         physical / "repair_validation.py")
     paths.append((prefix + repair.relative_to(physical).as_posix(), repair))
-    parallel = next((candidate for candidate in (guard.with_name("parallel-plan-state.py"),
-        guard.parent.parent / "parallel-plan-state.py") if candidate.is_file()), None)
-    if parallel is not None and parallel != physical / "parallel-plan-state.py":
-        paths.append((str(Path(guard_relative).parent / parallel.relative_to(guard.parent))
-            if parallel.parent == guard.parent else str(Path(guard_relative).parent.parent / parallel.name), parallel))
     if managed:
         paths.append((prefix + "agent_log_manifest.py", physical / "agent_log_manifest.py"))
     else:
@@ -4216,13 +4174,6 @@ def necessity_control_paths(root: Path) -> list[tuple[str, Path]]:
         alternate = root / ".project-agent-workflow/scripts/worktree_guard.py"
         if alternate.is_file():
             paths.append((".project-agent-workflow/scripts/worktree_guard.py", alternate))
-    for relative, executable in tuple(paths):
-        if executable.name != "parallel-plan-state.py":
-            continue
-        adjacent = executable.with_name("plan_validation_commands.py")
-        parser_relative = str(Path(relative).with_name(adjacent.name))
-        if all(label != parser_relative for label, _path in paths):
-            paths.append((parser_relative, adjacent))
     routing = ".project-agent-workflow/docs/agent/spec-index.yaml" if (root / ".project-agent-workflow/docs/agent/spec-index.yaml").exists() else "docs/agent/spec-index.yaml"
     paths.append((routing, root / routing))
     return paths
@@ -4235,11 +4186,12 @@ def necessity_published_module(path: Path, name: str, *, data_root: Path | None 
     matches = [relative for relative, physical in necessity_control_paths(root)
                if physical.resolve() == path.resolve()]
     native_dependency = False
+    published_only = False
     if not matches:
         # These unchanged native primitives are selected from adopted Git, not
         # imported from a candidate checkout or added to ordinary startup gates.
         base = Path(__file__).resolve().parent
-        prefix = ".project-agent-workflow/scripts/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file() else "scripts/"
+        prefix = ".project-agent-workflow/scripts/" if (root / ".project-agent-workflow/scripts/execution-state-core.py").is_file() else "scripts/"
         matches = [
             prefix + candidate.relative_to(base).as_posix()
             for filename in ("native_review_execution.py", "parent_authority.py", "process_runtime.py")
@@ -4247,15 +4199,28 @@ def necessity_published_module(path: Path, name: str, *, data_root: Path | None 
             if candidate.resolve() == path.resolve()
         ]
         native_dependency = bool(matches)
+        if not matches:
+            # The retired plan modules keep as published-only dependencies:
+            # historical state reads execute their adopted-commit bytes
+            # through the same bounded binding, never the live file, which
+            # no longer exists (stage D-5R B5).
+            matches = [
+                prefix + candidate.relative_to(base).as_posix()
+                for filename in ("restructure-plan.py", "parallel-plan-state.py")
+                for candidate in (base / filename,)
+                if candidate.resolve() == path.resolve()
+            ]
+            published_only = bool(matches)
     if len(matches) != 1:
         raise StateError("prospective module has no unique published executable binding")
-    if native_dependency:
+    if native_dependency or published_only:
         entry = git_output(root, "ls-tree", "-lz", commit, "--", matches[0])
         metadata, separator, filename = entry.partition(b"\t")
         fields = metadata.split()
+        size_bound = 256 * 1024 if native_dependency else 1024 * 1024
         if (not separator or filename != matches[0].encode() + b"\0" or len(fields) != 4
                 or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"
-                or not fields[3].isdigit() or not 0 < int(fields[3]) <= 256 * 1024):
+                or not fields[3].isdigit() or not 0 < int(fields[3]) <= size_bound):
             raise StateError("native dependency is not a bounded adopted regular source blob")
         raw = git_output(root, "cat-file", "blob", fields[2].decode("ascii"))
         if len(raw) != int(fields[3]):
@@ -5564,7 +5529,7 @@ def necessity_parent_timeout_reference(
         raise StateError(str(exc)) from exc
     adopted = child["execution_policy"]["value"]["controller_adoption_commit"]
     specifications = plan_list_field(source, "required_specs")
-    prefix = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/plan-execution-state.py").is_file()
+    prefix = (".project-agent-workflow/" if (root / ".project-agent-workflow/scripts/execution-state-core.py").is_file()
               else "")
     # The workflow specification was renamed (SPEC_PLAN_WORKFLOW.md ->
     # SPEC_PRESERVED_PLANS.md, #136 D-4 B5); the two spellings name one
@@ -6720,27 +6685,6 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
         necessity_current_work(args)
         return True
-    if args.command in {"maintenance-originals-check", "maintenance-review-dispatch", "maintenance-review-accept",
-                        "maintenance-review-supersede-claim"}:
-        sys.dont_write_bytecode = True
-        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-        sys.pycache_prefix = os.devnull
-        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
-        policy = necessity_policy("docs/agent/delegation-policy.json", current_head(repository_root()), adopted=True)
-        necessity_verify_control(policy)
-        helper = necessity_repair_validation()
-        if args.command == "maintenance-review-dispatch":
-            helper.maintenance_dispatch(sys.modules[__name__], args)
-        elif args.command == "maintenance-review-accept":
-            helper.maintenance_accept(sys.modules[__name__], args)
-        elif args.command == "maintenance-review-supersede-claim":
-            helper.maintenance_supersede_claim(sys.modules[__name__], args)
-        else:
-            reference = {"path": args.maintenance_originals, "digest": args.maintenance_originals_digest}
-            source, _checked, _policy, _registry = helper.maintenance_context(sys.modules[__name__], reference)
-            print(json.dumps({"structural_originals_checked": True, "fresh_native_review_required": True,
-                              "source_genesis_digest": source["genesis_digest"], "source_resumed": False}, sort_keys=True))
-        return True
     if args.command in {"init", "prepare-parent-direct"}:
         policy_path = getattr(args, "execution_policy", None)
         default = repository_root() / "docs/agent/delegation-policy.json"
@@ -6854,21 +6798,126 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         necessity_operation(args, read_state(Path(state_path)))
     return True
 
-def necessity_unsupported_operation(args: argparse.Namespace) -> None:
-    raise StateError("prospective operation requires schema8; historical records are not migrated")
-
-
 def core_parser() -> argparse.ArgumentParser:
-    """Parse the subcommands the core serves directly for its consumers.
+    """Parse the subcommands the core serves directly.
 
-    Native review records its route checks and reviews through this entry
-    point, and the semantic guard reads ``current-work`` from it. Every
-    other subcommand stays on plan-execution-state.py, whose parser is the
-    full surface and whose dispatch reaches this core first for necessity
-    states.
+    The core is the standalone necessity-state CLI since the wrapper
+    retired (stage D-5R B5): it serves exactly the command set
+    ``necessity_dispatch`` and ``necessity_operation`` implement, with
+    the argument shapes the retired wrapper's parser defined, plus
+    ``registry-init`` for the reviewer registry. Native review records
+    its route checks and reviews through this entry point, and the
+    semantic guard reads ``current-work`` from it.
     """
     root = argparse.ArgumentParser()
     sub = root.add_subparsers(dest="command", required=True)
+    registry_init = sub.add_parser("registry-init")
+    registry_init.add_argument("--output", required=True)
+    init = sub.add_parser("init")
+    init.add_argument("state")
+    init.add_argument("--run-id", required=True)
+    init.add_argument("--plan", required=True)
+    init.add_argument("--group-permit")
+    init.add_argument("--group-state")
+    init.add_argument("--plan-digest", required=True)
+    init.add_argument("--source-head", required=True)
+    init.add_argument("--primary-invariant-digest", required=True)
+    init.add_argument("--lifecycle-state", required=True)
+    init.add_argument("--predecessor-state")
+    init.add_argument("--predecessor-checkpoint")
+    init.add_argument("--root-session-manifest")
+    init.add_argument("--reviewer-registry")
+    init.add_argument("--implementation-mode", choices=sorted(MODES), required=True)
+    init.add_argument("--require-adversarial-preflight", action="store_true")
+    init.add_argument("--continuation-registry")
+    init.add_argument("--review-mode", choices=("native", "delegated_cloud"), default="native")
+    init.add_argument("--cloud-owner-selection")
+    init.add_argument("--execution-policy")
+    init.add_argument("--execution-policy-commit")
+    init.add_argument("--independent-work-evidence")
+    init.add_argument("--parent-timeout-evidence")
+    init.add_argument("--maintenance-correspondence")
+    init.add_argument("--maintenance-correspondence-digest")
+    init.add_argument("--advancement-instruction")
+    init.add_argument("--advancement-instruction-digest")
+    record = sub.add_parser("record")
+    record.add_argument("state")
+    record.add_argument("--run-id", required=True)
+    record.add_argument("--event-id", required=True)
+    record.add_argument("--event-type", choices=sorted(NECESSITY_ALLOWED_EVENTS | {"authority_revalidated"}), required=True)
+    record.add_argument("--implementation-mode", choices=sorted(MODES), required=True)
+    record.add_argument("--invariant-digest", action="append")
+    record.add_argument("--finding-severity", action="append", choices=("High", "Medium", "Low"))
+    record.add_argument("--independent-review-receipt-digest")
+    record.add_argument("--repair-evidence-file")
+    record.add_argument("--validation-report")
+    record.add_argument("--diagnosis-evidence-file")
+    record.add_argument("--descope-evidence-file")
+    record.add_argument("--continuation-evidence")
+    record.add_argument("--candidate-lifecycle-digest")
+    record.add_argument("--lifecycle-state")
+    record.add_argument("--elapsed-seconds", type=float, default=0.0)
+    check = sub.add_parser("check")
+    check.add_argument("state")
+    check.add_argument("--run-id", required=True)
+    check.add_argument("--plan")
+    check.add_argument("--group-permit")
+    check.add_argument("--group-state")
+    check.add_argument("--lifecycle-state")
+    check.add_argument("--open-attempt-id")
+    check.add_argument(
+        "--operation",
+        choices=(
+            "execution", "completion", "archive", "repair_plan", "descope_plan",
+            "diagnosis_read",
+        ),
+        default="execution",
+    )
+    preflight = sub.add_parser("preflight")
+    preflight.add_argument("state")
+    preflight.add_argument("--run-id", required=True)
+    preflight.add_argument("--event-id", required=True)
+    preflight.add_argument(
+        "--implementation-mode", choices=sorted(MODES), required=True
+    )
+    preflight.add_argument("--preflight-evidence", required=True)
+    preflight.add_argument("--candidate-manifest")
+    preflight.add_argument("--lifecycle-state")
+    probe = sub.add_parser("review-route-packet")
+    probe.add_argument("state")
+    probe.add_argument("--run-id", required=True)
+    prepare = sub.add_parser("prepare-parent-direct")
+    prepare.add_argument("state")
+    prepare.add_argument("--run-id", required=True)
+    prepare.add_argument("--plan", required=True)
+    prepare.add_argument("--source-head", required=True)
+    prepare.add_argument("--lifecycle-state", required=True)
+    prepare.add_argument("--reviewer-registry", required=True)
+    prepare.add_argument("--continuation-registry", required=True)
+    prepare.add_argument("--group-state")
+    prepare.add_argument("--session-id")
+    prepare.add_argument("--execution-policy")
+    prepare.add_argument("--execution-policy-commit")
+    prepare.add_argument("--independent-work-evidence")
+    prepare.add_argument("--parent-timeout-evidence")
+    prepare.add_argument("--maintenance-correspondence")
+    prepare.add_argument("--maintenance-correspondence-digest")
+    retire = sub.add_parser("retire-unstarted-fresh")
+    retire.add_argument("state")
+    retire.add_argument("--run-id", required=True)
+    retire.add_argument("--event-id", required=True)
+    retire.add_argument("--owner-instruction", required=True)
+    retire.add_argument("--owner-instruction-digest", required=True)
+    retire.add_argument("--lifecycle-state")
+    retire.add_argument("--elapsed-seconds", type=float, default=0.0)
+    correction = sub.add_parser("correct-repair-validation")
+    correction.add_argument("state")
+    correction.add_argument("--run-id", required=True)
+    correction.add_argument("--event-id", required=True)
+    correction.add_argument("--source-worktree", required=True)
+    recover = sub.add_parser("recover-state")
+    recover.add_argument("state")
+    recover.add_argument("--run-id", required=True)
     route = sub.add_parser("review-route-check")
     route.add_argument("state")
     route.add_argument("--run-id", required=True)
@@ -6903,7 +6952,9 @@ def core_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = core_parser().parse_args()
     try:
-        if not necessity_dispatch(args):
+        if args.command == "registry-init":
+            initialize_reviewer_registry(args)
+        elif not necessity_dispatch(args):
             raise StateError("the execution state core serves only necessity states")
     except (OSError, UnicodeError, StateError) as exc:
         print(f"execution state core failed: {exc}", file=sys.stderr)

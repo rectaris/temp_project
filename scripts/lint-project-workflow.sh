@@ -77,7 +77,7 @@ python3 "$root/scripts/check-copier-template.py"
 (cd "$root" && python3 scripts/check-text-hygiene.py)
 python3 "$root/.codex/skills/verify-copier-update/scripts/check-triage-coverage.py"
 python3 "$root/template/.project-agent-workflow/skills/verify-copier-update/scripts/check-triage-coverage.py"
-(cd "$root" && python3 scripts/restructure-plan.py --verify)
+(cd "$root" && python3 scripts/check-root-agent-policy.py --check-retired-plans)
 policy_python=$(command -v python3)
 /usr/bin/env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C "$policy_python" -I -S -B "$root/scripts/check-external-service-policy.py" check
 python3 "$root/scripts/check-root-agent-policy.py" --self-test
@@ -103,7 +103,6 @@ REQUIRE_COPIER=1 python3 "$root/tests/test-template-feedback-pipeline.py"
 REQUIRE_COPIER=1 "$root/tests/smoke.sh" --harness-profile-preservation
 python3 "$root/tests/test-validation-tools.py"
 python3 "$root/tests/test-verify-copier-update.py"
-"$root/tests/root-plan-lifecycle.sh"
 fi
 
 check_hook_activation "$root"

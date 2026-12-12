@@ -31,6 +31,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+# The authoring CLI is an entry point: importing the sibling modules must
+# not leave bytecode behind in the caller's tree (the retired root entry
+# wrapper carried this same rule).
+sys.dont_write_bytecode = True
+
 
 # --- active plan index grammar: keep byte-identical across enforcing commands ---
 ACTIVE_INDEX_TITLE = "# Active Plan"

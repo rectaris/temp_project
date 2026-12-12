@@ -25,11 +25,15 @@ from .support import ROOT, load_module
 MODULE_PATHS = ("scripts/project_workflow/native_request_frames.py",
                 "template/.project-agent-workflow/scripts/native_request_frames.py")
 # Freeze the existing aggregate classes: adding this domain removes none.
+# Classes retired by a recorded stage decision leave the list with their
+# aggregate import: the question-set and feature-scoring classes in D-5R B1,
+# and PlanOverviewTest in D-5R B4 (DESIGN-stageD5-revised.md, Amendment 4
+# addendum 4).
 EXISTING_CLASSES = (
-    "ValidateChangesTest", "RootExternalServicePolicyTest", "CommittedFeatureScoringCasesTest",
-    "FeatureScoringTest", "GeneratedCiTest", "LegacyExternalServiceMigrationTest", "SecurityStaticCheckTest",
-    "PlanOverviewTest", "PlanValidationCommandsTest", "ParentAuthorityTest", "MemberSnapshotsTest",
-    "PythonLintTest", "CommittedQuestionCasesTest", "QuestionSetBuilderTest", "PlanAuthoringInRepositoryTest",
+    "ValidateChangesTest", "RootExternalServicePolicyTest",
+    "GeneratedCiTest", "LegacyExternalServiceMigrationTest", "SecurityStaticCheckTest",
+    "PlanValidationCommandsTest", "ParentAuthorityTest", "MemberSnapshotsTest",
+    "PythonLintTest", "PlanAuthoringInRepositoryTest",
     "PlanAuthoringTest", "ReleaseRunbookExampleTest", "ReleaseSkillDetectionTest", "ReleaseSkillStructureTest",
     "SelectorAgreementTest", "SmokeCopySelectionTest", "SmokeSourceTest", "ManagedPlanWorktreesTest",
     "ParentDirectMemberHandoffTest", "PlanIdentifierReservationTest", "TaskPublicationTest", "TaskWorktreeGuardTest",

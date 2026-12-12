@@ -518,81 +518,6 @@ class PlanRestructureTest(unittest.TestCase):
             backlog.read_text(encoding="utf-8"),
         )
 
-    def test_finalization_rebinds_every_live_referrer_context_entry(self) -> None:
-        finalizer = self.repo / "scripts/finalize-active-plan.sh"
-        shutil.copy2(ROOT / "scripts/finalize-active-plan.sh", finalizer)
-        # Finalization consults the parallel group authority before it mutates.
-        shutil.copy2(
-            ROOT / "scripts/parallel-plan-state.py",
-            self.repo / "scripts/parallel-plan-state.py",
-        )
-        source = "docs/plan/active/077-finalized.md"
-        (self.repo / source).write_text(
-            "# Finalized\n\n"
-            "status: ready_to_archive\n"
-            "checked_summary_ja: 参照つきの計画を完了する。\n"
-            "write_scope:\n"
-            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
-            "context_files:\n"
-            "  - none\n"
-            "\n"
-            "## Validation Notes\n"
-            "\n"
-            "- finalization referrer rebinding checked.\n",
-            encoding="utf-8",
-        )
-        backlog = self.repo / "docs/plan/backlog/181-deferred-referrer.md"
-        backlog.parent.mkdir(parents=True, exist_ok=True)
-        backlog.write_text(
-            "# Deferred referrer\n\n"
-            "status: backlog\n"
-            "write_scope:\n"
-            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
-            "context_files:\n"
-            f"  - {source}\n"
-            "predecessor_plans:\n"
-            f"  - {source}\n",
-            encoding="utf-8",
-        )
-        loose = self.repo / "docs/plan/backlog/182-loose-referrer.md"
-        loose.write_text(
-            "# Loose referrer\n\n"
-            "status: backlog\n"
-            "write_scope:\n"
-            "  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
-            "context_files:\n"
-            f"  -   {source}\n",
-            encoding="utf-8",
-        )
-        self.set_context_files(self.publisher_plan(), [source])
-        index = self.repo / "docs/plan/plan.md"
-        index.write_text(
-            index.read_text(encoding="utf-8") + f"077\t{source}\tready_to_archive\n",
-            encoding="utf-8",
-        )
-        self.assertEqual(self.run_verify().returncode, 0)
-        finalized = subprocess.run(
-            ["sh", "scripts/finalize-active-plan.sh", source],
-            cwd=self.repo,
-            text=True,
-            capture_output=True,
-        )
-        self.assertEqual(finalized.returncode, 0, finalized.stderr)
-        archive = finalized.stdout.strip()
-        self.assertTrue((self.repo / archive).is_file(), archive)
-        self.assertIn(
-            f"context_files:\n  - {archive}\n",
-            self.publisher_plan().read_text(encoding="utf-8"),
-        )
-        backlog_text = backlog.read_text(encoding="utf-8")
-        self.assertIn(f"context_files:\n  - {archive}\n", backlog_text)
-        self.assertIn(f"predecessor_plans:\n  - {source}\n", backlog_text)
-        self.assertIn(
-            f"context_files:\n  - {archive}\n",
-            loose.read_text(encoding="utf-8"),
-        )
-        self.assertEqual(self.run_verify().returncode, 0)
-
     def test_context_relocation_projects_only_unambiguous_archived_entries(
         self,
     ) -> None:
@@ -4378,99 +4303,6 @@ class PlanRestructureTest(unittest.TestCase):
             active,
         )
         self.assertIn(f"006\t{successor_path}\tdeferred", active)
-        self.assertEqual(self.run_verify().returncode, 0)
-
-    def test_coupled_successor_completes_and_archives_with_plural_lineage(
-        self,
-    ) -> None:
-        coupled, _, _, successor_path = self.prepare_coupled_spec()
-        successor = coupled["successors"][0]  # type: ignore[index]
-        successor["content"] = str(successor["content"]).replace(
-            "## Tasks\n\n- [ ] integrate\n",
-            "## Tasks\n\n- [x] integrate\n\n"
-            "## Validation Notes\n\n"
-            "- Focused reconstruction validation passed.\n",
-        )
-        result = self.run_spec_data(coupled, "coupled-completion.json")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "publish coupled reconstruction")
-
-        managed_scripts = self.repo / ".project-agent-workflow/scripts"
-        managed_scripts.mkdir(parents=True)
-        source_scripts = ROOT / "template/.project-agent-workflow/scripts"
-        for name in (
-            "lint-plan-docs.py",
-            "parallel-plan-state.py",
-            "plan_validation_commands.py",
-            "planlib.py",
-        ):
-            shutil.copy2(source_scripts / name, managed_scripts / name)
-        # Stage D-3 (#136) removed the generated lifecycle entrypoints from
-        # the template; the retained root entrypoints drive this fixture's
-        # completion transition, with their repository-layout support files.
-        for name in ("complete-plan.sh", "finalize-active-plan.sh"):
-            shutil.copy2(ROOT / "scripts" / name, managed_scripts / name)
-        root_authority = self.repo / "scripts/parallel-plan-state.py"
-        root_authority.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "scripts/parallel-plan-state.py", root_authority)
-        shared_planlib = self.repo / "template/.project-agent-workflow/scripts/planlib.py"
-        shared_planlib.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_scripts / "planlib.py", shared_planlib)
-        managed_docs = self.repo / ".project-agent-workflow/docs/agent"
-        managed_docs.mkdir(parents=True)
-        (managed_docs / "spec-index.yaml").write_text(
-            "version: 1\n"
-            "default_reads:\n"
-            "  - docs/agent/SPEC_JAPANESE_TECH_WRITING.md\n"
-            "  - docs/agent/SPEC_USER_COMMUNICATION.md\n"
-            "task_types:\n"
-            "  planning_docs:\n"
-            "    required:\n"
-            "      - docs/agent/SPEC_PRESERVED_PLANS.md\n",
-            encoding="utf-8",
-        )
-        for name in (
-            "SPEC_JAPANESE_TECH_WRITING.md",
-            "SPEC_PRESERVED_PLANS.md",
-            "SPEC_USER_COMMUNICATION.md",
-        ):
-            shutil.copy2(ROOT / "docs/agent" / name, self.repo / "docs/agent" / name)
-
-        completed = subprocess.run(
-            [
-                "sh",
-                ".project-agent-workflow/scripts/complete-plan.sh",
-                successor_path,
-            ],
-            cwd=self.repo,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        finalized = subprocess.run(
-            [
-                "sh",
-                ".project-agent-workflow/scripts/finalize-active-plan.sh",
-                successor_path,
-            ],
-            cwd=self.repo,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        self.assertEqual(finalized.returncode, 0, finalized.stderr)
-
-        archive_path = finalized.stdout.strip()
-        self.assertFalse((self.repo / successor_path).exists())
-        self.assertTrue((self.repo / archive_path).is_file())
-        self.assertIn(
-            f"005\t{archive_path}",
-            (self.repo / "docs/plan/checked.md").read_text(encoding="utf-8"),
-        )
         self.assertEqual(self.run_verify().returncode, 0)
 
     def check_successor(
@@ -9709,29 +9541,12 @@ COUPLED_ACCEPTANCE_CLAUSES: tuple[dict[str, object], ...] = (
     },
 )
 
-CLAUSE_POLICY_HEADING = "#### Acceptance Clauses"
-CLAUSE_POLICY_FILES = (
-    ROOT / "docs/agent/SPEC_PRESERVED_PLANS.md",
-    ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
-)
-
-
 class CoupledLineageAcceptanceCoverageTest(unittest.TestCase):
     """Bind the coupled reconstruction acceptance clauses to enforcement and tests."""
 
     @staticmethod
     def clause_ids() -> list[str]:
         return [str(clause["id"]) for clause in COUPLED_ACCEPTANCE_CLAUSES]
-
-    @staticmethod
-    def policy_clause_ids(text: str) -> list[str]:
-        start = text.index(CLAUSE_POLICY_HEADING) + len(CLAUSE_POLICY_HEADING)
-        end = len(text)
-        for index in range(start, len(text)):
-            if text.startswith("\n#", index) and not text.startswith("\n#####", index):
-                end = index
-                break
-        return re.findall(r"^- `([a-z_]+)`:", text[start:end], re.MULTILINE)
 
     def test_clause_ids_are_unique_and_ordered_with_bound_evidence(self) -> None:
         ids = self.clause_ids()
@@ -9774,12 +9589,13 @@ class CoupledLineageAcceptanceCoverageTest(unittest.TestCase):
                     f"clause {clause['id']} lost its covering test {name}",
                 )
 
-    def test_clause_decomposition_matches_root_and_generated_policy(self) -> None:
-        expected = self.clause_ids()
-        for path in CLAUSE_POLICY_FILES:
-            text = path.read_text(encoding="utf-8")
-            self.assertIn(CLAUSE_POLICY_HEADING, text, str(path))
-            self.assertEqual(self.policy_clause_ids(text), expected, str(path))
+    # Retired (stage D-5, review finding on the B3 specification rename):
+    # test_clause_decomposition_matches_root_and_generated_policy asserted
+    # that the root and generated preserved-plans specifications decompose
+    # into the same acceptance clauses. B3 retired that policy text at the
+    # root when the specification was renamed, so the parity subject no
+    # longer exists; the clause bindings to enforcement functions and
+    # regression tests above are retained.
 
 
 if __name__ == "__main__":
