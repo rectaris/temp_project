@@ -391,9 +391,13 @@ TIER_ZERO_FILE_MENTIONS = 8
 # exception could still qualify it. The exact section bytes are therefore
 # digest-bound: any addition, reordering, or rewording inside the tier policy
 # fails until it is re-reviewed here. Both specs share one digest because this
-# section carries no command path for the generated rewrite to change.
+# section carries no command path for the generated rewrite to change. The
+# digest is computed over the section with its trailing separator normalized
+# to one newline: the section is mid-file in the generated specification and
+# the last section of the work-log specification, and the separator is host
+# layout (text hygiene owns the end-of-file shape), not policy text.
 TIER_ZERO_SECTION_DIGEST = (
-    "sha256:8dea24a76914faae2f03c6f26f444dea3af53fb897a26718951e796bfe21626b"
+    "sha256:027dffdf3157b246c36650a0c1cdd77296b71f9614ccba71a7edf5f1b35d70e6"
 )
 
 
@@ -745,7 +749,8 @@ def check_tier_zero_pair_policy() -> None:
                 f"{relative} states {file_mentions} Tier 0 rules in total, "
                 f"not the reviewed {TIER_ZERO_FILE_MENTIONS}"
             )
-        digest = "sha256:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        normalized = raw.rstrip("\n") + "\n"
+        digest = "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         if digest != TIER_ZERO_SECTION_DIGEST:
             fail(f"{relative} tier policy changed without re-reviewing the Tier 0 pair")
 
