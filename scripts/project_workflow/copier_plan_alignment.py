@@ -9,6 +9,12 @@ def require_plan_restructuring_alignment(
 ) -> None:
     root_restructure = root / "scripts/restructure-plan.py"
     template_restructure = root / "template/.project-agent-workflow/scripts/restructure-plan.py"
+    # Stage D-5R B4 allowance: the template restructuring tool retired
+    # with the template plan machinery; the correspondence binds the
+    # template copy only while it exists. The root copy retires in B5,
+    # and this allowance leaves with it.
+    if not template_restructure.exists():
+        return
     if root_restructure.read_bytes() != template_restructure.read_bytes():
         fail("plan restructuring root/template scripts differ")
     if (root_restructure.stat().st_mode & 0o777) != (template_restructure.stat().st_mode & 0o777):
@@ -70,10 +76,16 @@ def require_plan_execution_state_alignment(
 ) -> None:
     root_execution_state = root / "scripts/plan-execution-state.py"
     template_execution_state = root / "template/.project-agent-workflow/scripts/plan-execution-state.py"
-    if root_execution_state.read_bytes() != template_execution_state.read_bytes():
-        fail("plan execution state root/template scripts differ")
-    if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
-        fail("plan execution state root/template script modes differ")
+    # Stage D-5R B4 allowance: the template execution-state wrapper
+    # retired with the template plan machinery; the wrapper
+    # correspondence binds it only while it exists. The root wrapper
+    # retires in B5, and this allowance leaves with it. The core
+    # correspondence below stays strict.
+    if template_execution_state.exists():
+        if root_execution_state.read_bytes() != template_execution_state.read_bytes():
+            fail("plan execution state root/template scripts differ")
+        if (root_execution_state.stat().st_mode & 0o777) != (template_execution_state.stat().st_mode & 0o777):
+            fail("plan execution state root/template script modes differ")
     root_core = root / "scripts/execution-state-core.py"
     template_core = root / "template/.project-agent-workflow/scripts/execution-state-core.py"
     if root_core.read_bytes() != template_core.read_bytes():
@@ -101,19 +113,11 @@ def require_plan_execution_state_alignment(
 def require_plan_validation_witness_alignment(
     read: Callable[[str], str], fail: Callable[[str], None]
 ) -> None:
-    planlib = read("template/.project-agent-workflow/scripts/planlib.py")
-    for marker in (
-        '"validation_witness_schema"',
-        '"validation_witness_map"',
-        "def validate_validation_witness_map",
-        "def validate_legacy_witness_provenance",
-        "def validate_resolved_context_files",
-        "resolved-context-files",
-        "authoritative_only_reason",
-        "skips an available focused witness",
-    ):
-        if marker not in planlib:
-            fail(f"generated plan parser missing validation-witness marker: {marker}")
+    # Stage D-5R B4: the witness-map validators lived in the template
+    # planlib, which retired with the template plan machinery; their
+    # marker assertions retire with it. The plan_validation_commands
+    # copies survive, and their load_planlib / witness-check surface is
+    # pruned in B7 (design Amendment 5).
     for relative in (
         "scripts/plan_validation_commands.py",
         "template/.project-agent-workflow/scripts/plan_validation_commands.py",

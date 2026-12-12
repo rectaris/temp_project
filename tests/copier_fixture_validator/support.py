@@ -24,20 +24,12 @@ from project_workflow import shell_lexical  # noqa: E402
 from project_workflow.copier_fixture_validator import (  # noqa: E402
     CopierFixtureError,
     INVENTORY_PATH,
-    RULE_ALTERNATE_PATH,
-    RULE_BOUNDED_POLL,
-    RULE_CHILD_PID,
-    RULE_CHILD_REAP,
     RULE_COMMAND_SHADOWING,
     RULE_DIRECT_INVOCATION,
-    RULE_GUARDIAN,
     RULE_INVENTORY_REGION,
-    RULE_RELEASE_PATH,
-    RULE_STATE_ORDER,
     RULE_STRUCTURE,
     RULE_UNACCEPTED_COMMAND,
     RULE_UNRESOLVED_DISPATCH,
-    RULE_UPDATE_CHILD,
     RULE_VERSION_COMMIT,
     RULES,
     check,
@@ -103,51 +95,12 @@ fixture_git "$update_source" commit -qm "Create the v1.4.5 boundary"
 fixture_git "$update_source" tag v1.4.5
 """
 
-TRANSITION = """
-"$project/.project-agent-workflow/scripts/update-from-copier.sh" --defaults --vcs-ref v1.4.5 &
-update_pid=$!
-
-ready_waited=0
-while [ "$ready_waited" -lt 30 ]; do
-  if [ -e "$ready_file" ]; then
-    break
-  fi
-  ready_waited=$((ready_waited + 1))
-  sleep 1
-done
-if [ ! -e "$ready_file" ]; then
-  rm -f "$release_file"
-  echo "the guardian ready event was not observed" >&2
-  exit 1
-fi
-
-grep -q '"state": "pending"' "$attempt_state"
-guardian_pid=$(cat "$tmp/guardian.pid")
-[ "$guardian_pid" -gt 0 ]
-
-rm -f "$release_file"
-
-release_waited=0
-while [ "$release_waited" -lt 30 ]; do
-  if [ ! -e "$release_file" ]; then
-    break
-  fi
-  release_waited=$((release_waited + 1))
-  sleep 1
-done
-
-wait "$update_pid"
-kill -TERM "$update_pid" 2>/dev/null || true
-sleep 5
-kill -KILL "$update_pid" 2>/dev/null || true
-wait "$update_pid" 2>/dev/null || true
-update_pid=
-
-grep -q '"state": "consumed"' "$attempt_state"
-"""
-
-COMPLIANT = PROLOGUE + INVENTORY_REGION + VERSION_COMMITS + TRANSITION
-WITHOUT_TRANSITION = PROLOGUE + INVENTORY_REGION + VERSION_COMMITS
+# Stage D-5R B4 (#136) retired the v1.4.5 validation-witness migration
+# transition, so the shared compliant fixture no longer writes one: the
+# former WITHOUT_TRANSITION fixture is now the compliant basis, and the
+# name is kept as an alias for the domains that build on it.
+COMPLIANT = PROLOGUE + INVENTORY_REGION + VERSION_COMMITS
+WITHOUT_TRANSITION = COMPLIANT
 
 
 class ContractSupportTest(unittest.TestCase):

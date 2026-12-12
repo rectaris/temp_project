@@ -1,5 +1,4 @@
 copier.yml
-scripts/snapshot-validation-witness-provenance.py
 scripts/update_agent_model_profiles.py
 scripts/normalize_generated_modes.py
 scripts/validate-copier-update.py
@@ -22,13 +21,10 @@ template/.github/workflows/project-agent-workflow.yml
 template/.project-agent-workflow/scripts/lint-python.py
 template/.project-agent-workflow/scripts/compare-harness-runs.py
 template/.project-agent-workflow/scripts/import-codex-transcript.py
-template/.project-agent-workflow/scripts/plan-execution-state.py
-template/.project-agent-workflow/scripts/parallel-plan-state.py
 template/.project-agent-workflow/scripts/manage-task-worktrees.py
 template/docs/agent/delegation-policy.json.jinja
 template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py
 template/.project-agent-workflow/hooks/semantic_guard_advisory.py
-template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md
 template/.project-agent-workflow/docs/agent/SPEC_HARNESS_EVALUATION.md
 template/.project-agent-workflow/docs/agent/harness-instructions.json
 template/.project-agent-workflow/tools/python-quality/requirements.txt
@@ -62,11 +58,8 @@ template/.project-agent-workflow/README.md
 template/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md.jinja
 template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md
 template/.project-agent-workflow/docs/agent/spec-index.yaml.jinja
-template/.project-agent-workflow/scripts/planlib.py
-template/.project-agent-workflow/scripts/restructure-plan.py
 template/.project-agent-workflow/scripts/retire-merged-worktrees.py
 template/.project-agent-workflow/ownership.yaml
-template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py
 template/.project-agent-workflow/scripts/opencode_go_transport.py
 template/.project-agent-workflow/scripts/worker_backends.py
 template/.project-agent-workflow/docs/agent/capability-registry.json

@@ -28,6 +28,9 @@ SECURITY_CHECK_MODULE = ROOT / "template/.project-agent-workflow/scripts/securit
 LEGACY_MIGRATOR = ROOT / "template/.project-agent-workflow/scripts/migrate-legacy-template-files.py"
 ROOT_EXTERNAL_SERVICE_CHECK = ROOT / "scripts/check-external-service-policy.py"
 PLANLIB = ROOT / "template/.project-agent-workflow/scripts/planlib.py"
+# Stage D-5R B4 (#136): the surviving planlib pieces the root checker
+# still needs live in the root plan_archive module.
+PLAN_ARCHIVE = ROOT / "scripts/project_workflow/plan_archive.py"
 PLAN_AUTHORING_MODULES = (
     ROOT / "scripts/project_workflow/plan_authoring.py",
     ROOT / "template/.project-agent-workflow/scripts/plan_authoring.py",

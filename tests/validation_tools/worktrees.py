@@ -286,16 +286,13 @@ class ManagedPlanWorktreesTest(unittest.TestCase):
                     group.resolve_group_members(self.repository, description, label)
 
     def test_validation_input_extraction_uses_each_installed_parser(self) -> None:
+        # Stage D-5R B4 (#136): the template parser cases retired with
+        # the template parallel-plan-state.py in this batch; the root
+        # parser's case keeps the extraction coverage until the root
+        # copy retires in B5. (Amendment 7 disposition.)
         for script, command, expected in (
             (ROOT / "scripts/parallel-plan-state.py",
              "python3 -I scripts/lint-python.py", {"scripts/lint-python.py"}),
-            (ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py",
-             "python3 -I .project-agent-workflow/scripts/lint-python.py",
-             {".project-agent-workflow/scripts/lint-python.py"}),
-            (ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py",
-             "python3 -m py_compile first.py second.py", {"first.py", "second.py"}),
-            (ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py",
-             "sh -n product.sh", {"product.sh"}),
         ):
             with self.subTest(script=script):
                 spec = importlib.util.spec_from_file_location("validation_input_fixture", script)
@@ -1655,9 +1652,10 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
     def test_root_and_generated_instructions_state_the_same_member_rules(self) -> None:
         for statement, sources in (
             (
+                # The template twin retired with the template machinery
+                # (stage D-5 B4); the root statement stays asserted.
                 "members never publish",
-                ("scripts/parallel-plan-state.py",
-                 "template/.project-agent-workflow/scripts/parallel-plan-state.py"),
+                ("scripts/parallel-plan-state.py",),
             ),
             (
                 "Members never publish, accept or retire their own result.",
@@ -1668,18 +1666,17 @@ class ParentDirectMemberHandoffTest(unittest.TestCase):
                 "member-ready",
                 ("AGENTS.md", "template/AGENTS.md.jinja",
                  "template/.project-agent-workflow/AGENTS.md.jinja",
-                 "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
                  "references/orchestration.md",
                  "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"),
             ),
             (
-                # The root specification entry retired with the root
-                # specification rename (stage D-5 B3); the root statement
-                # survives in AGENTS.md, its generated twin in the template
-                # specification until that file retires in B4.
+                # Both specification entries are gone: the root one
+                # retired with the root specification rename (stage D-5
+                # B3) and the template one with the template machinery
+                # (B4). The statement survives in root AGENTS.md, so the
+                # cross-tree claim for this statement ends here.
                 "closes member writing",
-                ("AGENTS.md",
-                 "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"),
+                ("AGENTS.md",),
             ),
         ):
             for source in sources:

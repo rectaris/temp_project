@@ -15,7 +15,7 @@ import unittest
 import venv
 from pathlib import Path
 
-from .support import PLAN_AUTHORING_MODULES, PLANLIB, ROOT, load_module
+from .support import PLAN_AUTHORING_MODULES, ROOT, load_module
 
 
 FIXTURES = ROOT / "tests/fixtures/plan-authoring"
@@ -753,6 +753,15 @@ def _installed_scope_observation_case(project: Path) -> None:
 
 
 class PlanAuthoringTest(unittest.TestCase):
+    # Five tests retired in B4 (stage D-5, Amendment 7): the ones that
+    # rendered through this surviving library and then cross-checked
+    # the output against the template planlib's admission and witness
+    # contracts (rendered-plan contracts, light-tier rendering, the
+    # standing-authorization line, the unassigned-backlog roundtrip,
+    # and the unicode/reason roundtrip). The planlib contracts retired
+    # with the template planlib in this batch; the library's own
+    # behavior keeps the coverage of the remaining tests here.
+
     @staticmethod
     def module():
         return load_module(PLAN_AUTHORING_MODULES[0], "plan_authoring_under_test")
@@ -2308,23 +2317,6 @@ class PlanAuthoringTest(unittest.TestCase):
                 "# Active Plan\n\nNo active development items.\n",
             )
 
-    def test_rendered_plan_satisfies_the_admission_and_witness_contracts(self):
-        planlib = load_module(PLANLIB, "planlib_for_plan_authoring")
-        for profile in ("root", "generated"):
-            with self.subTest(profile=profile):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = self.make_repository(Path(tmp))
-                    source = self.write_input(root, self.accepted_case(profile))
-                    module = self.module()
-                    digest, _ = module.check_authoring_input(root, source, profile=profile)
-                    path = module.write_authoring_input(
-                        root, source, expected_digest=digest, profile=profile
-                    )
-                    parsed = planlib.parse_manifest_text(
-                        (root / path).read_text(encoding="utf-8")
-                    )
-                    planlib.validate_admission_record(parsed)
-                    self.assertEqual(len(planlib.validate_validation_witness_map(parsed)), 2)
 
     def light_input(self, profile: str) -> dict:
         document = json.loads(json.dumps(self.accepted_case(profile)))
@@ -2347,33 +2339,6 @@ class PlanAuthoringTest(unittest.TestCase):
             )
         return document
 
-    def test_light_tier_one_plans_render_without_the_admission_fields(self):
-        planlib = load_module(PLANLIB, "planlib_for_light_authoring")
-        module = self.module()
-        for profile in ("root", "generated"):
-            with self.subTest(profile=profile):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = self.make_repository(Path(tmp))
-                    source = self.write_input(root, self.light_input(profile))
-                    digest, report = module.check_authoring_input(
-                        root, source, profile=profile
-                    )
-                    self.assertIn("light-tier-1: true", report)
-                    path = module.write_authoring_input(
-                        root, source, expected_digest=digest, profile=profile
-                    )
-                    text = (root / path).read_text(encoding="utf-8")
-                    self.assertIn("light_tier_1: true", text)
-                    for field in (
-                        "feasibility_evidence",
-                        "completion_conditions",
-                        "completion_witness_map",
-                        "validation_witness_map",
-                        "validation_witness_schema",
-                    ):
-                        self.assertNotIn(f"\n{field}:", text)
-                    parsed = planlib.parse_manifest_text(text)
-                    self.assertEqual(planlib.validate_admission_record(parsed), [])
 
     def test_light_tier_one_refusals(self):
         module = self.module()
@@ -2706,54 +2671,6 @@ class PlanAuthoringTest(unittest.TestCase):
                     for line in rendered.splitlines():
                         self.assertEqual(line, line.rstrip(), line)
 
-    def test_standing_authorization_renders_one_line_that_the_ledger_reads(self):
-        words = "4回目のレビューまで、この計画の続行を承認する。"
-        ledger = load_module(ROOT / "scripts/plan-execution-state.py", "ledger_for_plan_authoring")
-        planlib = load_module(PLANLIB, "planlib_for_standing_authoring")
-        module = self.module()
-        self.assertEqual(
-            set(module.ADMISSION_PLACEHOLDER_VALUES), set(ledger.STANDING_PLACEHOLDER_VALUES)
-        )
-        for profile in ("root", "generated"):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
-                root = self.make_repository(Path(tmp))
-                document = json.loads(json.dumps(self.accepted_case(profile)))
-                document["standing_continuation_authorization"] = words
-                source = self.write_input(root, document)
-                if profile == "root":
-                    checked = self.run_command(root, "check", "--input", str(source), "--print-digest")
-                    self.assertEqual(checked.returncode, 0, checked.stderr)
-                    written = self.run_command(
-                        root, "write", "--input", str(source),
-                        "--expect-input-sha256", checked.stdout.strip(),
-                    )
-                    self.assertEqual(written.returncode, 0, written.stderr)
-                    path = written.stdout.strip()
-                else:
-                    digest, _ = module.check_authoring_input(root, source, profile=profile)
-                    path = module.write_authoring_input(root, source, digest, profile=profile)
-                rendered = (root / path).read_text(encoding="utf-8")
-                self.assertEqual(
-                    [line for line in rendered.splitlines()
-                     if line.startswith("standing_continuation_authorization")],
-                    [f"standing_continuation_authorization: {words}"],
-                )
-                self.assertEqual(ledger.plan_standing_quotation(rendered), words)
-                self.assertEqual(
-                    planlib.parse_manifest_text(rendered)["standing_continuation_authorization"], words
-                )
-                del document["standing_continuation_authorization"]
-                absent = self.write_input(root, document, "absent.json")
-                module.check_authoring_input(root, absent, profile=profile)
-                self.assertNotIn(
-                    "standing_continuation_authorization",
-                    module.render_plan(
-                        module.build_document(
-                            module.parse_input(absent.read_bytes()), profile=profile
-                        ),
-                        "002",
-                    ),
-                )
 
     def test_standing_authorization_refuses_unbounded_values(self):
         module = self.module()
@@ -2911,40 +2828,6 @@ class PlanAuthoringTest(unittest.TestCase):
                 self.assertTrue(attempt.exists())
                 self.assertFalse(marker.exists())
                 self.assertEqual(before, target.read_bytes())
-    def test_unassigned_backlog_roundtrip_and_mixed_coverage(self):
-        module = self.module()
-        planlib = load_module(PLANLIB, "planlib_unassigned_authoring")
-        for profile in ("root", "generated"):
-            data = self.accepted_case(profile)
-            data["lifecycle"] = "backlog"
-            texts = [item["text"] for item in data["acceptance_items"]]
-            for item in data["acceptance_items"]:
-                for key in ("witness", "stage", "authoritative_only_reason"):
-                    item.pop(key, None)
-                item["unassigned_reason"] = "Live approval acquisition has no complete verification method yet."
-            for mixed in (False, True):
-                with self.subTest(profile=profile, mixed=mixed):
-                    if mixed:
-                        item = dict(data["acceptance_items"][0])
-                        item["id"] = "another-acceptance"
-                        item["text"] = "Preserve the independently assigned fixture predicate."
-                        item.pop("unassigned_reason")
-                        item["witness"] = data["completion_conditions"][0]["witness"]
-                        item["stage"] = "focused"
-                        data["acceptance_items"].append(item)
-                        data["requirements"][0]["acceptance_items"].append(item["id"])
-                    document = module.build_document(data, profile=profile)
-                    rendered = module.render_plan(document, "991")
-                    values = planlib.parse_manifest_text(rendered)
-                    records = planlib.validate_validation_witness_map(values)
-                    self.assertEqual(len(records), int(mixed))
-                    self.assertEqual(document["acceptance"][:len(texts)], texts)
-                    self.assertEqual([r["acceptance_sha256"] for r in document["validation_witness_unassigned"]],
-                                     [module.text_digest(text) for text in texts])
-                    data["lifecycle"] = "active"
-                    with self.assertRaises(module.AuthoringError):
-                        module.build_document(data, profile=profile)
-                    data["lifecycle"] = "backlog"
 
     def test_unassigned_report_preserves_reasons_and_marks_draft_completion(self):
         module = self.module()
@@ -3026,30 +2909,6 @@ class PlanAuthoringTest(unittest.TestCase):
             with self.assertRaises(module.AuthoringError):
                 module.build_document(data, profile=profile)
 
-    def test_safe_unicode_and_literal_escapes_in_reasons_roundtrip_without_loss(self):
-        module = self.module()
-        planlib = load_module(PLANLIB, "planlib_reason_roundtrip")
-        for profile in ("root", "generated"):
-            for reason in (
-                'Live "approval" verification remains unassigned; \\u0085 stays literal.',
-                "実環境の取得検証は未設計です。",
-                "Café approval verification remains undefined.",
-            ):
-                with self.subTest(profile=profile, reason=reason):
-                    data = self.accepted_case(profile)
-                    data["lifecycle"] = "backlog"
-                    for item in data["acceptance_items"]:
-                        for key in ("witness", "stage", "authoritative_only_reason"):
-                            item.pop(key, None)
-                        item["unassigned_reason"] = reason
-                    document = module.build_document(data, profile=profile)
-                    rendered = module.render_plan(document, "991")
-                    values = planlib.parse_manifest_text(rendered.encode("utf-8").decode("utf-8"))
-                    planlib.validate_validation_witness_map(values)
-                    pending = [json.loads(entry) for entry in values["validation_witness_unassigned"]]
-                    self.assertEqual([entry["reason"] for entry in pending],
-                                     [reason] * len(data["acceptance_items"]))
-                    self.assertEqual(pending, document["validation_witness_unassigned"])
 
     def test_splitline_reasons_refuse_check_and_write_before_effects(self):
         module = self.module()

@@ -17,7 +17,7 @@ from validation_tools.generated import (
     LegacyExternalServiceMigrationTest,
     SecurityStaticCheckTest,
 )
-from validation_tools.plan import PlanOverviewTest, PlanValidationCommandsTest
+from validation_tools.plan import PlanValidationCommandsTest
 from validation_tools.parent_authority import ParentAuthorityTest
 from validation_tools.member_snapshots import MemberSnapshotsTest
 from validation_tools.native_request_frames import NativeRequestFramesTest

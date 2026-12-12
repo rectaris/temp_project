@@ -320,6 +320,17 @@ def owner_return_reference_present(text: str, heading: str, source: str) -> bool
                 fence = None
             visible.append("\n")
             continue
+        if line.strip() in {
+            "<!-- owner-return-conditions:start -->",
+            "<!-- owner-return-conditions:end -->",
+        }:
+            # The definition's own structural markers are delimiters, not
+            # prose: since stage D-5R B4 the generated definition's host
+            # document is itself a routing target, so its markers must not
+            # read as an opaque HTML context. Only the two exact marker
+            # lines are structural; any other comment still defects.
+            visible.append("\n")
+            continue
         opening = re.fullmatch(r" {0,3}(`{3,}|~{3,})([^\n]*)\n?", line)
         if opening is not None:
             marker, information = opening.groups()

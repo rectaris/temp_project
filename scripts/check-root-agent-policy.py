@@ -316,7 +316,7 @@ VALIDATION_WITNESS_MAP_ORCHESTRATION_MARKERS = (
 
 TIER_ZERO_PAIR_SPECS = (
     "docs/agent/SPEC_WORK_LOG.md",
-    "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
+    "template/.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md",
 )
 
 # The mirrored-pair exception counts two physical files as one Tier 0 change,
@@ -435,12 +435,15 @@ def _checked_shared_contracts():
         fail("shared validation package origin differs from this checkout")
     decision_cached = "project_workflow.decision_reuse_contract" in sys.modules
     mcp_cached = "project_workflow.mcp_scenarios" in sys.modules
+    archive_cached = "project_workflow.plan_archive" in sys.modules
     from project_workflow import decision_reuse_contract
     from project_workflow import mcp_scenarios
+    from project_workflow import plan_archive
 
     for module, filename, cached in (
         (decision_reuse_contract, "decision_reuse_contract.py", decision_cached),
         (mcp_scenarios, "mcp_scenarios.py", mcp_cached),
+        (plan_archive, "plan_archive.py", archive_cached),
     ):
         source = (directory / filename).resolve()
         _require_shared_contract_origin(module, source)
@@ -454,13 +457,13 @@ def _checked_shared_contracts():
                     del vars(module)[name]
             importlib.reload(module)
             _require_shared_contract_origin(module, source)
-    return decision_reuse_contract, mcp_scenarios
+    return decision_reuse_contract, mcp_scenarios, plan_archive
 
 
 def _ensure_shared_contracts() -> None:
-    global decision_reuse_contract, mcp_scenarios
+    global decision_reuse_contract, mcp_scenarios, plan_archive
     if "decision_reuse_contract" not in globals():
-        decision_reuse_contract, mcp_scenarios = _checked_shared_contracts()
+        decision_reuse_contract, mcp_scenarios, plan_archive = _checked_shared_contracts()
 
 
 def option_matrix_lines(text: str) -> list[tuple[int, str]]:
@@ -963,10 +966,24 @@ def check_reusable_skill_parity() -> None:
                 ".project-agent-workflow/", ""
             ).replace(".agents/skills/", ".codex/skills/")
             if skill == "decision-audit" and relative == "references/implementation-preflight.md":
-                # Stage D-5R B3 renamed the root canonical owner-return
-                # source; the generated side names its own preserved-plans
-                # specification until that specification retires in B4.
+                # The two sides name different canonical owner-return
+                # sources: root renamed its source in stage D-5R B3, and
+                # the generated side's definition moved into its
+                # orchestration specification when the preserved-plans
+                # specification retired in B4. This normalization maps
+                # the generated names onto the root name for the parity
+                # comparison: the orchestration name for the moved
+                # route, and the retired name for this reference's
+                # remaining prose mentions, which are B7 sweep material.
+                # The whole normalization retires with B5's root
+                # retirement like the other side-difference allowances.
                 template_text = template_text.replace(
+                    "docs/agent/SPEC_ORCHESTRATION.md",
+                    "docs/agent/SPEC_EXECUTION_STATE.md",
+                ).replace(
+                    "`SPEC_ORCHESTRATION.md`",
+                    "`SPEC_EXECUTION_STATE.md`",
+                ).replace(
                     "docs/agent/SPEC_PRESERVED_PLANS.md",
                     "docs/agent/SPEC_EXECUTION_STATE.md",
                 ).replace(
@@ -1032,11 +1049,13 @@ def check_read_only_capability_routing() -> None:
     generated_section = routing_section(
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
     ).replace(".project-agent-workflow/", "")
-    # Stage D-5R B3 renamed the root canonical owner-return source; the
-    # generated side names its own preserved-plans specification until
-    # that specification retires in B4.
+    # The two sides name different canonical owner-return sources (root
+    # SPEC_EXECUTION_STATE.md since B3; generated SPEC_ORCHESTRATION.md
+    # since the preserved-plans specification retired in B4). Map the
+    # generated name onto the root name for this comparison; the
+    # allowance retires with B5's root retirement.
     generated_section = generated_section.replace(
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
+        "docs/agent/SPEC_ORCHESTRATION.md",
         "docs/agent/SPEC_EXECUTION_STATE.md",
     )
     if root_section != generated_section:
@@ -1087,24 +1106,13 @@ def check_owner_return_conditions() -> None:
     """Check the shared source and references, not identity or agent judgment."""
     _ensure_shared_contracts()
     source = "docs/agent/SPEC_EXECUTION_STATE.md"
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
-            "--print-owner-boundaries",
-            source,
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode:
-        fail("shared plan linter refused the canonical owner-return source")
+    # The shared plan linter retired with the template plan machinery
+    # (stage D-5R B4); the surviving projection lives in the rehomed
+    # plan-archive module, with unchanged verdict semantics.
     try:
-        projection = json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        fail("shared owner-return projection is not readable JSON")
+        projection = plan_archive.owner_return_conditions(ROOT, source)
+    except ValueError:
+        fail("shared plan archive refused the canonical owner-return source")
     if not isinstance(projection, dict) or set(projection) != {
         "source", "source_digest", "conditions"
     }:
@@ -1128,11 +1136,13 @@ def check_owner_return_conditions() -> None:
         ("references/orchestration.md", "Read-only capability routing"),
         ("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md", "Read-only capability routing"),
     ):
-        # The root canonical source was renamed in stage D-5R B3; the
-        # generated side keeps its own preserved-plans specification as
-        # its canonical source until that specification retires in B4.
+        # The root canonical source was renamed in stage D-5R B3. The
+        # generated side's preserved-plans specification retired in B4;
+        # its owner-return definition moved into the generated
+        # orchestration specification, which is now that side's
+        # canonical source.
         routed_source = (
-            ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
+            ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
             if target.startswith("template/") else source
         )
         if not decision_reuse_contract.owner_return_reference_present(read(target), heading, routed_source):
@@ -1782,9 +1792,6 @@ def check_locked_validation_environment() -> None:
     """Root validation runs in the task worktree's own uv-locked environment."""
 
     markers = dict(LOCKED_VALIDATION_ENVIRONMENT_MARKERS)
-    markers["template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"] = markers[
-        "docs/agent/SPEC_GIT_RETIREMENT.md"
-    ]
     for relative, required in markers.items():
         text = read(relative)
         for marker in required:
@@ -2392,15 +2399,25 @@ def check_worker_contract_scenarios(*, include_holdout: bool) -> None:
     if committed_template_runner.returncode != 0:
         fail("worker-contract evidence template implementation commit is unavailable")
     root_runner_digest = hashlib.sha256((ROOT / "scripts/run-sandboxed-plan-worker.py").read_bytes()).hexdigest()
-    template_runner_digest = hashlib.sha256(
-        (ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py").read_bytes()
-    ).hexdigest()
+    template_runner_path = (
+        ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+    )
+    # Stage D-5R B4 allowance (DESIGN-stageD5-revised.md §8, Q3): the
+    # template runner retired with the template plan machinery, so the
+    # live identity clause has no template side while the root copy
+    # remains. The root copy is scheduled for B5 (§1.2), which removes
+    # this allowance with it. A template copy that reappears must again
+    # match the root copy exactly.
+    template_runner_digest = (
+        hashlib.sha256(template_runner_path.read_bytes()).hexdigest()
+        if template_runner_path.is_file() else None
+    )
     if (
         hashlib.sha256(committed_runner.stdout).hexdigest() != evidence.get("runner_sha256")
         or hashlib.sha256(committed_template_runner.stdout).hexdigest()
         != evidence.get("template_runner_sha256")
         or evidence.get("runner_sha256") != evidence.get("template_runner_sha256")
-        or root_runner_digest != template_runner_digest
+        or (template_runner_digest is not None and root_runner_digest != template_runner_digest)
     ):
         fail("worker-contract evidence runner bindings differ")
     expected_observations = [
@@ -2769,9 +2786,10 @@ def check_owner_resolution_boundary() -> None:
         fail("owner acceptance must carry its own bound evidence keys")
     if "standing_authorization_recorded" in module.RECORD_EVENT_TYPES:
         fail("standing authorization must not be recordable through the generic record command")
+    _ensure_shared_contracts()
     if (
         set(module.STANDING_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
-        or set(load_planlib_module().ADMISSION_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
+        or set(plan_archive.ADMISSION_PLACEHOLDER_VALUES) != ADMISSION_PLACEHOLDER_VALUES
     ):
         fail("standing owner quotations must refuse the shared admission placeholder vocabulary")
     standing_clause = (
@@ -2781,7 +2799,6 @@ def check_owner_resolution_boundary() -> None:
     for relative in (
         "AGENTS.md", "template/.project-agent-workflow/AGENTS.md.jinja",
         "docs/agent/SPEC_EXECUTION_STATE.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
         "references/orchestration.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
     ):
@@ -2795,7 +2812,6 @@ def check_owner_resolution_boundary() -> None:
                 fail(f"{relative} missing standing-authorization rule: {marker}")
         if relative in {
             "docs/agent/SPEC_EXECUTION_STATE.md",
-            "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
             "references/orchestration.md",
             "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
         }:
@@ -2823,7 +2839,6 @@ def check_owner_resolution_boundary() -> None:
 
     for relative in (
         "docs/agent/SPEC_EXECUTION_STATE.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     ):
         policy = read(relative).lower()
         for marker in (
@@ -3470,10 +3485,10 @@ def check_plan_admission(relative: str, values: dict[str, str | list[str]]) -> N
     if values.get("validation_witness_unassigned"):
         if values.get("status") != "backlog":
             fail(f"{relative} unassigned verification refuses activation, execution and acceptance")
-        module = load_planlib_module()
+        _ensure_shared_contracts()
         try:
-            module.validate_unassigned_verification(values)
-        except module.PlanError as exc:
+            plan_archive.validate_unassigned_verification(values)
+        except plan_archive.PlanError as exc:
             fail(f"{relative} {exc}")
 
     purpose = values.get("plan_purpose", "")
@@ -3687,66 +3702,33 @@ def load_parallel_group_module():
     return module
 
 
-def load_planlib_module():
-    """Load the shared plan library that owns the checked-index rules.
-
-    The library ships with this command, so it is resolved from this file
-    rather than from the repository under inspection.
-    """
-
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "template/.project-agent-workflow/scripts/planlib.py"
-    )
-    if not path.is_file():
-        fail("template/.project-agent-workflow/scripts/planlib.py is required for index policy")
-    spec = importlib.util.spec_from_file_location("root_shared_planlib", path)
-    if spec is None or spec.loader is None:
-        fail("could not load the shared plan library")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def check_checked_index() -> None:
     """Apply the shared checked-index rules to this repository's own archive."""
 
-    module = load_planlib_module()
+    _ensure_shared_contracts()
     try:
-        module.validate_checked_index(ROOT)
-    except module.CheckedIndexError as exc:
+        plan_archive.validate_checked_index(ROOT)
+    except plan_archive.CheckedIndexError as exc:
         fail(str(exc))
 
 
 def check_plan_id_uniqueness() -> None:
     """Apply the shared plan-id uniqueness check to this repository itself.
 
-    The shared linter's default run covers generated projects, but root
-    validation never invoked it for this repository's own plan tree: the
-    only shared-linter call here used --print-owner-boundaries, which
-    returns before the uniqueness check. Run that one check on its own,
-    with this repository as the working directory, so a duplicate plan id
-    introduced by an independent clone fails root validation as well. The
-    shared check keeps the recorded legacy collision pairs as its only
-    exceptions.
+    The shared linter's default run covered generated projects, but root
+    validation never invoked it for this repository's own plan tree. Run
+    that one check on its own, against this repository, so a duplicate
+    plan id introduced by an independent clone fails root validation as
+    well. The shared check keeps the recorded legacy collision pairs as
+    its only exceptions. The linter retired in stage D-5R B4; the check
+    now lives in the rehomed plan-archive module.
     """
 
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"),
-            "--check-plan-id-uniqueness",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode:
-        fail(
-            "shared plan-id uniqueness check refused this repository: "
-            + (completed.stderr.strip() or completed.stdout.strip())
-        )
+    _ensure_shared_contracts()
+    try:
+        plan_archive.check_plan_id_uniqueness(ROOT)
+    except plan_archive.PlanError as exc:
+        fail(f"shared plan-id uniqueness check refused this repository: {exc}")
 
 
 def check_retired_plans() -> None:
@@ -4190,7 +4172,8 @@ def self_test() -> None:
 def self_test_checked_index() -> None:
     """Prove the shared checked-index rules accept and refuse on isolated fixtures."""
 
-    module = load_planlib_module()
+    _ensure_shared_contracts()
+    module = plan_archive
     header = "# Checked Plan Index\n\nid\tpath\n"
     good = "001\tdocs/plan/checked/2026/07/01-15/001-example.md\n"
     rejected = (

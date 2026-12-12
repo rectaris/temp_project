@@ -25,14 +25,32 @@ ALLOWED_TRACKED_DELETIONS = {
     # below, because a project may have adopted one as a working index.
     # Project-owned plan history under docs/plan/ is not listed here and
     # stays protected by copier.yml's _skip_if_exists.
-    # complete-plan.sh and finalize-active-plan.sh are not listed either:
-    # batch D3-B5 restored them to the template as the preserved-plan
-    # transitions the completion gate directs to, so an update to this
-    # template no longer deletes them from generated projects.
-    # format-plan-docs.py and format-plan-docs.sh are not listed either:
-    # batch D3-B6 restored them to the template because the retained
-    # legacy-bridge verification requires the managed formatter to exist
-    # for v0-adopted projects with preserved open plans.
+    # Managed plan machinery retired by the template in stage D-5
+    # (#136, batch D5R-B4): a Copier update deletes these scripts from
+    # generated projects. complete-plan.sh and finalize-active-plan.sh
+    # are listed here now: batch D3-B5 had restored them as the
+    # preserved-plan transitions, and stage D-5 retires the preservation
+    # machinery itself, so the restoration's premise is gone. The
+    # format-plan-docs pair is listed for the same reason: the
+    # legacy-bridge verification that batch D3-B6 restored it for no
+    # longer asserts the managed formatter's existence. The preserved-
+    # plans specification is not listed here: a project may have
+    # customized it, so its deletion is classified by pre-update
+    # content in RETIRED_PRESERVED_PLANS_SPEC_DELETIONS below.
+    ".project-agent-workflow/scripts/check-completion-evidence.sh",
+    ".project-agent-workflow/scripts/complete-plan.sh",
+    ".project-agent-workflow/scripts/finalize-active-plan.sh",
+    ".project-agent-workflow/scripts/format-plan-docs.py",
+    ".project-agent-workflow/scripts/format-plan-docs.sh",
+    ".project-agent-workflow/scripts/lint-plan-docs.py",
+    ".project-agent-workflow/scripts/lint-plan-docs.sh",
+    ".project-agent-workflow/scripts/parallel-plan-state.py",
+    ".project-agent-workflow/scripts/plan-execution-state.py",
+    ".project-agent-workflow/scripts/planlib.py",
+    ".project-agent-workflow/scripts/restructure-plan.py",
+    ".project-agent-workflow/scripts/run-parallel-plans.py",
+    ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
+    ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py",
     ".agents/skills/plan-archive/SKILL.md",
     # Managed sequential plan-execution chain retired in stage D-4
     # (#136): its migration script and the orchestrator skill are
@@ -188,13 +206,32 @@ RETIRED_SPEC_DELETIONS = {
         }
     ),
 }
+# The preserved-plans specification, retired by stage D-5 (#136,
+# batch D5R-B4) together with the template plan machinery. The
+# specification was created by the D-4 split after the last release
+# (v1.6.0), so no release tag shipped it; across its entire git
+# history it has exactly three distinct blob contents, enumerated
+# mechanically from that history. A downstream project that
+# customized its copy is rejected instead of losing its
+# customizations silently, and an unreadable HEAD blob fails closed.
+RETIRED_PRESERVED_PLANS_SPEC_DELETIONS = {
+    ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md": frozenset(
+        {
+            "4a1bc1b5bd5a72136e6084152a119e7cf996456c780ed7e5e1992cce86213580",
+            "7403694577e0d3304db775890962dd2786dd74991902b67984229c29dd7de838",
+            "c41178613c64b88b3819444b656730b53ac407a2d308ba93f4638579fe961df1",
+        }
+    ),
+}
 # Every deletion classified by pre-update content rather than by path
 # alone: the retired plan scaffolds, the retired agent profile,
-# and the retired workflow specification.
+# the retired workflow specification, and the retired preserved-plans
+# specification.
 CONTENT_CLASSIFIED_DELETIONS = {
     **RETIRED_SCAFFOLD_DELETIONS,
     **RETIRED_AGENT_PROFILE_DELETIONS,
     **RETIRED_SPEC_DELETIONS,
+    **RETIRED_PRESERVED_PLANS_SPEC_DELETIONS,
 }
 NON_REPOSITORY_DIAGNOSIS = (
     b"fatal: not a git repository (or any of the parent directories): .git\n"

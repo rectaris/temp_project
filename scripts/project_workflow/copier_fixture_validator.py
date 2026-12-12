@@ -2,7 +2,7 @@
 """Bounded Copier fixture operation contract over checked shell projections.
 
 The validator answers one question about supplied shell bytes: does the
-Copier transition fixture still perform every bounded operation the accepted
+Copier update fixture still perform every bounded operation the accepted
 runtime contract requires, in the required order, on a path the shell can
 reach?
 
@@ -14,34 +14,23 @@ A construct the checked projections reject is reported as a `structure`
 finding instead of being validated partially, because a partially projected
 script cannot prove any operation contract.
 
-The contract has two layers:
+The rules require unique version commits, exactly one inventory-driven
+copy and staging region, no direct invocation of the `copier` binary, and
+no redefinition or shadowing of a command a bound observation runs,
+written in the fixture or in a library the fixture sources. The one
+region rule that needs a fact the supplied bytes do not carry is the
+staging rule: the update source may hold only the paths the Copier
+update inventory declares, and the fixture names that inventory through
+a positional parameter, so the declared paths are supplied to the
+checker instead. (Until stage D-5R B4 (#136) the contract also carried
+a second layer of transition rules for the v1.4.5 validation-witness
+migration — an asynchronous update child held by a detached guardian
+through a ready/release file protocol. That migration retired, so the
+transition rules and their snapshot-dispatch arm retired with it.)
 
-- Copier operation rules apply to every supplied fixture. They require unique
-  version commits, exactly one inventory-driven copy and staging region, no
-  direct invocation of the migration snapshot script or the `copier` binary,
-  and no redefinition or shadowing of a command a bound observation runs,
-  written in the fixture or in a library the fixture sources.
-  These rules describe operations the fixture already owns, so they
-  hold for a fixture that carries no migration transition region. The one
-  region rule that needs a fact the supplied bytes do not carry is the staging
-  rule: the update source may hold only the paths the Copier update inventory
-  declares, and the fixture names that inventory through a positional
-  parameter, so the declared paths are supplied to the checker instead.
-- Transition rules apply only when the supplied fixture writes a bounded
-  migration transition, which is anchored on the transition event vocabulary
-  (ready, release, pending, consumed, guardian) or on an asynchronous child.
-  The anchor is deliberately not any single operation the transition rules
-  require, so deleting a required operation reports that operation as missing
-  instead of silently disabling the rules that require it. They require the
-  ready and release ordering, both bounded polls, three release paths, child
-  termination and reap, PID clearing, the pending and consumed order, a
-  positive guardian PID, and guardian cleanup. A fixture without that anchor
-  runs no transition, so the transition rules report nothing rather than
-  inventing a requirement.
-
-Both layers reject a missing, reordered, duplicated, unreachable, or
-alternate-path operation. Reachability comes from the checked graph, so an
-operation that a shell can never run never satisfies a requirement.
+The rules reject a missing, reordered, duplicated, or unreachable
+operation. Reachability comes from the checked graph, so an operation
+that a shell can never run never satisfies a requirement.
 
 Two boundaries are explicit. A command whose command word the checked graph
 cannot resolve proves nothing about what it runs, so a Copier update reached
@@ -140,20 +129,12 @@ __all__ = [
     "Finding",
     "INVENTORY_PATH",
     "RULES",
-    "RULE_ALTERNATE_PATH",
     "RULE_UNRESOLVED_DISPATCH",
-    "RULE_BOUNDED_POLL",
-    "RULE_CHILD_PID",
-    "RULE_CHILD_REAP",
     "RULE_COMMAND_SHADOWING",
     "RULE_DIRECT_INVOCATION",
-    "RULE_GUARDIAN",
     "RULE_INVENTORY_REGION",
-    "RULE_RELEASE_PATH",
-    "RULE_STATE_ORDER",
     "RULE_STRUCTURE",
     "RULE_UNACCEPTED_COMMAND",
-    "RULE_UPDATE_CHILD",
     "RULE_VERSION_COMMIT",
     "SOURCED_LIBRARY_PATHS",
     "check",
@@ -208,7 +189,7 @@ def read_inventory(path: Path | None = None) -> frozenset[tuple[str, ...]]:
     return declared_paths(text.splitlines())
 
 
-# The library files a transition fixture sources into its own shell, written
+# The library files the fixture sources into its own shell, written
 # as the repository-relative paths a sourcing file names them by. A sourced
 # file is run by the shell that sources it, so a declaration written there
 # rebinds a name for every bound observation of the sourcing file while that
@@ -274,14 +255,6 @@ RULE_VERSION_COMMIT = "version_commit"
 RULE_INVENTORY_REGION = "inventory_region"
 RULE_DIRECT_INVOCATION = "direct_invocation"
 RULE_COMMAND_SHADOWING = "command_shadowing"
-RULE_UPDATE_CHILD = "update_child"
-RULE_CHILD_PID = "child_pid"
-RULE_BOUNDED_POLL = "bounded_poll"
-RULE_RELEASE_PATH = "release_path"
-RULE_STATE_ORDER = "state_order"
-RULE_CHILD_REAP = "child_reap"
-RULE_GUARDIAN = "guardian"
-RULE_ALTERNATE_PATH = "alternate_path"
 RULE_UNRESOLVED_DISPATCH = "unresolved_dispatch"
 RULE_UNACCEPTED_COMMAND = "unaccepted_command"
 
@@ -291,28 +264,13 @@ RULES = (
     RULE_INVENTORY_REGION,
     RULE_DIRECT_INVOCATION,
     RULE_COMMAND_SHADOWING,
-    RULE_UPDATE_CHILD,
-    RULE_CHILD_PID,
-    RULE_BOUNDED_POLL,
-    RULE_RELEASE_PATH,
-    RULE_STATE_ORDER,
-    RULE_CHILD_REAP,
-    RULE_GUARDIAN,
-    RULE_ALTERNATE_PATH,
     RULE_UNRESOLVED_DISPATCH,
     RULE_UNACCEPTED_COMMAND,
 )
 
-SNAPSHOT_MARKER = "snapshot-validation-witness-provenance"
 UPDATE_WRAPPER_MARKER = "update-from-copier.sh"
 COPIER_MARKER = "copier"
 UPDATE_MARKER = "update"
-READY_MARKER = "ready"
-RELEASE_MARKER = "release"
-PENDING_MARKER = "pending"
-CONSUMED_MARKER = "consumed"
-GUARDIAN_MARKER = "guardian"
-PID_MARKER = "pid"
 
 VERSION_TAG_PATTERN = re.compile(r"^v\d+(?:\.\d+)*$")
 ASSIGNMENT_PATTERN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
@@ -666,58 +624,29 @@ TAG_VALUE_OPTIONS = frozenset({"-F", "-m", "-u", "--file", "--local-user", "--me
 TAG_VALUE_LETTERS = "Fmu"
 LOOP_WORD_LIST = "for"
 LOOP_KEYWORDS = frozenset({"while", "until", LOOP_WORD_LIST})
-# A release path changes the release event itself. A command that only reads
-# the event, such as a poll guard or a counter test, never releases the before
-# stage, so only a mutating command can satisfy a release requirement.
-# Only a command that changes the release path can satisfy a release
-# requirement. A command that merely names or prints the path leaves the
-# release event unperformed, so it satisfies a release rule only when it
-# writes the release path through a redirection.
+# The commands that write a path into place. Together with the names
+# below they form the observed set: the commands one bound observation of
+# the fixture runs.
 RELEASE_COMMANDS = frozenset({"cp", "install", "ln", "mv", "rm", "touch"})
-# The transition rules describe the bounded migration transition, so they are
-# anchored on the transition's own event vocabulary rather than on any single
-# operation the rules require. Anchoring them on the asynchronous update child
-# alone would let a fixture delete that child and lose every transition rule
-# with it.
-TRANSITION_MARKERS = (
-    GUARDIAN_MARKER,
-    READY_MARKER,
-    RELEASE_MARKER,
-    PENDING_MARKER,
-    CONSUMED_MARKER,
-)
-TERMINATION_SIGNALS = ("term", "sigterm", "15")
-FORCED_SIGNALS = ("kill", "sigkill", "9")
 # The commands one bound observation of the fixture runs. Every rule above
 # reads the written text of an operation, so a fixture that gives one of these
 # names another meaning keeps that committed text while the observation it
-# performs stops happening: `grep` no longer reads the attempt state, `[` no
-# longer compares the poll counter, `kill` no longer signals the child, `read`
-# no longer turns the inventory loop, and `touch` no longer performs the
-# release. The name itself is therefore protected, rather than any single
-# spelling of one redefinition.
+# performs stops happening: `read` no longer turns the inventory loop, `git`
+# no longer makes the version commits or stages the update source, and `grep`
+# no longer reads the fixture's own assertions. The name itself is therefore
+# protected, rather than any single spelling of one redefinition.
 OBSERVED_COMMANDS = (
     frozenset(
         {
-            # the bounded poll limit tests and the positive guardian test
             "[",
             "test",
-            # the published transition identifier the cleanup handler reads
             "cat",
-            # the pending and consumed attempt-state assertions
             "grep",
-            # the guardian identifier recovered from the attempt state
             "sed",
-            # the child termination, the forced termination, and the
-            # guardian stop
             "kill",
-            # the poll turn and the termination grace period
             "sleep",
-            # the bounded child reap
             "wait",
-            # the guarded exit one bounded poll is proved by
             "exit",
-            # the cleanup handler every release path is read through
             "trap",
             # the inventory loop that drives the copy and staging region
             "read",
@@ -1709,20 +1638,6 @@ _Parts = tuple[tuple[str, str], ...]
 _Bindings = dict[str, tuple[_Parts, ...] | None]
 
 
-def _unquoted(word: str) -> str:
-    """Return one written word with its quote marks removed."""
-
-    written: list[str] = []
-    quote: str | None = None
-    for character in word:
-        if quote is None and character in QUOTE_MARKS:
-            quote = character
-            continue
-        if quote is not None and character == quote:
-            quote = None
-            continue
-        written.append(character)
-    return "".join(written)
 
 
 def _word_parts(
@@ -2101,70 +2016,10 @@ def _settle_deferred_word(
     return frozenset(settled)
 
 
-def _paths_are_lexically_separate(
-    reserved: frozenset[tuple[bool, tuple[str, ...]]],
-    candidate: frozenset[tuple[bool, tuple[str, ...]]],
-) -> bool:
-    """Report whether no written candidate path spells a reserved path.
-
-    This answers what the written text decides. A link written by the fixture
-    can still make two separately written paths name one directory, so a caller
-    that needs directory separation must also prove that no alias it tracks
-    lies on either path.
-    """
-
-    if not reserved or not candidate:
-        return False
-    return all(
-        _lexically_separate(left, right) for left in reserved for right in candidate
-    )
 
 
-def _lexically_separate(
-    left: tuple[bool, tuple[str, ...]], right: tuple[bool, tuple[str, ...]]
-) -> bool:
-    """Report whether two settled paths are written as separate directories.
-
-    Two paths are written apart only when they start from the same anchor,
-    differ in a segment both write entirely as text, and write no expansion at
-    or after that segment. An expansion written there may name the same
-    directory the other path names, which removes the difference the written
-    text carries. A path written inside the other is never apart, because an
-    update there changes the same files.
-    """
-
-    if left == right:
-        return False
-    if not left[0] or not right[0]:
-        # A path this checker cannot anchor at the root names a directory the
-        # working directory decides, and a fixture may change that directory
-        # between two readers, so no written text keeps such paths apart.
-        return False
-    first, second = left[1], right[1]
-    if first and second and first[0] != second[0] and (
-        _carries_expansion(first[0]) or _carries_expansion(second[0])
-    ):
-        # Two anchors this checker reads as separate expansions may still name
-        # one directory, because their values are written nowhere.
-        return False
-    length = min(len(first), len(second))
-    index = next(
-        (position for position in range(length) if first[position] != second[position]),
-        length,
-    )
-    if index == length:
-        return False
-    return not any(
-        _carries_expansion(segment)
-        for segments in (first, second)
-        for segment in segments[index:]
-    )
 
 
-def _path_text(path: tuple[bool, tuple[str, ...]]) -> str:
-    """Return one settled path as the text a message reads."""
-
-    return ("/" if path[0] else "") + "/".join(path[1])
 
 
 # The commands this checker reads as writing an alias. A command written in
@@ -2219,12 +2074,13 @@ _Path = tuple[bool, tuple[str, ...]]
 WORKFLOW_DIRECTORY = ".project-agent-workflow"
 # The Copier subcommand that changes a project in place. Every other
 # subcommand writes a project this checker reads from its own operands, so
-# only this one names a destination the sanctioned child may share.
+# only this one names a destination inside the update source the fixture
+# builds.
 UPDATE_SUBCOMMAND = "update"
 # The Copier subcommands that write a whole project from the template. They
-# are not updates, so they are never read as an alternate update path, but a
-# write they aim at the sanctioned destination replaces the project the
-# transition proves, so their destination is read as well.
+# are not updates, so they are never read as an update destination, but a
+# write they aim at a protected destination replaces the project the
+# fixture proves, so their destination is read as well.
 COPY_SUBCOMMAND = "copy"
 RECOPY_SUBCOMMAND = "recopy"
 COPY_SUBCOMMANDS = frozenset({COPY_SUBCOMMAND, RECOPY_SUBCOMMAND})
@@ -2370,33 +2226,8 @@ def _command_index(literals: tuple[str | None, ...], names: frozenset[str]) -> i
     )
 
 
-def _unread_command_index(literals: tuple[str | None, ...]) -> int:
-    """Return where one command run writes a command word this checker cannot read.
-
-    Only the command word is read, because a run whose command word names an
-    ordinary command runs that command whatever its operands expand to. An
-    operand this checker cannot read never turns a written command into a link
-    command, so reading one as a command word would call an ordinary run a
-    link and leave every destination unproven.
-    """
-
-    places = _command_word_places(literals)
-    if not places:
-        return -1
-    place = places[-1]
-    return place if literals[place] is None else -1
 
 
-def _written_options(literals: tuple[str | None, ...], index: int) -> list[str]:
-    """Return every option written after one command word, up to a bare double dash."""
-
-    options: list[str] = []
-    for literal in literals[index + 1 :]:
-        if literal == OPTION_END:
-            break
-        if literal is not None and literal.startswith(OPTION_MARK) and literal != OPTION_MARK:
-            options.append(literal)
-    return options
 
 
 def _written_operands(words: Sequence[Token], literals: tuple[str | None, ...], index: int):
@@ -2419,51 +2250,10 @@ def _written_operands(words: Sequence[Token], literals: tuple[str | None, ...], 
     return operands
 
 
-def _cannot_be_an_option(
-    fixture: _Fixture, run: _CommandRun, word: Token
-) -> bool:
-    """Report whether one written word can never be read as an option.
-
-    A command reads a word as an option only when the word starts with a dash,
-    and it reads the characters after that dash as option letters. A slash is
-    not an option letter and no long option this checker reads carries one, so
-    a word written with a slash is refused as an option whatever its
-    expansions produce, and the command that writes it fails rather than
-    writing a link. A word that settles to a path anchored at the root writes
-    a slash for the same reason.
-    """
-
-    parts = _word_parts(word.text, f"p{word.start.offset}", splits=True)
-    if parts is not None and any(
-        kind == LITERAL_SEGMENT and PATH_SEPARATOR in text for kind, text in parts
-    ):
-        return True
-    settled = _settle_operand(fixture, run, word)
-    return bool(settled) and all(anchored for anchored, _ in settled)
 
 
-def _is_symlink_option(literal: str) -> bool:
-    """Report whether one option asks a link command for a symbolic link."""
-
-    if literal.startswith(OPTION_END):
-        written = literal[2:].split("=", 1)[0]
-        return bool(written) and any(
-            name.startswith(written) or written.startswith(name)
-            for name in SYMBOLIC_OPTIONS
-        )
-    cluster = literal[1:]
-    return bool(cluster) and cluster.isalpha() and SYMLINK_OPTION_MARK in cluster
 
 
-def _names_target_directory(options: list[str]) -> bool:
-    """Report whether one option list places its operands inside a directory."""
-
-    return any(
-        _abbreviates_target_directory(option)
-        if option.startswith(OPTION_END)
-        else TARGET_DIRECTORY_MARK in option[1:]
-        for option in options
-    )
 
 
 def _abbreviates_target_directory(option: str) -> bool:
@@ -2473,203 +2263,22 @@ def _abbreviates_target_directory(option: str) -> bool:
     return bool(written) and TARGET_DIRECTORY_OPTION.startswith(written)
 
 
-def _preserves_link(option: str) -> bool:
-    """Report whether one copy option keeps a symbolic link a link."""
-
-    if option.startswith(OPTION_END):
-        written = option[2:].split("=", 1)[0]
-        return bool(written) and any(
-            name.startswith(written) or written.startswith(name)
-            for name in LINK_PRESERVING_OPTIONS
-        )
-    cluster = option[1:]
-    return any(
-        mark in cluster or mark.lower() in cluster.lower()
-        for mark in LINK_PRESERVING_MARKS
-    )
 
 
-def _holds_path(outer: _Path, inner: _Path) -> bool:
-    """Report whether one settled path is written above another.
-
-    A path is written above another only when both are anchored at the same
-    root, the outer path writes fewer segments, and every segment it writes is
-    the segment the inner path writes there. A segment written with an
-    expansion decides nothing, so it never places one path above another.
-    """
-
-    if outer[0] != inner[0] or len(outer[1]) >= len(inner[1]):
-        return False
-    if any(_carries_expansion(segment) for segment in outer[1]):
-        return False
-    return inner[1][: len(outer[1])] == outer[1]
 
 
-def _may_be_ancestor(link: _Path, destination: _Path) -> bool:
-    """Report whether one alias may name one destination or hold it."""
-
-    if link == destination or _holds_path(link, destination):
-        return True
-    if _holds_path(destination, link):
-        return False
-    return not _lexically_separate(link, destination)
 
 
-def _may_be_linked(links: frozenset[_Path], destinations: frozenset[_Path]) -> bool:
-    """Report whether any tracked alias may name one destination or hold it."""
-
-    return any(
-        _may_be_ancestor(link, destination)
-        for link in links
-        for destination in destinations
-    )
 
 
-def _inside_directory(directory: frozenset[_Path], named: frozenset[_Path]) -> frozenset[_Path]:
-    """Return each named path read as written inside one written directory.
-
-    A second operand may name a directory rather than the alias itself, and no
-    written text decides which, so both readings are recorded.
-    """
-
-    return frozenset(
-        (place[0], place[1] + (path[1][-1],))
-        for place in directory
-        for path in named
-        if path[1]
-    )
 
 
-def _settle_operand(fixture: _Fixture, run: _CommandRun, word: Token) -> frozenset[_Path]:
-    """Return every path one operand of a link or a relocation may name."""
-
-    bindings = fixture.bindings_at(run)
-    if bindings is None:
-        return frozenset()
-    return _settle_word(
-        word.text, bindings, fixture.unsettled_names(), f"o{word.start.offset}"
-    )
 
 
-def _symlinked_paths(fixture: _Fixture) -> tuple[frozenset[_Path], bool]:
-    """Return every path a fixture may link, and whether one cannot be placed.
-
-    A symbolic link makes one written path name another directory, so a
-    destination a link may name is not the destination it is written as. A
-    link this checker cannot place leaves every destination unproven, and a
-    command word this checker cannot read is held to the spellings a symbolic
-    link is written with, because a broader reading would call every unread
-    command a link.
-    """
-
-    links: set[_Path] = set()
-    unplaced = False
-    for run in fixture.command_runs():
-        if not run.words:
-            continue
-        literals = _run_literals(run)
-        index = _command_index(literals, LINK_COMMANDS)
-        named = index >= 0
-        if not named:
-            index = _unread_command_index(literals)
-            if index < 0:
-                continue
-        options = _written_options(literals, index)
-        if not any(
-            SYMLINK_OPTION_MARK in option[1:] or _is_symlink_option(option)
-            if named
-            else _is_symlink_option(option)
-            for option in options
-        ):
-            # An option this checker cannot read may be the one that asks for
-            # a symbolic link, so a run that writes one is never read as a run
-            # that writes no link.
-            if named and any(
-                literal is None
-                and not _cannot_be_an_option(fixture, run, run.words[place])
-                for place, literal in enumerate(literals)
-                if place > index
-            ):
-                unplaced = True
-            continue
-        operands = _written_operands(run.words, literals, index)
-        if len(operands) != 2 or _names_target_directory(options):
-            unplaced = True
-            continue
-        targets = _settle_operand(fixture, run, operands[0])
-        aliases = _settle_operand(fixture, run, operands[1])
-        if not targets or not aliases:
-            unplaced = True
-            continue
-        links |= aliases
-        links |= _inside_directory(aliases, targets)
-    return _moved_aliases(fixture, frozenset(links), unplaced)
 
 
-def _moves(fixture: _Fixture) -> list[tuple[frozenset[_Path], frozenset[_Path]]]:
-    """Return every relocation of one written path to another."""
-
-    relocations: list[tuple[frozenset[_Path], frozenset[_Path]]] = []
-    for run in fixture.command_runs():
-        if not run.words:
-            continue
-        literals = _run_literals(run)
-        index = _command_index(literals, RELOCATION_COMMANDS)
-        if index < 0:
-            continue
-        options = _written_options(literals, index)
-        written = literals[index]
-        moves = written is not None and _basename(written) == "mv"
-        if not moves and not any(_preserves_link(option) for option in options):
-            # A copy option this checker does not read may keep a link a link,
-            # so only a copy written without one is read as storing the file
-            # the link names.
-            if any(option.startswith(OPTION_END) for option in options):
-                relocations.append((frozenset(), frozenset()))
-            continue
-        operands = _written_operands(run.words, literals, index)
-        if len(operands) != 2 or _names_target_directory(options):
-            relocations.append((frozenset(), frozenset()))
-            continue
-        sources = _settle_operand(fixture, run, operands[0])
-        targets = _settle_operand(fixture, run, operands[1])
-        if sources and targets:
-            targets |= _inside_directory(targets, sources)
-        else:
-            targets = frozenset()
-        relocations.append((sources, targets))
-    return relocations
 
 
-def _moved_aliases(
-    fixture: _Fixture, links: frozenset[_Path], unplaced: bool
-) -> tuple[frozenset[_Path], bool]:
-    """Return every path a fixture may move one of its links to.
-
-    Moving a symbolic link carries the alias to the path it is moved to, so a
-    destination the moved path names is no more proven than the path it was
-    written at. A relocation this checker cannot place may move any tracked
-    alias, and a chain of relocations is followed under a fixed round budget.
-    """
-
-    carried = set(links)
-    relocations = _moves(fixture)
-    for _ in range(MOVE_ROUNDS):
-        added = False
-        for source, target in relocations:
-            if not carried:
-                break
-            if source and not _may_be_linked(frozenset(carried), source):
-                continue
-            if not target:
-                unplaced = True
-                continue
-            if not target <= carried:
-                carried |= target
-                added = True
-        if not added:
-            break
-    return frozenset(carried), unplaced
 
 
 class _Fixture:
@@ -5217,18 +4826,10 @@ def _check_update_source_inputs(
 
 
 def _check_direct_invocation(fixture: _Fixture) -> list[Finding]:
-    """Reject a direct snapshot or `copier` dispatch inside the fixture."""
+    """Reject a direct `copier` dispatch inside the fixture."""
 
     findings: list[Finding] = []
     for operation in fixture.operations:
-        if _invokes_snapshot(fixture, operation):
-            findings.append(
-                Finding(
-                    RULE_DIRECT_INVOCATION,
-                    "the fixture invokes the migration snapshot script directly",
-                    operation.position,
-                )
-            )
         if operation.name == COPIER_MARKER:
             findings.append(
                 Finding(
@@ -5240,34 +4841,8 @@ def _check_direct_invocation(fixture: _Fixture) -> list[Finding]:
     return findings
 
 
-def _invokes_snapshot(fixture: _Fixture, operation: _Operation) -> bool:
-    """Report whether one command dispatches the migration snapshot script.
-
-    Naming the script is not running it: a fixture legitimately asserts that
-    the managed script exists or is listed in the inventory. Only the command
-    word, or the script argument of an interpreter, is a dispatch. Every value
-    an expansion may carry is read, because one of them is what runs.
-    """
-
-    if operation.node.token is None:
-        return False
-    return any(
-        _dispatch_invokes_snapshot(fixture, operation, dispatch)
-        for dispatch in fixture.dispatches(operation)
-    )
 
 
-def _dispatch_invokes_snapshot(
-    fixture: _Fixture, operation: _Operation, dispatch: str
-) -> bool:
-    word = dispatch.split(" ", 1)[0]
-    if SNAPSHOT_MARKER in word:
-        return True
-    if SNAPSHOT_MARKER not in dispatch:
-        return False
-    if _is_interpreter(word) or _strip(word) in COMMAND_PREFIXES:
-        return True
-    return _forwards_to_interpreter(fixture, operation.name)
 
 
 def _strip(word: str) -> str:
@@ -5378,320 +4953,22 @@ def _mentions(text: str, marker: str) -> bool:
     return marker in text.lower()
 
 
-def _check_update_child(
-    fixture: _Fixture,
-) -> tuple[list[Finding], _Operation | None]:
-    findings: list[Finding] = []
-    children = [operation for operation in fixture.operations if operation.asynchronous]
-    if not children:
-        findings.append(
-            Finding(
-                RULE_UPDATE_CHILD,
-                "the transition starts no asynchronous update child",
-                _transition_anchor(fixture),
-            )
-        )
-        return findings, None
-    for extra in children[1:]:
-        findings.append(
-            Finding(
-                RULE_UPDATE_CHILD,
-                "more than one asynchronous update child is started",
-                extra.position,
-            )
-        )
-    child = children[0]
-    if UPDATE_WRAPPER_MARKER not in child.text:
-        findings.append(
-            Finding(
-                RULE_UPDATE_CHILD,
-                "the asynchronous update child does not run the update wrapper",
-                child.position,
-            )
-        )
-    if not child.reachable:
-        findings.append(
-            Finding(
-                RULE_UPDATE_CHILD,
-                "the asynchronous update child is on no reachable execution path",
-                child.position,
-            )
-        )
-    if child.skippable(STARTED_ANYWAY):
-        findings.append(
-            Finding(
-                RULE_UPDATE_CHILD,
-                "the asynchronous update child can be skipped",
-                child.position,
-            )
-        )
-    return findings, child
 
 
-def _check_child_pid(fixture: _Fixture, child: _Operation) -> tuple[list[Finding], str | None]:
-    findings: list[Finding] = []
-    following = fixture.assignments_after(child.offset)
-    if not following or "$!" not in following[0].value:
-        findings.append(
-            Finding(
-                RULE_CHILD_PID,
-                "the update child PID is not captured by the next assignment",
-                child.position,
-            )
-        )
-        return findings, None
-    return findings, following[0].name
 
 
-def _check_bounded_polls(fixture: _Fixture) -> list[Finding]:
-    findings: list[Finding] = []
-    regions = fixture.loop_regions()
-    keywords = fixture.loop_keywords()
-    polls: list[int] = []
-    for region, operations in regions.items():
-        if any(operation.name == "sleep" for operation in operations):
-            polls.append(region)
-    if len(polls) < 2:
-        findings.append(
-            Finding(
-                RULE_BOUNDED_POLL,
-                "the transition does not run both bounded polling loops",
-                None if not polls else regions[polls[0]][0].position,
-            )
-        )
-    extents = fixture.loop_extents()
-    for region in sorted(polls):
-        operations = regions[region]
-        end = extents.get(region, max(operation.offset for operation in operations))
-        # A nested loop proves nothing about the loop that holds it: its
-        # counter and its `break` bound the inner loop only. Boundedness is
-        # therefore proved from the operations this loop owns directly.
-        owned = tuple(
-            operation
-            for operation in operations
-            if operation.loop_regions and operation.loop_regions[-1] == region
-        )
-        nested = tuple(
-            (start, extents.get(start, end))
-            for start in extents
-            if region < start <= end
-        )
-        counted = {
-            assignment.name
-            for assignment in fixture.assignments
-            if region <= assignment.offset <= end
-            and ARITHMETIC_MARKER in assignment.value
-            and not any(start <= assignment.offset <= stop for start, stop in nested)
-        }
-        keyword = keywords.get(region)
-        if keyword == LOOP_WORD_LIST:
-            pass
-        elif not counted:
-            findings.append(
-                Finding(
-                    RULE_BOUNDED_POLL,
-                    "a polling loop maintains no counter",
-                    operations[0].position,
-                )
-            )
-        elif not _counts_down(fixture, region, counted, owned, operations):
-            findings.append(
-                Finding(
-                    RULE_BOUNDED_POLL,
-                    "a polling loop does not test its own counter to stop",
-                    operations[0].position,
-                )
-            )
-        if not any(operation.reachable for operation in operations):
-            findings.append(
-                Finding(
-                    RULE_BOUNDED_POLL,
-                    "a polling loop is on no reachable execution path",
-                    operations[0].position,
-                )
-            )
-    return findings
 
 
-def _counts_down(
-    fixture: _Fixture,
-    region: int,
-    counted: set[str],
-    owned: tuple[_Operation, ...],
-    operations: tuple[_Operation, ...],
-) -> bool:
-    """Report whether a loop stops because of the counter it maintains.
-
-    A counter that nothing tests bounds nothing: `while true` with a counter
-    in its body still runs forever. The test is written in one of two places,
-    and both stop the loop after a fixed number of turns: the loop's own
-    continuation condition, or a test inside the body that guards an exit.
-
-    A continuation condition proves a bound only when every turn reaches the
-    counter. A `continue` written in the body can skip the increment, and an
-    increment written inside a branch runs only on some turns, so neither
-    loop is bounded by its condition.
-    """
-
-    conditions = fixture.loop_condition_operations().get(region, ())
-    tested = {
-        name
-        for name in counted
-        for operation in conditions
-        if _reads(operation.text, name)
-    }
-    if tested and not any(
-        operation.effect == EFFECT_CONTINUE for operation in owned
-    ):
-        if any(_increments_every_turn(fixture, region, name) for name in tested):
-            return True
-    return _guards_exit(fixture, counted, owned, operations)
 
 
-def _increments_every_turn(fixture: _Fixture, region: int, name: str) -> bool:
-    """Report whether one counter is raised outside every branch of a loop."""
-
-    end = fixture.loop_extents().get(region)
-    if end is None:
-        return False
-    branches = fixture.branch_extents()
-    sequenced = fixture.unconditional_positions()
-    for assignment in fixture.assignments:
-        if assignment.name != name or not region <= assignment.offset <= end:
-            continue
-        if ARITHMETIC_MARKER not in assignment.value:
-            continue
-        if assignment.offset not in sequenced:
-            continue
-        if any(start <= assignment.offset <= stop for start, stop in branches):
-            continue
-        return True
-    return False
 
 
-def _reads(text: str, name: str) -> bool:
-    """Report whether one written command reads the named variable.
-
-    A name is read through an expansion (`$name`, `${name}`) or bare inside an
-    arithmetic expansion, so both written forms count.
-    """
-
-    if re.search(rf"\$[({{]*\s*{re.escape(name)}\b", text) is not None:
-        return True
-    if ARITHMETIC_MARKER not in text:
-        return False
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
 
 
-def _guards_exit(
-    fixture: _Fixture,
-    counted: set[str],
-    owned: tuple[_Operation, ...],
-    operations: tuple[_Operation, ...],
-) -> bool:
-    """Report whether a counter test guards a bounded exit inside the loop.
-
-    An exit is guarded in one of two written ways. A branch records the
-    condition and the guarded commands under one shared enclosure record, so
-    the counter test and the exit it protects are recognised by that shared
-    record. An and-or list and a `case` arm carry no such condition record,
-    and there the guard is the command written immediately before the exit.
-
-    Only the innermost enclosure of the exit counts, because an exit merely
-    nested beneath the counter test is decided by whatever test is written
-    closest to it. A `break` bounds only the loop that owns it, while `exit`
-    ends the script and so bounds every loop written around it.
-    """
-
-    guarding: set[int] = set()
-    for operation in operations:
-        if not any(_reads(operation.text, name) for name in counted):
-            continue
-        for enclosure in operation.node.enclosures:
-            if enclosure.kind == CONDITION and enclosure.token is not None:
-                guarding.add(enclosure.token.start.offset)
-    exits = [
-        operation
-        for operation in owned
-        if operation.effect in LOOP_EXIT_EFFECTS or operation.name == "exit"
-    ]
-    exits.extend(
-        operation
-        for operation in operations
-        if operation not in exits
-        and (operation.effect == EFFECT_EXIT or operation.name == "exit")
-    )
-    for operation in exits:
-        if not operation.node.enclosures:
-            continue
-        innermost = operation.node.enclosures[-1]
-        if innermost.token is not None and innermost.token.start.offset in guarding:
-            return True
-        if innermost.kind not in PRECEDED_ENCLOSURES or innermost.token is None:
-            continue
-        offset = innermost.token.start.offset
-        if innermost.kind == CASE_ARM:
-            subject = _case_subject(fixture, offset)
-            if any(_reads(subject, name) for name in counted):
-                return True
-            continue
-        if _preceding_test(counted, operations, offset):
-            return True
-    return False
 
 
-def _case_subject(fixture: _Fixture, offset: int) -> str:
-    """Return the word a `case` written before one arm selects on.
-
-    A `case` head carries its subject in the command word itself, which the
-    graph reports without a position, so the subject is read back from the
-    checked record stream instead.
-    """
-
-    index = _token_index(fixture.records)
-    located = index.get(offset)
-    if located is None:
-        return ""
-    region, position = located
-    commands = _command_positions(fixture.records)
-    start = None
-    depth = 0
-    for candidate in range(position - 1, -1, -1):
-        token = region[candidate]
-        if token.kind != WORD:
-            continue
-        if token.text == CASE_TERMINATOR and token.start.offset in commands:
-            depth += 1
-            continue
-        if token.text != CASE_KEYWORD or token.start.offset not in commands:
-            continue
-        if depth:
-            depth -= 1
-            continue
-        start = candidate
-        break
-    if start is None:
-        return ""
-    words: list[str] = []
-    for candidate in range(start + 1, position):
-        if region[candidate].text == CASE_SUBJECT_END:
-            break
-        words.append(region[candidate].text)
-    return " ".join(words)
 
 
-def _preceding_test(
-    counted: set[str], operations: tuple[_Operation, ...], offset: int
-) -> bool:
-    """Report whether the command written before one position reads a counter."""
-
-    preceding = [
-        operation for operation in operations if operation.offset < offset
-    ]
-    if not preceding:
-        return False
-    nearest = max(preceding, key=lambda operation: operation.offset)
-    return any(_reads(nearest.text, name) for name in counted)
 
 
 @dataclass(frozen=True)
@@ -5704,18 +4981,6 @@ class _CleanupCommand:
     redirect_targets: tuple[str, ...]
 
 
-def _cleanup_commands(fixture: _Fixture) -> tuple[_CleanupCommand, ...]:
-    """Split the cleanup handler body into its written commands.
-
-    A cleanup requirement names one command and one subject, so the two must
-    be read from the same command. Matching two markers anywhere in the body
-    would accept a handler that stops an unrelated process and merely mentions
-    the required subject somewhere else.
-    """
-
-    if fixture.cleanup is None:
-        return ()
-    return _declaration_commands(fixture.cleanup)
 
 
 def _declaration_commands(
@@ -5788,549 +5053,36 @@ def _split_commands(tokens: tuple[Token, ...]) -> tuple[tuple[Token, ...], ...]:
     return tuple(spans)
 
 
-def _performs_release(operation: _Operation | _CleanupCommand) -> bool:
-    """Report whether one command performs the release of the named path."""
-
-    if not _mentions(operation.text, RELEASE_MARKER):
-        return False
-    if operation.name in RELEASE_COMMANDS:
-        return True
-    return any(
-        _mentions(target, RELEASE_MARKER) for target in operation.redirect_targets
-    )
 
 
-def _transition_anchor(fixture: _Fixture) -> Position | None:
-    """Return the position of the first written transition event."""
-
-    for operation in fixture.operations:
-        if not operation.reachable:
-            continue
-        if any(_mentions(operation.text, marker) for marker in TRANSITION_MARKERS):
-            return operation.position
-    return None
 
 
-def _is_transition(fixture: _Fixture) -> bool:
-    """Report whether the supplied fixture writes a bounded migration transition."""
-
-    if any(operation.asynchronous for operation in fixture.operations):
-        return True
-    return _transition_anchor(fixture) is not None
 
 
-def _check_release_paths(fixture: _Fixture) -> tuple[list[Finding], _Operation | None]:
-    findings: list[Finding] = []
-    if fixture.cleanup is None:
-        findings.append(
-            Finding(
-                RULE_RELEASE_PATH,
-                "the transition registers no cleanup handler for the release path",
-            )
-        )
-    releases = [
-        operation
-        for operation in fixture.matching(RELEASE_MARKER)
-        if not fixture.in_cleanup(operation.offset)
-        and operation.reachable
-        and _performs_release(operation)
-    ]
-    normal = [operation for operation in releases if not operation.conditional]
-    conditional = [operation for operation in releases if operation.conditional]
-    if not normal:
-        findings.append(
-            Finding(
-                RULE_RELEASE_PATH,
-                "the transition has no unconditional before-stage release path",
-                releases[0].position if releases else None,
-            )
-        )
-    if not conditional:
-        findings.append(
-            Finding(
-                RULE_RELEASE_PATH,
-                "the transition has no ready-failure release path",
-                releases[0].position if releases else None,
-            )
-        )
-    if fixture.cleanup is not None and not any(
-        _performs_release(command) for command in _cleanup_commands(fixture)
-    ):
-        findings.append(
-            Finding(
-                RULE_RELEASE_PATH,
-                "the cleanup handler runs no before-stage release path",
-                fixture.cleanup.start,
-            )
-        )
-    ordered = normal or releases
-    first = min(ordered, key=lambda operation: operation.offset) if ordered else None
-    if first is not None:
-        ready = [
-            operation
-            for operation in fixture.matching(READY_MARKER)
-            if operation.reachable and operation.offset < first.offset
-        ]
-        if not ready:
-            findings.append(
-                Finding(
-                    RULE_RELEASE_PATH,
-                    "the before stage is released before the ready event is observed",
-                    first.position,
-                )
-            )
-    return findings, first
 
 
-def _check_state_order(
-    fixture: _Fixture, release: _Operation | None, final_wait: _Operation | None
-) -> list[Finding]:
-    findings: list[Finding] = []
-    pending = [
-        operation
-        for operation in fixture.matching(PENDING_MARKER)
-        if operation.reachable and not fixture.in_cleanup(operation.offset)
-    ]
-    consumed = [
-        operation
-        for operation in fixture.matching(CONSUMED_MARKER)
-        if operation.reachable and not fixture.in_cleanup(operation.offset)
-    ]
-    if not pending:
-        findings.append(
-            Finding(
-                RULE_STATE_ORDER,
-                "the transition never asserts the pending attempt state",
-            )
-        )
-    else:
-        first_pending = min(pending, key=lambda operation: operation.offset)
-        if release is not None and first_pending.offset > release.offset:
-            findings.append(
-                Finding(
-                    RULE_STATE_ORDER,
-                    "the pending attempt state is asserted after the before-stage release",
-                    release.position,
-                )
-            )
-        if first_pending.conditional:
-            findings.append(
-                Finding(
-                    RULE_STATE_ORDER,
-                    "the pending attempt state assertion can be skipped",
-                    first_pending.position,
-                )
-            )
-    if not consumed:
-        findings.append(
-            Finding(
-                RULE_STATE_ORDER,
-                "the transition never asserts the consumed attempt state",
-            )
-        )
-        return findings
-    last_consumed = max(consumed, key=lambda operation: operation.offset)
-    if final_wait is not None and last_consumed.offset < final_wait.offset:
-        findings.append(
-            Finding(
-                RULE_STATE_ORDER,
-                "the consumed attempt state is asserted before the update child is reaped",
-                last_consumed.position,
-            )
-        )
-    if pending and last_consumed.offset < min(
-        operation.offset for operation in pending
-    ):
-        findings.append(
-            Finding(
-                RULE_STATE_ORDER,
-                "the consumed attempt state is asserted before the pending state",
-                last_consumed.position,
-            )
-        )
-    if last_consumed.conditional:
-        findings.append(
-            Finding(
-                RULE_STATE_ORDER,
-                "the consumed attempt state assertion can be skipped",
-                last_consumed.position,
-            )
-        )
-    return findings
 
 
-def _targets(operation: _Operation, pid_name: str | None) -> bool:
-    """Report whether one command names the captured update-child PID.
-
-    A termination or reap that names another process does not terminate or
-    reap the update child, so the operation must expand the exact variable the
-    fixture captured `$!` into.
-    """
-
-    if pid_name is None:
-        return True
-    return f"${pid_name}" in operation.text or f"${{{pid_name}}}" in operation.text
 
 
-def _signalled(operation: _Operation, signals: Iterable[str]) -> bool:
-    lowered = operation.text.lower()
-    return any(f"-{signal}" in lowered or f"-s {signal}" in lowered for signal in signals)
 
 
-def _check_child_reap(
-    fixture: _Fixture, child: _Operation, pid_name: str | None
-) -> tuple[list[Finding], _Operation | None]:
-    findings: list[Finding] = []
-    waits = [
-        operation
-        for operation in fixture.operations
-        if operation.name == "wait"
-        and operation.reachable
-        and operation.offset > child.offset
-        and not fixture.in_cleanup(operation.offset)
-        and (not operation.argument_values or _targets(operation, pid_name))
-    ]
-    kills = [
-        operation
-        for operation in fixture.operations
-        if operation.name == "kill"
-        and operation.reachable
-        and operation.offset > child.offset
-        and not fixture.in_cleanup(operation.offset)
-        and _targets(operation, pid_name)
-    ]
-    terminations = [operation for operation in kills if _signalled(operation, TERMINATION_SIGNALS)]
-    forced = [operation for operation in kills if _signalled(operation, FORCED_SIGNALS)]
-    if not waits:
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the transition never waits for the update child",
-                child.position,
-            )
-        )
-        return findings, None
-    if not terminations:
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the transition never terminates the update child",
-                child.position,
-            )
-        )
-        return findings, None
-    termination = terminations[0]
-    if not any(wait.offset < termination.offset for wait in waits):
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the update child is terminated before the bounded wait",
-                termination.position,
-            )
-        )
-    grace = [
-        operation
-        for operation in fixture.operations
-        if operation.name == "sleep"
-        and operation.reachable
-        and operation.offset > termination.offset
-    ]
-    if not grace:
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the update child gets no grace period after termination",
-                termination.position,
-            )
-        )
-    forced_after = [
-        operation for operation in forced if operation.offset > termination.offset
-    ]
-    if not forced_after:
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the update child is never forcibly terminated after the grace period",
-                termination.position,
-            )
-        )
-        return findings, None
-    force = forced_after[0]
-    if grace and not any(
-        termination.offset < operation.offset < force.offset for operation in grace
-    ):
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the grace period does not separate termination from forced termination",
-                force.position,
-            )
-        )
-    final = [wait for wait in waits if wait.offset > force.offset]
-    if not final:
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the update child is never reaped after forced termination",
-                force.position,
-            )
-        )
-        return findings, None
-    final_wait = final[0]
-    if final_wait.conditional:
-        findings.append(
-            Finding(
-                RULE_CHILD_REAP,
-                "the final update-child reap can be skipped",
-                final_wait.position,
-            )
-        )
-    if pid_name is not None:
-        cleared = [
-            assignment
-            for assignment in fixture.assignments
-            if assignment.name == pid_name
-            and assignment.offset > final_wait.offset
-            and assignment.is_empty
-        ]
-        if not cleared:
-            findings.append(
-                Finding(
-                    RULE_CHILD_REAP,
-                    f"the update child PID `{pid_name}` is not cleared after the reap",
-                    final_wait.position,
-                )
-            )
-    return findings, final_wait
 
 
-def _check_guardian(fixture: _Fixture) -> list[Finding]:
-    findings: list[Finding] = []
-    checks = [
-        operation
-        for operation in fixture.operations
-        if operation.reachable
-        and _mentions(operation.text, GUARDIAN_MARKER)
-        and _mentions(operation.text, PID_MARKER)
-        and "-gt" in operation.argument_values
-        and "0" in operation.argument_values
-    ]
-    if not checks:
-        findings.append(
-            Finding(
-                RULE_GUARDIAN,
-                "the transition never proves the guardian PID is positive",
-            )
-        )
-    elif all(check.conditional for check in checks):
-        findings.append(
-            Finding(
-                RULE_GUARDIAN,
-                "the guardian PID assertion can be skipped",
-                checks[0].position,
-            )
-        )
-    if fixture.cleanup is None:
-        findings.append(
-            Finding(
-                RULE_GUARDIAN,
-                "the transition registers no cleanup handler for the guardian",
-            )
-        )
-    elif not any(
-        command.name == "kill" and _mentions(command.text, GUARDIAN_MARKER)
-        for command in _cleanup_commands(fixture)
-    ):
-        findings.append(
-            Finding(
-                RULE_GUARDIAN,
-                "the cleanup handler never stops the detached guardian",
-                fixture.cleanup.start,
-            )
-        )
-    return findings
 
 
-def _check_alternate_paths(fixture: _Fixture, child: _Operation) -> list[Finding]:
-    """Reject every Copier update path that may reach the sanctioned destination.
-
-    An alternate path is read wherever it is written, not only while the update
-    child is live, because a second update before or after the child changes
-    the same project through an unbounded path. A dispatch is accepted only
-    when this checker proves that the directory it updates is written apart
-    from the directory the update child updates, so a destination it cannot
-    read is rejected exactly as the blanket prohibition rejected it.
-    """
-
-    reserved = _update_destinations(fixture, child)
-    links, unplaced = _symlinked_paths(fixture)
-    findings: list[Finding] = []
-    for operation in fixture.operations:
-        if operation.offset == child.offset or not operation.reachable:
-            continue
-        if not _runs_an_update(fixture, operation):
-            continue
-        if _updates_a_separate_project(
-            fixture, operation, reserved, links, unplaced
-        ):
-            continue
-        findings.append(
-            Finding(
-                RULE_ALTERNATE_PATH,
-                "a second Copier update path runs outside the update child",
-                operation.position,
-            )
-        )
-    return findings
 
 
-def _check_copier_writes(fixture: _Fixture, child: _Operation) -> list[Finding]:
-    """Reject every unmodelled Copier copy or recopy of the sanctioned destination.
-
-    A copy is not an update, so it is never read as an alternate update path.
-    It still writes a whole project, so a copy this checker proves to reach the
-    destination the update child updates removes the project the transition is
-    proving. The fixture must create that project once before it starts the
-    child, so the one write proven to run before the child is the modelled
-    creation and every other proven write is rejected.
-
-    Only a proven reach is rejected. A destination that settles nothing proves
-    nothing about which project it writes, so it stays accepted, which is what
-    keeps the fixture's unsettleable lane copy passing. A destination the
-    checker does read is kept apart only when the written text says so, exactly
-    as the alternate-path prohibition keeps two update destinations apart.
-    """
-
-    reserved = _update_destinations(fixture, child)
-    findings: list[Finding] = []
-    created = False
-    for operation in sorted(fixture.operations, key=lambda found: found.offset):
-        if not operation.reachable:
-            continue
-        if not _writes_a_reserved_path(
-            reserved, _copy_destinations(fixture, operation)
-        ):
-            continue
-        if not created and _precedes_the_child(fixture, operation, child):
-            created = True
-            continue
-        findings.append(
-            Finding(
-                RULE_ALTERNATE_PATH,
-                "an unmodelled Copier copy path writes the sanctioned destination",
-                operation.position,
-            )
-        )
-    return findings
 
 
-def _precedes_the_child(
-    fixture: _Fixture, operation: _Operation, child: _Operation
-) -> bool:
-    """Report whether one written write is proven to run before the update child.
-
-    Only a write whose written place is its running place is read as the
-    creation. A write inside a function body runs wherever the body is called,
-    and a write inside a region that reaches past the child runs again on a
-    later turn, so neither is proven to run first and neither takes the one
-    exemption this rule grants.
-    """
-
-    if operation.offset >= child.offset:
-        return False
-    if fixture.inside_declaration(operation.offset):
-        return False
-    regions = list(fixture.loop_extents().items()) + list(fixture.branch_extents())
-    return not any(
-        start <= operation.offset and end >= child.offset for start, end in regions
-    )
 
 
-def _writes_a_reserved_path(
-    reserved: frozenset[_Path], candidate: frozenset[_Path]
-) -> bool:
-    """Report whether one written destination is proven to reach a reserved one.
-
-    A destination this checker settles nothing for is not read at all and never
-    reaches anything, which is the one exemption the committed fixture's lane
-    copy needs. Every destination it does read is answered by the same written
-    separation the alternate-path prohibition reads, so an unread child
-    destination reserves everything and this rule is never weaker than the
-    prohibition it is modelled on.
-    """
-
-    if not candidate:
-        return False
-    return not _paths_are_lexically_separate(reserved, candidate)
 
 
-def _updates_a_separate_project(
-    fixture: _Fixture,
-    operation: _Operation,
-    reserved: frozenset[_Path],
-    links: frozenset[_Path],
-    unplaced: bool,
-) -> bool:
-    """Report whether one dispatch updates a directory written apart from the child's.
-
-    Both destinations must be read, they must be written apart, and no alias
-    the fixture may write may name a directory that holds either of them. A
-    link this checker cannot place leaves every destination unproven, because
-    an unseen link is what makes two separately written paths name one
-    directory.
-    """
-
-    if unplaced or not reserved:
-        return False
-    candidate = _update_destinations(fixture, operation)
-    if not _paths_are_lexically_separate(reserved, candidate):
-        return False
-    return not any(
-        _holds_a_path(link, path)
-        for link in links
-        for path in reserved | candidate
-    )
 
 
-def _holds_a_path(link: _Path, path: _Path) -> bool:
-    """Report whether one alias may name a directory that holds one path.
-
-    Only an alias written apart from the path never reaches it. An alias
-    written inside the path is not exempt: an update walks into the directory
-    it changes, so a link written anywhere under that directory redirects the
-    walk to whatever it names, which is how two separately written paths come
-    to name one project.
-    """
-
-    return not _lexically_separate(link, path)
 
 
-def _run_for(fixture: _Fixture, operation: _Operation) -> _CommandRun | None:
-    """Return the written command run one operation is read from.
-
-    An operation is recorded at the offset of the word the shell runs, so a
-    launched command is placed against the one run that writes it. A run this
-    checker cannot place against exactly one operation reads nothing, because
-    a smaller reading settles a destination this fixture never keeps.
-    """
-
-    runs = fixture.command_runs()
-    named = [
-        run
-        for run in runs
-        if run.words and run.words[0].start.offset == operation.offset
-    ]
-    if len(named) == 1:
-        return named[0]
-    inside = [
-        run
-        for run in runs
-        if run.words
-        and run.tokens[0].start.offset <= operation.offset <= run.tokens[-1].end.offset
-    ]
-    if len(inside) == 1:
-        return inside[0]
-    return None
 
 
 def _command_lookup(
@@ -6690,374 +5442,36 @@ def _command_word_reading(
     return tuple(places), supplied
 
 
-def _workflow_destinations(
-    paths: frozenset[_Path], directory: frozenset[_Path]
-) -> frozenset[_Path] | None:
-    """Return the project each installed-workflow path updates.
-
-    A command word written inside the installed workflow directory runs
-    against the project that holds it, so the destination is the path above
-    that directory. A word that may name such a script proves no destination
-    unless every path it may name is one, because the path this checker cannot
-    place is the one that runs.
-
-    A word that writes nothing above the installed workflow directory names
-    the project its working directory decides, so it is placed only when the
-    subshell that runs it settles one directory of its own.
-    """
-
-    if not paths or not any(
-        WORKFLOW_DIRECTORY in segments for _, segments in paths
-    ):
-        return None
-    destinations: set[_Path] = set()
-    for anchored, segments in paths:
-        if WORKFLOW_DIRECTORY not in segments:
-            return frozenset()
-        index = segments.index(WORKFLOW_DIRECTORY)
-        if index + 1 >= len(segments):
-            # The directory itself is not a script the shell runs.
-            return frozenset()
-        if not index and not anchored:
-            # Nothing is written above the workflow directory, so the project
-            # it belongs to is the one the working directory decides.
-            if not directory:
-                return frozenset()
-            destinations.update(directory)
-            continue
-        destinations.add((anchored, segments[:index]))
-    return frozenset(destinations)
 
 
-def _subshell_marks(operation: _Operation) -> tuple[int, ...] | None:
-    """Return where every enclosure around one operation opens.
-
-    An enclosure this checker cannot place has no offset to compare, so the
-    whole path is unread rather than compared against a missing one.
-    """
-
-    marks: list[int] = []
-    for enclosure in operation.node.enclosures:
-        if enclosure.token is None:
-            return None
-        marks.append(enclosure.token.start.offset)
-    return tuple(marks)
 
 
-def _inside_subshell(operation: _Operation, mark: int) -> bool:
-    """Report whether one operation runs inside the subshell opened at a mark."""
-
-    return any(
-        enclosure.kind == SUBSHELL_ENCLOSURE
-        and enclosure.token is not None
-        and enclosure.token.start.offset == mark
-        for enclosure in operation.node.enclosures
-    )
 
 
-def _subshell_directory(
-    fixture: _Fixture, operation: _Operation
-) -> frozenset[_Path]:
-    """Return the one directory one subshell settles for the operation it runs.
-
-    A relative command word is placed only when its own subshell writes the
-    directory it runs in and nothing else it runs can write another one. The
-    subshell must therefore hold exactly two operations, the word and one
-    directory change written before it on the same enclosure path, and that
-    change must settle to one anchored path.
-
-    Reading the whole subshell rather than the operations written before the
-    word is what keeps the reading sound. A directory change carried by a
-    called function runs in the same shell, and a change written after the word
-    still runs before it on the second turn of a loop, so a subshell that runs
-    anything besides the change and the word leaves the directory unwritten.
-    """
-
-    marks = _subshell_marks(operation)
-    if marks is None or operation.node.call_path:
-        return frozenset()
-    if operation.loop_regions:
-        # A repeated word runs under whatever the previous turn left behind.
-        # The loop a word sits in is read rather than the enclosure it carries,
-        # because a loop condition and a branch condition share one enclosure.
-        return frozenset()
-    opens = [
-        enclosure.token.start.offset
-        for enclosure in operation.node.enclosures
-        if enclosure.kind == SUBSHELL_ENCLOSURE
-    ]
-    if len(opens) != 1:
-        return frozenset()
-    inside = [
-        other
-        for other in fixture.operations
-        if _inside_subshell(other, opens[0])
-    ]
-    before = [other for other in inside if other.offset < operation.offset]
-    if len(inside) != 2 or len(before) != 1:
-        return frozenset()
-    change = before[0]
-    if change.node.name != DIRECTORY_CHANGE or change.node.call_path:
-        return frozenset()
-    carried = _subshell_marks(change)
-    if carried is None or carried != marks[: len(carried)]:
-        # The change runs on a separate path, so the word never follows it.
-        return frozenset()
-    run = _run_for(fixture, change)
-    if run is None or len(run.words) != 2:
-        return frozenset()
-    places = _settle_operand(fixture, run, run.words[1])
-    if len(places) != 1 or not next(iter(places))[0]:
-        return frozenset()
-    return places
 
 
-def _copier_destinations(
-    fixture: _Fixture,
-    run: _CommandRun,
-    literals: tuple[str | None, ...],
-    place: int,
-    subcommand: str = UPDATE_SUBCOMMAND,
-) -> frozenset[_Path]:
-    """Return every project one written Copier subcommand may write.
-
-    Only the enumerated options are read, so an option written in any other
-    spelling may take the word this checker would otherwise read as the
-    destination and the dispatch names no destination at all. Each read
-    subcommand writes a fixed operand count and writes the project last, so
-    any other operand count is unread as well.
-    """
-
-    if place + 1 >= len(literals) or literals[place + 1] != subcommand:
-        return frozenset()
-    operands: list[Token] = []
-    index = place + 2
-    ended = False
-    while index < len(literals):
-        written = literals[index]
-        if written is None or ended:
-            operands.append(run.words[index])
-            index += 1
-            continue
-        if written == OPTION_END:
-            ended = True
-            index += 1
-            continue
-        if written.startswith(OPTION_MARK) and written != OPTION_MARK:
-            if written.startswith(OPTION_END) and "=" in written:
-                index += 1
-                continue
-            if written in COPIER_FLAG_OPTIONS:
-                index += 1
-                continue
-            if written in COPIER_VALUE_OPTIONS:
-                index += 2
-                continue
-            return frozenset()
-        operands.append(run.words[index])
-        index += 1
-    if len(operands) != COPIER_WRITE_OPERANDS[subcommand]:
-        return frozenset()
-    return _settle_operand(fixture, run, operands[-1])
 
 
-def _update_reading(
-    fixture: _Fixture, operation: _Operation
-) -> frozenset[_Path] | None:
-    """Return every project one operation may update, or ``None`` when it updates none."""
-
-    run = _run_for(fixture, operation)
-    if run is None or not run.words:
-        return frozenset() if _writes_an_update(operation.text) else None
-    literals = _run_literals(run)
-    places = _command_word_places(literals)
-    for place in places:
-        paths = _settle_operand(fixture, run, run.words[place])
-        if _names_no_update_script(paths):
-            continue
-        settled = _workflow_destinations(
-            paths, _subshell_directory(fixture, operation)
-        )
-        if settled is not None:
-            return settled
-        if _names_an_installed_workflow(run.words[place].text):
-            return frozenset()
-    for place in places:
-        written = literals[place]
-        if written is None or not _mentions(written, COPIER_MARKER):
-            continue
-        if place + 1 < len(literals) and literals[place + 1] == UPDATE_SUBCOMMAND:
-            return _copier_destinations(fixture, run, literals, place)
-    if _forwards_an_update(fixture, operation):
-        return frozenset()
-    return None
 
 
-def _names_an_update_script(name: str) -> bool:
-    """Report whether one written script name may run a Copier update.
-
-    An installed workflow holds scripts that never update anything, and the
-    name of a script is written text this checker reads. Only a name that
-    says it carries a Copier update is read as one.
-
-    This reading holds one invariant on the installed workflow it reads: an
-    installed script that can carry a Copier update says both words in its
-    own name. A future update entry point that drops either word would be
-    read as no update, so a new update entry point must keep that name.
-    """
-
-    return _mentions(name, COPIER_MARKER) and _mentions(name, UPDATE_MARKER)
 
 
-def _names_no_update_script(paths: frozenset[_Path]) -> bool:
-    """Report whether every path one command word may name runs no Copier update.
-
-    A command word inside an installed workflow runs an update only when its
-    own written name says so. A name that carries an expansion, a path that
-    names no installed workflow, and a reading that settled nothing all prove
-    nothing, so they leave the operation unproven instead.
-    """
-
-    if not paths:
-        return False
-    for _, segments in paths:
-        if WORKFLOW_DIRECTORY not in segments:
-            return False
-        if segments.index(WORKFLOW_DIRECTORY) + 1 >= len(segments):
-            return False
-        name = segments[-1]
-        if _carries_expansion(name) or _names_an_update_script(name):
-            return False
-    return True
 
 
-def _forwards_an_update(fixture: _Fixture, operation: _Operation) -> bool:
-    """Report whether one operation carries an update its own words never write.
-
-    A dispatch may run the update wrapper from inside an interpreter string,
-    from behind a command prefix, or through a helper that runs one of its own
-    arguments. The words of the run say nothing about any of these, so every
-    value the expansion may carry is read instead, and a match leaves the
-    destination unproven rather than accepted.
-    """
-
-    return any(
-        _forwarded_dispatch_updates(fixture, operation, dispatch.lower())
-        for dispatch in fixture.dispatches(operation)
-    )
 
 
-def _forwarded_dispatch_updates(
-    fixture: _Fixture, operation: _Operation, dispatch: str
-) -> bool:
-    """Report whether one expansion of one operation may carry a Copier update."""
-
-    words = dispatch.split()
-    word = words[0] if words else ""
-    if _mentions(word, UPDATE_WRAPPER_MARKER):
-        return True
-    if _mentions(dispatch, UPDATE_WRAPPER_MARKER) and (
-        _is_interpreter(word)
-        or _strip(word) in COMMAND_PREFIXES
-        or _forwards_to_interpreter(fixture, operation.name)
-        or _forwards_positional(fixture, operation.name)
-    ):
-        return True
-    if not _mentions(word, COPIER_MARKER):
-        return False
-    return any(
-        _strip(text) == UPDATE_SUBCOMMAND
-        for text in words[1:]
-        if not _strip(text).startswith(OPTION_MARK)
-    )
 
 
-def _names_an_installed_workflow(written: str) -> bool:
-    """Report whether one written command word runs a script of an installed workflow.
-
-    The written text is read as well as the settled path, because a word this
-    checker cannot settle still runs the update wrapper it writes, and a
-    dispatch this checker skips is a dispatch it never rejects. A command word
-    whose own name says it carries a Copier update is read the same way,
-    because the name is what the fixture writes about what runs.
-    """
-
-    return (
-        _mentions(written, WORKFLOW_DIRECTORY)
-        or _mentions(written, UPDATE_WRAPPER_MARKER)
-        or _names_an_update_script(written)
-    )
 
 
-def _writes_an_update(text: str) -> bool:
-    """Report whether one written operation may carry a Copier update.
-
-    A run this checker cannot place against exactly one operation reads no
-    words at all, so the operation text is read instead. Reading one operation
-    too many leaves its destination unproven, which is the safe direction.
-    """
-
-    return _names_an_installed_workflow(text) or (
-        _mentions(text, COPIER_MARKER) and _mentions(text, UPDATE_MARKER)
-    )
 
 
-def _runs_an_update(fixture: _Fixture, operation: _Operation) -> bool:
-    """Report whether the written words of one operation run a Copier update."""
-
-    return _update_reading(fixture, operation) is not None
 
 
-def _update_destinations(
-    fixture: _Fixture, operation: _Operation
-) -> frozenset[_Path]:
-    """Return every project one operation may update, or nothing when unproven."""
-
-    return _update_reading(fixture, operation) or frozenset()
 
 
-def _copy_destinations(
-    fixture: _Fixture, operation: _Operation
-) -> frozenset[_Path]:
-    """Return every project one operation may write through a Copier copy or recopy.
-
-    Only a written Copier command word followed by a read copy subcommand is
-    read. Every other spelling of a copy hides which project it writes, and an
-    operation this checker cannot settle a destination for proves no reach, so
-    reading it further would reject a fixture on text rather than on proof.
-    """
-
-    run = _run_for(fixture, operation)
-    if run is None or not run.words:
-        return frozenset()
-    literals = _run_literals(run)
-    for place in _command_word_places(literals):
-        written = literals[place]
-        if written is None or not _mentions(written, COPIER_MARKER):
-            continue
-        if place + 1 >= len(literals):
-            continue
-        subcommand = literals[place + 1]
-        if subcommand not in COPY_SUBCOMMANDS:
-            continue
-        return _copier_destinations(fixture, run, literals, place, subcommand)
-    return frozenset()
 
 
-def _forwards_positional(fixture: _Fixture, name: str | None) -> bool:
-    """Report whether a declared function runs one of its own arguments.
-
-    A helper whose command word is a positional parameter runs whatever the
-    call site passes, so the path written at the call site is the path that
-    runs. One bounded level is inspected, so the check always terminates.
-    """
-
-    if name is None or name not in fixture.table:
-        return False
-    for command in _declaration_commands(fixture.table[name]):
-        if POSITIONAL_PATTERN.match(_strip(command.word or "")) is not None:
-            return True
-    return False
 
 
 def _check_command_shadowing(fixture: _Fixture) -> list[Finding]:
@@ -8003,6 +6417,13 @@ DATA_OPERAND_COMMANDS = frozenset(
 )
 
 
+
+
+# The place an address stands in before the command it selects for, written
+# as `sed` writes one: a line number, a step, the last line, or a match, one
+# of them or two of them, and a negation after them. The last line is read
+# with a backslash before it as well, because a fixture that writes the
+# address inside a quoted word writes the backslash the quote asks for.
 def _sed_regex_address(name: str) -> str:
     """Return the way `sed` writes a match to select the lines it acts on.
 
@@ -8017,11 +6438,6 @@ def _sed_regex_address(name: str) -> str:
     )
 
 
-# The place an address stands in before the command it selects for, written
-# as `sed` writes one: a line number, a step, the last line, or a match, one
-# of them or two of them, and a negation after them. The last line is read
-# with a backslash before it as well, because a fixture that writes the
-# address inside a quoted word writes the backslash the quote asks for.
 SED_ADDRESS = (
     "(?:[0-9]+(?:~[0-9]+)?|\\\\?\\$|" + _sed_regex_address("first") + ")"
     "(?:,(?:[0-9]+|\\\\?\\$|[+~][0-9]+|" + _sed_regex_address("second") + "))?"
@@ -8287,18 +6703,6 @@ def _script_encloses(
     )
 
 
-def _script_trailing_writes(
-    name: str | None, written: str
-) -> tuple[re.Match[str], ...]:
-    """Return every place a script spells a write at after a substitution.
-
-    `sed` reads the flags of a substitution across the blanks written between
-    them, and the delimiter that ends a substitution is read as no separator
-    at all, so a write written that way is found from the end of the run
-    rather than from a character before it.
-    """
-
-    return _script_trailing_places(name, written, SCRIPT_TRAILING_WRITES)
 
 
 def _script_trailing_places(
@@ -8504,7 +6908,7 @@ def _cannot_name_an_option(
 ) -> bool:
     """Report whether one written word can never be read as an option.
 
-    This is the operand reading of `_cannot_be_an_option` for a command placed
+    This is the operand reading for a command placed
     against no written run. A word written with a slash, and a word that
     settles to a path anchored at the root, both write a character no option
     letter carries, so no command reads them as an option.
@@ -9363,15 +7767,6 @@ def _deferred_redirections(declaration: object) -> tuple[str, ...]:
     return tuple(targets)
 
 
-def _every_operation(fixture: _Fixture) -> tuple[_Operation, ...]:
-    """Return every command this checker reads, including unmodelled bodies."""
-
-    operations = [
-        operation for operation in fixture.operations if operation.reachable
-    ]
-    for declaration in _deferred_bodies(fixture):
-        operations.extend(_deferred_operations(fixture, declaration) or ())
-    return tuple(operations)
 
 
 def _loop_lists(fixture: _Fixture) -> dict[int, tuple[Token, ...]]:
@@ -9573,8 +7968,8 @@ def _check_unresolved_dispatch(fixture: _Fixture) -> list[Finding]:
 
     The checked graph reports a command whose command word it cannot resolve.
     Such a command proves nothing about what it runs, so it must not be able
-    to carry a Copier update past the direct-invocation and alternate-path
-    rules. A dispatch that names the sanctioned update wrapper stays admitted,
+    to carry a Copier update past the direct-invocation rule.
+    A dispatch that names the sanctioned update wrapper stays admitted,
     because the wrapper path is exactly the operation the contract requires.
     The admission requires every value the expansion may carry to name the
     wrapper: one value that names it does not prove the others do. An
@@ -9607,22 +8002,6 @@ def _check_unresolved_dispatch(fixture: _Fixture) -> list[Finding]:
     return findings
 
 
-def _check_transition(fixture: _Fixture) -> list[Finding]:
-    findings, child = _check_update_child(fixture)
-    if child is None:
-        return findings
-    pid_findings, pid_name = _check_child_pid(fixture, child)
-    findings.extend(pid_findings)
-    findings.extend(_check_bounded_polls(fixture))
-    release_findings, release = _check_release_paths(fixture)
-    findings.extend(release_findings)
-    reap_findings, final_wait = _check_child_reap(fixture, child, pid_name)
-    findings.extend(reap_findings)
-    findings.extend(_check_state_order(fixture, release, final_wait))
-    findings.extend(_check_guardian(fixture))
-    findings.extend(_check_alternate_paths(fixture, child))
-    findings.extend(_check_copier_writes(fixture, child))
-    return findings
 
 
 def check(
@@ -9686,8 +8065,6 @@ def check(
     findings.extend(_check_unaccepted_commands(fixture))
     findings.extend(_check_sourced_libraries(fixture, libraries))
     findings.extend(_check_unresolved_dispatch(fixture))
-    if _is_transition(fixture):
-        findings.extend(_check_transition(fixture))
     return tuple(sorted(findings, key=lambda finding: finding.sort_key))
 
 

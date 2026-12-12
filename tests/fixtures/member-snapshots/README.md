@@ -1,0 +1,27 @@
+# Member-snapshot fixtures
+
+`planlib.py` in this directory is a pinned historical fixture, not
+live code.
+
+- Source: tag `v1.6.0`, path
+  `template/.project-agent-workflow/scripts/planlib.py`
+- SHA-256:
+  `00f40a2331c27210e6fcbae6ab80a1f3b23df6bdeb561896ef49989e087489dd`
+- Pinned in stage D-5R B4 (#136), design Amendment 7, after the
+  template plan machinery retired. `MemberSnapshotsTest` verifies
+  that the retained member-snapshot machinery still discovers,
+  loads, and uses the parser a v1.6.0-era member snapshot contains
+  at its historical template path. The fixture stays pinned as the
+  verifier evolves; do not update it to a newer parser.
+
+`SPEC_PRESERVED_PLANS.md` in this directory is likewise pinned:
+
+- Source: the root `docs/agent/SPEC_PRESERVED_PLANS.md` at
+  `905da3a6^` — the last revision before stage D-5R B3 retired the
+  root copy (last changed by 6504e176).
+- SHA-256:
+  `b32bb1e2d4f7f47051553d9997c0aef233b5a71dd5bb86a1a3edd72200f782c7`
+- The historical plans in `MemberSnapshotsTest` declare the
+  workflow specification by its pre-rename name; the fixture
+  resolves that declaration to these pinned bytes because no live
+  tree ships the specification under either name anymore.

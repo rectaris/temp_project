@@ -39,7 +39,7 @@ The main agent owns task interpretation, integration, validation acceptance, pla
 
 ## Read-only capability routing
 
-Use `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md` section `Owner-approved development boundaries`.
+Use `.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md` section `Owner-approved development boundaries`.
 
 Request read-only helpers by capability name through `.agents/skills/capability-delegate/SKILL.md`, never by provider.
 The managed Capability Registry at `.project-agent-workflow/docs/agent/capability-registry.json` owns implementations; project-owned backend configuration only enables registered implementations and supplies exact models and limits.
@@ -70,7 +70,7 @@ Compose inert nodes with the existing pinned YAML runtime, never construct objec
 
 Keep the existing Markdown class, all process exclusions, registry/profile/model/effort/sandbox settings and review/validation/acceptance owners unchanged. Resolution starts no helper and proves no named-profile or provider execution.
 
-Operational use follows the single `Owner-approved development boundaries` definition in `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md` and the actual applicable owner instruction. An express delegation of equivalent read-mechanism maintenance permits the parent to record the exact accepted version, independent review, mandatory validation and covered scope through existing records and use it only within that delegation. A task or code-version change alone does not require the same approval again; this candidate and a generated seed supply no owner authority.
+Operational use follows the single `Owner-approved development boundaries` definition in `.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md` and the actual applicable owner instruction. An express delegation of equivalent read-mechanism maintenance permits the parent to record the exact accepted version, independent review, mandatory validation and covered scope through existing records and use it only within that delegation. A task or code-version change alone does not require the same approval again; this candidate and a generated seed supply no owner authority.
 
 Confine candidate admission to offline fixtures until independent exact-target review, unchanged mandatory validation, acceptance and managed local publication. Keep separately reserved production and execution-controller adoption with the owner. This adds no input class, refusal bypass, maintenance/bootstrap exception, adoption registry, permission or external effect.
 
@@ -380,3 +380,49 @@ Keep historical records and expired deadlines unchanged, aggregate old and new c
 A separately owner-authorized, once-only controller implementation may use the matching workflow section's prospective incremental-genesis exception after independent policy adoption. Bind actual instruction/proposal, old immutable digests and consumption, one approval/transaction, exact new destinations, source/scope/mode/method, finite new limits and absolute deadline before initialization. A new ledger's zero is only the unused increment, never zero history; report all old and new consumption and keep every old stop, failure, receipt and unmet requirement. No unused old slot, automatic retry, accepted-predecessor fiction or second genesis follows from the exception.
 
 The adopted CLI constrains the increment. Cross-ledger aggregate limits and authorization uniqueness remain the parent's responsibility and require explicit owner acceptance; do not present them as automatic guards. Freeze the adopted controller/dependencies for actual receipt, validation and completion admission against the task worktree, use the candidate only in offline fixtures before adoption, and retain every existing capture, review, validation, hook and publication gate. The exception selects no new backend and overrides no actual refusal. A missing or refused operation, exhausted limit, expired deadline or uncleared current target stops the transaction.
+
+### Owner-approved development boundaries
+
+Retain the actual owner instruction, its proposal context and the approved task baseline. The following block is the single definition of the conditions for returning a proposed decision to its responsible owner. Compare the actual proposed change or operation with that baseline, not with an older product default or a model's assertion of unchanged scope. Several conditions may apply; report them together, not as separate approval requests.
+
+<!-- owner-return-conditions:start -->
+```json
+[
+  {
+    "id": "requirement_or_acceptance_change",
+    "condition": "The proposed decision changes the approved task's purpose, required functionality, external specification or acceptance conditions, or abandons an approved requirement."
+  },
+  {
+    "id": "protection_or_guarantee_change",
+    "condition": "The proposed decision changes accepted data preservation, compatibility, confidentiality or privacy, safety, mandatory validation or independent-review guarantees, or agreed quality and enforced conditions."
+  },
+  {
+    "id": "authority_or_effect_expansion",
+    "condition": "The proposed operation exceeds existing approval for information classes or destinations, permissions, external or public effects, financial commitments, license or contract terms, or external promises."
+  },
+  {
+    "id": "reserved_or_delegation_change",
+    "condition": "The proposed decision changes an explicit owner reservation, the delegation conditions or approving authority, another responsible owner's authority, or requires resolving genuinely incompatible owner instructions."
+  }
+]
+```
+<!-- owner-return-conditions:end -->
+
+Within an approved task, decisions outside these conditions belong to the parent to the extent of the actual delegation. Examples, file counts, task or version names, implementation difficulty, ordinary review and session changes define no additional owner-return condition or parallel permission list. Before asking again, resolve the applicable existing approval for the exact target and effects; an unchanged applicable decision does not expire merely because the session resumed.
+
+Read this definition through the existing shared plan linter's `--print-owner-boundaries SPEC` operation, selecting the actual routed workflow source explicitly. Its source digest and condition projection describe that file only: they authenticate no person, prove no semantic equivalence and grant no operation. Other specifications and skills reference this definition rather than maintaining their own return lists. Generated projects receive the definition, never this repository owner's instructions or approval.
+
+Each routed consumer section carries the affirmative instruction `Use` followed by this source path and section heading, as its own unindented prose paragraph directly under the named section rather than a nested subsection or container. Examples and negated or hidden text are not operative references; structural routing still does not prove semantic equivalence or permission.
+
+Policy section headings must be top-level and outside complete fenced examples. Refuse unfinished fences, ambiguous indented headings and opaque HTML contexts rather than treating hidden content as normative; preserve complete section bodies when comparing root and generated policy.
+Reject Setext underline syntax outside fenced examples; it must not create an unobserved duplicate heading or move a route into another rendered section.
+
+Missing or contradictory facts require permitted bounded investigation, not an assumed approval or an automatic owner question. Preserve unknown cost, effects and historical consumption as unknown. When an owner choice is genuinely needed, identify the applicable condition, actual target, proposed baseline change, missing authority and bounded choices. A prohibition, unavailable installed transition, actual environment or service refusal remains a stop for its affected operation; asking an owner is not a bypass. Continue only genuinely independent admitted work.
+
+Delegated judgment is not immediate write authority. Necessary scope changes still need the supported checked plan revision and execution transition before a write. Preserve stopped runs, candidates, failures, unresolved findings, deferred obligations and their originals. An already authorized fresh run after an accepted separate repair must use its installed admission path; neither a retained stop alone nor a new identifier grants continuation or requires repeating an unchanged owner decision.
+
+Where the actual owner instruction delegates equivalent maintenance of an accepted native read mechanism, the parent records the exact accepted revision, independent review, mandatory validation and covered scope through existing checked-plan and evidence records before using it within that delegation. The original instruction, not the maintenance candidate, supplies authority. Apply the same conditions above to that use; separately reserved production or execution-controller adoption remains reserved. No installation exception, generated seed or successful local test can authorize its own implementation, acceptance or adoption.
+
+Use the effective adopted Review-Finding Budgets policy for prospective execution. Retained historical ceilings and stops remain evidence under their original policy, not new count ceilings where the owner has retired them. Preserve every observed effect and unknown; never initialize another run to evade a stop or replenish authority.
+
+Keep existing scope, independent-review, mandatory-validation, external-service, task-worktree and publication gates. Recheck the actual current target and complete effects at their supported effect-facing entries; this definition creates no replacement gate or evidence ledger. Local acceptance grants no push, PR, merge, release or production authority. Complete only on exact-target runtime evidence, applicable independent clearing review, every mandatory check and normal managed publication; no missing result is a pass.

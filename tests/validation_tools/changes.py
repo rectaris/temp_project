@@ -837,8 +837,14 @@ class ValidateChangesTest(unittest.TestCase):
                 self.assertFalse(module.uses_managed_plan_format())
                 self.assertIsNone(module.active_plan_index_fault())
 
-    def test_both_enforcing_commands_judge_one_index_alike(self) -> None:
-        """The validator and the completion gate must not disagree about one file."""
+    def test_the_validator_judges_the_index_cases(self) -> None:
+        """The validator's index judgment over the historical cases.
+
+        Until B4 this also asserted that the completion gate judged the
+        same file alike; the slimmed gate no longer reads the index at
+        all (its --plans-only mode is a kept no-op), so only the
+        validator half of the parity survives.
+        """
 
         cases = (
             ("# アクティブプラン\n\n既存プロジェクト形式\n", False),
@@ -853,7 +859,6 @@ class ValidateChangesTest(unittest.TestCase):
         dependency = load_module(PLAN_COMMAND_MODULES[1], "plan_validation_commands")
         sys.modules["plan_validation_commands"] = dependency
         module = load_module(VALIDATE_CHANGE_MODULES[1], "validate_changes_agreement")
-        completion = ROOT / "template/.project-agent-workflow/scripts/check-agent-completion.sh"
         for text, accepted in cases:
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
                 repo = Path(tmp)
@@ -862,27 +867,9 @@ class ValidateChangesTest(unittest.TestCase):
                 (repo / "docs/plan/active/109-a.md").write_text(
                     "# A\n\nstatus: in_progress\n", encoding="utf-8"
                 )
-                shutil.copytree(
-                    ROOT / "template/.project-agent-workflow/scripts",
-                    repo / ".project-agent-workflow/scripts",
-                )
                 module.ROOT = repo
                 validator_accepts = module.active_plan_index_fault() is None
-                gate = subprocess.run(
-                    ["sh", str(completion), "--plans-only"],
-                    cwd=repo,
-                    check=False,
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
                 self.assertEqual(accepted, validator_accepts)
-                if accepted:
-                    self.assertEqual(0, gate.returncode, gate.stderr)
-                    self.assertNotIn("active plan index", gate.stderr)
-                else:
-                    self.assertNotEqual(0, gate.returncode, gate.stdout)
-                    self.assertIn("active plan index", gate.stderr)
 
     def test_template_selects_external_service_policy_check(self) -> None:
         dependency = load_module(PLAN_COMMAND_MODULES[1], "plan_validation_commands")

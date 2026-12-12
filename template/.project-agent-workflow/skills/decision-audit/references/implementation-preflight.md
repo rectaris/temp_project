@@ -73,7 +73,7 @@ Identify the requested outcome first, then the evidence that a decision is
 already accepted. Accepted evidence is a checked plan record, the `## Decisions`
 section of the authorized active plan, or an explicit owner instruction.
 
-Use `.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md` section `Owner-approved development boundaries`.
+Use `.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md` section `Owner-approved development boundaries`.
 
 This skill adds no separate owner-return list.
 Resolve the original approval, current task baseline and actual proposed
