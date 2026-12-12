@@ -3771,6 +3771,21 @@ def check_retired_plans() -> None:
     if not isinstance(entries, list) or not entries:
         fail("retired-plans registry holds no entries")
     markdown = markdown_path.read_text(encoding="utf-8")
+    # Compare the registries entry for entry, not token by token: a
+    # token that merely occurs somewhere in the Markdown (another
+    # plan's successor issue, a swapped path or digest) must not
+    # satisfy a different plan's row. Parse the table rows and hold
+    # each row against its own JSON entry.
+    markdown_rows: dict[str, list[str]] = {}
+    for line in markdown.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 6 or cells[0] in ("Plan",) or set(cells[0]) <= {"-"}:
+            continue
+        if cells[0] in markdown_rows:
+            fail(f"retired-plans.md duplicates the row for plan {cells[0]}")
+        markdown_rows[cells[0]] = cells
     seen: set[str] = set()
     for entry in entries:
         plan_id = entry.get("plan_id")
@@ -3786,10 +3801,21 @@ def check_retired_plans() -> None:
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         if digest != entry.get("sha256"):
             fail(f"retired plan {plan_id} bytes do not match the registry digest")
-        for token in (plan_id, str(relative), str(entry.get("sha256")),
-                      f"#{entry.get('successor_issue')}"):
-            if token not in markdown:
-                fail(f"retired-plans.md does not agree with the JSON registry for plan {plan_id}")
+        row = markdown_rows.get(plan_id)
+        if row is None:
+            fail(f"retired-plans.md holds no row for plan {plan_id}")
+        expected_row = (
+            plan_id,
+            f"`{relative}`",
+            f"`{entry.get('sha256')}`",
+            f"#{entry.get('successor_issue')}",
+            "—" if entry.get("handoff_pr") is None else f"#{entry.get('handoff_pr')}",
+            str(entry.get("retired_in")),
+        )
+        if tuple(row) != expected_row:
+            fail(f"retired-plans.md does not agree with the JSON registry for plan {plan_id}")
+    if set(markdown_rows) != seen:
+        fail("retired-plans.md holds rows the JSON registry does not")
     expected = {"425", "438", "442", "443", "445", "446", "448", "449", "573"}
     if seen != expected:
         fail(f"retired-plans registry must hold exactly the nine retired plans, found {sorted(seen)}")
