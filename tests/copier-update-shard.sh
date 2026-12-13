@@ -55,7 +55,7 @@ range_of() {
     02-fresh-serial) echo "1630 1639" ;;
     02-fresh-timeout) echo "1640 1644" ;;
     02-opencode) echo "1645 1723" ;;
-    06-future-preservation) echo "1724 2273" ;;
+    06-future-preservation) echo "1724 2275" ;;
   esac
 }
 
@@ -76,11 +76,31 @@ anchor_of() {
 # Ranges that must precede a section's own range because the section
 # acts on state an earlier section created. The fresh-copy creation
 # (1610-1613) opens 02-fresh-cases; the two fresh sub-sections that can
-# run without it repeat it, in their own scratch directory.
+# run without it repeat it, in their own scratch directory. Section
+# 06's range ends with the fixture's completion-condition-4 epilogue,
+# which runs the serial startup cases against every updated consumer,
+# including the two consumers section 01 creates (366-533, which need
+# the validator definition at line 148); when 06 runs without 01, the
+# runner repeats those ranges first, in the shard's own scratch
+# directory, preserving the full-fixture order (the wrapper block's
+# update-source mutation precedes section 06 exactly as it precedes
+# it in the full fixture). Stage D-5R B5 follow-through round 9
+# (#136, Amendment 20, consultation r9 Q3).
 prefix_of() {
   case "$1" in
     02-fresh-serial|02-fresh-timeout) echo "1610 1613" ;;
+    06-future-preservation) echo "148 148 366 533" ;;
     *) echo "" ;;
+  esac
+}
+
+# The anchor of a prefix range is the exact text of its first line,
+# keyed by that line number.
+prefix_anchor_of() {
+  case "$1" in
+    148) echo 'validator="$root/scripts/validate-copier-update.py"' ;;
+    366) echo '# gpt-5.3-codex-spark is retired, so an update replaces exactly that declared' ;;
+    1610) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
   esac
 }
 
@@ -126,18 +146,23 @@ extract() {
 
 emit_section() {
   # $1 = section name
-  range=$(range_of "$1")
+  section_name=$1
+  range=$(range_of "$section_name")
   first=${range% *}
   last=${range#* }
-  check_anchor "$first" "$(anchor_of "$1")"
-  echo "echo \"copier-update section $1 started at \$(date +%s)\" >&2"
-  prefix=$(prefix_of "$1")
+  check_anchor "$first" "$(anchor_of "$section_name")"
+  echo "echo \"copier-update section $section_name started at \$(date +%s)\" >&2"
+  prefix=$(prefix_of "$section_name")
   if [ -n "$prefix" ]; then
-    check_anchor 1610 "$(anchor_of 02-fresh-cases)"
-    extract ${prefix% *} ${prefix#* }
+    set -- $prefix
+    while [ $# -ge 2 ]; do
+      check_anchor "$1" "$(prefix_anchor_of "$1")"
+      extract "$1" "$2"
+      shift 2
+    done
   fi
   extract "$first" "$last"
-  echo "echo \"copier-update section $1 finished at \$(date +%s)\" >&2"
+  echo "echo \"copier-update section $section_name finished at \$(date +%s)\" >&2"
 }
 
 slice=$(mktemp "$root/tests/.copier-update-shard.XXXXXX")
