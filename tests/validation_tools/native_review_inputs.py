@@ -224,6 +224,19 @@ class NativeReviewInputsTest(unittest.TestCase):
                 fixture, runner, _ = self.fixture(
                     generated=generated, route=False, metadata_scenario=scenario,
                     installed_metadata=installed, validation=validation)
+                if not runner.exists():
+                    # The installed-metadata path skips the fixture's
+                    # own runner installation, and stage D-5R B5
+                    # retired the worker from both trees and from
+                    # SOURCE_REQUIRED; the metadata consumers drive
+                    # its prepare/dispatch CLI, so install the pinned
+                    # era bytes of the layout under test, as the plain
+                    # fixture path does (Amendments 11 and 20).
+                    era_pin = ROOT / "tests/fixtures/execution-state-era" / (
+                        "managed" if generated else "root-managed"
+                    ) / "run-sandboxed-plan-worker.py"
+                    runner.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(era_pin, runner)
                 yield fixture, runner
 
     def prepare_metadata_fixture(self, fixture, *, generated, installed, scenario):
