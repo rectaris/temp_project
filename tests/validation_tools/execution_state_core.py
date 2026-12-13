@@ -41,6 +41,16 @@ from typing import Any
 # has no package context).
 ROOT = Path(__file__).resolve().parents[2]
 
+# The deferred cross-suite imports below (validation_tools.*) assume the
+# tests directory is importable, which the aggregate entrypoint's own
+# directory used to guarantee. Since stage D-5R B6 retired that
+# entrypoint, standalone runs of this file (the installed-scripts
+# subprocesses) must establish the same context themselves
+# (B5 follow-through round 9, Amendment 20).
+_TESTS_DIRECTORY = str(ROOT / "tests")
+if _TESTS_DIRECTORY not in sys.path:
+    sys.path.insert(0, _TESTS_DIRECTORY)
+
 
 # Stage D-5R B5 (#136): the core is the standalone necessity-state CLI
 # since the wrapper retired, so the live driver is the core itself.
