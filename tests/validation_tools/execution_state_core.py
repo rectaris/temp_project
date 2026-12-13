@@ -636,6 +636,23 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         for path, original in held_repair.items():
             self.assertEqual(path.read_bytes(), original)
         maintenance, managed = prepare(plan, "accepted-maintenance-product-owner")
+        if not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 follow-through round 8 (#136, Amendment
+            # 19): the maintenance tree descends from the repair
+            # lineage's core-only adoption (Amendment 14), whose
+            # tree carries no wrapper, so the prior capture and the
+            # actor load below have no plan-execution-state.py to
+            # read. Install the layout-matched era pair at the actor
+            # path in this tree's own publication lineage — scoped
+            # to the maintenance assembly, not setup_policy-wide —
+            # before the base the product diff is measured from.
+            era_pair = (ERA_SCAFFOLDING if prefix.as_posix() == ".project-agent-workflow/scripts"
+                        else ERA_ROOT_MANAGED)
+            (maintenance / prefix / "plan-execution-state.py").write_bytes(
+                (era_pair / "plan-execution-state.py").read_bytes())
+            (maintenance / prefix / "execution-state-core.py").write_bytes(
+                (era_pair / "execution-state-core.py").read_bytes())
+            commit(maintenance, "Install the era pair at the accepted-maintenance actor path")
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=maintenance, text=True).strip()
         (maintenance / "allowed.txt").write_text("maintenance-safe intermediate\n")
         (maintenance / "maintenance-supply.txt").write_text("explicitly approved fixture supply\n")
@@ -720,188 +737,302 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     "answer_field": ["answer"], "affirmative_answer": {"transport": "explicitly-approved-offline-fixture"}}}}
         originals = self.maintenance_json("actual-accepted-maintenance-originals", record)
         select(publication)
-        protected = {path: path.read_bytes() for path in (failed_repair_state, journal_path, self.f.registry)}
-        with chdir(publication):
-            pointer = STATE_MODULE.necessity_index(publication)
-        protected[pointer] = pointer.read_bytes()
-        claim_key = canonical_digest({"source_genesis_digest": failed_repair["genesis_digest"],
-            "failure_digest": failed_repair["current_work"]["failure"]["event_digest"],
-            "classification_digest": failed_repair["current_work"]["classification"]["event_digest"]})
-        claim = failed_repair_state.parent / ("maintenance-native-" + claim_key[7:] + ".json")
-        checked = json.loads(self.cli("maintenance-originals-check", "--maintenance-originals", originals["path"],
-                                     "--maintenance-originals-digest", originals["digest"]).stdout)
-        self.assertTrue(checked["fresh_native_review_required"])
-        self.assertFalse(claim.exists())
-        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
-        unsafe_owner = self.maintenance_json("unsafe-maintenance-owner",
-                                             json.loads(Path(main_owner["path"]).read_bytes()))
-        Path(unsafe_owner["path"]).chmod(0o644)
-        for label, mutate in (
-            ("wrong-target", lambda item: item["product"].update(target_digest=digest("another target"))),
-            ("foreign-product-target", lambda item: item["product"].update(target_digest=digest(foreign_patch))),
-            ("unapproved-path", lambda item: item["product"]["scope"].append("unapproved.txt")),
-            ("missing-ancillary", lambda item: item.update(ancillary_approvals=[])),
-            ("foreign-source", lambda item: item["source_state"].update(path=str(self.base / "foreign-source.json"))),
-            ("changed-validation", lambda item: item["authoritative_validation"].update(target_field=["missing-original-target"])),
-            ("wrong-publication", lambda item: item["publication"].update(source_ref="refs/heads/another-source")),
-            ("changed-runtime", lambda item: item["prior_assessment"]["process"].update(digest=digest("changed actual runtime evidence"))),
-            ("changed-retained-history", lambda item: item["source_journal"].update(digest=digest("changed source history"))),
-            ("unsafe-original", lambda item: item["approval"].update(original=unsafe_owner)),
-        ):
-            altered = json.loads(json.dumps(record)); mutate(altered)
-            rejected = self.maintenance_json("rejected-maintenance-" + label, altered)
-            process = self.cli("maintenance-originals-check", "--maintenance-originals", rejected["path"],
-                               "--maintenance-originals-digest", rejected["digest"], check=False)
-            self.assertNotEqual(process.returncode, 0, label)
+        if not INSTALLED_SCRIPTS:
+            # Stage D-5R B5 follow-through round 8 (#136, Amendment
+            # 19): the era programme in the segment below
+            # authenticates its published modules against the
+            # policy's adopted pin, and the lineage's governing pin
+            # at this point is the repair phase's core-only
+            # descendant, whose tree carries no wrapper. Publish an
+            # era adoption for the maintenance segment (the era pin,
+            # then the policy commit adopting it) and fast-forward
+            # this checkout onto it, mirroring the checked
+            # activation's era window (Amendment 14 item 3); the
+            # segment's end re-adopts a core-only descendant before
+            # its own fast-forward. (Consultation
+            # 2026-12-13-stageD5-impl-b5-followthrough-r8-c3a-era-adoption,
+            # option A.)
+            era_adoption, era_adoption_record = prepare(
+                "accepted-maintenance-era-adoption", "accepted-maintenance-era-owner", direct=True)
+            (era_adoption / prefix / "plan-execution-state.py").write_bytes(
+                (era_pair / "plan-execution-state.py").read_bytes())
+            (era_adoption / prefix / "execution-state-core.py").write_bytes(
+                (era_pair / "execution-state-core.py").read_bytes())
+            # The era programme's dispatch reaches the maintenance
+            # surface of repair_validation, which the live narrowed
+            # copy no longer carries (B5 pruned it by reachability
+            # from the retained consumers); the era pin publishes
+            # the un-narrowed era copy at the layout's path, as in
+            # maintenance_native_support's closure. The exit
+            # adoption below restores the live copy.
+            era_validation = (era_adoption / prefix / "repair_validation.py"
+                              if prefix.as_posix() == ".project-agent-workflow/scripts"
+                              else era_adoption / prefix / "project_workflow/repair_validation.py")
+            era_validation.parent.mkdir(parents=True, exist_ok=True)
+            era_validation.write_bytes((ERA_SCAFFOLDING / "repair_validation.py").read_bytes())
+            # The maintenance assembly's own lineage already
+            # carries the era pair (its actor install above), so
+            # the install commit exists only where the bytes
+            # actually change; the pin is the worktree's HEAD
+            # either way.
+            pending = subprocess.check_output(["git", "status", "--porcelain"], cwd=era_adoption, text=True)
+            maintenance_era_pin = (commit(era_adoption, "Publish the era closure for the accepted-maintenance programme")
+                                   if pending.strip() else subprocess.check_output(
+                                       ["git", "rev-parse", "HEAD"], cwd=era_adoption, text=True).strip())
+            era_policy_path = era_adoption / "docs/agent/delegation-policy.json"
+            era_policy = json.loads(era_policy_path.read_bytes())
+            era_policy["controller_adoption_commit"] = maintenance_era_pin
+            era_policy_path.write_text(json.dumps(era_policy))
+            commit(era_adoption, "Adopt the era closure for the accepted-maintenance programme")
+            publish("accepted-maintenance-era-adoption", "accepted-maintenance-era-owner",
+                    era_adoption, era_adoption_record, direct=True)
+            advanced = subprocess.run(["git", "merge", "--ff-only", source_ref],
+                                      cwd=publication, capture_output=True, text=True)
+            self.assertEqual(advanced.returncode, 0, advanced.stderr)
+        # Stage D-5R B5 follow-through round 8 (#136, Amendment 19):
+        # the segment below is the era maintenance programme --
+        # originals check, dispatch, acceptance, supersession --
+        # whose commands only the era wrapper serves, and the
+        # wrapper executes only beside the era core. The publication
+        # checkout's committed core is the live one (its lineage is
+        # not changed), so the era core is overlaid in its working
+        # tree for this segment only and the driver points at the
+        # era wrapper; the saved live bytes and the core driver are
+        # restored in the finally, on every exit, before the fresh
+        # source execution's live-core flows resume. (Consultation
+        # 2026-12-13-stageD5-impl-b5-followthrough-r8-c3a-era-window,
+        # option A.)
+        era_window_core = publication / prefix / "execution-state-core.py"
+        era_window_saved = era_window_core.read_bytes()
+        era_window_driver = self.driver
+        if not INSTALLED_SCRIPTS:
+            era_window_core.write_bytes(
+                ((ERA_SCAFFOLDING if prefix.as_posix() == ".project-agent-workflow/scripts"
+                  else ERA_ROOT_MANAGED) / "execution-state-core.py").read_bytes())
+            self.driver = publication / prefix / "plan-execution-state.py"
+        try:
+            protected = {path: path.read_bytes() for path in (failed_repair_state, journal_path, self.f.registry)}
+            with chdir(publication):
+                pointer = STATE_MODULE.necessity_index(publication)
+            protected[pointer] = pointer.read_bytes()
+            claim_key = canonical_digest({"source_genesis_digest": failed_repair["genesis_digest"],
+                "failure_digest": failed_repair["current_work"]["failure"]["event_digest"],
+                "classification_digest": failed_repair["current_work"]["classification"]["event_digest"]})
+            claim = failed_repair_state.parent / ("maintenance-native-" + claim_key[7:] + ".json")
+            checked = json.loads(self.cli("maintenance-originals-check", "--maintenance-originals", originals["path"],
+                                         "--maintenance-originals-digest", originals["digest"]).stdout)
+            self.assertTrue(checked["fresh_native_review_required"])
             self.assertFalse(claim.exists())
             self.assertEqual({path: path.read_bytes() for path in protected}, protected)
-        config = {"scenario": mode, "session": "nested-repair-independent-diagnosis" if mode == "reuse-session" else None}
-        if mode in ("supersede", "supersede-pin-advance"):
-            config["scenario"] = "no-verdict"
-        elif mode == "supersede-verdict":
-            config["scenario"] = "verdict-high"
-        elif mode == "supersede-same-session":
-            config["scenario"] = "no-verdict"
-            config["session"] = "supersede-reused-reviewer-session"
-        if maintenance_padding:
-            config["padding_bytes"] = maintenance_padding
-        if maintenance_transcript_final is not None:
-            config["transcript_final_message"] = maintenance_transcript_final
-        self.maintenance_runtime_config.write_text(json.dumps(config))
-        binary = Path(shutil.which("bash", path=os.defpath)).resolve()
-        destination = self.base / "actual-fresh-maintenance-native"
-        arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
-            "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance",
-            "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
-            "--native-account-home", self.maintenance_account, "--evidence-directory", destination,
-            "--provider-configured", "--task-authorized"]
-        dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
-        diagnostics = {}
-        if dispatched.returncode:
-            for name in ("process.json", "stderr.txt", "stdout.jsonl"):
-                path = destination / name
-                if path.is_file():
-                    diagnostics[name] = path.read_text(errors="replace")
-        self.assertEqual(dispatched.returncode, 0, dispatched.stderr + "\n" + json.dumps(diagnostics, sort_keys=True))
-        self.assertTrue(claim.is_file())
-        actual_claim = claim.read_bytes()
-        if mode == "supersede-verdict":
-            refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
-            self.assertNotEqual(refusal.returncode, 0)
-            self.assertIn("findings remain unresolved", refusal.stderr)
-            self.assertFalse((destination / "correspondence.json").exists())
-            instruction = self.maintenance_supersession_instruction(failed_repair)
-            refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
-                "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
-                "--owner-instruction-digest", instruction["digest"], check=False)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
-            self.assertEqual(claim.read_bytes(), actual_claim)
-            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
-            assert_source_held()
-            return False
-        if mode == "supersede-same-session":
-            self.maintenance_supersession_same_session_flow(
-                failed_repair=failed_repair, originals=originals, destination=destination,
-                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
-                assert_source_held=assert_source_held)
-            return False
-        if mode == "supersede-pin-advance":
-            def advance_adoption_pin(label):
-                adoption, adoption_record = prepare(label, label + "-owner", direct=True)
-                subprocess.run(["git", "commit", "--allow-empty", "-qm",
-                                "Advance only the offline maintenance adoption target"],
-                               cwd=adoption, check=True, capture_output=True)
-                target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=adoption, text=True).strip()
-                advanced_path = adoption / "docs/agent/delegation-policy.json"
-                advanced_policy = json.loads(advanced_path.read_bytes())
-                advanced_policy["controller_adoption_commit"] = target
-                advanced_path.write_text(json.dumps(advanced_policy))
-                commit(adoption, "Publish only the advanced offline maintenance adoption pin")
-                publish(label, label + "-owner", adoption, adoption_record, direct=True)
-                return target
-            predecessor_pin = json.loads(actual_claim)["packet"]["adopted_control_commit"]
-            successor_pin = advance_adoption_pin("maintenance-adoption-advance-one")
-            self.assertNotEqual(successor_pin, predecessor_pin)
-            # Rewriting the retained packet's pin to the advanced value
-            # breaks the claim's packet-digest binding, so supersession
-            # refuses and writes no record; the original claim is restored
-            # byte for byte before the genuine supersession below.
-            forged = json.loads(actual_claim)
-            forged["packet"]["adopted_control_commit"] = successor_pin
-            claim.write_bytes((json.dumps(forged, sort_keys=True, indent=2) + "\n").encode())
-            try:
-                instruction = self.maintenance_supersession_instruction(
-                    failed_repair, label="maintenance-supersession-forged-claim-instruction")
+            unsafe_owner = self.maintenance_json("unsafe-maintenance-owner",
+                                                 json.loads(Path(main_owner["path"]).read_bytes()))
+            Path(unsafe_owner["path"]).chmod(0o644)
+            for label, mutate in (
+                ("wrong-target", lambda item: item["product"].update(target_digest=digest("another target"))),
+                ("foreign-product-target", lambda item: item["product"].update(target_digest=digest(foreign_patch))),
+                ("unapproved-path", lambda item: item["product"]["scope"].append("unapproved.txt")),
+                ("missing-ancillary", lambda item: item.update(ancillary_approvals=[])),
+                ("foreign-source", lambda item: item["source_state"].update(path=str(self.base / "foreign-source.json"))),
+                ("changed-validation", lambda item: item["authoritative_validation"].update(target_field=["missing-original-target"])),
+                ("wrong-publication", lambda item: item["publication"].update(source_ref="refs/heads/another-source")),
+                ("changed-runtime", lambda item: item["prior_assessment"]["process"].update(digest=digest("changed actual runtime evidence"))),
+                ("changed-retained-history", lambda item: item["source_journal"].update(digest=digest("changed source history"))),
+                ("unsafe-original", lambda item: item["approval"].update(original=unsafe_owner)),
+            ):
+                altered = json.loads(json.dumps(record)); mutate(altered)
+                rejected = self.maintenance_json("rejected-maintenance-" + label, altered)
+                process = self.cli("maintenance-originals-check", "--maintenance-originals", rejected["path"],
+                                   "--maintenance-originals-digest", rejected["digest"], check=False)
+                self.assertNotEqual(process.returncode, 0, label)
+                self.assertFalse(claim.exists())
+                self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+            config = {"scenario": mode, "session": "nested-repair-independent-diagnosis" if mode == "reuse-session" else None}
+            if mode in ("supersede", "supersede-pin-advance"):
+                config["scenario"] = "no-verdict"
+            elif mode == "supersede-verdict":
+                config["scenario"] = "verdict-high"
+            elif mode == "supersede-same-session":
+                config["scenario"] = "no-verdict"
+                config["session"] = "supersede-reused-reviewer-session"
+            if maintenance_padding:
+                config["padding_bytes"] = maintenance_padding
+            if maintenance_transcript_final is not None:
+                config["transcript_final_message"] = maintenance_transcript_final
+            self.maintenance_runtime_config.write_text(json.dumps(config))
+            binary = Path(shutil.which("bash", path=os.defpath)).resolve()
+            destination = self.base / "actual-fresh-maintenance-native"
+            arguments = ["maintenance-review-dispatch", "--maintenance-originals", originals["path"],
+                "--maintenance-originals-digest", originals["digest"], "--native-run-id", "offline-fresh-maintenance",
+                "--native-executable", binary, "--native-executable-digest", digest(binary.read_bytes()),
+                "--native-account-home", self.maintenance_account, "--evidence-directory", destination,
+                "--provider-configured", "--task-authorized"]
+            dispatched = self.cli(*arguments, env=self.maintenance_native_environment(), timeout=90, check=False)
+            diagnostics = {}
+            if dispatched.returncode:
+                for name in ("process.json", "stderr.txt", "stdout.jsonl"):
+                    path = destination / name
+                    if path.is_file():
+                        diagnostics[name] = path.read_text(errors="replace")
+            self.assertEqual(dispatched.returncode, 0, dispatched.stderr + "\n" + json.dumps(diagnostics, sort_keys=True))
+            self.assertTrue(claim.is_file())
+            actual_claim = claim.read_bytes()
+            if mode == "supersede-verdict":
+                refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+                self.assertNotEqual(refusal.returncode, 0)
+                self.assertIn("findings remain unresolved", refusal.stderr)
+                self.assertFalse((destination / "correspondence.json").exists())
+                instruction = self.maintenance_supersession_instruction(failed_repair)
                 refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
                     "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
                     "--owner-instruction-digest", instruction["digest"], check=False)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
-            finally:
-                claim.write_bytes(actual_claim)
-            destination = self.maintenance_supersession_flow(
-                failed_repair=failed_repair, originals=originals, destination=destination,
-                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
-                assert_source_held=assert_source_held,
-                expected_pins=(predecessor_pin, successor_pin))
-            # Adoption advances once more after the superseding dispatch;
-            # the acceptance below still verifies the second generation
-            # under its own recorded pin (the symmetric substitution).
-            advance_adoption_pin("maintenance-adoption-advance-two")
-        elif mode == "supersede":
-            destination = self.maintenance_supersession_flow(
-                failed_repair=failed_repair, originals=originals, destination=destination,
-                claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
-                assert_source_held=assert_source_held)
-        elif mode != "normal":
-            refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
-            self.assertNotEqual(refusal.returncode, 0)
-            self.assertFalse((destination / "correspondence.json").exists())
-            self.assertFalse((destination / "retained-runtime").exists())
-            self.assertEqual({path: path.read_bytes() for path in protected}, protected)
-            redirected = self.base / "must-not-resend-maintenance"
-            retry = list(arguments); retry[retry.index("--evidence-directory") + 1] = redirected
-            self.assertNotEqual(self.cli(*retry, env=self.maintenance_native_environment(), check=False).returncode, 0)
-            self.assertFalse(redirected.exists())
-            self.assertEqual(claim.read_bytes(), actual_claim)
-            assert_source_held()
-            return False
-        accepted = json.loads(self.cli("maintenance-review-accept", "--evidence-directory", destination).stdout)["correspondence"]
-        self.maintenance_correspondence = accepted
-        with chdir(publication):
-            registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
-        correspondence = json.loads(Path(accepted["path"]).read_bytes())
-        self.assertEqual(correspondence["core"]["observed_counts"],
-                         {"review_requests": 2 if mode in ("supersede", "supersede-pin-advance") else 1,
-                          "formal_reviews": 1})
-        entry = registry["reviewers"][correspondence["core"]["reviewer_session_digest"]]
-        self.assertEqual(entry["record_type"], "accepted_maintenance_review_admission")
-        self.assertNotIn("execution_genesis_digest", entry)
-        self.assertEqual({path: path.read_bytes() for path in protected if path != self.f.registry},
-                         {path: raw for path, raw in protected.items() if path != self.f.registry})
-        registry_after = self.f.registry.read_bytes()
-        self.cli("maintenance-review-accept", "--evidence-directory", destination)
-        self.assertEqual(self.f.registry.read_bytes(), registry_after)
-        activation, prepared = prepare("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", direct=True)
-        text = (activation / repair_path).read_text().replace("status: deferred\n", "status: in_progress\n", 1)
-        text = re.sub(r"(?m)^completion_deferred_reason:.*\n", "", text)
-        (activation / repair_path).write_text(text)
-        index = activation / "docs/plan/plan.md"
-        index.write_text(index.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
-        commit(activation, "Activate only the unchanged original repair with actual accepted-maintenance correspondence")
-        publish("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", activation, prepared, direct=True)
-        failed_product = (source_checkout / "allowed.txt").read_bytes()
-        subprocess.run(["git", "stash", "push", "-m", "Retain the exact classified maintenance-source candidate", "--", "allowed.txt"],
-                       cwd=source_checkout, check=True, capture_output=True)
-        retained = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source_checkout, text=True).strip()
-        self.assertEqual(subprocess.check_output(["git", "show", retained + ":allowed.txt"], cwd=source_checkout), failed_product)
-        advanced = subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source_checkout, capture_output=True, text=True)
-        self.assertEqual(advanced.returncode, 0, advanced.stderr)
-        resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-task-worktrees.py"),
-            "resume", repair_path, "--owner-id", "versioned-repair-owner"], cwd=source_checkout,
-            env=environment, capture_output=True, text=True)
-        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                self.assertEqual(claim.read_bytes(), actual_claim)
+                self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+                assert_source_held()
+                return False
+            if mode == "supersede-same-session":
+                self.maintenance_supersession_same_session_flow(
+                    failed_repair=failed_repair, originals=originals, destination=destination,
+                    claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                    assert_source_held=assert_source_held)
+                return False
+            if mode == "supersede-pin-advance":
+                def advance_adoption_pin(label):
+                    adoption, adoption_record = prepare(label, label + "-owner", direct=True)
+                    subprocess.run(["git", "commit", "--allow-empty", "-qm",
+                                    "Advance only the offline maintenance adoption target"],
+                                   cwd=adoption, check=True, capture_output=True)
+                    target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=adoption, text=True).strip()
+                    advanced_path = adoption / "docs/agent/delegation-policy.json"
+                    advanced_policy = json.loads(advanced_path.read_bytes())
+                    advanced_policy["controller_adoption_commit"] = target
+                    advanced_path.write_text(json.dumps(advanced_policy))
+                    commit(adoption, "Publish only the advanced offline maintenance adoption pin")
+                    publish(label, label + "-owner", adoption, adoption_record, direct=True)
+                    return target
+                predecessor_pin = json.loads(actual_claim)["packet"]["adopted_control_commit"]
+                successor_pin = advance_adoption_pin("maintenance-adoption-advance-one")
+                self.assertNotEqual(successor_pin, predecessor_pin)
+                # Rewriting the retained packet's pin to the advanced value
+                # breaks the claim's packet-digest binding, so supersession
+                # refuses and writes no record; the original claim is restored
+                # byte for byte before the genuine supersession below.
+                forged = json.loads(actual_claim)
+                forged["packet"]["adopted_control_commit"] = successor_pin
+                claim.write_bytes((json.dumps(forged, sort_keys=True, indent=2) + "\n").encode())
+                try:
+                    instruction = self.maintenance_supersession_instruction(
+                        failed_repair, label="maintenance-supersession-forged-claim-instruction")
+                    refused = self.cli("maintenance-review-supersede-claim", "--maintenance-originals", originals["path"],
+                        "--maintenance-originals-digest", originals["digest"], "--owner-instruction", instruction["path"],
+                        "--owner-instruction-digest", instruction["digest"], check=False)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertFalse(self.maintenance_supersession_path_for(claim, failed_repair).exists())
+                finally:
+                    claim.write_bytes(actual_claim)
+                destination = self.maintenance_supersession_flow(
+                    failed_repair=failed_repair, originals=originals, destination=destination,
+                    claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                    assert_source_held=assert_source_held,
+                    expected_pins=(predecessor_pin, successor_pin))
+                # Adoption advances once more after the superseding dispatch;
+                # the acceptance below still verifies the second generation
+                # under its own recorded pin (the symmetric substitution).
+                advance_adoption_pin("maintenance-adoption-advance-two")
+            elif mode == "supersede":
+                destination = self.maintenance_supersession_flow(
+                    failed_repair=failed_repair, originals=originals, destination=destination,
+                    claim=claim, actual_claim=actual_claim, binary=binary, protected=protected,
+                    assert_source_held=assert_source_held)
+            elif mode != "normal":
+                refusal = self.cli("maintenance-review-accept", "--evidence-directory", destination, check=False)
+                self.assertNotEqual(refusal.returncode, 0)
+                self.assertFalse((destination / "correspondence.json").exists())
+                self.assertFalse((destination / "retained-runtime").exists())
+                self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+                redirected = self.base / "must-not-resend-maintenance"
+                retry = list(arguments); retry[retry.index("--evidence-directory") + 1] = redirected
+                self.assertNotEqual(self.cli(*retry, env=self.maintenance_native_environment(), check=False).returncode, 0)
+                self.assertFalse(redirected.exists())
+                self.assertEqual(claim.read_bytes(), actual_claim)
+                assert_source_held()
+                return False
+            accepted = json.loads(self.cli("maintenance-review-accept", "--evidence-directory", destination).stdout)["correspondence"]
+            self.maintenance_correspondence = accepted
+            with chdir(publication):
+                registry = STATE_MODULE.read_reviewer_registry(self.f.registry)
+            correspondence = json.loads(Path(accepted["path"]).read_bytes())
+            self.assertEqual(correspondence["core"]["observed_counts"],
+                             {"review_requests": 2 if mode in ("supersede", "supersede-pin-advance") else 1,
+                              "formal_reviews": 1})
+            entry = registry["reviewers"][correspondence["core"]["reviewer_session_digest"]]
+            self.assertEqual(entry["record_type"], "accepted_maintenance_review_admission")
+            self.assertNotIn("execution_genesis_digest", entry)
+            self.assertEqual({path: path.read_bytes() for path in protected if path != self.f.registry},
+                             {path: raw for path, raw in protected.items() if path != self.f.registry})
+            registry_after = self.f.registry.read_bytes()
+            self.cli("maintenance-review-accept", "--evidence-directory", destination)
+            self.assertEqual(self.f.registry.read_bytes(), registry_after)
+            activation, prepared = prepare("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", direct=True)
+            text = (activation / repair_path).read_text().replace("status: deferred\n", "status: in_progress\n", 1)
+            text = re.sub(r"(?m)^completion_deferred_reason:.*\n", "", text)
+            (activation / repair_path).write_text(text)
+            index = activation / "docs/plan/plan.md"
+            index.write_text(index.read_text().replace(repair_path + "\tdeferred", repair_path + "\tin_progress"))
+            commit(activation, "Activate only the unchanged original repair with actual accepted-maintenance correspondence")
+            publish("accepted-maintenance-source-activation", "accepted-maintenance-source-activation-owner", activation, prepared, direct=True)
+            if not INSTALLED_SCRIPTS:
+                # Amendment 19: the era-governed segment is over.
+                # Re-adopt a core-only descendant built on the
+                # post-activation tip (live core restored, wrapper
+                # dropped), so the fast-forward below lands this
+                # checkout on the core-only lineage and the fresh
+                # source execution binds that policy (Amendment 14
+                # item 4, mirrored).
+                core_adoption, core_adoption_record = prepare(
+                    "accepted-maintenance-core-adoption", "accepted-maintenance-core-owner", direct=True)
+                (core_adoption / prefix / "execution-state-core.py").write_bytes(
+                    (ROOT / "scripts/execution-state-core.py").read_bytes()
+                    if prefix.as_posix() == "scripts" else
+                    (ROOT / "template/.project-agent-workflow/scripts/execution-state-core.py").read_bytes())
+                # Restore the live repair validation beside the
+                # live core: the era pin above published the
+                # un-narrowed era copy for the maintenance
+                # programme, and the core-only lineage the fresh
+                # source execution reads must publish the same
+                # narrowed copy every other core-only pin carries.
+                live_validation = (core_adoption / prefix / "repair_validation.py"
+                                   if prefix.as_posix() == ".project-agent-workflow/scripts"
+                                   else core_adoption / prefix / "project_workflow/repair_validation.py")
+                live_validation.write_bytes(
+                    (ROOT / "template/.project-agent-workflow/scripts/repair_validation.py").read_bytes()
+                    if prefix.as_posix() == ".project-agent-workflow/scripts" else
+                    (ROOT / "scripts/project_workflow/repair_validation.py").read_bytes())
+                (core_adoption / prefix / "plan-execution-state.py").unlink()
+                maintenance_core_pin = commit(core_adoption, "Publish the core-only descendant after the accepted-maintenance programme")
+                core_policy_path = core_adoption / "docs/agent/delegation-policy.json"
+                core_policy = json.loads(core_policy_path.read_bytes())
+                core_policy["controller_adoption_commit"] = maintenance_core_pin
+                core_policy_path.write_text(json.dumps(core_policy))
+                commit(core_adoption, "Adopt the core-only descendant after the accepted-maintenance programme")
+                publish("accepted-maintenance-core-adoption", "accepted-maintenance-core-owner",
+                        core_adoption, core_adoption_record, direct=True)
+            failed_product = (source_checkout / "allowed.txt").read_bytes()
+            subprocess.run(["git", "stash", "push", "-m", "Retain the exact classified maintenance-source candidate", "--", "allowed.txt"],
+                           cwd=source_checkout, check=True, capture_output=True)
+            retained = subprocess.check_output(["git", "rev-parse", "refs/stash"], cwd=source_checkout, text=True).strip()
+            self.assertEqual(subprocess.check_output(["git", "show", retained + ":allowed.txt"], cwd=source_checkout), failed_product)
+            advanced = subprocess.run(["git", "merge", "--ff-only", source_ref], cwd=source_checkout, capture_output=True, text=True)
+            self.assertEqual(advanced.returncode, 0, advanced.stderr)
+            resumed = subprocess.run([sys.executable, "-B", str(source_checkout / prefix / "manage-task-worktrees.py"),
+                "resume", repair_path, "--owner-id", "versioned-repair-owner"], cwd=source_checkout,
+                env=environment, capture_output=True, text=True)
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        finally:
+            if not INSTALLED_SCRIPTS:
+                era_window_core.write_bytes(era_window_saved)
+            self.driver = era_window_driver
         select(source_checkout)
         self.state, self.lifecycle, self.run_id = self.base / "fresh-maintenance-source.json", self.base / "fresh-maintenance-lifecycle.json", "actual-fresh-maintenance-source"
         self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_checkout, text=True).strip()
@@ -4299,7 +4430,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                             journal.unlink()
 
 
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Stage D-5R B5 follow-through round 4 (#136, Amendment
             # 13): the bind's repair controller authenticates the era
             # wrapper against the adoption pin carried by the shared
@@ -4308,13 +4439,22 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # digest-matching policy. Publish the era closure as an
             # adoption first, so the declaration prepared below
             # descends from it: its tree carries the era core and
-            # its policy already adopts the era pin.
+            # its policy already adopts the era pin. Round 8
+            # (Amendment 19) mirrors the closure for the generated
+            # layout, whose fixture tree publishes no wrapper at
+            # all: the era pin additionally installs the wrapper at
+            # the managed-layout path, beside the era core and the
+            # installed pair.
             era_adoption, era_adoption_record = prepare(
                 "versioned-repair-era-adoption", "versioned-era-adoption-owner", direct=True)
             for relative, data in installed.items():
                 (era_adoption / prefix / relative).write_bytes(data)
             (era_adoption / prefix / "execution-state-core.py").write_bytes(
-                (ERA_ROOT_MANAGED / "execution-state-core.py").read_bytes())
+                ((ERA_SCAFFOLDING if generated else ERA_ROOT_MANAGED)
+                 / "execution-state-core.py").read_bytes())
+            if generated:
+                (era_adoption / prefix / "plan-execution-state.py").write_bytes(
+                    (ERA_SCAFFOLDING / "plan-execution-state.py").read_bytes())
             era_pin = commit(era_adoption, "Publish the era repair closure for the versioned bind")
             era_policy_path = era_adoption / "docs/agent/delegation-policy.json"
             era_policy = json.loads(era_policy_path.read_bytes())
@@ -4327,7 +4467,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         proposal = self.repair_proposal_content.replace("status: in_progress\n", "status: deferred\n"
             "completion_deferred_reason: publish the classified source prerequisite before admitting this repair\n", 1)
         (declaration / repair_path).write_text(proposal)
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Amendment 13: the era pin publishes the full repair
             # implementation (above), but the first bind below must
             # still meet the control the fixture actually published
@@ -4336,7 +4476,9 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # restructure entry point refuses repair metadata.
             # Restore the setup-published entry point in the
             # declaration's working tree until the implementation
-            # installation below replaces it for real.
+            # installation below replaces it for real. (Round 8:
+            # the generated layout's setup-published entry point is
+            # its own seeded baseline at the managed-layout path.)
             (declaration / prefix / "restructure-plan.py").write_bytes(
                 (source / prefix / "restructure-plan.py").read_bytes())
         request = self.file("versioned-repair-metadata", {
@@ -4353,18 +4495,20 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         assert_source_held()
         for relative, data in installed.items():
             (declaration / prefix / relative).write_bytes(data)
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Amendment 13: the implementation commit itself carries
             # the live core, so the snapshot the adoption phase later
             # adopts by number publishes the same core every
             # descending worktree physically runs. The era core is a
             # working-tree overlay for the bind window only (below).
+            # The live core's bytes are the runtime tree's own (the
+            # root scripts or the template scripts, per layout).
             (declaration / prefix / "execution-state-core.py").write_bytes(
-                (ROOT / "scripts/execution-state-core.py").read_bytes())
+                (runtime / "execution-state-core.py").read_bytes())
         code_commit = commit(declaration, "Install the actual repair-metadata and pin-inheritance implementation")
         value = json.loads(request.read_bytes())
         value["source_head"] = code_commit
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Amendment 13: the declaration is its own control. The
             # spec validation accepts the actor checkout as control,
             # and the repair controller then skips the
@@ -4372,18 +4516,22 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # declaration's era pair against the era pin it descends
             # from. The source checkout keeps the live core its
             # driver flows require and is never the control here.
+            # (Round 8: the generated layout takes the same form;
+            # its source checkout carries no wrapper at all, so it
+            # could not authenticate against the era pin either.)
             value["repair"]["control_worktree"] = None
         else:
             value["repair"]["control_worktree"] = str(source)
         request.write_text(json.dumps(value))
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Amendment 13: overlay the era core for the bind window.
             # The repair controller authenticates the declaration's
             # physical core against the era pin and executes the era
             # wrapper against it; the live core is restored before
             # the declaration's publication commit below.
             (declaration / prefix / "execution-state-core.py").write_bytes(
-                (ERA_ROOT_MANAGED / "execution-state-core.py").read_bytes())
+                ((ERA_SCAFFOLDING if generated else ERA_ROOT_MANAGED)
+                 / "execution-state-core.py").read_bytes())
         spec = importlib.util.spec_from_file_location("versioned_actual_repair_metadata", declaration / prefix / "restructure-plan.py")
         reader = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = reader
@@ -4430,13 +4578,13 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 guard_path.write_bytes(guard_bytes)
             assert_source_held()
             exercise_metadata_recovery(reader, declaration, request, value, [source_state], before)
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Amendment 13: the bind window is over. Restore the
             # live core so the declaration's publication commit adds
             # no core change and every worktree descending from the
             # shared publication branch runs the live driver.
             (declaration / prefix / "execution-state-core.py").write_bytes(
-                (ROOT / "scripts/execution-state-core.py").read_bytes())
+                (runtime / "execution-state-core.py").read_bytes())
         commit(declaration, "Publish the exact non-runnable classified repair prerequisite")
         publish("versioned-repair-declaration", "versioned-declaration-owner", declaration, declaration_record, direct=True)
         assert_source_held()
@@ -4445,7 +4593,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         policy_file = adoption / "docs/agent/delegation-policy.json"
         policy = json.loads(policy_file.read_bytes())
         adopted_pin = code_commit
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Stage D-5R B5 follow-through round 5 (#136, Amendment
             # 14): the phase-split pin. Every publish the repair
             # execution drives passes the manager's canonical gate,
@@ -4457,6 +4605,11 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # execution initializes, whose admission digest the gate
             # compares): its tree drops the wrapper entry, so the
             # gate falls back to the core itself as the controller.
+            # (Round 8, Amendment 19: the generated layout takes the
+            # same split — its implementation pin now pairs the era
+            # wrapper with the live core by descent from the era
+            # adoption, per consultation
+            # 2026-12-13-stageD5-impl-b5-followthrough-r8-c4-phase-split.)
             (adoption / prefix / "plan-execution-state.py").unlink()
             adopted_pin = commit(adoption, "Publish the core-only descendant of the repair implementation snapshot")
         policy["controller_adoption_commit"] = adopted_pin
@@ -4598,7 +4751,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             adopted_policy = adoption / "docs/agent/delegation-policy.json"
             adopted_value = json.loads(adopted_policy.read_bytes())
             self.assertNotEqual(adopted_head, adopted_value["controller_adoption_commit"])
-            if not generated and not INSTALLED_SCRIPTS:
+            if not INSTALLED_SCRIPTS:
                 # Amendment 14: the descendant-pin checks in the
                 # receiver below run under a core-only pin, so the
                 # accepted snapshot is adopted through a core-only
@@ -4606,6 +4759,8 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                 # from the core-only repair adoption, so its tree
                 # already publishes no wrapper; create the
                 # descendant only where a lineage still carries one.
+                # (Round 8: the same wrapper-presence rule covers a
+                # generated lineage if one is ever readopted.)
                 accepted_wrapper = adoption / prefix / "plan-execution-state.py"
                 if accepted_wrapper.exists():
                     accepted_wrapper.unlink()
@@ -4684,7 +4839,7 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             finally:
                 repair_state.write_bytes(accepted_bytes)
             assert_source_held()
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Stage D-5R B5 follow-through round 5 (#136, Amendment
             # 14): the era window for the checked activation. The
             # activation enters the era controller, which requires a
@@ -4695,15 +4850,19 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # fast-forward the already-prepared receiver onto it, so
             # the checks above still ran under the core-only pin
             # while the activation and the nested-proof refusals
-            # below meet the era closure by descent.
+            # below meet the era closure by descent. (Round 8: the
+            # generated layout opens the same window, with its
+            # layout-matched era sources.)
             era_adoption, era_adoption_record = prepare(
                 "versioned-checked-era-adoption", "versioned-checked-era-owner", direct=True)
             for relative, data in installed.items():
                 (era_adoption / prefix / relative).write_bytes(data)
             (era_adoption / prefix / "execution-state-core.py").write_bytes(
-                (ERA_ROOT_MANAGED / "execution-state-core.py").read_bytes())
+                ((ERA_SCAFFOLDING if generated else ERA_ROOT_MANAGED)
+                 / "execution-state-core.py").read_bytes())
             (era_adoption / prefix / "plan-execution-state.py").write_bytes(
-                (ERA_ROOT_MANAGED / "plan-execution-state.py").read_bytes())
+                ((ERA_SCAFFOLDING if generated else ERA_ROOT_MANAGED)
+                 / "plan-execution-state.py").read_bytes())
             checked_era_pin = commit(era_adoption, "Publish the era closure for the checked activation")
             era_policy_path = era_adoption / "docs/agent/delegation-policy.json"
             era_policy = json.loads(era_policy_path.read_bytes())
@@ -4799,10 +4958,10 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
                     receipt_path.write_bytes(receipt_bytes)
             assert_source_held()
         # The activation reader is loaded only now (Amendment 14):
-        # in the root layout the receiver has just fast-forwarded
-        # onto the era adoption, so the era controller it loads
-        # binds the era core it descends from; loading it earlier
-        # would have bound the live core the receiver started on.
+        # the receiver has just fast-forwarded onto the era
+        # adoption, so the era controller it loads binds the era
+        # core it descends from; loading it earlier would have
+        # bound the live core the receiver started on.
         activation_spec = importlib.util.spec_from_file_location("actual_checked_repair_metadata", receiver / prefix / "restructure-plan.py")
         activation_reader = importlib.util.module_from_spec(activation_spec)
         sys.modules[activation_spec.name] = activation_reader
@@ -4815,17 +4974,19 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         commit(receiver, "Bind actual checked repair without reopening the stopped source")
         publish("versioned-checked-repair-activation", "versioned-checked-activation-owner", receiver, receiver_record, direct=True)
         assert_source_held()
-        if not generated and not INSTALLED_SCRIPTS:
+        if not INSTALLED_SCRIPTS:
             # Stage D-5R B5 follow-through round 5 (#136, Amendment
             # 14): the era window is over. Adopt a core-only
             # descendant again — live core restored, wrapper entry
             # dropped — before the source checkout fast-forwards
             # below and the fresh source execution initializes, and
-            # keep the following-work publish under it.
+            # keep the following-work publish under it. (Round 8:
+            # the generated layout restores its own runtime tree's
+            # live core at the managed-layout path.)
             core_adoption, core_adoption_record = prepare(
                 "versioned-post-activation-core-adoption", "versioned-post-activation-owner", direct=True)
             (core_adoption / prefix / "execution-state-core.py").write_bytes(
-                (ROOT / "scripts/execution-state-core.py").read_bytes())
+                (runtime / "execution-state-core.py").read_bytes())
             (core_adoption / prefix / "plan-execution-state.py").unlink()
             post_activation_pin = commit(core_adoption, "Publish the core-only descendant after the checked activation")
             core_policy_path = core_adoption / "docs/agent/delegation-policy.json"
@@ -5413,6 +5574,25 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
     def test_checked_repair_resume_restores_after_managed_publication(self):
         """Actual managed history composition; receipts remain explicitly offline."""
         self.setup_policy(validation=["git diff --check"])
+        # Stage D-5R B5 follow-through round 8 (#136, Amendment 19):
+        # the fixture adoption pin pairs the era wrapper with the
+        # live core, and the managed publishes below pass the
+        # manager's canonical gate, which executes the governing
+        # pin's wrapper against the target's physical core. No
+        # operation in this composition authenticates the era
+        # repair controller, so — the Amendment 14 split
+        # transplanted by controller role — the lineage adopts a
+        # core-only descendant before the initialize that binds the
+        # policy, and the gate falls back to the core itself.
+        (self.repo / "scripts/plan-execution-state.py").unlink()
+        core_only = self.commit("Publish the core-only descendant for the managed checked-repair lineage")
+        self.policy["controller_adoption_commit"] = core_only
+        self.policy_file.write_text(json.dumps(self.policy))
+        subprocess.run(["git", "add", "docs/agent/delegation-policy.json"],
+                       cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "Adopt the core-only descendant for the managed checked-repair lineage"],
+                       cwd=self.repo, check=True, capture_output=True)
+        self.source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         self.policy["unknown_historical_consumption"] = True
         self.policy_file.write_text(json.dumps(self.policy))
         publication = self.repo
@@ -5629,6 +5809,22 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             policy["controller_adoption_commit"] = self.source
             policy_path.write_text(json.dumps(policy))
             self.source = self.commit("Separately adopt the compatible descendant in this offline fixture")
+        if managed and changed_policy:
+            # Stage D-5R B5 follow-through round 8 (#136, Amendment
+            # 19): the managed child's publish below passes the
+            # manager's canonical gate under the policy adopted
+            # here, whose pin pairs the era wrapper with the live
+            # core. The independent-work flow authenticates no era
+            # repair controller, so — the Amendment 14 split
+            # transplanted by controller role — the publication
+            # lineage first adopts a core-only descendant, and the
+            # gate falls back to the core itself.
+            (publication / "scripts/plan-execution-state.py").unlink()
+            core_only = self.commit("Publish the core-only descendant for the managed independent-work lineage")
+            policy = json.loads(policy_path.read_text())
+            policy["controller_adoption_commit"] = core_only
+            policy_path.write_text(json.dumps(policy))
+            self.source = self.commit("Adopt the core-only descendant for the managed independent-work lineage")
         if managed:
             prepared = subprocess.run([sys.executable, "-B", str(publication / "scripts/manage-task-worktrees.py"),
                 "prepare", child_path, "--allowed-root", str(self.base / "managed-tasks"),
