@@ -29,14 +29,6 @@ PYTHON_SCRIPT_ARGUMENTS = {
     "scripts/check-root-agent-policy.py": {(), ("--include-holdout",)},
     ".project-agent-workflow/scripts/check-external-service-policy.py": {("check",)},
     ".project-agent-workflow/scripts/check-codex-toml.py": {()},
-    # Restored in round 7 (Amendment 18), mirroring the root copy's B7
-    # retention: the template validate-changes selector still emits
-    # these commands for a tree that keeps a managed plan index and
-    # the helpers, and ValidateChangesTest binds selector-to-allowlist
-    # admission. The helpers themselves retired in B4; the entries are
-    # the selector's contract, not a live template command surface.
-    ".project-agent-workflow/scripts/lint-plan-docs.py": {()},
-    ".project-agent-workflow/scripts/format-plan-docs.py": {("--check",)},
     ".project-agent-workflow/scripts/security-static-check.py": {(), ("--changed",), ("--managed",)},
     ".project-agent-workflow/scripts/structure-map.py": {("--check",)},
     ".project-agent-workflow/scripts/plan_validation_commands.py": {("--self-test",)},
@@ -51,14 +43,9 @@ PYTHON_ISOLATED_SCRIPT_ARGUMENTS = {
 }
 VALIDATE_CHANGES_FLAGS = frozenset({"--all", "--staged", "--print-only", "--json"})
 SHELL_SCRIPT_ARGUMENTS = {
-    # Shell spellings of the retained lint/format family above.
-    ".project-agent-workflow/scripts/lint-plan-docs.sh": {()},
-    ".project-agent-workflow/scripts/format-plan-docs.sh": {("--check",)},
     ".project-agent-workflow/scripts/check-agent-completion.sh": {()},
 }
 DIRECT_SCRIPT_ARGUMENTS = {
-    ".project-agent-workflow/scripts/lint-plan-docs.sh": {()},
-    ".project-agent-workflow/scripts/format-plan-docs.sh": {("--check",)},
     ".project-agent-workflow/scripts/check-agent-completion.sh": {()},
 }
 NPM_VALIDATION_SCRIPTS = frozenset({"build", "test", "test:unit", "lint", "typecheck", "verify"})

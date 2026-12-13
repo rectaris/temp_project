@@ -719,7 +719,11 @@ class ValidateChangesTest(unittest.TestCase):
                     self.assertIn("git diff --cached --name-only", payload["error"])
 
     def test_managed_plan_validation_follows_the_index_being_kept(self) -> None:
-        """Keeping docs/plan/plan.md selects the plan commands; its contents do not."""
+        """Keeping docs/plan/plan.md selects the plan commands at the root; its contents do not.
+
+        The template leg asserts the retired selection instead (see the
+        in-loop disposition below).
+        """
 
         for index, (plan_path, validate_path) in enumerate(
             zip(PLAN_COMMAND_MODULES, VALIDATE_CHANGE_MODULES, strict=True)
@@ -748,18 +752,26 @@ class ValidateChangesTest(unittest.TestCase):
                 ):
                     plan_index.write_text(text, encoding="utf-8")
                     managed_commands = module.select_commands(["docs/plan/active/.gitkeep"], "all")
-                    self.assertTrue(
-                        any(
-                            any(part.endswith("lint-plan-docs.py") for part in command)
-                            for command in managed_commands
-                        )
+                    selects_lint = any(
+                        any(part.endswith("lint-plan-docs.py") for part in command)
+                        for command in managed_commands
                     )
-                    self.assertTrue(
-                        any(
-                            any(part.endswith("format-plan-docs.py") for part in command)
-                            for command in managed_commands
-                        )
+                    selects_format = any(
+                        any(part.endswith("format-plan-docs.py") for part in command)
+                        for command in managed_commands
                     )
+                    if index == 0:
+                        self.assertTrue(selects_lint)
+                        self.assertTrue(selects_format)
+                    else:
+                        # The template selector retired its lint/format
+                        # selection with the helpers themselves (stage
+                        # D-5R B4; round 9 Amendment 20, consultation
+                        # r9 Q1): keeping the plan index must not select
+                        # commands the shipped template no longer
+                        # installs.
+                        self.assertFalse(selects_lint)
+                        self.assertFalse(selects_format)
 
     def test_malformed_managed_plan_index_fails_instead_of_deselecting(self) -> None:
         malformed = {
