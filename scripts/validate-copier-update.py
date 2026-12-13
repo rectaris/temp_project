@@ -44,7 +44,9 @@ ALLOWED_TRACKED_DELETIONS = {
     ".project-agent-workflow/scripts/format-plan-docs.sh",
     ".project-agent-workflow/scripts/lint-plan-docs.py",
     ".project-agent-workflow/scripts/lint-plan-docs.sh",
-    ".project-agent-workflow/scripts/parallel-plan-state.py",
+    # parallel-plan-state.py is not listed: Amendment 20 restored
+    # it to the template for the same reason as restructure-plan.py
+    # below (the retained core's published-only dependency family).
     ".project-agent-workflow/scripts/plan-execution-state.py",
     # planlib.py is not listed: Amendment 12 restored it to the
     # template, because the retained plan_validation_commands

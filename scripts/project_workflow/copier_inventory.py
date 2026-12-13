@@ -312,6 +312,7 @@ SOURCE_REQUIRED = [
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "template/.project-agent-workflow/scripts/planlib.py",
     "template/.project-agent-workflow/scripts/restructure-plan.py",
+    "template/.project-agent-workflow/scripts/parallel-plan-state.py",
     "template/.project-agent-workflow/scripts/plan_scope_candidates.py",
     "template/.project-agent-workflow/scripts/repair_validation.py",
     "template/.project-agent-workflow/scripts/plan_validation_commands.py",
