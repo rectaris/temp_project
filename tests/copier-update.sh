@@ -2252,24 +2252,16 @@ fixture_git "$python_lint_out" diff --check
 
 echo "copier update test passed"
 
-# Completion condition 4 for plan 574 names every supported real updated
-# installed consumer, not only Root and the fresh generated project. The
-# three serial file-edit startup cases registered above for Root and
-# fresh therefore also run here against each consumer whose update
-# completed: the two v1.4.1-to-v1.4.2 updates, the clean
-# v1.2.2-to-v1.2.3 wrapper update, the v1.4.1 wrapper self-update and
-# the v1.4.5-to-v9.9.9 update. The
-# v1.2.2-to-v1.2.3 conflict fixture is not an updated consumer: its
-# update is refused, and that refusal is already proven above.
-run_serial_file_edit_startup_case() {
-  PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/validation_tools/execution_state_core.py" \
-    --installed-scripts "$1/.project-agent-workflow/scripts" \
-    NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
-    NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
-    NecessityExecutionTest.test_serial_file_edit_startup_preserves_adopted_group_session_route
-}
-
-for updated_consumer in "$retired_model_out" "$preserved_project_out" "$wrapper_self_update_out" "$future_out" "$python_lint_out"; do
-  run_serial_file_edit_startup_case "$updated_consumer"
-  echo "updated installed serial file-edit startup checks passed: $updated_consumer" >&2
-done
+# Stage D-5R B5 follow-through round 10 (#136, Amendment 21): the
+# completion-condition-4 epilogue that used to follow this line is
+# retired. It ran the three serial file-edit startup cases against
+# each of the five real Copier-updated consumers through the
+# consumer's own installed plan-execution-state.py. Every consumer's
+# final update targets the current template, which classifies that
+# wrapper as a deletion, so no updated consumer retains the entry
+# point the cases ran through; the distribution contract the
+# epilogue covered has ended. The same three cases still run in the
+# root suite against root fixtures (section 02-root-serial) and in
+# generated mode against fresh renders with the era toolset staged
+# (section 02-fresh-serial). Section 06 no longer needs the
+# section-01 prefix the epilogue required.

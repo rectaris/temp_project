@@ -55,7 +55,7 @@ range_of() {
     02-fresh-serial) echo "1630 1639" ;;
     02-fresh-timeout) echo "1640 1644" ;;
     02-opencode) echo "1645 1723" ;;
-    06-future-preservation) echo "1724 2275" ;;
+    06-future-preservation) echo "1724 2267" ;;
   esac
 }
 
@@ -76,20 +76,16 @@ anchor_of() {
 # Ranges that must precede a section's own range because the section
 # acts on state an earlier section created. The fresh-copy creation
 # (1610-1613) opens 02-fresh-cases; the two fresh sub-sections that can
-# run without it repeat it, in their own scratch directory. Section
-# 06's range ends with the fixture's completion-condition-4 epilogue,
-# which runs the serial startup cases against every updated consumer,
-# including the two consumers section 01 creates (366-533, which need
-# the validator definition at line 148); when 06 runs without 01, the
-# runner repeats those ranges first, in the shard's own scratch
-# directory, preserving the full-fixture order (the wrapper block's
-# update-source mutation precedes section 06 exactly as it precedes
-# it in the full fixture). Stage D-5R B5 follow-through round 9
-# (#136, Amendment 20, consultation r9 Q3).
+# run without it repeat it, in their own scratch directory. Section 06
+# carried a prefix repeating the section-01 consumer creations while
+# the fixture's completion-condition-4 epilogue ran the serial
+# startup cases against every updated consumer (round 9, Amendment
+# 20); the epilogue retired in round 10 (Amendment 21) when the
+# current template's classified deletion of plan-execution-state.py
+# ended the contract it covered, and the prefix retired with it.
 prefix_of() {
   case "$1" in
     02-fresh-serial|02-fresh-timeout) echo "1610 1613" ;;
-    06-future-preservation) echo "148 148 366 533" ;;
     *) echo "" ;;
   esac
 }
@@ -98,8 +94,6 @@ prefix_of() {
 # keyed by that line number.
 prefix_anchor_of() {
   case "$1" in
-    148) echo 'validator="$root/scripts/validate-copier-update.py"' ;;
-    366) echo '# gpt-5.3-codex-spark is retired, so an update replaces exactly that declared' ;;
     1610) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
   esac
 }
