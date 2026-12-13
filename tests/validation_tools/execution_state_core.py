@@ -1200,7 +1200,16 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             shutil.copytree(INSTALLED_SCRIPTS or ROOT / "template" / prefix,
                             self.repo / prefix, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            self.driver = self.repo / prefix / "execution-state-core.py"
+            # Stage D-5R B5 follow-through round 11 (#136, Amendment
+            # 22): an installed era tree carries the wrapper beside its
+            # core, and the wrapper is that tree's CLI entry point —
+            # the era core's own parser exposes only the review
+            # commands, so driving the copied core rejects init. Drive
+            # the copied wrapper when the copied tree carries one, as
+            # the era fixture did; the current template carries no
+            # wrapper and its core remains the driver.
+            wrapper = self.repo / prefix / "plan-execution-state.py"
+            self.driver = wrapper if wrapper.is_file() else self.repo / prefix / "execution-state-core.py"
             if not INSTALLED_SCRIPTS:
                 # Stage D-5R B5 (#136): the template's plan machinery
                 # retired in B4, so the generated fixture's era toolset
