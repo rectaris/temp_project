@@ -91,11 +91,11 @@ class MemberSnapshotsTest(unittest.TestCase):
             # era bytes (see setUpClass). The core is pinned beside it:
             # the era wrapper binds the era core's full surface (incl.
             # admit_maintenance_reviewer_session), which the narrowed
-            # live core no longer carries (round 7, Amendment 18).
-            source = (ROOT / "tests/fixtures/member-snapshots" / Path(relative).name
-                      if relative in ("scripts/plan-execution-state.py",
-                                      "scripts/execution-state-core.py")
-                      else ROOT / relative)
+            # live core no longer carries (round 7, Amendment 18). The
+            # validation-command parser is pinned from the same source
+            # commit: the historical plans' vectors name commands the
+            # live allowlist no longer carries (round 9, Amendment 20).
+            source = ROOT / "tests/fixtures/member-snapshots" / Path(relative).name
             self.write(relative, source.read_bytes())
         # The snapshot's parser sits at its historical template path,
         # with the pinned v1.6.0 fixture bytes (see setUpClass).

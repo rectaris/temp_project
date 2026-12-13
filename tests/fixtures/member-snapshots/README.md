@@ -31,6 +31,22 @@ live code.
   at its historical template path. The fixture stays pinned as the
   verifier evolves; do not update it to a newer parser.
 
+`plan_validation_commands.py` in this directory is a pinned
+historical fixture, not live code.
+
+- Source: commit `dc2c19e1`, path
+  `scripts/plan_validation_commands.py` (the same source commit as
+  the wrapper/core pair above).
+- SHA-256:
+  `10fd013e41e2407d3c4d6b07957f4120befd8b4138cbb8fe36393862bea288e0`
+- Pinned in the stage D-5R B5 follow-through round 9 (#136),
+  design Amendment 20. The fixture's authority tree pairs the era
+  wrapper, era core and era planlib; the parser was the one member
+  still taken from the live tree, and the historical plans' raw
+  vectors name `tests/root-plan-lifecycle.sh`, whose allowlist
+  entry the live parser dropped with the root retirement
+  (74349f33). The snapshot's fixed parser is the era parser.
+
 `SPEC_PRESERVED_PLANS.md` in this directory is likewise pinned:
 
 - Source: the root `docs/agent/SPEC_PRESERVED_PLANS.md` at
