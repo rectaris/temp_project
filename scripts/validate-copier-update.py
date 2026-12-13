@@ -49,7 +49,9 @@ ALLOWED_TRACKED_DELETIONS = {
     # planlib.py is not listed: Amendment 12 restored it to the
     # template, because the retained plan_validation_commands
     # validator loads it in generated projects.
-    ".project-agent-workflow/scripts/restructure-plan.py",
+    # restructure-plan.py is not listed: Amendment 20 restored it
+    # to the template, because the retained execution-state core
+    # loads it as a published-only dependency in generated projects.
     ".project-agent-workflow/scripts/run-parallel-plans.py",
     ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
     ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py",

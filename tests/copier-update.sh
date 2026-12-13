@@ -2202,6 +2202,9 @@ python_lint_deleted=$(fixture_git "$python_lint_out" diff --diff-filter=D --name
 # order. planlib.py is not in the set:
 # Amendment 12 restored it to the template because the retained
 # plan_validation_commands validator loads it in generated projects.
+# restructure-plan.py is not in the set either: Amendment 20
+# restored it because the retained execution-state core loads it
+# as a published-only dependency in generated projects.
 if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .agents/skills/plan-archive/SKILL.md \
   .agents/skills/sequential-plan-orchestrator/SKILL.md \
@@ -2224,7 +2227,6 @@ if [ "$python_lint_deleted" != "$(printf '%s\n' \
   .project-agent-workflow/scripts/plan_overview.py \
   .project-agent-workflow/scripts/promote-plan.sh \
   .project-agent-workflow/scripts/render-plan-overview.py \
-  .project-agent-workflow/scripts/restructure-plan.py \
   .project-agent-workflow/scripts/run-parallel-plans.py \
   .project-agent-workflow/scripts/run-sandboxed-plan-worker.py \
   .project-agent-workflow/scripts/search-plan-archive.py \
