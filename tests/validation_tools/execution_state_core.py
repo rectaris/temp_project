@@ -1176,8 +1176,16 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
             # Stage D-5R B5 (#136): the template's preserved-plans
             # specification retired in B4; the generated fixture's copy
             # is the pinned fixture bytes, as in MemberSnapshotsTest.
+            # Stage D-5R B5 follow-through round 10 (#136, Amendment
+            # 21): a fresh render carries neither spec name — the
+            # template ships no execution-state spec either — so the
+            # generated installed composition takes the current
+            # canonical spec bytes from the root tree under the era
+            # name, the root fixture's both-names arrangement above.
             spec_source = (ROOT / "tests/fixtures/member-snapshots/SPEC_PRESERVED_PLANS.md"
                            if generated and not INSTALLED_SCRIPTS and name == "SPEC_PRESERVED_PLANS.md"
+                           else ROOT / "docs/agent/SPEC_EXECUTION_STATE.md"
+                           if generated and INSTALLED_SCRIPTS and name == "SPEC_PRESERVED_PLANS.md"
                            else source_specs / source_name)
             shutil.copy2(spec_source, destination)
             if generated:
