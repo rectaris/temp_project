@@ -3254,6 +3254,17 @@ def _installed_repair_case(project: Path) -> None:
             "complete-plan.sh": era / "managed/complete-plan.sh",
             "finalize-active-plan.sh": era / "managed/finalize-active-plan.sh",
             "restructure-plan.py": era / "scaffolding/restructure-plan.py",
+            # Stage D-5R round 12 (#136, Amendment 23): both staged era
+            # transitions invoke lint-plan-docs.py unconditionally
+            # (--check-manifest / --check-active-mapping /
+            # --complete-transition), but the lint retired from the
+            # template in B4 and the round 7 staging set omitted it —
+            # CI run 49112256238 failed in accept_and_archive with the
+            # file missing. The sibling branches install the same era
+            # pin from ERA_MANAGED; the lint's own imports (planlib,
+            # plan_validation_commands) survive in the current
+            # template, so the pin is the only missing file.
+            "lint-plan-docs.py": era / "managed/lint-plan-docs.py",
         }
         for name, pin in pins.items():
             target = scripts / name
