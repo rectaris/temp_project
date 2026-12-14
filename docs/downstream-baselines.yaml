@@ -60,3 +60,13 @@ baselines:
     # npm run verify runs build, vitest, a structure check and a security scan, all of
     # which need installed dependencies.
     validation_commands: []
+
+  - id: curiretas-account
+    path: curiretas-account
+    remote: git@github.com:rectaris/curiretas-account.git
+    baseline_ref: main
+    template_commit: v1.6.0
+    # npm run verify runs check:types, lint, test, a local database migration and
+    # build, and its type checks call wrangler, so none of it runs in the isolated
+    # clone.
+    validation_commands: []
