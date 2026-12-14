@@ -22,87 +22,6 @@ explicit_source_head=
 explicit_source_status=
 explicit_source_refs=
 
-seed_plan_indexes() {
-  # Generated projects no longer ship the docs/plan scaffold (stage D-3,
-  # #136), so a smoke section that exercises the retained plan machinery
-  # seeds the minimal plan indexes its fixtures need.
-  mkdir -p docs/plan/active docs/plan/backlog
-  if [ ! -f docs/plan/plan.md ]; then
-    printf '# Active Plan\n\nNo active development items.\n' >docs/plan/plan.md
-  fi
-  if [ ! -f docs/plan/checked.md ]; then
-    printf '# Checked Plan Index\n\nid\tpath\n' >docs/plan/checked.md
-  fi
-  if [ ! -f docs/plan/replanned.md ]; then
-    printf '# Replanned Plan Index\n\nid\tpath\tcontract\n' >docs/plan/replanned.md
-  fi
-}
-
-create_admitted_plan() {
-  # The generated create-plan.sh entrypoint was removed in stage D-3
-  # (#136); smoke creates admitted plans through the retained authoring
-  # library directly, mirroring the removed entrypoint's checked flow.
-  admitted_kind=$1
-  admitted_slug=$2
-  shift 2
-  admitted_summary="Planned work."
-  admitted_summary_ja="作業計画を作成する。"
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --summary) admitted_summary=$2; shift 2 ;;
-      --summary-ja) admitted_summary_ja=$2; shift 2 ;;
-      *) echo "create_admitted_plan: unsupported argument: $1" >&2; return 2 ;;
-    esac
-  done
-  seed_plan_indexes
-  admitted_input=$(mktemp "${TMPDIR:-/tmp}/plan-authoring-input.XXXXXX")
-  PLAN_AUTHORING_LIFECYCLE="$admitted_kind" \
-  PLAN_AUTHORING_SLUG="$admitted_slug" \
-  PLAN_AUTHORING_SUMMARY="$admitted_summary" \
-  PLAN_AUTHORING_SUMMARY_JA="$admitted_summary_ja" \
-  PLAN_ADMISSION_PURPOSE="implementation" \
-  PLAN_ADMISSION_WRITE_SCOPE="${SMOKE_WRITE_SCOPE:-src/smoke-target.ts}
-" \
-  PLAN_ADMISSION_FEASIBILITY="existing_mechanism:The generated project already ships this workflow command.
-" \
-  PLAN_ADMISSION_COMPLETIONS="Keep the generated smoke target behaviour unchanged.
-" \
-  PLAN_ADMISSION_WITNESSES="npm run lint
-" \
-  PLAN_AUTHORING_LIGHT_TIER_1="0" \
-  PLAN_ADMISSION_FOCUSED_VALIDATION="" \
-  PLAN_ADMISSION_ACCEPTANCE="" \
-  PLAN_AUTHORING_PRIMARY_INVARIANT="" \
-    python3 .project-agent-workflow/scripts/plan_authoring.py legacy-input \
-      --profile generated --output "$admitted_input" || { rm -f "$admitted_input"; return 1; }
-  admitted_digest=$(python3 .project-agent-workflow/scripts/plan_authoring.py check \
-    --profile generated --input "$admitted_input" \
-    --authoring-interface legacy_arguments --print-digest) || { rm -f "$admitted_input"; return 1; }
-  admitted_path=$(python3 .project-agent-workflow/scripts/plan_authoring.py write \
-    --profile generated --input "$admitted_input" \
-    --authoring-interface legacy_arguments \
-    --expect-input-sha256 "$admitted_digest") || { rm -f "$admitted_input"; return 1; }
-  rm -f "$admitted_input"
-  if ! python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-admission "$admitted_path"; then
-    rm -f "$admitted_path"
-    case "$admitted_path" in
-      docs/plan/active/*)
-        python3 .project-agent-workflow/scripts/lint-plan-docs.py \
-          --remove-active "$(basename "$admitted_path" | cut -c1-3)" >/dev/null 2>&1 || true
-        ;;
-    esac
-    return 1
-  fi
-  printf '%s\n' "$admitted_path"
-}
-
-strip_admission_record() {
-  sed -i '/^plan_purpose:/d' "$1"
-  sed -i '/^feasibility_evidence:/,/^completion_conditions:/{/^completion_conditions:/!d;}' "$1"
-  sed -i '/^completion_conditions:/,/^completion_witness_map:/{/^completion_witness_map:/!d;}' "$1"
-  sed -i '/^completion_witness_map:/,/^context_files:/{/^context_files:/!d;}' "$1"
-}
-
 run_root_python() {
   if command -v uv >/dev/null 2>&1 && [ -f "$root/pyproject.toml" ]; then
     (cd "$root" && UV_CACHE_DIR="$tmp/uv-cache" UV_PROJECT_ENVIRONMENT="$tmp/root-python-venv" uv run python "$@")
@@ -474,216 +393,6 @@ EOF_CONTEXT_PRODUCER_FAILURE
     exit 1
   fi
 }
-
-
-
-assert_witness_plan_rejected() {
-  out=$1
-  plan=$2
-  description=$3
-  if (cd "$out" && python3 .project-agent-workflow/scripts/plan_validation_commands.py check-plan "$plan" >/dev/null 2>&1); then
-    echo "generated plan validation accepted $description" >&2
-    exit 1
-  fi
-}
-
-# The witness map is what makes an integration lane name its earliest evidence,
-# so the generated project must reject a lane that has no map and a lane whose
-# first executable witness is the authoritative suite while a declared focused
-# command would already prove the same acceptance item.
-run_validation_witness_map_smoke() {
-  out=$1
-  (cd "$out" && seed_plan_indexes)
-  plan=docs/plan/active/900-witness-lane.md
-  accepted="Prove the generated witness map names the earliest parent-owned witness."
-  digest=$(printf '%s' "$accepted" | python3 -c 'import hashlib,sys; print("sha256:" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
-
-  cat >"$out/$plan" <<EOF_WITNESS_PLAN
-# Witness lane
-
-status: in_progress
-task_types:
-  - environment_data_flow
-review_class: B
-human_design_required: no
-human_approval_status: not_required
-write_scope:
-  - src/witness.ts
-context_files:
-  - none
-required_specs:
-  - .project-agent-workflow/docs/agent/SPEC_VALIDATION.md
-focused_validation:
-  - git diff --check
-validation:
-  - git diff --check
-  - python3 .project-agent-workflow/scripts/lint-plan-docs.py
-acceptance:
-  - $accepted
-validation_witness_schema: 1
-validation_witness_map:
-  - {"acceptance_sha256":"$digest","stage":"focused","witness":"git diff --check"}
-integration_gates:
-  - The witness lane must name its earliest parent-owned witness before execution.
-checked_summary_ja: 受入条件を最も早いwitnessへ対応付ける。
-
-## Tasks
-
-- [ ] Prove the witness map.
-EOF_WITNESS_PLAN
-
-  (cd "$out" && python3 .project-agent-workflow/scripts/plan_validation_commands.py check-plan "$plan" >/dev/null)
-
-  original="$out/.witness-lane-original.md"
-  cp "$out/$plan" "$original"
-
-  sed -i '/^validation_witness_map:$/,+1d' "$out/$plan"
-  assert_witness_plan_rejected "$out" "$plan" "an integration lane with no witness map"
-  cp "$original" "$out/$plan"
-
-  sed -i 's|  - {"acceptance_sha256":"'"$digest"'","stage":"focused","witness":"git diff --check"}|  - {"acceptance_sha256":"'"$digest"'","stage":"authoritative","witness":"git diff --check","authoritative_only_reason":"claims no narrower preflight exists"}|' "$out/$plan"
-  grep -q '"stage":"authoritative"' "$out/$plan"
-  assert_witness_plan_rejected "$out" "$plan" "an authoritative witness that skips a declared focused command"
-  cp "$original" "$out/$plan"
-
-  sed -i 's|"stage":"focused","witness":"git diff --check"|"stage":"authoritative","witness":"python3 .project-agent-workflow/scripts/lint-plan-docs.py"|' "$out/$plan"
-  assert_witness_plan_rejected "$out" "$plan" "an authoritative-only witness with no bounded reason"
-  cp "$original" "$out/$plan"
-
-  sed -i 's|"stage":"focused"|"stage":"static"|' "$out/$plan"
-  assert_witness_plan_rejected "$out" "$plan" "a static witness that names no enforced predicate"
-  cp "$original" "$out/$plan"
-
-  sed -i 's|"acceptance_sha256":"'"$digest"'"|"acceptance_sha256":"sha256:0000000000000000000000000000000000000000000000000000000000000000"|' "$out/$plan"
-  assert_witness_plan_rejected "$out" "$plan" "a witness map that covers no declared acceptance item"
-
-  rm "$original" "$out/$plan"
-}
-
-write_legacy_lint_bridge() {
-  destination=$1
-  mkdir -p "$destination/scripts"
-  cat >"$destination/scripts/lint-plan-docs.py" <<'EOF_LEGACY_LINT_BRIDGE'
-#!/usr/bin/env python3
-"""Compatibility bridge to Copier-managed workflow."""
-
-from __future__ import annotations
-
-import os
-import sys
-from pathlib import Path
-
-
-managed = Path(__file__).resolve().parents[1] / ".project-agent-workflow/scripts/lint-plan-docs.py"
-os.execv(sys.executable, [sys.executable, str(managed), *sys.argv[1:]])
-EOF_LEGACY_LINT_BRIDGE
-  chmod 0755 "$destination/scripts/lint-plan-docs.py"
-}
-
-run_pre_v1_plan_compatibility_smoke() {
-  out=$1
-  (cd "$out" && seed_plan_indexes)
-  mkdir -p "$out/docs/agent"
-  cat >"$out/docs/agent/spec-index.yaml" <<'EOF_LEGACY_SPEC_INDEX'
-version: 1
-
-default_reads:
-  - docs/agent/SPEC_VALIDATION.md
-
-task_types:
-  environment_data_flow:
-    required:
-      - docs/agent/SPEC_ENVIRONMENT.md
-
-rules: []
-EOF_LEGACY_SPEC_INDEX
-  write_legacy_lint_bridge "$out"
-
-  legacy_plan=docs/plan/active/997-pre-v1-plan.md
-  cat >"$out/$legacy_plan" <<'EOF_PRE_V1_PLAN'
-# Pre-v1 plan
-
-status: in_progress
-task_types:
-  - environment_data_flow
-review_class: B
-human_design_required: no
-human_approval_status: not_required
-write_scope:
-  - src/legacy.ts
-context_files:
-  - none
-required_specs:
-  - docs/agent/SPEC_VALIDATION.md
-  - docs/agent/SPEC_ENVIRONMENT.md
-validation:
-  - python3 scripts/lint-plan-docs.py
-  - git diff --check
-acceptance:
-  - Preserve the pre-v1 plan.
-checked_summary_ja: v1 より前の計画を維持する。
-
-## Tasks
-
-- [ ] Preserve the plan.
-EOF_PRE_V1_PLAN
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --add-active 997 "$legacy_plan")
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted root compatibility aliases without adoption provenance" >&2
-    exit 1
-  fi
-  mkdir -p "$out/.project-agent-workflow-migration/v1-pre-namespace"
-  cat >"$out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json" <<'EOF_ADOPTION_MANIFEST'
-{
-  "adoption_copied": ["docs/agent/spec-index.yaml"],
-  "bridged_legacy_cli_paths": ["scripts/lint-plan-docs.py"],
-  "operation": "recopy_adoption",
-  "previous_ref": "v0.5.0"
-}
-EOF_ADOPTION_MANIFEST
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-
-  if (cd "$out" && python3 .project-agent-workflow/scripts/plan_validation_commands.py check-plan "$legacy_plan" >/dev/null 2>&1); then
-    echo "explicit plan validation accepted a pre-v1 root command alias" >&2
-    exit 1
-  fi
-  printf '# modified project script\n' >>"$out/scripts/lint-plan-docs.py"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted a modified pre-v1 root command alias" >&2
-    exit 1
-  fi
-  write_legacy_lint_bridge "$out"
-  sed -i 's|python3 scripts/lint-plan-docs.py|python3 scripts/lint-plan-docs.py; rm -rf .|' "$out/$legacy_plan"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted shell syntax in a pre-v1 validation command" >&2
-    exit 1
-  fi
-  sed -i 's|python3 scripts/lint-plan-docs.py; rm -rf .|python3 scripts/lint-plan-docs.py|' "$out/$legacy_plan"
-
-  managed_plan=$(cd "$out" && create_admitted_plan active managed-root-alias --summary "Managed root alias." --summary-ja "managed 計画の root alias を拒否する。")
-  sed -i 's|  - git diff --check|  - python3 scripts/lint-plan-docs.py|' "$out/$managed_plan"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted a root command alias in a managed plan" >&2
-    exit 1
-  fi
-  sed -i 's|  - python3 scripts/lint-plan-docs.py|  - git diff --check|' "$out/$managed_plan"
-  sed -i '0,/  - \.project-agent-workflow\/docs\/agent\/SPEC_VALIDATION\.md/s//  - docs\/agent\/SPEC_VALIDATION.md/' "$out/$managed_plan"
-  if (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-    echo "lint-plan-docs accepted a root policy alias in a managed plan" >&2
-    exit 1
-  fi
-  managed_base=$(basename "$managed_plan")
-  managed_id=${managed_base%%-*}
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$managed_id")
-  rm "$out/$managed_plan"
-
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active 997)
-  rm "$out/$legacy_plan" "$out/scripts/lint-plan-docs.py" "$out/docs/agent/spec-index.yaml"
-  rm "$out/.project-agent-workflow-migration/v1-pre-namespace/manifest.json"
-  rmdir "$out/.project-agent-workflow-migration/v1-pre-namespace" "$out/.project-agent-workflow-migration"
-  (cd "$out" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-}
-
 
 assert_generated_referent_diff() {
   referent_diff_dir=$1
@@ -1340,8 +1049,6 @@ assert_rejected_input multiline-purpose project_purpose "$multiline_purpose"
 
 run_context_producer_failure_smoke
 run_referent_producer_failure_smoke
-run_validation_witness_map_smoke "$tmp/typescript"
-run_pre_v1_plan_compatibility_smoke "$tmp/typescript"
 run_referent_contract_smoke "$tmp/typescript"
 run_human_report_smoke "$tmp/typescript"
 run_template_feedback_smoke "$tmp/typescript"
@@ -1351,77 +1058,10 @@ run_shared_human_report_smoke "$tmp/typescript"
 run_external_policy_smoke "$tmp/typescript"
 run_pr_review_intake_smoke "$tmp/typescript"
 
-bad_design=$(cd "$tmp/typescript" && create_admitted_plan backlog bad-human-design --summary "Bad human design." --summary-ja "設計承認の不整合を確認する。")
-sed -i 's/^human_design_required: .*/human_design_required: yes/' "$tmp/typescript/$bad_design"
-if (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-  echo "lint-plan-docs accepted human design outside Class C" >&2
-  exit 1
-fi
-sed -i 's/^review_class: .*/review_class: C/' "$tmp/typescript/$bad_design"
-if (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-  echo "lint-plan-docs accepted Class C with human_approval_status: not_required" >&2
-  exit 1
-fi
-rm "$tmp/typescript/$bad_design"
-
-class_c=$(cd "$tmp/typescript" && create_admitted_plan backlog class-c-approval --summary "Class C approval." --summary-ja "承認待ち計画を確認する。")
-sed -i 's/^review_class: .*/review_class: C/; s/^human_design_required: .*/human_design_required: yes/; s/^human_approval_status: .*/human_approval_status: pending/' "$tmp/typescript/$class_c"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-sed -i 's/^human_approval_status: .*/human_approval_status: approved/' "$tmp/typescript/$class_c"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-rm "$tmp/typescript/$class_c"
-
-route_union=$(cd "$tmp/typescript" && create_admitted_plan active route-union --summary "Route union." --summary-ja "複数ルートを確認する。")
-sed -i '/^review_class:/i\  - security' "$tmp/typescript/$route_union"
-if (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-  echo "lint-plan-docs accepted a route union with missing required specs" >&2
-  exit 1
-fi
-sed -i '/^validation:/i\  - .project-agent-workflow/docs/agent/SPEC_SECURITY.md' "$tmp/typescript/$route_union"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-sed -i '/^context_files:/{n;s/  - none/  - TBD/;}' "$tmp/typescript/$route_union"
-if (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-  echo "lint-plan-docs accepted overlapping write_scope and context_files" >&2
-  exit 1
-fi
-sed -i '/^context_files:/{n;s/  - TBD/  - none/;}' "$tmp/typescript/$route_union"
-route_base=$(basename "$route_union")
-route_id=${route_base%%-*}
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$route_id")
-rm "$tmp/typescript/$route_union"
-
-good_plan=$(cd "$tmp/typescript" && create_admitted_plan active final-decisions --summary "Final decision plan." --summary-ja "最終決定を記録する。" )
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
-sed -i 's/^- \[ \] TBD$/- [x] TBD/' "$tmp/typescript/$good_plan"
-printf 'smoke validation passed\n' >>"$tmp/typescript/$good_plan"
-
-bad_plan=$(cd "$tmp/typescript" && create_admitted_plan active recommendation-matrix --summary "Recommendation matrix." --summary-ja "推奨案を比較する。" )
-cat >>"$tmp/typescript/$bad_plan" <<'EOF_BAD_PLAN'
-## Decision Audit
-
-1. Storage location
-   Compare possible storage locations.
-
-   A: Store the full audit in the active plan.
-   B: Store the full audit in a separate artifact.
-
-   推奨: B
-   理由: Active plans should keep only final decisions.
-EOF_BAD_PLAN
-if (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py >/dev/null 2>&1); then
-  echo "lint-plan-docs.py accepted an active-plan recommendation matrix" >&2
-  exit 1
-fi
-bad_base=$(basename "$bad_plan")
-bad_id=${bad_base%%-*}
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$bad_id")
-rm "$tmp/typescript/$bad_plan"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py)
 
 test -f "$tmp/typescript/.codex/agents/repo_explorer.toml"
 test -f "$tmp/typescript/.codex/agents/evidence_synthesizer.toml"
 test -f "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
-test -f "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.py"
 test -f "$root/tests/fixtures/orchestration/worker-contract-evidence.json"
 grep -q '"suite": "worker-execution-contract-integration"' "$root/tests/fixtures/orchestration/worker-contract-evidence.json"
@@ -1430,9 +1070,6 @@ grep -q '"suite": "worker-completion-receipt"' "$root/tests/fixtures/orchestrati
 test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-holdout.json"
 test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-holdout-v2.json"
 test -f "$root/tests/fixtures/orchestration/worker-completion-receipt-evidence.json"
-test -x "$root/scripts/run-sandboxed-plan-worker.py"
-test -x "$root/template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-test -x "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 test -x "$root/scripts/manage-task-worktrees.py"
 test -x "$root/template/.project-agent-workflow/scripts/manage-task-worktrees.py"
 test -x "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.py"
@@ -1455,42 +1092,10 @@ grep -q '^model = "gpt-5.6-terra"$' "$tmp/typescript/.codex/agents/fast_scoped_w
 grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q 'Require an explicit write scope and predetermined validation' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
 grep -q 'Do not commit, tag, push, release' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"
-python3 "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py" --help >/dev/null
-grep -q '^DEFAULT_CODEX_MODEL = "gpt-5.6-terra"$' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-if grep -qi 'spark' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py" \
-  "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"; then
-  echo "generated writable routing or helper profile still selects the retired gpt-5.3-codex-spark" >&2
+if grep -qi 'spark' "$tmp/typescript/.codex/agents/fast_scoped_worker.toml"; then
+  echo "generated helper profile still selects the retired gpt-5.3-codex-spark" >&2
   exit 1
 fi
-grep -q 'def select_plan_writable_profile' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def open_availability_state' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q -- '--availability-state' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'skipped_known_unavailable_starts' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def correct_worker' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'correction_lineage' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def validate_candidate' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def open_lifecycle_state' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q -- '--lifecycle-state' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'VALIDATION_AUTHORITY_SCOPE' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'network_enabled=False' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'WORKER_CONTRACT_SCHEMA_VERSION' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def derive_worker_contract' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def verify_worker_contract' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'WORKER_COMPLETION_RECEIPT_SCHEMA_VERSION' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def validate_worker_completion_receipt' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def write_attempt_completion_receipt' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def write_attempt_process_result' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'def derive_repository_identity' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'worker_attempt_label' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'NEW_FILE_ROOT' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'implementation_risk' "$tmp/typescript/.project-agent-workflow/scripts/planlib.py"
-grep -q 'implementation_ambiguity' "$tmp/typescript/.project-agent-workflow/scripts/planlib.py"
-grep -q 'focused_validation' "$tmp/typescript/.project-agent-workflow/scripts/planlib.py"
-grep -q 'validation_authority_scope' "$tmp/typescript/.project-agent-workflow/scripts/planlib.py"
-grep -q 'DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q 'DEFAULT_FALLBACK_CODEX_REASONING = "max"' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q -- '--fallback-codex-model' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-grep -q -- '--no-model-fallback' "$tmp/typescript/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
 test -f "$tmp/typescript/.codex/hooks/pre_tool_hardening_gate.py"
 test -f "$tmp/typescript/.codex/hooks/agent_log_event.py"
 test -f "$tmp/typescript/.codex/hooks/semantic_guard_advisory.py"
@@ -1861,7 +1466,6 @@ grep -q 'SPEC_DECISION_AUDIT.md' "$tmp/typescript/.project-agent-workflow/docs/a
 grep -q 'SPEC_SKILL_AUTHORING.md' "$tmp/typescript/.project-agent-workflow/docs/agent/spec-index.yaml"
 grep -q 'Skill Authoring' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_SKILL_AUTHORING.md"
 grep -q 'Keep `SKILL.md` concise' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_SKILL_AUTHORING.md"
-grep -q 'Decision Audit Preflight' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
 grep -q 'Run decision audit before creating or materially updating active plans' "$tmp/typescript/.project-agent-workflow/AGENTS.md"
 grep -q 'Full decision-audit output does not belong in `docs/plan/active`' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md"
 test -f "$tmp/typescript/.project-agent-workflow/scripts/plan_validation_commands.py"
@@ -1903,7 +1507,7 @@ cat > "$authoring_input" <<'JSON'
   ],
   "context_files": [".project-agent-workflow/docs/agent/SPEC_VALIDATION.md"],
   "target_json": ["config/loader.json"],
-  "required_specs": [".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"],
+  "required_specs": [".project-agent-workflow/docs/agent/SPEC_WORK_LOG.md"],
   "validation": ["git diff --check"],
   "acceptance_focus": ["Negative retry counts."],
   "problem": ["The loader accepts a configuration whose retry count is negative."],
@@ -1923,7 +1527,6 @@ authoring_plan=$(cd "$tmp/typescript" && \
 test -f "$tmp/typescript/$authoring_plan"
 grep -q 'validation_witness_schema: 1' "$tmp/typescript/$authoring_plan"
 grep -q '^status: backlog$' "$tmp/typescript/$authoring_plan"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-admission "$authoring_plan")
 authoring_digest=$(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/plan_authoring.py check --profile generated --input "$authoring_input" --print-digest)
 sed -i 's/"summary": "Reject a negative retry count"/"summary": "Reject a negative retry count everywhere"/' "$authoring_input"
 if (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/plan_authoring.py write --profile generated --input "$authoring_input" --expect-input-sha256 "$authoring_digest" >/dev/null 2>"$tmp/authoring-write.err"); then
@@ -1940,32 +1543,23 @@ test -f "$tmp/typescript/.project-agent-workflow/scripts/sync-plan-to-linear.sh"
 (cd "$tmp/typescript" && .project-agent-workflow/scripts/workflow-status.sh --json | python3 -m json.tool | grep -q '"git_status"')
 (cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/plan_validation_commands.py check-commands "python3 .project-agent-workflow/scripts/validate-changes.py --print-only --json")
 # The lifecycle smoke that produced a checked archive through the removed
-# finalize entrypoint is gone (stage D-3, #136); synthesize the same
-# checked-archive fixture directly for the retained Linear sync dry-run.
-sample_source=$(cd "$tmp/typescript" && create_admitted_plan active sample-archive --summary "Sample archive." --summary-ja "サンプルアーカイブを確認する。")
-sample_id=$(basename "$sample_source" | cut -c1-3)
+# finalize entrypoint is gone (stage D-3, #136), and stage D-5R B4 retired
+# the generated authoring/lint machinery that synthesized the fixture;
+# write the checked-archive fixture directly for the retained Linear sync
+# dry-run. The sync tool derives its payload from the plan path and title.
 sample_day=$(date +%d)
 sample_half=01-15
 if [ "$sample_day" -gt 15 ]; then
   sample_half=16-31
 fi
-sample_archive_path="docs/plan/checked/$(date +%Y)/$(date +%m)/$sample_half/$(basename "$sample_source")"
+sample_archive_path="docs/plan/checked/$(date +%Y)/$(date +%m)/$sample_half/001-sample-archive.md"
 mkdir -p "$tmp/typescript/$(dirname "$sample_archive_path")"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --remove-active "$sample_id")
-sed 's/^status: in_progress$/status: checked/' "$tmp/typescript/$sample_source" >"$tmp/typescript/$sample_archive_path"
-rm "$tmp/typescript/$sample_source"
-printf '%s\t%s\n' "$sample_id" "$sample_archive_path" >>"$tmp/typescript/docs/plan/checked.md"
+printf '# Sample archive.\n\nstatus: checked\n' >"$tmp/typescript/$sample_archive_path"
+printf '%s\t%s\n' "001" "$sample_archive_path" >>"$tmp/typescript/docs/plan/checked.md"
 (cd "$tmp/typescript" && .project-agent-workflow/scripts/sync-plan-to-linear.sh "$sample_archive_path" --dry-run | grep -q 'Desired status: Done')
-(cd "$tmp/broad" && create_admitted_plan active broad-linear --summary "Exercise the Linear version 2 gate." --summary-ja "Linear version 2 ゲートを検証する。" >/dev/null)
-if (cd "$tmp/broad" && .project-agent-workflow/scripts/sync-plan-to-linear.sh docs/plan/active/001-broad-linear.md --ensure-issue 2>"$tmp/broad-linear.err"); then
-  echo "generic Linear adapter treated the version 2 profile as operation authorization" >&2
-  exit 1
-fi
-grep -q 'check-external-service-policy.py with provider, current-task, target, effect, and confirmation facts' "$tmp/broad-linear.err"
+mkdir -p "$tmp/broad/docs/plan/active"
+printf '# Broad linear.\n\nstatus: in_progress\n' >"$tmp/broad/docs/plan/active/001-broad-linear.md"
 grep -q 'Plan Validation Commands' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_VALIDATION.md"
-grep -q 'Linear sync dry-run' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
-grep -q 'Machine-readable workflow status' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
-grep -q 'Next: .project-agent-workflow/scripts/finalize-active-plan.sh' "$tmp/typescript/.project-agent-workflow/scripts/check-agent-completion.sh"
 grep -q 'generic template script still fails closed' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_EXTERNAL_SERVICES.md"
 
 mkdir -p "$tmp/typescript/.agent-logs/sample/raw"
@@ -1982,140 +1576,11 @@ if (cd "$tmp/typescript" && .project-agent-workflow/scripts/context-compress.sh 
   echo "context-compress.sh accepted validation policy" >&2
   exit 1
 fi
-if (cd "$tmp/typescript" && HEADROOM_DISABLED=1 .project-agent-workflow/scripts/context-compress.sh .project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md namespaced-policy >/dev/null 2>&1); then
+if (cd "$tmp/typescript" && HEADROOM_DISABLED=1 .project-agent-workflow/scripts/context-compress.sh .project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md namespaced-policy >/dev/null 2>&1); then
   echo "context-compress.sh accepted namespaced normative policy" >&2
   exit 1
 fi
 test ! -e "$tmp/typescript/.agent-logs/namespaced-policy"
 
-# The generated project installs the parallel group authority and preserves a
-# committed execution group description across its own lint and lifecycle paths.
-test -f "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
-test -x "$tmp/typescript/.project-agent-workflow/scripts/parallel-plan-state.py"
-# Integration owns assembly, publication and member retirement, so the adapter
-# and the live-evidence verifier install alongside the group authority and every
-# lifecycle gate consults the verifier rather than the plan's own manifest.
-for parallel_tool in run-parallel-plans.py verify-parallel-plan-sessions.py; do
-  test -f "$tmp/typescript/.project-agent-workflow/scripts/$parallel_tool"
-  test -x "$tmp/typescript/.project-agent-workflow/scripts/$parallel_tool"
-done
-for parallel_gate in check-agent-completion.sh; do
-  grep -q '\.project-agent-workflow/scripts/verify-parallel-plan-sessions\.py' \
-    "$tmp/typescript/.project-agent-workflow/scripts/$parallel_gate"
-done
-grep -q 'under an integration authorization' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-grep -q 'Parallel Session Evidence' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_AGENT_LOGGING.md"
-grep -q 'Parallel Execution Groups' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
-# The obligation the verifier enforces is private evidence about the project,
-# so the generated project resolves it under the account home rather than
-# inside its own tree, and it installs the transfer that carries the obligation
-# across an authorized acceptance partition.
-(cd "$tmp/typescript" && python3 - <<'GENERATED_EVIDENCE_LOCATION_EOF'
-import importlib.util
-from pathlib import Path
-
-script = Path(".project-agent-workflow/scripts/verify-parallel-plan-sessions.py")
-specification = importlib.util.spec_from_file_location("generated_verifier", script)
-module = importlib.util.module_from_spec(specification)
-specification.loader.exec_module(module)
-project = Path.cwd()
-home = module.account_home()
-for path in (module.required_evidence_directory(), module.transfer_directory()):
-    if path.is_relative_to(project):
-        raise SystemExit(f"generated project holds private live evidence: {path}")
-    if not path.is_relative_to(home):
-        raise SystemExit(f"private live evidence left the account home: {path}")
-# This generated project has no canonical origin, so no record can be keyed
-# here. The gate must say so rather than invent a project-local location.
-try:
-    module.requirement_path(project, "docs/plan/active/900-generated.md")
-except module.EvidenceError as error:
-    if "remote.origin.url" not in str(error):
-        raise SystemExit(f"unexpected refusal without an origin: {error}") from error
-else:
-    raise SystemExit("an originless project keyed a live-evidence record")
-GENERATED_EVIDENCE_LOCATION_EOF
-)
-if (cd "$tmp/typescript" && python3 \
-    .project-agent-workflow/scripts/verify-parallel-plan-sessions.py transfer \
-    >/dev/null 2>"$tmp/generated-transfer.err"); then
-  echo "the generated live-evidence transfer ran without its required inputs" >&2
-  exit 1
-fi
-grep -q 'transfer requires --source-plan' "$tmp/generated-transfer.err"
-grep -q 'records custody, never completed live acceptance' \
-  "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
-grep -q 'Do not delegate the live-evidence obligation transfer' \
-  "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-(cd "$tmp/typescript" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-execution-groups >/dev/null)
-
-group_project="$tmp/typescript"
-mkdir -p "$group_project/docs/plan/execution-groups"
-(cd "$group_project" && create_admitted_plan active group-alpha \
-  --summary "Exercise the parallel execution group gate." \
-  --summary-ja "並行実行グループの門を検証する。" >/dev/null)
-group_alpha=$(cd "$group_project" && ls docs/plan/active/*-group-alpha.md | head -n 1)
-# The two members must declare disjoint write scope, so the partner plan
-# claims a different generated module than the shared smoke target.
-SMOKE_WRITE_SCOPE=src/smoke-partner.ts
-export SMOKE_WRITE_SCOPE
-(cd "$group_project" && create_admitted_plan active group-beta \
-  --summary "Exercise the parallel execution group partner." \
-  --summary-ja "並行実行グループの相手側を検証する。" >/dev/null)
-unset SMOKE_WRITE_SCOPE
-group_beta=$(cd "$group_project" && ls docs/plan/active/*-group-beta.md | head -n 1)
-python3 - "$group_project" "$group_alpha" "$group_beta" <<'SMOKE_GROUP_EOF'
-import hashlib
-import json
-import re
-import sys
-from pathlib import Path
-
-project = Path(sys.argv[1])
-members = []
-for relative in sys.argv[2:]:
-    plan = project / relative
-    text = plan.read_text(encoding="utf-8")
-    scope = re.search(r"^write_scope:\n((?:  - .*\n)+)", text, re.MULTILINE)
-    if scope is None:
-        raise SystemExit(f"generated plan has no write scope: {relative}")
-    entries = [
-        line.strip()[2:].strip().rstrip("/") for line in scope.group(1).splitlines()
-    ]
-    members.append(
-        {
-            "plan_id": Path(relative).name.split("-", 1)[0],
-            "plan_path": relative,
-            "plan_digest": "sha256:"
-            + hashlib.sha256(plan.read_bytes()).hexdigest(),
-            "write_scope_digest": "sha256:"
-            + hashlib.sha256(
-                json.dumps(entries, sort_keys=True, separators=(",", ":")).encode(
-                    "utf-8"
-                )
-            ).hexdigest(),
-        }
-    )
-(project / "docs/plan/execution-groups/smoke.json").write_text(
-    json.dumps(
-        {
-            "schema_version": 1,
-            "group_id": "smoke",
-            "target_ref": "refs/heads/main",
-            "declared_independence": "disjoint generated modules with no shared interface",
-            "members": members,
-        },
-        indent=2,
-    )
-    + "\n",
-    encoding="utf-8",
-)
-SMOKE_GROUP_EOF
-git -C "$group_project" add -A
-git -C "$group_project" -c user.email=ci@example.invalid -c user.name=CI \
-  commit -qm "generated execution group"
-(cd "$group_project" && python3 .project-agent-workflow/scripts/lint-plan-docs.py --check-execution-groups >/dev/null)
-test -f "$group_project/docs/plan/execution-groups/smoke.json"
-git -C "$group_project" diff --quiet -- docs/plan/execution-groups/smoke.json
 
 echo "smoke test passed"

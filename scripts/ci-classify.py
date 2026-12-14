@@ -30,7 +30,7 @@ light job set: it prints light=true only when the workflow-runs payload
 contains a completed, successful CI run for the exact pull request
 head commit whose head repository is this repository itself. A run for
 a fork pull request does not qualify: the fork guards skip the heavy
-jobs (copier-update, plan-execution-state, sandboxed-plan-worker) on
+jobs (copier-update) on
 such runs, so accepting it would skip those jobs on main as well and
 leave them unexecuted until the nightly run. Tree equality alone is
 not evidence that verification succeeded, so missing or unsuccessful
@@ -56,8 +56,6 @@ OUTPUT_KEYS = (
     "classification",
     "full",
     "run_tools",
-    "run_plan",
-    "run_sandboxed",
     "run_copier",
     "run_minimum",
     "run_fixture_validator",
@@ -180,13 +178,10 @@ def classify(paths):
             minimum_related = True
     full = bool(categories & FULL_CATEGORIES) or not categories
     is_d = "D" in categories
-    is_b = "B" in categories
     result = {
         "classification": "+".join(sorted(categories)) if categories else "F",
         "full": full,
         "run_tools": full or is_d,
-        "run_plan": full or is_d or is_b,
-        "run_sandboxed": full or is_d,
         "run_copier": full or copier_related,
         "run_minimum": full or minimum_related,
         "run_fixture_validator": full or is_d,
@@ -207,7 +202,7 @@ def format_outputs(result):
 def self_test():
     cases = [
         # PR #90: a single agent-policy JSON document -> A, baseline only.
-        (["docs/agent/delegation-policy.json"], "A", False, False, False),
+        (["docs/agent/delegation-policy.json"], "A", False, False),
         # PR #92: spec documents plus their template copies -> the
         # template copy makes the change a full run.
         (
@@ -219,41 +214,40 @@ def self_test():
             None,
             True,
             True,
-            True,
         ),
         # Documentation only -> A.
-        (["docs/guide.md", "README.md"], "A", False, False, False),
-        # Plan documents -> B: plan jobs, but not the tools suites.
-        (["docs/plan/active/123-example.md"], "B", False, False, True),
-        # A script change -> D: tools suites, plan jobs, sandboxed worker.
-        (["scripts/some-tool.py"], "D", False, True, True),
+        (["docs/guide.md", "README.md"], "A", False, False),
+        # Plan documents -> B: baseline only (the plan lanes retired in stage D-5R B6).
+        (["docs/plan/active/123-example.md"], "B", False, False),
+        # A script change -> D: tools suites.
+        (["scripts/some-tool.py"], "D", False, True),
         # A Copier-related test change -> D plus copier-update.
-        (["tests/test-copier-adoption.py"], "D", False, True, True),
+        (["tests/test-copier-adoption.py"], "D", False, True),
         # The minimum-compatibility test itself -> D, and its own job.
-        (["tests/copier-minimum.sh"], "D", False, True, True),
+        (["tests/copier-minimum.sh"], "D", False, True),
         # A direct input of the minimum-compatibility test -> D.
-        (["tests/fixtures/docs.answers.yml"], "D", False, True, True),
-        (["scripts/check-copier-template.py"], "D", False, True, True),
+        (["tests/fixtures/docs.answers.yml"], "D", False, True),
+        (["scripts/check-copier-template.py"], "D", False, True),
         # The CI classifier/gate themselves -> E (full), even though
         # they live in scripts/.
-        (["scripts/ci-classify.py"], "E", True, True, True),
-        (["scripts/ci-gate.py"], "E", True, True, True),
+        (["scripts/ci-classify.py"], "E", True, True),
+        (["scripts/ci-gate.py"], "E", True, True),
         # CI configuration itself -> full.
-        ([".github/workflows/ci.yml"], "E", True, True, True),
+        ([".github/workflows/ci.yml"], "E", True, True),
         # A template change -> full.
-        (["template/copier.yml"], "C", True, True, True),
+        (["template/copier.yml"], "C", True, True),
         # An unclassified new root file -> full.
-        (["new-root-file.txt"], "F", True, True, True),
+        (["new-root-file.txt"], "F", True, True),
         # A rename whose old path is under template/ -> full, because
         # callers pass both the old and the new path.
-        (["template/old.md", "docs/new.md"], None, True, True, True),
+        (["template/old.md", "docs/new.md"], None, True, True),
         # No files at all -> undeterminable -> full.
-        ([], "F", True, True, True),
-        # Mixed A + D -> union: tools and plan jobs run.
-        (["docs/guide.md", "scripts/tool.py"], "A+D", False, True, True),
+        ([], "F", True, True),
+        # Mixed A + D -> union: tools jobs run.
+        (["docs/guide.md", "scripts/tool.py"], "A+D", False, True),
     ]
     failures = 0
-    for paths, want_class, want_full, want_tools, want_plan in cases:
+    for paths, want_class, want_full, want_tools in cases:
         got = classify(paths)
         problems = []
         if want_class is not None and got["classification"] != want_class:
@@ -262,8 +256,6 @@ def self_test():
             problems.append(f"full={got['full']} want {want_full}")
         if got["run_tools"] != want_tools:
             problems.append(f"run_tools={got['run_tools']} want {want_tools}")
-        if got["run_plan"] != want_plan:
-            problems.append(f"run_plan={got['run_plan']} want {want_plan}")
         if paths == ["scripts/some-tool.py"] and got["run_copier"]:
             problems.append("plain script change must not require copier-update")
         if paths == ["tests/test-copier-adoption.py"] and not got["run_copier"]:

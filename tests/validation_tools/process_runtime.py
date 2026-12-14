@@ -37,6 +37,77 @@ external_services:
     unavailable_fallback: stop
 """
 
+JANUARY = 1767225600  # 2026-01-01T00:00:00Z
+
+
+def git_environment(when: int | None = None) -> dict[str, str]:
+    environment = {
+        "PATH": os.defpath, "LANG": "C", "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull, "GIT_NO_LAZY_FETCH": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    if when is not None:
+        stamp = f"@{when} +0000"
+        environment.update({"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+    return environment
+
+
+def plan_text(
+    title: str,
+    *,
+    status: str = "backlog",
+    label: str | None = "high",
+    manifest: str = "",
+    body: str = "",
+    tasks: str = "- [ ] Do the work.\n",
+) -> str:
+    label_line = "" if label is None else f"implementation_risk: {label}\n"
+    return (
+        f"# {title}\n\n"
+        f"status: {status}\n"
+        "task_types:\n  - planning_docs\n"
+        "human_approval_status: pending\n"
+        f"{label_line}"
+        "implementation_ambiguity: ordinary\n"
+        f"{manifest}"
+        "write_scope:\n  - scripts/example.py\n\n"
+        "## Decisions\n\n- Keep it small.\n\n"
+        f"## Tasks\n\n{tasks}{body}"
+    )
+
+
+class HistoryRepository:
+    """A throwaway git repository with deterministic commit timestamps."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", os.devnull)
+
+    def git(self, *args: str, when: int | None = None) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.root, env=git_environment(when), text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        ).stdout
+
+    def commit(self, when: int, files: dict[str, str | None]) -> str:
+        for relative, text in files.items():
+            path = self.root / relative
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", f"change at {when}", when=when)
+        return self.git("rev-parse", "HEAD").strip()
+
+
 GROUP_DRIVER = r'''
 import ctypes, importlib.util, json, os, signal, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -225,7 +296,6 @@ class ProcessRuntimeTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "owned Git subprocesses use POSIX custody")
     def test_actual_history_and_authority_clis_keep_credentials_and_ambient_git_out(self):
-        from .question_set import JANUARY, HistoryRepository, plan_text
         repository = HistoryRepository(self.base / "privacy-repository")
         plans = {f"docs/plan/backlog/00{index}-{label}.md": plan_text(label, label=label)
                  for index, label in enumerate(("low", "ordinary", "high"), 1)}
@@ -247,13 +317,6 @@ class ProcessRuntimeTest(unittest.TestCase):
             "OPENAI_API_KEY": "NONSECRET_LOCAL_CHILD_CANARY",
             "SSH_AUTH_SOCK": "/nonexistent/ambient-agent",
         })
-        built = self.command(
-            [sys.executable, "-I", "-S", "-B", "-c", GIT_PRIVACY_DRIVER,
-             ROOT / "scripts/build-plan-question-set.py", "build", "--repo", repository.root,
-             "--min-class-count", "1"], env=environment)
-        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        self.assertEqual(sorted(item["label"] for item in json.loads(built.stdout)["questions"]),
-                         ["high", "low", "ordinary"])
         for layout, entry in (("root", ROOT / "scripts/parent-authority.py"),
                               ("flat", ROOT / "template/.project-agent-workflow/scripts/parent-authority.py")):
             bundle = self.base / (layout + "-private-bundle")

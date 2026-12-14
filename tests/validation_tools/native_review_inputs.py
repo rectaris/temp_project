@@ -28,7 +28,7 @@ from .support import ROOT, load_module
 class NativeReviewInputsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.execution = load_module(ROOT / "tests/test-plan-execution-state.py",
+        cls.execution = load_module(ROOT / "tests/validation_tools/execution_state_core.py",
                                     "review_input_execution_fixtures")
 
     def setUp(self):
@@ -64,9 +64,16 @@ class NativeReviewInputsTest(unittest.TestCase):
             for name in ("run-sandboxed-plan-worker.py", "native_review_inputs.py",
                          "native_review_execution.py", "process_runtime.py", "parent_authority.py", "plan_authoring.py",
                          "sandbox_runtime.py"):
-                source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
-                          else ROOT / "scripts" / (Path(name) if name.startswith("run-")
-                                                    else Path("project_workflow") / name))
+                if name == "run-sandboxed-plan-worker.py":
+                    # Stage D-5R B5 retired the worker in both trees;
+                    # the suite drives its prepare-native-review CLI,
+                    # so the fixture installs the pinned era bytes of
+                    # the layout under test (Amendment 11).
+                    source = ROOT / "tests/fixtures/execution-state-era" / (
+                        "managed" if generated else "root-managed") / name
+                else:
+                    source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
+                              else ROOT / "scripts" / Path("project_workflow") / name)
                 destination = fixture.repo / prefix / (
                     Path(name) if generated or name.startswith("run-") else Path("project_workflow") / name)
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +115,23 @@ class NativeReviewInputsTest(unittest.TestCase):
                 self.install_metadata_template(fixture, update=installed_metadata == "updated")
             self.command(["git", "add", "."], fixture.repo)
             self.command(["git", "commit", "-qm", "Exact installed update"], fixture.repo)
+            if installed_metadata is not None:
+                # The installed-metadata consumers drive the worker's
+                # prepare/dispatch CLI, but stage D-5R B5 retired the
+                # worker from the distribution, so the copy/update
+                # above does not deliver it. Install the pinned era
+                # bytes of the layout under test here, after the
+                # update and before adoption, as fixture setup: the
+                # adoption commit below then carries the runner as a
+                # tracked file, and the core's prospective-target
+                # capture does not refuse it as an undeclared new file
+                # (Amendments 11, 20, 21).
+                runner = fixture.repo / ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+                if not runner.exists():
+                    runner.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / "tests/fixtures/execution-state-era" / (
+                        "managed" if generated else "root-managed"
+                    ) / "run-sandboxed-plan-worker.py", runner)
             fixture.policy["controller_adoption_commit"] = self.command(
                 ["git", "rev-parse", "HEAD"], fixture.repo).stdout.strip()
             fixture.policy_file.write_text(json.dumps(fixture.policy))
@@ -217,6 +241,15 @@ class NativeReviewInputsTest(unittest.TestCase):
                 fixture, runner, _ = self.fixture(
                     generated=generated, route=False, metadata_scenario=scenario,
                     installed_metadata=installed, validation=validation)
+                if not runner.exists():
+                    # fixture() installs the pinned era runner for
+                    # the installed-metadata path before its adoption
+                    # commits (Amendment 21); a missing runner here is
+                    # a fixture construction failure. A post-hoc copy
+                    # would sit untracked in the tree, and the core's
+                    # prospective-target capture refuses undeclared
+                    # new files at reserve_review().
+                    self.fail("installed-metadata fixture did not install the era runner")
                 yield fixture, runner
 
     def prepare_metadata_fixture(self, fixture, *, generated, installed, scenario):
@@ -532,7 +565,10 @@ for line in sys.stdin:
 
     def test_one_canonical_reservation_cannot_dispatch_twice_even_when_first_attempt_has_no_terminal_record(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "native_claim_reader")
-        controller = load_module(ROOT / "scripts/plan-execution-state.py", "native_claim_control")
+        # Stage D-5R round 7 (#136, Amendment 18): the root wrapper
+        # retired in B5; this case uses only the digest helpers, which
+        # the retained core carries identically.
+        controller = load_module(ROOT / "scripts/execution-state-core.py", "native_claim_control")
         for generated in (False, True):
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
@@ -1968,6 +2004,17 @@ for line in sys.stdin:
         optional = source / "template/.project-agent-workflow/scripts/native_review_inputs.py"
         if optional.exists():
             optional.unlink()
+        # Stage D-5R B5 retired the worker and its gate checker from
+        # the current template; the baseline is an era template, which
+        # shipped both, so pin the era bytes into the baseline tree
+        # (Amendment 21). The candidate overlay below removes the pins
+        # again: the current template ships neither file, and the
+        # update must delete both from the consumer as classified
+        # deletions.
+        for name in ("run-sandboxed-plan-worker.py", "plan-execution-state.py"):
+            shutil.copy2(
+                ROOT / "tests/fixtures/execution-state-era/managed" / name,
+                source / "template/.project-agent-workflow/scripts" / name)
         self.command(["git", "add", "."], source)
         self.command(["git", "commit", "-qm", "Offline missing-producer baseline"], source)
         self.command(["git", "tag", "v99.33.0"], source)
@@ -1980,6 +2027,11 @@ for line in sys.stdin:
         self.command(["git", "add", "."], fixture.repo)
         self.command(["git", "commit", "-qm", "Commit installed fixture and project bridge"], fixture.repo)
         runner = fixture.repo / ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
+        # The baseline consumer's runner is an operative era entry
+        # point (pinned into the baseline tree above), so its refusal
+        # below is the era machinery's own, not a missing-file
+        # artifact (Amendment 21).
+        self.assertTrue(runner.is_file())
         old = self.command([sys.executable, runner, "prepare-native-review",
                             "--plan-execution-state", fixture.state,
                             "--orchestration-run-id", fixture.run_id,
@@ -1987,18 +2039,36 @@ for line in sys.stdin:
         self.assertNotEqual(old.returncode, 0)
         self.assertEqual(old.stdout, "")
         self.overlay_current_template(source)
+        # The candidate is the current template: it ships neither the
+        # worker nor its gate checker, so the baseline's era pins must
+        # not survive into the candidate tree (Amendment 21).
+        for name in ("run-sandboxed-plan-worker.py", "plan-execution-state.py"):
+            (source / "template/.project-agent-workflow/scripts" / name).unlink(missing_ok=True)
         self.command(["git", "add", "."], source)
         self.command(["git", "commit", "-qm", "Current exact template candidate"], source)
         self.command(["git", "tag", "v99.33.1"], source)
         self.command([sys.executable, "-m", "copier", "update", "--trust", "--defaults",
                       "--vcs-ref", "v99.33.1"], fixture.repo)
         self.assertEqual(bridge.read_bytes(), bridge_bytes)
+        self.assertFalse(runner.exists())
+        self.assertFalse(
+            (fixture.repo / ".project-agent-workflow/scripts/plan-execution-state.py").exists())
 
-    def test_versioned_installed_update_reaches_real_consumer_and_preserves_user_bridge(self):
+    def test_versioned_installed_update_removes_era_runner_and_preserves_user_bridge(self):
         fixture, runner, _ = self.fixture(generated=True, installed=True)
-        fixture.reserve_review()
-        result = self.prepare(fixture, runner)
-        self.admit_through_existing_consumers(fixture, result.stdout, generated=True, installed=True)
+        # The update to the current template deleted the era runner
+        # and its gate checker as classified deletions, and preserved
+        # the project-owned bridge byte for byte; both transitions are
+        # asserted against the pre-update state inside
+        # install_updated_template (Amendment 21).
+        self.assertFalse(runner.exists())
+        self.assertFalse(
+            (fixture.repo / ".project-agent-workflow/scripts/plan-execution-state.py").exists())
+        bridge = fixture.repo / ".agents/skills/decision-audit/SKILL.md"
+        self.assertEqual(
+            b"---\nname: decision-audit\ndescription: Project-owned existing procedure\n---\n"
+            b"\nPreserve this project's own instructions.\n",
+            bridge.read_bytes())
 
     def test_authority_delivery_alignment_rejects_drift(self):
         sys.path.insert(0, str(ROOT / "scripts"))

@@ -23,7 +23,6 @@ from copier_fixture_validator.support import (
     PROLOGUE,
     ROOT,
     RULES,
-    RULE_GUARDIAN,
     RULE_INVENTORY_REGION,
     RULE_STRUCTURE,
     RULE_VERSION_COMMIT,
@@ -39,11 +38,8 @@ from copier_fixture_validator.support import (
 
 
 class AcceptedFixtureTest(ContractSupportTest):
-    def test_complete_transition_fixture_is_accepted(self) -> None:
+    def test_compliant_fixture_is_accepted(self) -> None:
         self.assert_accepted(COMPLIANT)
-
-    def test_fixture_without_a_transition_region_is_accepted(self) -> None:
-        self.assert_accepted(WITHOUT_TRANSITION)
 
     def test_supplied_bytes_are_accepted(self) -> None:
         self.assertEqual(check(COMPLIANT.encode("utf-8"), DECLARED), ())
@@ -54,10 +50,17 @@ class AcceptedFixtureTest(ContractSupportTest):
 
     def test_validate_raises_only_for_a_broken_contract(self) -> None:
         self.assertIsNone(validate(COMPLIANT, DECLARED))
+        # Stage D-5R B4 (#136): the broken example is rebased on the
+        # surviving contract. Removing only the v1.4.5 tag was rejected
+        # by the retired transition layer's anchoring; the surviving
+        # version-commit rule requires at least one reachable version
+        # tag, so removing both tags is the broken case now.
+        broken = self.remove('fixture_git "$update_source" tag v1.4.4\n')
+        broken = broken.replace(
+            'fixture_git "$update_source" tag v1.4.5\n', ""
+        )
         with self.assertRaises(CopierFixtureError) as raised:
-            validate(
-                self.remove('rm -f "$release_file"\n\nrelease_waited=0'), DECLARED
-            )
+            validate(broken, DECLARED)
         self.assertIn("bounded operation rule", str(raised.exception))
 
     def test_rule_identifiers_are_unique_and_documented(self) -> None:
@@ -209,10 +212,10 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("copier fixture check passed", result.stdout)
 
     def test_check_reports_every_broken_rule(self) -> None:
-        result = self.run_cli(COMPLIANT.replace('[ "$guardian_pid" -gt 0 ]\n', "", 1))
+        result = self.run_cli(COMPLIANT.replace(INVENTORY_REGION, "", 1))
         self.assertEqual(result.returncode, 1)
         self.assertIn("copier fixture check failed", result.stderr)
-        self.assertIn(RULE_GUARDIAN, result.stderr)
+        self.assertIn(RULE_INVENTORY_REGION, result.stderr)
 
     def test_check_reports_a_missing_file(self) -> None:
         result = subprocess.run(

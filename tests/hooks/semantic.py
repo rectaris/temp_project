@@ -71,7 +71,7 @@ class SemanticGuardAdvisoryTest(unittest.TestCase):
     def test_resume_restores_current_findings_and_requirements_without_conversation(self):
         import importlib.util
         from .support import ROOT
-        spec = importlib.util.spec_from_file_location("hook_execution_fixture", ROOT / "tests/test-plan-execution-state.py")
+        spec = importlib.util.spec_from_file_location("hook_execution_fixture", ROOT / "tests/validation_tools/execution_state_core.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         for generated in (False, True):
@@ -107,7 +107,7 @@ class SemanticGuardAdvisoryTest(unittest.TestCase):
     def test_missing_controller_and_contradictory_plan_remain_nonblocking_holds(self):
         import importlib.util
         from .support import ROOT
-        spec = importlib.util.spec_from_file_location("hook_pending_fixture", ROOT / "tests/test-plan-execution-state.py")
+        spec = importlib.util.spec_from_file_location("hook_pending_fixture", ROOT / "tests/validation_tools/execution_state_core.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         context = module.NecessityExecutionTest()
@@ -135,7 +135,7 @@ class SemanticGuardAdvisoryTest(unittest.TestCase):
     def test_large_validation_capture_cannot_hide_current_hold_or_findings(self):
         import importlib.util
         from .support import ROOT
-        spec = importlib.util.spec_from_file_location("hook_large_capture_fixture", ROOT / "tests/test-plan-execution-state.py")
+        spec = importlib.util.spec_from_file_location("hook_large_capture_fixture", ROOT / "tests/validation_tools/execution_state_core.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         context = module.NecessityExecutionTest()
@@ -178,7 +178,7 @@ class SemanticGuardAdvisoryTest(unittest.TestCase):
     def test_resume_restores_published_pending_task_after_accepted_handoff(self):
         import importlib.util
         from .support import ROOT
-        spec = importlib.util.spec_from_file_location("hook_handoff_fixture", ROOT / "tests/test-plan-execution-state.py")
+        spec = importlib.util.spec_from_file_location("hook_handoff_fixture", ROOT / "tests/validation_tools/execution_state_core.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         context = module.NecessityExecutionTest()
@@ -204,7 +204,7 @@ class SemanticGuardAdvisoryTest(unittest.TestCase):
         import subprocess
         import sys
         from .support import ROOT
-        spec = importlib.util.spec_from_file_location("hook_timeout_fixture", ROOT / "tests/test-plan-execution-state.py")
+        spec = importlib.util.spec_from_file_location("hook_timeout_fixture", ROOT / "tests/validation_tools/execution_state_core.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         context = module.NecessityExecutionTest()

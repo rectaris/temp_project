@@ -4,12 +4,12 @@ This repository root is a template development repository.
 This specification governs how the repository's own development work is recorded: an Issue before the work, a pull request during and after the work, and a completion record inside the repository when the work ends.
 
 It replaces new numbered plans as the record of the repository's own development work.
-The replacement took effect for root development at stage 3 of the approved migration plan, when `AGENTS.md` and `docs/agent/SPEC_PRESERVED_PLANS.md` were amended accordingly (2026-12-09).
+The replacement took effect for root development at stage 3 of the approved migration plan, when `AGENTS.md` was amended accordingly and the Implementation Tiers section later moved into this specification (2026-12-09; tiers moved at stage D-5).
 Before that migration, the Issue, pull request, and completion-record practices in this specification were trialled alongside the numbered-plan requirements (stages 1 and 2).
 It does not change the plan workflow that the template ships to generated projects, and it does not change the lifecycle of existing plan files.
 Existing checked plans stay readable as the historical record, and an active plan whose acceptance procedure is already in progress keeps its existing procedure until that procedure ends.
 
-Tier classification (Implementation Tiers in `docs/agent/SPEC_PRESERVED_PLANS.md`) still applies to new root work for the small-work exception in this specification and for review depth; it no longer creates a plan artifact for new work.
+Tier classification (Implementation Tiers in this specification) still applies to new root work for the small-work exception in this specification and for review depth; it no longer creates a plan artifact for new work.
 
 ## Purpose
 
@@ -48,9 +48,9 @@ The completion record is what preserves that state inside the repository, at the
 
 ### Small-Work Exception
 
-A change that satisfies every Tier 0 condition in `docs/agent/SPEC_PRESERVED_PLANS.md` (one file, reversible, already covered by an existing validation command, no new external effect, unchanged security boundary) may proceed with a pull request only and no Issue.
+A change that satisfies every Tier 0 condition in the Implementation Tiers section of this specification (one file, reversible, already covered by an existing validation command, no new external effect, unchanged security boundary) may proceed with a pull request only and no Issue.
 In that case the pull request body states, in its task section, that no Issue was created and why the change qualifies for the exception.
-Counting one exact mirrored pair as one Tier 0 file follows the same rule as in `docs/agent/SPEC_PRESERVED_PLANS.md`.
+Counting one exact mirrored pair as one Tier 0 file follows the same rule as in the generated project's plan specification.
 
 ## The Pull Request Is The Implementation Record
 
@@ -91,3 +91,35 @@ No work item ends without a record.
 - It grants no implementation authority by itself; the owner's instruction for the work remains the authority, as before.
 - It does not retire, rewrite, or renumber existing plan files, and it does not change the admission contract for plans that generated projects use.
 - Repository settings on the hosting service, such as creating labels, are outside this specification and outside a repository change.
+
+## Implementation Tiers
+
+Classify every change into exactly one tier before creating plan artifacts. Plan weight, review depth, and available stop transitions follow from that tier. Tier selection is a bounded parent decision recorded as `implementation_tier` in the active plan; when two tiers are defensible, choose the higher one.
+
+- Tier 0: one file, reversible, already covered by an existing validation command, with no new external effect and an unchanged security boundary. Implement directly and commit without a plan file.
+- Tier 1: bounded multi-file change whose security boundary, validation authority, and external-effect authority are unchanged. Use a short active plan carrying `primary_invariant`, `write_scope`, `validation`, and exactly one `acceptance` item. New admission accepts exactly one item and rejects zero or several; a plan that needs several acceptance items is Tier 2.
+- Tier 2: security-boundary change, irreversible effect, external write authority, lifecycle or validation-authority change, or a write scope that cannot be enumerated as exact paths. Use the full manifest contract, review gates, and restructuring contract.
+
+A Tier 1 plan is light when its change satisfies all five light-boundary conditions:
+
+- a failure cannot damage user files: every write target is a generated artifact, a test, a document, or a reversible configuration value;
+- it does not touch authority or isolation: parent authority, sandboxed execution, the capability registry, and delegation policy are unchanged;
+- it does not change what the machinery refuses: validation and admission predicates keep their current conditions, although code that merely uses those predicates may change;
+- it does not change the shape of what is distributed to generated projects: the generated project layout and the update flow are unchanged;
+- it has no external write: no network publication, no account change, and no other write outside the repository.
+
+A light Tier 1 plan carries exactly four procedural items: `primary_invariant`, `write_scope`, exactly one `acceptance` item, and `focused_validation`. It omits `feasibility_evidence`, `completion_conditions`, `completion_witness_map`, and `validation_witness_map`. The single acceptance item is checked directly against the declared `focused_validation` commands by the reviewer, without a digest-bound map. Declaring that the boundary conditions hold takes the place of feasibility evidence, because the conditions themselves record that the change finishes inside existing mechanisms.
+
+- When any light-boundary condition fails, or its satisfaction is in doubt, the plan is not light: a Tier 1 plan then keeps the full admission contract, and a change that crosses a Tier 2 boundary stays Tier 2. Lightness reduces no review, validation, or security obligation beyond the omitted fields, and it never applies retroactively to an already admitted plan.
+
+Count one exact mirrored pair as one Tier 0 file. A single mechanical edit and the same edit in that file's established counterpart, such as a source document and its generated copy, stay Tier 0 together when every remaining Tier 0 condition holds for both files.
+
+- Admit the pair only on a counterpart relation that already exists and is already checked mechanically. A correspondence asserted for this change, or a human claim that two files are the same, is not evidence.
+- Require both files to stay covered by an existing validation command, with an unchanged security boundary, unchanged validation authority, and unchanged meaning. A typo fix, a comment fix, and a formatting fix that leaves meaning unchanged are the qualifying examples.
+- Exclude a behavior change, two independent edits carried in one change, an edit that reaches only one side or differs in shape between the sides, a change to a counterpart-only branch, a change to a validation definition, and a change to what a rule means.
+- Escalate every excluded case to the tier it already takes. The pair exception widens no other Tier 0 condition and lowers no review, validation, or security requirement.
+
+- Escalate a tier as soon as new evidence crosses its boundary, and treat the escalation as a plan update rather than a stop.
+- Never lower a recorded tier without explicit user authorization.
+- Do not route Tier 0 or Tier 1 work through the restructuring contract.
+- A Tier 1 plan carries one acceptance item, so it cannot partition that item and cannot take a bounded descope. When such work must stop, stop it for the owner with its single requirement intact: keep the existing stopped or deferred state and its evidence, and never split, rewrite, or drop the requirement to make a descope look feasible.

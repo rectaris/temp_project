@@ -26,22 +26,10 @@ from copier_fixture_validator.inventory import (
     PositionalParameterTest,
 )
 from copier_fixture_validator.execution import (
-    BoundedPollTest,
-    ChildReapTest,
     DirectInvocationTest,
-    GuardianTest,
-    OperationEvidenceTest,
-    OperationTargetTest,
-    ReleasePathTest,
-    SnapshotIndirectionTest,
-    StateOrderTest,
-    UnboundedPollTest,
     UnresolvedDispatchTest,
-    UpdateChildTest,
-    WrittenFormTest,
 )
 from copier_fixture_validator.grammar import (
-    AliasCollectionTest,
     CommandShadowingTest,
     NameBindingTest,
     SourcedLibraryTest,
@@ -49,12 +37,6 @@ from copier_fixture_validator.grammar import (
     WordGrammarTest,
 )
 from copier_fixture_validator.placement import (
-    AlternatePathDestinationTest,
-    AlternatePathTest,
-    CopierWriteTest,
-    ResolutionAuthorityTest,
-    ShadowedAssignmentTest,
-    SubshellDirectoryTest,
     TrailingSeparatorDestinationTest,
 )
 

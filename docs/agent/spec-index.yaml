@@ -12,7 +12,7 @@ task_types:
   current_work:
     summary: Conversation-free startup, resume, pending work, current continuation policy and retained execution findings.
     required:
-      - docs/agent/SPEC_PRESERVED_PLANS.md
+      - docs/agent/SPEC_EXECUTION_STATE.md
       - docs/agent/SPEC_SECURITY.md
       - docs/agent/SPEC_AGENT_LOGGING.md
     conditional:
@@ -32,7 +32,7 @@ task_types:
   planning_docs:
     summary: Root or template plan files, plan indexes, checked archives, or plan workflow policy.
     required:
-      - docs/agent/SPEC_PRESERVED_PLANS.md
+      - docs/agent/SPEC_EXECUTION_STATE.md
     conditional:
       - path: docs/agent/SPEC_DECISION_AUDIT.md
         when: unstated decisions, approach comparisons, recommendations, or plan preflight choices are in scope.
@@ -46,13 +46,13 @@ task_types:
     required:
       - docs/agent/SPEC_WORK_LOG.md
     conditional:
-      - path: docs/agent/SPEC_PRESERVED_PLANS.md
-        when: the Tier 0 small-work exception or an existing plan lifecycle is in scope.
+      - path: docs/agent/SPEC_EXECUTION_STATE.md
+        when: review budgets or execution-state policy are in scope.
 
   template_workflow:
     summary: Copier template files, generated agent docs, generated scripts, smoke tests, or template checks.
     required:
-      - docs/agent/SPEC_PRESERVED_PLANS.md
+      - docs/agent/SPEC_EXECUTION_STATE.md
     conditional:
       - path: docs/agent/SPEC_DECISION_AUDIT.md
         when: meaningful template design, storage, validation, lifecycle, security, or artifact-boundary choices remain open.
@@ -83,7 +83,6 @@ task_types:
   task_worktrees:
     summary: Preparing, resuming, publishing, or gating the task-bound linked worktree that every repository-changing task writes in.
     required:
-      - docs/agent/SPEC_PRESERVED_PLANS.md
       - docs/agent/SPEC_GIT_RETIREMENT.md
       - docs/agent/SPEC_SECURITY.md
     conditional:
@@ -96,8 +95,8 @@ task_types:
       - docs/agent/SPEC_EXTERNAL_SERVICES.md
       - docs/agent/SPEC_SECURITY.md
     conditional:
-      - path: docs/agent/SPEC_PRESERVED_PLANS.md
-        when: external service state is linked to plan lifecycle files.
+      - path: docs/agent/SPEC_EXECUTION_STATE.md
+        when: external service state is linked to execution-state records.
 
   browser_automation:
     summary: JavaScript-rendered page state, browser-produced artifacts, DOM inspection, or browser interaction; not a plain URL lookup.
@@ -174,8 +173,8 @@ task_types:
     conditional:
       - path: docs/agent/SPEC_TEMPLATE_REQUIREMENTS.md
         when: the requirement candidate a decision binds to is in scope.
-      - path: docs/agent/SPEC_PRESERVED_PLANS.md
-        when: an adopted requirement is being carried toward numbered plan admission.
+      - path: docs/agent/SPEC_EXECUTION_STATE.md
+        when: an adopted requirement is being carried into execution-state policy.
 
   japanese_prose:
     summary: Japanese README text, documentation, plans, prompts, issues, review comments, or prose.

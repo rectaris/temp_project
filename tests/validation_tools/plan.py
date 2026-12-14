@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from .support import PLANLIB, PLAN_COMMAND_MODULES, ROOT, load_module
+from .support import PLAN_ARCHIVE, PLANLIB, PLAN_COMMAND_MODULES, ROOT, load_module
 
 DECISION_REUSE_CONTRACT = load_module(
     ROOT / "scripts/project_workflow/decision_reuse_contract.py",
@@ -48,74 +48,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
                         module.parse_validation_command(rejected)
 
     ROOT_POLICY = ROOT / "scripts/check-root-agent-policy.py"
-    GROUP_AUTHORITY = ROOT / "scripts/parallel-plan-state.py"
-
-    @staticmethod
-    def group_digest(value) -> str:
-        data = value if isinstance(value, bytes) else str(value).encode("utf-8")
-        return "sha256:" + hashlib.sha256(data).hexdigest()
-
-    def build_group_fixture(self, directory: Path, *, statuses=("in_progress", "in_progress")):
-        """Create a minimal repository with one valid two-member execution group."""
-
-        (directory / "docs/plan/active").mkdir(parents=True)
-        (directory / "docs/plan/execution-groups").mkdir(parents=True)
-        (directory / "scripts").mkdir(parents=True)
-        (directory / "scripts/parallel-plan-state.py").write_bytes(
-            self.GROUP_AUTHORITY.read_bytes()
-        )
-        subprocess.run(["git", "init", "-q", "-b", "main", str(directory)], check=True)
-        subprocess.run(["git", "-C", str(directory), "config", "user.name", "Test"], check=True)
-        subprocess.run(
-            ["git", "-C", str(directory), "config", "user.email", "test@example.invalid"],
-            check=True,
-        )
-        members = []
-        rows = []
-        for index, (plan_id, slug, scope) in enumerate(
-            (("284", "alpha", "src/alpha.py"), ("285", "beta", "src/beta.py"))
-        ):
-            relative = f"docs/plan/active/{plan_id}-{slug}.md"
-            body = (
-                f"# Plan {plan_id}\n\n"
-                f"status: {statuses[index]}\n"
-                "plan_purpose: implementation\n"
-                f"primary_invariant: invariant {plan_id}\n"
-                "execution_group: docs/plan/execution-groups/alpha-beta.json\n"
-                f"write_scope:\n  - {scope}\n"
-                "context_files:\n  - AGENTS.md\n"
-                "\n## Tasks\n\n- [ ] implement\n"
-            )
-            (directory / relative).write_text(body, encoding="utf-8")
-            members.append(
-                {
-                    "plan_id": plan_id,
-                    "plan_path": relative,
-                    "plan_digest": self.group_digest(body.encode("utf-8")),
-                    "write_scope_digest": self.group_digest(
-                        json.dumps([scope], sort_keys=True, separators=(",", ":"))
-                    ),
-                }
-            )
-            rows.append(f"{plan_id}\t{relative}\t{statuses[index]}")
-        description = {
-            "schema_version": 1,
-            "group_id": "alpha-beta",
-            "target_ref": "refs/heads/main",
-            "declared_independence": "disjoint modules with no shared interface",
-            "members": members,
-        }
-        (directory / "docs/plan/execution-groups/alpha-beta.json").write_text(
-            json.dumps(description, indent=2) + "\n", encoding="utf-8"
-        )
-        (directory / "docs/plan/plan.md").write_text(
-            "# Active Plan\n\nid\tpath\tstatus\n" + "\n".join(rows) + "\n",
-            encoding="utf-8",
-        )
-        subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(directory), "commit", "-qm", "fixture"], check=True)
-        return description
-
     def load_root_policy(self, directory: Path):
         module = load_module(self.ROOT_POLICY, f"root_policy_{directory.name}")
         module.ROOT = directory
@@ -211,125 +143,35 @@ class PlanValidationCommandsTest(unittest.TestCase):
                                 module.check_stdlib_source_module_imports()
                         self.assertEqual(stopped.exception.code, 1)
 
-    def test_root_policy_accepts_a_valid_execution_group(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            module = self.load_root_policy(directory)
-            module.check_execution_groups()
-            self.assertEqual(
-                sorted(module.execution_group_members()),
-                [
-                    "docs/plan/active/284-alpha.md",
-                    "docs/plan/active/285-beta.md",
-                ],
-            )
-
-    def test_root_policy_rejects_a_manifest_group_reference_mismatch(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            description = self.build_group_fixture(directory)
-            plan = directory / "docs/plan/active/284-alpha.md"
-            text = plan.read_text(encoding="utf-8").replace(
-                "execution_group: docs/plan/execution-groups/alpha-beta.json",
-                "execution_group: docs/plan/execution-groups/absent.json",
-            )
-            plan.write_text(text, encoding="utf-8")
-            description["members"][0]["plan_digest"] = self.group_digest(
-                text.encode("utf-8")
-            )
-            self.rewrite_group(directory, description)
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_execution_groups()
-
-    def test_root_policy_rejects_non_description_files_in_the_group_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            (directory / "docs/plan/execution-groups/notes.md").write_text(
-                "notes\n", encoding="utf-8"
-            )
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_execution_groups()
-
-    def test_root_policy_rejects_an_invalid_group_description(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            description = self.build_group_fixture(directory)
-            description["members"][1]["write_scope_digest"] = self.group_digest("wrong")
-            self.rewrite_group(directory, description)
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_execution_groups()
-
-    def test_multiple_runnable_rows_need_exact_group_membership(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            module = self.load_root_policy(directory)
-            module.check_active_plans()
-
-    def test_multiple_runnable_rows_stay_ambiguous_without_a_group(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            for path in (directory / "docs/plan/execution-groups").iterdir():
-                path.unlink()
-            for plan_id, slug in (("284", "alpha"), ("285", "beta")):
-                plan = directory / f"docs/plan/active/{plan_id}-{slug}.md"
-                plan.write_text(
-                    plan.read_text(encoding="utf-8").replace(
-                        "execution_group: docs/plan/execution-groups/alpha-beta.json\n",
-                        "",
-                    ),
-                    encoding="utf-8",
-                )
-            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
-            subprocess.run(
-                ["git", "-C", str(directory), "commit", "-qm", "ungrouped"], check=True
-            )
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_active_plans()
-
-    def test_runnable_rows_must_cover_every_group_member(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "repo"
-            directory.mkdir()
-            self.build_group_fixture(directory)
-            index = directory / "docs/plan/plan.md"
-            plan = directory / "docs/plan/active/290-solo.md"
-            plan.write_text(
-                "# Plan 290\n\nstatus: in_progress\n"
-                "plan_purpose: implementation\n"
-                "primary_invariant: invariant 290\n"
-                "write_scope:\n  - src/solo.py\n"
-                "context_files:\n  - AGENTS.md\n"
-                "\n## Tasks\n\n- [ ] implement\n",
-                encoding="utf-8",
-            )
-            index.write_text(
-                index.read_text(encoding="utf-8")
-                + "290\tdocs/plan/active/290-solo.md\tin_progress\n",
-                encoding="utf-8",
-            )
-            module = self.load_root_policy(directory)
-            with self.assertRaises(SystemExit):
-                module.check_active_plans()
+    # Stage D-5 (#136): the seven execution-group / active-plan tests
+    # that called the root checker's check_execution_groups() and
+    # check_active_plans() retired with the APIs themselves. B3 removed
+    # live-plan validation from the root checker (the root plan
+    # lifecycle is closed and archived), and no surviving component
+    # validates execution-group descriptions or live active-index
+    # group membership — the template group machinery retires in B4.
+    # The archive-side duties that do survive (checked-index
+    # resolution, plan-ID uniqueness, the empty active index) keep
+    # their own coverage below and in the checker's live run.
 
     def test_execution_group_is_a_recognized_manifest_scalar(self) -> None:
+        # Stage D-5R B4 (#136): the planlib half of this test retired
+        # with the template planlib. What survives is the root
+        # checker's admission contract for historical inputs, asserted
+        # both as the scalar key set and behaviorally: an otherwise
+        # valid admitted manifest carrying execution_group as a scalar
+        # is accepted. (Disposition per the 2026-12-12 Codex
+        # consultation on the retained-test findings.)
         root_policy = load_module(self.ROOT_POLICY, "root_policy_scalars")
         self.assertIn("execution_group", root_policy.ADMISSION_SCALAR_KEYS)
-        planlib = load_module(PLANLIB, "planlib_group_scalar")
-        self.assertIn("execution_group", planlib.SCALAR_KEYS)
+        text = self.admission_plan_text(
+            execution_group="execution_group: docs/plan/execution-groups/alpha-beta.json\n",
+        )
+        values = root_policy.parse_plan_manifest(text)
+        self.assertEqual(
+            values["execution_group"], "docs/plan/execution-groups/alpha-beta.json"
+        )
+        root_policy.check_plan_admission("docs/plan/active/900-example.md", values)
 
     def test_root_semantic_test_commands_accept_only_fixed_invocations(self) -> None:
         module = load_module(ROOT / "scripts/plan_validation_commands.py", "root_semantic_commands")
@@ -388,8 +230,8 @@ class PlanValidationCommandsTest(unittest.TestCase):
             module.parse_validation_command("python3 -m py_compile")
 
     TIER_ZERO_SPECS = (
-        "docs/agent/SPEC_PRESERVED_PLANS.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
+        "docs/agent/SPEC_WORK_LOG.md",
+        "template/.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md",
     )
 
     def build_tier_zero_fixture(self, directory: Path) -> None:
@@ -688,41 +530,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
         )
         return plan_text
 
-    def test_planlib_parses_optional_focused_validation_without_requiring_it(self) -> None:
-        module = load_module(PLANLIB, "focused_validation_planlib")
-        self.assertNotIn("focused_validation", module.LEGACY_REQUIRED_FIELDS)
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            plan.write_text(
-                "status: in_progress\nvalidation:\n  - git diff --check\n"
-                "focused_validation:\n  - python3 -m pytest tests/focused.py\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            values = module.parse_manifest(plan)
-            self.assertEqual(values["validation"], ["git diff --check"])
-            self.assertEqual(values["focused_validation"], ["python3 -m pytest tests/focused.py"])
-            plan.write_text(
-                "status: in_progress\nvalidation:\n  - git diff --check\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(module.parse_manifest(plan)["focused_validation"], [])
-            legacy = Path(tmp) / "legacy-checked.md"
-            legacy.write_text(
-                "status: checked\n"
-                "task_type: planning_docs\n"
-                "review_class: B\n"
-                "human_design_required: no\n"
-                "human_approval_status: not_required\n"
-                "target_files:\n  - docs/plan/\n"
-                "required_specs:\n  - docs/agent/SPEC_PRESERVED_PLANS.md\n"
-                "validation:\n  - git diff --check\n"
-                "acceptance:\n  - Preserve the legacy archive.\n"
-                "expected_output: Historical record.\n"
-                "checked_summary_ja: 旧形式の完了記録。\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            values = module.require_manifest_fields(legacy, module.LEGACY_REQUIRED_FIELDS)
-            self.assertEqual(values["focused_validation"], [])
 
     def admission_plan_text(self, **overrides: str) -> str:
         """Render one admitted numbered plan manifest with optional field overrides."""
@@ -758,96 +565,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             + "validation:\n  - git diff --check\n\n## Tasks\n"
         )
 
-    def test_planlib_admits_a_bounded_implementation_plan(self) -> None:
-        module = load_module(PLANLIB, "admission_planlib")
-        for field in (
-            "plan_purpose",
-            "feasibility_evidence",
-            "completion_conditions",
-            "completion_witness_map",
-        ):
-            self.assertIn(field, module.ADMISSION_FIELDS)
-            self.assertNotIn(field, module.REQUIRED_FIELDS)
-            self.assertNotIn(field, module.LEGACY_REQUIRED_FIELDS)
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            plan.write_text(self.admission_plan_text(), encoding="utf-8")
-            values = module.parse_manifest(plan)
-            self.assertTrue(module.has_admission_record(values))
-            records = module.validate_admission_record(values)
-            self.assertEqual([record["witness"] for record in records], [
-                "python3 tests/focused.py", "python3 tests/focused.py"
-            ])
 
-    def test_planlib_rejects_every_admission_mutation(self) -> None:
-        module = load_module(PLANLIB, "admission_mutation_planlib")
-        conditions = [
-            "Refuse a numbered plan without bounded feasibility evidence.",
-            "Bind every completion condition to one focused witness.",
-        ]
-        mutations = {
-            "unsupported purpose": {"plan_purpose": "plan_purpose: investigation\n"},
-            "placeholder purpose": {"plan_purpose": "plan_purpose: TBD\n"},
-            "unsupported evidence kind": {
-                "feasibility_evidence": (
-                    "feasibility_evidence:\n"
-                    '  - {"kind":"future_plan","evidence":"A separate plan will prove this."}\n'
-                )
-            },
-            "placeholder evidence": {
-                "feasibility_evidence": (
-                    'feasibility_evidence:\n  - {"kind":"existing_mechanism","evidence":"TBD"}\n'
-                )
-            },
-            "missing evidence": {"feasibility_evidence": "feasibility_evidence:\n  - none\n"},
-            "oversized evidence": {
-                "feasibility_evidence": (
-                    'feasibility_evidence:\n  - {"kind":"existing_mechanism","evidence":"%s"}\n'
-                    % ("e" * 401)
-                )
-            },
-            "placeholder condition": {
-                "completion_conditions": "completion_conditions:\n  - TODO\n"
-            },
-            "reordered witness map": {
-                "completion_witness_map": (
-                    "completion_witness_map:\n"
-                    + "".join(
-                        '  - {"condition_sha256":"%s","witness":"python3 tests/focused.py"}\n'
-                        % self.witness_digest(item)
-                        for item in reversed(conditions)
-                    )
-                )
-            },
-            "missing witness coverage": {
-                "completion_witness_map": (
-                    'completion_witness_map:\n  - {"condition_sha256":"%s","witness":"python3 tests/focused.py"}\n'
-                    % self.witness_digest(conditions[0])
-                )
-            },
-            "authoritative witness": {
-                "completion_witness_map": (
-                    "completion_witness_map:\n"
-                    + "".join(
-                        '  - {"condition_sha256":"%s","witness":"git diff --check"}\n'
-                        % self.witness_digest(item)
-                        for item in conditions
-                    )
-                )
-            },
-            "plan lifecycle only scope": {
-                "write_scope": "write_scope:\n  - docs/plan/active/900-record.md\n"
-            },
-            "placeholder scope": {"write_scope": "write_scope:\n  - TBD\n"},
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            for label, overrides in mutations.items():
-                with self.subTest(mutation=label):
-                    plan.write_text(self.admission_plan_text(**overrides), encoding="utf-8")
-                    values = module.parse_manifest(plan)
-                    with self.assertRaises(module.PlanError):
-                        module.validate_admission_record(values)
 
     def light_plan_text(self, **overrides: str) -> str:
         """Render one light Tier 1 plan manifest on the reduced admission set."""
@@ -870,73 +588,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             + "validation:\n  - git diff --check\n\n## Tasks\n"
         )
 
-    def test_planlib_admits_a_light_tier_one_plan_on_the_reduced_set(self) -> None:
-        module = load_module(PLANLIB, "light_admission_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            plan.write_text(self.light_plan_text(), encoding="utf-8")
-            values = module.parse_manifest(plan)
-            self.assertTrue(module.has_admission_record(values))
-            self.assertEqual(module.validate_admission_record(values), [])
 
-    def test_planlib_rejects_light_admission_mutations(self) -> None:
-        module = load_module(PLANLIB, "light_admission_mutation_planlib")
-        mutations = {
-            "tier two": {"implementation_tier": "implementation_tier: 2\n"},
-            "missing invariant": {"primary_invariant": "primary_invariant:\n"},
-            "placeholder invariant": {"primary_invariant": "primary_invariant: TBD\n"},
-            "evidence present": {
-                "feasibility_evidence": (
-                    "feasibility_evidence:\n"
-                    '  - {"kind":"existing_mechanism","evidence":"The loader already rejects it."}\n'
-                )
-            },
-            "conditions present": {
-                "completion_conditions": (
-                    "completion_conditions:\n  - The loader rejects the malformed value.\n"
-                )
-            },
-            "completion witness map present": {
-                "completion_witness_map": (
-                    'completion_witness_map:\n  - {"condition_sha256":"%s","witness":"python3 tests/focused.py"}\n'
-                    % self.witness_digest("The loader rejects the malformed value.")
-                )
-            },
-            "validation witness map present": {
-                "validation_witness_map": (
-                    'validation_witness_map:\n  - {"acceptance_sha256":"%s","stage":"focused","witness":"python3 tests/focused.py"}\n'
-                    % self.witness_digest("The loader rejects the malformed value.")
-                )
-            },
-            "validation witness schema present": {
-                "validation_witness_schema": "validation_witness_schema: 1\n"
-            },
-            "integration gates": {
-                "integration_gates": (
-                    "integration_gates:\n  - Merge after the companion plan checks.\n"
-                )
-            },
-            "zero acceptance items": {"acceptance": "acceptance:\n"},
-            "two acceptance items": {
-                "acceptance": (
-                    "acceptance:\n"
-                    "  - The loader rejects the malformed value.\n"
-                    "  - A second acceptance item.\n"
-                )
-            },
-            "missing focused validation": {"focused_validation": "focused_validation:\n"},
-            "plan lifecycle only scope": {
-                "write_scope": "write_scope:\n  - docs/plan/active/900-record.md\n"
-            },
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            for label, overrides in mutations.items():
-                with self.subTest(mutation=label):
-                    plan.write_text(self.light_plan_text(**overrides), encoding="utf-8")
-                    values = module.parse_manifest(plan)
-                    with self.assertRaises(module.PlanError):
-                        module.validate_admission_record(values)
 
     def tier_one_plan_text(self, acceptance: list[str]) -> str:
         """Render one admitted Tier 1 plan carrying the given acceptance items."""
@@ -947,49 +599,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
             acceptance=body if acceptance else "acceptance:\n",
         )
 
-    def test_new_tier_one_admission_requires_exactly_one_acceptance_item(self) -> None:
-        module = load_module(PLANLIB, "planlib_tier_one_admission")
-        cases = {
-            "zero items": [],
-            "two items": [
-                "Stop the indivisible work with its requirement intact.",
-                "Refuse a fabricated acceptance partition.",
-            ],
-            "three items": [
-                "Stop the indivisible work with its requirement intact.",
-                "Refuse a fabricated acceptance partition.",
-                "Preserve the stopped execution evidence.",
-            ],
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-
-            plan.write_text(
-                self.tier_one_plan_text(["Stop the indivisible work with its requirement intact."]),
-                encoding="utf-8",
-            )
-            values = module.parse_manifest(plan)
-            self.assertEqual(module.manifest_scalar(values, "implementation_tier"), "1")
-            module.validate_admission_record(values)
-
-            for label, acceptance in cases.items():
-                with self.subTest(case=label):
-                    plan.write_text(self.tier_one_plan_text(acceptance), encoding="utf-8")
-                    values = module.parse_manifest(plan)
-                    with self.assertRaises(module.PlanError) as raised:
-                        module.validate_admission_record(values)
-                    self.assertIn("exactly one acceptance item", str(raised.exception))
-
-            # A Tier 2 plan keeps several acceptance items.
-            plan.write_text(
-                self.admission_plan_text(
-                    implementation_tier="implementation_tier: 2\n",
-                    acceptance="acceptance:\n"
-                    + "".join(f"  - {item}\n" for item in cases["two items"]),
-                ),
-                encoding="utf-8",
-            )
-            module.validate_admission_record(module.parse_manifest(plan))
 
     def test_root_admission_applies_the_same_tier_one_acceptance_count(self) -> None:
         module = load_module(self.ROOT_POLICY, "root_policy_tier_one_admission")
@@ -1007,63 +616,39 @@ class PlanValidationCommandsTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     module.check_plan_admission("docs/plan/active/900-tier-one.md", values)
 
-    def test_historical_tier_one_plans_stay_readable_without_an_admission_record(self) -> None:
-        module = load_module(PLANLIB, "planlib_tier_one_historical")
-        with tempfile.TemporaryDirectory() as tmp:
-            legacy = Path(tmp) / "legacy.md"
-            legacy.write_text(
-                "status: checked\nimplementation_tier: 1\n"
-                "write_scope:\n  - scripts/tool.py\n"
-                "validation:\n  - git diff --check\n"
-                "acceptance:\n"
-                "  - Preserve the first pre-policy requirement.\n"
-                "  - Preserve the second pre-policy requirement.\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            values = module.parse_manifest(legacy)
-            self.assertFalse(module.has_admission_record(values))
-            self.assertEqual(len(values["acceptance"]), 2)
 
     def test_owner_return_conditions_refuse_ambiguous_sources(self) -> None:
+        # Stage D-5R B4 (#136): this test ran the generated lint's
+        # --print-owner-boundaries mode against the template
+        # preserved-plans specification. Both retired in B4; the
+        # definition block moved into the generated orchestration
+        # specification and the projection survives as
+        # plan_archive.owner_return_conditions, which the root checker
+        # consumes. The matrix now asserts the projection directly
+        # (ValueError, not a CLI exit status).
+        module = load_module(PLAN_ARCHIVE, "owner_return_projection")
         original = (
-            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
+            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
         ).read_text(encoding="utf-8")
         start = "<!-- owner-return-conditions:start -->"
         end = "<!-- owner-return-conditions:end -->"
         prefix, remainder = original.split(start, 1)
         definition, suffix = remainder.split(end, 1)
         block = start + definition + end
-        environment = dict(os.environ)
-        environment.pop("PYTHONDONTWRITEBYTECODE", None)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-            relative = ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
+            relative = ".project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
             source = root / relative
             source.parent.mkdir(parents=True)
             source.write_text(original, encoding="utf-8")
 
-            def project() -> subprocess.CompletedProcess:
-                return subprocess.run(
-                    [
-                        sys.executable, str(scripts / "lint-plan-docs.py"),
-                        "--print-owner-boundaries", relative,
-                        "--remove-active", "281",
-                    ],
-                    cwd=root, env=environment, capture_output=True, text=True,
-                )
-
-            before = self.snapshot_fixture(root)
-            accepted = project()
-            self.assertEqual(accepted.returncode, 0, accepted.stderr)
-            projection = json.loads(accepted.stdout)
+            projection = module.owner_return_conditions(root, relative)
             self.assertEqual(projection["source"], relative)
             self.assertEqual(
                 projection["source_digest"],
                 "sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest(),
             )
-            self.assertEqual(self.snapshot_fixture(root), before)
             conditions = projection["conditions"]
             first = conditions[0]
 
@@ -1096,11 +681,8 @@ class PlanValidationCommandsTest(unittest.TestCase):
             for case, text in cases.items():
                 with self.subTest(case=case):
                     source.write_text(text, encoding="utf-8")
-                    before = self.snapshot_fixture(root)
-                    refused = project()
-                    self.assertNotEqual(refused.returncode, 0)
-                    self.assertEqual(refused.stdout, "")
-                    self.assertEqual(self.snapshot_fixture(root), before)
+                    with self.assertRaises(ValueError):
+                        module.owner_return_conditions(root, relative)
 
     def test_owner_return_reference_requires_operative_section(self) -> None:
         source = "docs/agent/SPEC_PRESERVED_PLANS.md"
@@ -1160,39 +742,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
                 original + "\n" + heading + "\n-----\n", heading, "setext"
             )
 
-    def test_lint_keeps_pre_policy_plans_readable_and_checks_admission_on_demand(self) -> None:
-        lint = ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
-        with tempfile.TemporaryDirectory() as tmp:
-            legacy = Path(tmp) / "legacy.md"
-            legacy.write_text(
-                "status: backlog\nwrite_scope:\n  - scripts/tool.py\n"
-                "validation:\n  - git diff --check\n"
-                "acceptance:\n  - Preserve the pre-policy backlog plan.\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            refused = subprocess.run(
-                [sys.executable, str(lint), "--check-admission", str(legacy)],
-                capture_output=True, text=True,
-            )
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("plan_purpose", refused.stdout + refused.stderr)
-            admitted = Path(tmp) / "admitted.md"
-            admitted.write_text(self.admission_plan_text(), encoding="utf-8")
-            accepted = subprocess.run(
-                [sys.executable, str(lint), "--check-admission", str(admitted)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
 
-    def test_planlib_parses_optional_validation_authority_scope(self) -> None:
-        module = load_module(PLANLIB, "validation_authority_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            plan.write_text(
-                "validation_authority_scope:\n  - tools/\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(module.parse_manifest(plan)["validation_authority_scope"], ["tools/"])
 
     def test_validation_witness_map_binds_acceptance_to_earliest_declared_stage(self) -> None:
         module = load_module(PLANLIB, "validation_witness_planlib")
@@ -2457,244 +2007,21 @@ class PlanValidationCommandsTest(unittest.TestCase):
         self.assertNotIn('fixture_git "$update_source" add \\\n', script)
         self.assertIn('fixture_git "$update_source" add -- "$candidate_path"', script)
 
-    def test_planlib_parses_optional_replan_lineage_without_requiring_it(self) -> None:
-        module = load_module(PLANLIB, "replan_lineage_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / "plan.md"
-            plan.write_text(
-                "primary_invariant: preserve one invariant\n"
-                "replan_source: docs/plan/active/001-source.md\n"
-                "replan_contract: docs/plan/replanned/contracts/001-source.json\n"
-                "integration_gates:\n  - combined acceptance\n"
-                "successor_plans:\n  - docs/plan/active/002-successor.md\n"
-                "inherited_acceptance_digests:\n  - sha256:" + "a" * 64 + "\n"
-                "replan_reason_codes:\n  - multiple_independent_invariants\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            values = module.parse_manifest(plan)
-            self.assertEqual(values["primary_invariant"], "preserve one invariant")
-            self.assertEqual(values["integration_gates"], ["combined acceptance"])
-            self.assertEqual(
-                values["inherited_acceptance_digests"], ["sha256:" + "a" * 64]
-            )
-            legacy = Path(tmp) / "legacy.md"
-            legacy.write_text("status: in_progress\n\n## Tasks\n", encoding="utf-8")
-            legacy_values = module.parse_manifest(legacy)
-            self.assertEqual(legacy_values["replan_reason_codes"], [])
-            self.assertEqual(module.manifest_scalar(legacy_values, "primary_invariant"), "")
 
-    def test_active_predecessor_graph_requires_exact_checked_refresh(self) -> None:
-        module = load_module(PLANLIB, "active_predecessor_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            active = root / "docs/plan/active"
-            checked = root / "docs/plan/checked/2026/08/16-31"
-            active.mkdir(parents=True)
-            checked.mkdir(parents=True)
-            module.ROOT = root
-            module.PLAN = root / "docs/plan/plan.md"
-            module.CHECKED = root / "docs/plan/checked.md"
-            module.ACTIVE_DIR = active
-            first = "docs/plan/active/001-first.md"
-            second = "docs/plan/active/002-second.md"
-            (root / first).write_text("status: in_progress\n\n## Tasks\n", encoding="utf-8")
-            (root / second).write_text(
-                "status: deferred\n"
-                "predecessor_plans:\n"
-                f"  - {first}\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            module.PLAN.write_text(
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"001\t{first}\tin_progress\n"
-                f"002\t{second}\tdeferred\n",
-                encoding="utf-8",
-            )
-            module.CHECKED.write_text(
-                "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
-            )
-            module.validate_active_plan_predecessors()
 
-            (root / second).write_text(
-                (root / second).read_text(encoding="utf-8").replace(
-                    "status: deferred", "status: in_progress"
-                ),
-                encoding="utf-8",
-            )
-            module.PLAN.write_text(
-                module.PLAN.read_text(encoding="utf-8").replace(
-                    f"002\t{second}\tdeferred", f"002\t{second}\tin_progress"
-                ),
-                encoding="utf-8",
-            )
-            with self.assertRaises(module.PlanError):
-                module.check_active_mapping("002", second, "in_progress")
-            with self.assertRaises(module.PlanError):
-                module.validate_active_plan_predecessors()
 
-            checked_first = "docs/plan/checked/2026/08/16-31/001-first.md"
-            (root / checked_first).write_text(
-                "status: checked\n\n## Tasks\n", encoding="utf-8"
-            )
-            (root / first).unlink()
-            module.CHECKED.write_text(
-                "# Checked Plan Index\n\nid\tpath\n"
-                f"001\t{checked_first}\n",
-                encoding="utf-8",
-            )
-            module.PLAN.write_text(
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"002\t{second}\tdeferred\n",
-                encoding="utf-8",
-            )
-            (root / second).write_text(
-                "status: deferred\n"
-                "predecessor_plans:\n"
-                f"  - {first}\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            module.validate_active_plan_predecessors()
-            with self.assertRaises(module.PlanError):
-                module.require_predecessors_checked(root / second)
 
-            (root / second).write_text(
-                "status: in_progress\n"
-                "predecessor_plans:\n"
-                f"  - {checked_first}\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            module.PLAN.write_text(
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"002\t{second}\tin_progress\n",
-                encoding="utf-8",
-            )
-            module.require_predecessors_checked(root / second)
-            module.check_active_mapping("002", second, "in_progress")
-            module.validate_active_plan_predecessors()
-
-    def test_active_predecessors_reject_cycles_duplicates_and_cross_id_paths(self) -> None:
-        module = load_module(PLANLIB, "invalid_active_predecessor_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            active = root / "docs/plan/active"
-            active.mkdir(parents=True)
-            module.ROOT = root
-            module.PLAN = root / "docs/plan/plan.md"
-            module.CHECKED = root / "docs/plan/checked.md"
-            module.ACTIVE_DIR = active
-            first = "docs/plan/active/001-first.md"
-            second = "docs/plan/active/002-second.md"
-            module.PLAN.write_text(
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"001\t{first}\tdeferred\n"
-                f"002\t{second}\tdeferred\n",
-                encoding="utf-8",
-            )
-            module.CHECKED.write_text(
-                "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
-            )
-            (root / first).write_text(
-                "status: deferred\npredecessor_plans:\n"
-                f"  - {second}\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            (root / second).write_text(
-                "status: deferred\npredecessor_plans:\n"
-                f"  - {first}\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            with self.assertRaises(module.PlanError):
-                module.validate_active_plan_predecessors()
-
-            duplicate_values = {
-                "predecessor_plans": [first, first],
-            }
-            with self.assertRaises(module.PlanError):
-                module.validate_predecessor_list(duplicate_values, second)
-
-            wrong = "docs/plan/checked/2026/08/16-31/001-first.md"
-            module.CHECKED.write_text(
-                "# Checked Plan Index\n\nid\tpath\n"
-                f"999\t{wrong}\n",
-                encoding="utf-8",
-            )
-            (root / wrong).parent.mkdir(parents=True, exist_ok=True)
-            (root / wrong).write_text("status: checked\n", encoding="utf-8")
-            (root / second).write_text(
-                "status: in_progress\npredecessor_plans:\n"
-                f"  - {wrong}\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            module.PLAN.write_text(
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"002\t{second}\tin_progress\n",
-                encoding="utf-8",
-            )
-            with self.assertRaises(module.PlanError):
-                module.validate_active_plan_predecessors()
-
-    def test_successor_lineage_does_not_create_an_execution_dependency(self) -> None:
-        module = load_module(PLANLIB, "successor_lineage_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            active = root / "docs/plan/active"
-            active.mkdir(parents=True)
-            module.ROOT = root
-            module.PLAN = root / "docs/plan/plan.md"
-            module.CHECKED = root / "docs/plan/checked.md"
-            module.ACTIVE_DIR = active
-            plan = "docs/plan/active/001-first.md"
-            (root / plan).write_text(
-                "status: in_progress\n"
-                "successor_plans:\n"
-                "  - docs/plan/active/002-history.md\n\n## Tasks\n",
-                encoding="utf-8",
-            )
-            module.PLAN.write_text(
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"001\t{plan}\tin_progress\n",
-                encoding="utf-8",
-            )
-            module.CHECKED.write_text(
-                "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
-            )
-            module.validate_active_plan_predecessors()
-
-    def test_add_active_remains_a_pure_index_registration_operation(self) -> None:
-        module = load_module(PLANLIB, "add_active_index_planlib")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "docs/plan").mkdir(parents=True)
-            module.ROOT = root
-            module.PLAN = root / "docs/plan/plan.md"
-            module.CHECKED = root / "docs/plan/checked.md"
-            module.ACTIVE_DIR = root / "docs/plan/active"
-            module.add_active(
-                "006",
-                "docs/plan/active/006-promotion-index.md",
-            )
-            self.assertEqual(
-                module.read_active_rows(),
-                [
-                    (
-                        "006",
-                        "docs/plan/active/006-promotion-index.md",
-                        "in_progress",
-                    )
-                ],
-            )
 
     ACTIVE_INDEX_ROW = "281\tdocs/plan/active/281-example.md\tin_progress"
     ACTIVE_INDEX_EMPTY = "# Active Plan\n\nNo active development items.\n"
     ACTIVE_INDEX_POPULATED = f"# Active Plan\n\nid\tpath\tstatus\n{ACTIVE_INDEX_ROW}\n"
+    # Stage D-5R B4 (#136): the planlib and generated-restructure
+    # grammar readers retired with the template machinery; the root
+    # policy checker and the root restructuring tool (until B5) keep
+    # reading the one grammar.
     ACTIVE_INDEX_GRAMMAR_MODULES = (
-        ("planlib", PLANLIB),
         ("root policy", ROOT / "scripts/check-root-agent-policy.py"),
-        ("restructure", ROOT / "scripts/restructure-plan.py"),
-        (
-            "generated restructure",
-            ROOT / "template/.project-agent-workflow/scripts/restructure-plan.py",
-        ),
+        ("restructure", ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py"),
     )
 
     @classmethod
@@ -2832,280 +2159,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
         )
         return scripts
 
-    def load_generated_plan_module(self, root: Path, scripts: Path, name: str, module: str):
-        previous_cwd = Path.cwd()
-        saved = {key: sys.modules.pop(key, None) for key in ("planlib", "plan_validation_commands")}
-        os.chdir(root)
-        sys.path.insert(0, str(scripts))
-        try:
-            return load_module(scripts / name, module)
-        finally:
-            sys.path.remove(str(scripts))
-            os.chdir(previous_cwd)
-            for key, value in saved.items():
-                if value is None:
-                    sys.modules.pop(key, None)
-                else:
-                    sys.modules[key] = value
-
-    def test_generated_lifecycle_stops_before_mutating_a_malformed_index(self) -> None:
-        for case, text in self.rejected_active_indexes().items():
-            if not text:
-                continue
-            with self.subTest(rejected=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    scripts = self.build_generated_index_fixture(root, text)
-                    module = self.load_generated_plan_module(
-                        root, scripts, "planlib.py", "malformed_index_planlib"
-                    )
-                    plan = root / "docs/plan/active/281-example.md"
-                    before = (
-                        (root / "docs/plan/plan.md").read_bytes(),
-                        plan.read_bytes(),
-                        (root / "docs/plan/checked.md").read_bytes(),
-                    )
-                    operations = (
-                        lambda: module.read_active_rows(),
-                        lambda: module.add_active("282", "docs/plan/active/282-new.md"),
-                        lambda: module.remove_active("281"),
-                        lambda: module.set_active_status(
-                            "281",
-                            "docs/plan/active/281-example.md",
-                            "in_progress",
-                            "deferred",
-                        ),
-                        lambda: module.complete_transition(
-                            "281", "docs/plan/active/281-example.md", "in_progress"
-                        ),
-                        lambda: module.check_promotion(
-                            "282",
-                            "docs/plan/backlog/282-new.md",
-                            "docs/plan/active/282-new.md",
-                        ),
-                    )
-                    for operation in operations:
-                        with self.assertRaises(module.PlanError):
-                            operation()
-                    self.assertEqual(
-                        (
-                            (root / "docs/plan/plan.md").read_bytes(),
-                            plan.read_bytes(),
-                            (root / "docs/plan/checked.md").read_bytes(),
-                        ),
-                        before,
-                    )
-
-    def test_generated_lint_rejects_broken_index_identities(self) -> None:
-        missing_file = (
-            "# Active Plan\n\nid\tpath\tstatus\n"
-            "282\tdocs/plan/active/282-absent.md\tin_progress\n"
-        )
-        mismatched_status = (
-            "# Active Plan\n\nid\tpath\tstatus\n"
-            "281\tdocs/plan/active/281-example.md\tdeferred\n"
-        )
-        cases = {
-            "malformed document": self.ACTIVE_INDEX_POPULATED.replace("\t", "\\t"),
-            "missing plan file": missing_file,
-            "manifest status mismatch": mismatched_status,
-        }
-        for case, text in cases.items():
-            with self.subTest(rejected=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    scripts = self.build_generated_index_fixture(root, text)
-                    module = self.load_generated_plan_module(
-                        root, scripts, "lint-plan-docs.py", f"index_lint_{case.replace(' ', '_')}"
-                    )
-                    with self.assertRaises(SystemExit):
-                        module.lint_plan_index()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "index_lint_accepted"
-            )
-            module.lint_plan_index()
-
-    def test_generated_lint_treats_absent_plan_indexes_as_empty(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "index_lint_absent"
-            )
-            # Stage D-3 (#136) retired the shipped plan indexes, and the
-            # update validator classifies their deletion as safe, so the
-            # retained linter must treat an absent index as an empty one.
-            (root / "docs/plan/checked.md").unlink()
-            module.lint_checked_index()
-            module.lint_replanned_index()
-            (root / "docs/plan/plan.md").unlink()
-            module.lint_plan_index()
-            # A present index keeps full validation.
-            (root / "docs/plan/checked.md").write_text(
-                "not a checked index\n", encoding="utf-8"
-            )
-            with self.assertRaises(SystemExit):
-                module.lint_checked_index()
-
-    def test_generated_lint_rejects_duplicate_plan_ids(self) -> None:
-        def build(root: Path, extra_paths: list[str], module_name: str):
-            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-            for relative in extra_paths:
-                path = root / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("# Fixture plan\n\nstatus: backlog\n", encoding="utf-8")
-            return self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", module_name
-            )
-
-        legacy_paths = [
-            path
-            for pair in (
-                (
-                    "docs/plan/checked/2026/10/01-15/411-discover-read-only-capabilities-through-registry.md",
-                    "docs/plan/checked/2026/10/16-31/411-publish-advisory-python-scope-diagnostics.md",
-                ),
-                (
-                    "docs/plan/checked/2026/10/01-15/412-add-offline-read-only-evaluation-scoring.md",
-                    "docs/plan/checked/2026/10/16-31/412-correct-public-scope-diagnostic-runtime-boundary.md",
-                ),
-                (
-                    "docs/plan/checked/2026/10/01-15/413-connect-read-only-evaluation-runtime.md",
-                    "docs/plan/checked/2026/10/16-31/413-resolve-pr43-public-base-conflicts.md",
-                ),
-            )
-            for path in pair
-        ]
-        accepted = {
-            "baseline": [],
-            "legacy pairs": legacy_paths,
-            "one legacy file alone": legacy_paths[:1],
-            "replanned lineage record for an existing id": [
-                "docs/plan/replanned/2000/01/01-15/281-replanned-record.md"
-            ],
-        }
-        for case, extra in accepted.items():
-            with self.subTest(accepted=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    module = build(Path(tmp), extra, f"id_unique_ok_{case.replace(' ', '_')}")
-                    module.lint_plan_id_uniqueness()
-        rejected = {
-            "same id in backlog": ["docs/plan/backlog/281-other.md"],
-            "same id in checked archive": [
-                "docs/plan/checked/2027/01/01-15/281-archived.md"
-            ],
-            "third file for a legacy id": legacy_paths
-            + ["docs/plan/active/411-third.md"],
-            "substituted legacy path": [
-                legacy_paths[0],
-                "docs/plan/checked/2026/10/16-31/411-a-different-plan.md",
-            ],
-            "new duplicate pair in checked archive": [
-                "docs/plan/checked/2027/01/01-15/282-first.md",
-                "docs/plan/checked/2027/01/16-31/282-second.md",
-            ],
-        }
-        for case, extra in rejected.items():
-            with self.subTest(rejected=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    module = build(Path(tmp), extra, f"id_unique_ng_{case.replace(' ', '_')}")
-                    with self.assertRaises(SystemExit):
-                        module.lint_plan_id_uniqueness()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-
-            def run_flag() -> subprocess.CompletedProcess:
-                return subprocess.run(
-                    [
-                        sys.executable,
-                        str(scripts / "lint-plan-docs.py"),
-                        "--check-plan-id-uniqueness",
-                    ],
-                    cwd=root, capture_output=True, text=True,
-                )
-
-            accepted_run = run_flag()
-            self.assertEqual(accepted_run.returncode, 0, accepted_run.stderr)
-            duplicate = root / "docs/plan/backlog/281-other.md"
-            duplicate.parent.mkdir(parents=True, exist_ok=True)
-            duplicate.write_text("# Fixture plan\n\nstatus: backlog\n", encoding="utf-8")
-            refused_run = run_flag()
-            self.assertNotEqual(refused_run.returncode, 0)
-            self.assertIn("plan id 281 names multiple plan files", refused_run.stderr)
-
-    def test_generated_lint_accepts_exactly_one_replan_source_shape(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_index_fixture(
-                root,
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                "281\tdocs/plan/active/281-example.md\tin_progress\n",
-            )
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "replan_source_shape_lint"
-            )
-            values = {
-                "primary_invariant": "preserve the contracted lineage",
-                "replan_source": "",
-                "replan_sources": ["docs/plan/active/280-source.md"],
-                "replan_contract": "docs/plan/replanned/contracts/280-source.json",
-                "integration_gates": ["verify the inherited acceptance"],
-                "successor_plans": ["docs/plan/active/281-example.md"],
-                "inherited_acceptance_digests": ["sha256:" + "1" * 64],
-                "replan_reason_codes": [],
-            }
-            module.lint_replan_fields(
-                Path("docs/plan/active/281-example.md"), values, "in_progress"
-            )
-
-            legacy = dict(
-                values,
-                replan_source="docs/plan/replanned/2026/10/01-15/280-source.md",
-                replan_sources=[],
-            )
-            module.lint_replan_fields(
-                Path("docs/plan/replanned/2026/10/01-15/281-example.md"),
-                legacy,
-                "replanned",
-            )
-
-            ordinary = dict(
-                values,
-                primary_invariant="an ordinary plan invariant",
-                replan_source="",
-                replan_sources=[],
-                replan_contract="",
-                integration_gates=[],
-                successor_plans=[],
-                inherited_acceptance_digests=[],
-            )
-            module.lint_replan_fields(
-                Path("docs/plan/active/281-example.md"), ordinary, "in_progress"
-            )
-
-            rejected = (
-                dict(
-                    values,
-                    replan_source="docs/plan/active/280-source.md",
-                ),
-                dict(values, replan_sources=[]),
-                dict(values, replan_sources=["docs/plan/checked/280-source.md"]),
-            )
-            for candidate in rejected:
-                with self.subTest(candidate=candidate):
-                    with contextlib.redirect_stderr(io.StringIO()):
-                        with self.assertRaises(SystemExit):
-                            module.lint_replan_fields(
-                                Path("docs/plan/active/281-example.md"),
-                                candidate,
-                                "in_progress",
-                            )
-
     LINT_MANIFEST_READERS = {
         "manifest_scalar": "scalar",
         "manifest_joined": "scalar",
@@ -3197,37 +2250,7 @@ class PlanValidationCommandsTest(unittest.TestCase):
             self.assertTrue(derived, f"derived no {kind} manifest read from the generated lint")
         return reads
 
-    def test_generated_parser_preserves_every_field_the_generated_lint_reads(self) -> None:
-        """A field the lint reads through planlib but planlib drops reads as absent."""
 
-        module = load_module(PLANLIB, "manifest_read_coverage_planlib")
-        reads = self.generated_lint_manifest_reads()
-        self.assertLessEqual({"shelved_reason", "shelved_at"}, reads["scalar"])
-        text = "# Example\n\n" + "".join(
-            f"{key}: value-{key}\n" for key in sorted(reads["scalar"])
-        )
-        text += "".join(
-            f"{key}:\n  - value-{key}\n" for key in sorted(reads["list"])
-        )
-        values = module.parse_manifest_text(text + "\n## Tasks\n\n- [ ] work\n")
-        for key in sorted(reads["scalar"]):
-            with self.subTest(scalar=key):
-                self.assertEqual(f"value-{key}", module.manifest_scalar(values, key))
-        for key in sorted(reads["list"]):
-            with self.subTest(list=key):
-                self.assertEqual([f"value-{key}"], module.manifest_list(values, key))
-
-    def test_generated_parser_classifies_every_field_the_generated_lint_reads(self) -> None:
-        """Each read is preserved as the shape its reader expects, not as any value."""
-
-        module = load_module(PLANLIB, "manifest_read_shape_planlib")
-        reads = self.generated_lint_manifest_reads()
-        for key in sorted(reads["scalar"]):
-            with self.subTest(scalar=key):
-                self.assertIn(key, module.SCALAR_KEYS)
-        for key in sorted(reads["list"]):
-            with self.subTest(list=key):
-                self.assertIn(key, module.LIST_KEYS)
 
     PRE_VINTAGE_ARCHIVE = (
         "task_type: tooling\n"
@@ -3255,116 +2278,9 @@ class PlanValidationCommandsTest(unittest.TestCase):
         )
         return scripts, archive
 
-    def test_generated_lint_reads_an_archive_older_than_the_fields_it_requires(self) -> None:
-        """A record cannot supply review metadata its vintage never wrote."""
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts, archive = self.build_pre_vintage_archive(root, self.PRE_VINTAGE_ARCHIVE)
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "archive_vintage_accepted"
-            )
-            module.lint_manifest(archive)
 
-    def test_generated_lint_still_judges_archive_fields_that_are_present(self) -> None:
-        """Relaxing an absent field must not stop judging a field that is written."""
 
-        cases = {
-            "review_class": "review_class: D\n",
-            "human_design_required": "human_design_required: maybe\n",
-            "human_approval_status": "human_approval_status: later\n",
-            "status": "status: in_progress\n",
-        }
-        for field, line in cases.items():
-            with self.subTest(rejected=field), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                scripts, archive = self.build_pre_vintage_archive(
-                    root, line + self.PRE_VINTAGE_ARCHIVE
-                )
-                module = self.load_generated_plan_module(
-                    root, scripts, "lint-plan-docs.py", f"archive_vintage_{field}"
-                )
-                with self.assertRaises(SystemExit):
-                    module.lint_manifest(archive)
-
-    def test_generated_lint_refuses_an_archive_that_declares_a_field_but_leaves_it_empty(
-        self,
-    ) -> None:
-        """Declaring a field and leaving it blank is a defect, not an old vintage."""
-
-        for field in (
-            "status",
-            "review_class",
-            "human_design_required",
-            "human_approval_status",
-            "acceptance",
-        ):
-            with self.subTest(rejected=field), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                scripts, archive = self.build_pre_vintage_archive(
-                    root, f"{field}:\n" + self.PRE_VINTAGE_ARCHIVE
-                )
-                module = self.load_generated_plan_module(
-                    root, scripts, "lint-plan-docs.py", f"archive_empty_{field}"
-                )
-                with self.assertRaises(SystemExit):
-                    module.lint_manifest(archive)
-
-    def test_generated_lint_reads_a_status_less_archive_as_a_checked_predecessor(self) -> None:
-        """An archive older than the status field still satisfies a predecessor gate."""
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts, archive = self.build_pre_vintage_archive(root, self.PRE_VINTAGE_ARCHIVE)
-            module = self.load_generated_plan_module(
-                root, scripts, "planlib.py", "archive_vintage_predecessor"
-            )
-            self.assertEqual("checked", module.archived_status(archive))
-            open_plan = root / "docs/plan/active/281-example.md"
-            open_plan.write_text(
-                "# Example\n\nstatus: in_progress\npredecessor_plans:\n"
-                "  - docs/plan/checked/001-example.md\n\n## Tasks\n\n- [ ] work\n",
-                encoding="utf-8",
-            )
-            lint = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "archive_vintage_predecessor_lint"
-            )
-            lint.lint_manifest(archive)
-
-    def test_root_policy_rejects_broken_active_index_identities(self) -> None:
-        cases = {
-            "malformed document": self.ACTIVE_INDEX_POPULATED.replace("\t", "\\t"),
-            "missing plan file": (
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                "282\tdocs/plan/active/282-absent.md\tin_progress\n"
-            ),
-            "plan status mismatch": (
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                "281\tdocs/plan/active/281-example.md\tdeferred\n"
-            ),
-        }
-        for case, text in cases.items():
-            with self.subTest(rejected=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    self.build_generated_index_fixture(root, text)
-                    module = load_module(self.ROOT_POLICY, f"root_index_{case.replace(' ', '_')}")
-                    module.ROOT = root
-                    with self.assertRaises(SystemExit):
-                        module.check_active_plans()
-        for case, (text, _) in self.accepted_active_indexes().items():
-            with self.subTest(accepted=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    self.build_generated_index_fixture(root, text)
-                    (root / "docs/plan/active/282-second.md").write_text(
-                        "# Second\n\nstatus: ready_to_archive\n", encoding="utf-8"
-                    )
-                    module = load_module(
-                        self.ROOT_POLICY, f"root_index_ok_{case.replace(' ', '_')}"
-                    )
-                    module.ROOT = root
-                    module.check_active_plans()
 
     ROUTING_FIXTURE = ROOT / "tests/fixtures/agent-policy-routing/scenarios.json"
     ROUTING_PROTOCOL = ROOT / "tests/fixtures/agent-policy-routing/evaluation-protocol.md"
@@ -3400,9 +2316,16 @@ class PlanValidationCommandsTest(unittest.TestCase):
         }
         for relative in tuple(paths):
             if not relative.startswith("tests/"):
-                paths.add(
-                    "template/.project-agent-workflow/" + relative.removeprefix(".codex/")
-                )
+                # Stage D-5R B3 (#136) renamed the root canonical spec to
+                # SPEC_EXECUTION_STATE.md. Its generated counterpart was
+                # the preserved-plans specification until B4 retired
+                # that file and moved the owner-return definition into
+                # the generated orchestration specification, so the
+                # blanket prefix mapping needs the per-side name.
+                counterpart = relative.removeprefix(".codex/")
+                if counterpart == "docs/agent/SPEC_EXECUTION_STATE.md":
+                    counterpart = "docs/agent/SPEC_ORCHESTRATION.md"
+                paths.add("template/.project-agent-workflow/" + counterpart)
         for relative in paths:
             target = directory / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -4043,12 +2966,8 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def test_root_accepts_bounded_workflow_behavior_tests(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_behavior_tests")
         for command in (
-            "python3 tests/test-plan-restructure.py",
-            "python3 tests/test-plan-execution-state.py",
-            "python3 tests/test-sandboxed-plan-worker.py",
             "python3 tests/test-validation-tools.py",
             "python3 tests/test-verify-copier-update.py",
-            "python3 scripts/run-sandboxed-plan-worker.py self-test",
             "python3 scripts/check-copier-template.py",
             "tests/copier-update.sh --require-copier",
         ):
@@ -4458,6 +3377,12 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     self.assertTrue((ROOT / "template" / managed).is_file(), managed)
         # A verified legacy bridge also requires the managed counterpart of
         # every bridgeable alias to exist in the template (batch D3-B6).
+        # Stage D-5R B4 retired the lint/format plan-docs helpers from
+        # the template; their counterparts are the pinned era bytes, and
+        # a legacy bridge delegates to the adopting project's own era
+        # copy, so the era toolset also satisfies the existence rule
+        # (Amendment 11).
+        era_managed = ROOT / "tests/fixtures/execution-state-era/managed"
         legacy_tables = (
             module.LEGACY_PYTHON_SCRIPT_ARGUMENTS,
             module.LEGACY_SHELL_SCRIPT_ARGUMENTS,
@@ -4467,7 +3392,9 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             for legacy in table:
                 with self.subTest(legacy=legacy):
                     self.assertTrue(
-                        (template_scripts / Path(legacy).name).is_file(), legacy
+                        (template_scripts / Path(legacy).name).is_file()
+                        or (era_managed / Path(legacy).name).is_file(),
+                        legacy,
                     )
 
     def test_template_planning_docs_route_keeps_the_parent_required_specs(self) -> None:
@@ -4478,8 +3405,13 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         required = block.split("    required:\n", 1)[1].split("    conditional:", 1)[0]
         # Existing plan manifests enumerate the parent revision's required
         # specifications; the route must not retroactively require a spec
-        # they could not have listed (batch D3-B6).
-        self.assertIn("SPEC_PRESERVED_PLANS.md", required)
+        # they could not have listed (batch D3-B6). Stage D-5R B4 retired
+        # the preserved-plans specification itself, so the route no longer
+        # names it: update-time compatibility is carried by the update
+        # validator's content-classified deletion of that file and by
+        # era-pinned validation of historical manifests (Amendment 11,
+        # consultation 2026-12-12-stageD5-impl-b5-followthrough-r3 Q1).
+        self.assertNotIn("SPEC_PRESERVED_PLANS.md", required)
         self.assertNotIn("SPEC_WORK_LOG.md", required)
 
     def test_run_plan_rejects_checked_archive_before_execution(self) -> None:
@@ -4507,149 +3439,54 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             self.assertEqual(result.returncode, 1)
             self.assertIn("run-plan requires a numbered active plan path", result.stderr)
 
-    COMPLETION_PLAN = "docs/plan/active/900-example.md"
-    COMPLETION_SPEC = ".project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
-    COMPLETION_GATE_VARIANTS = (
-        {
-            "name": "root",
-            "source": "scripts",
-            "install": "scripts",
-            "linted": False,
-            "rejects_extra_arguments": False,
-            "ready_returncode": 1,
-            "ready_message": "cannot mark plan ready from status: ready_to_archive",
-        },
-        {
-            "name": "generated",
-            "source": "template/.project-agent-workflow/scripts",
-            "install": ".project-agent-workflow/scripts",
-            "linted": True,
-            "rejects_extra_arguments": True,
-            # The generated variant installs the template's own completer
-            # (restored by stage D-3 batch B5, #136), so its already-ready
-            # answer is the template completer's.
-            "ready_returncode": 0,
-            "ready_message": "plan is already ready_to_archive",
-        },
-    )
+    # Stage D-5R B4 (#136): the completion-gate variant machinery and
+    # its test family retired here. The family ran the template gate's
+    # plan branch, the completion/finalization transitions and the
+    # completion-evidence probe in generated fixtures; all three
+    # subjects retired in B4 (the gate survives slimmed, below). The
+    # generated-lint test family and the planlib-subject tests retired
+    # in the same batch: the lint and the library are deleted, the
+    # checked-index rules they shared survive in plan_archive with
+    # their own tests, and the root checker's admission tests cover
+    # the surviving admission path. (Dispositions per the 2026-12-12
+    # Codex consultation on B4 test dispositions.)
 
-    @classmethod
-    def completion_plan_text(
-        cls,
-        *,
-        status: str = "in_progress",
-        tasks: str = "- [x] Did the work.",
-        notes: str = "- Focused validation passed.",
-        summary: bool = True,
-    ) -> str:
-        summary_line = "checked_summary_ja: 例の作業を記録する。\n" if summary else ""
-        return (
-            "# Example\n\n"
-            f"status: {status}\n"
-            "task_types:\n  - planning_docs\n"
-            "review_class: B\n"
-            "human_design_required: no\n"
-            "human_approval_status: approved\n"
-            "write_scope:\n  - src/example.ts\n"
-            "context_files:\n  - AGENTS.md\n"
-            f"required_specs:\n  - {cls.COMPLETION_SPEC}\n"
-            "validation:\n  - git diff --check\n"
-            "acceptance:\n  - Record the example work.\n"
-            f"{summary_line}"
-            f"\n## Tasks\n\n{tasks}\n\n## Validation Notes\n\n{notes}\n"
-        )
+    def test_installed_gate_plans_only_bypasses_the_worktree_check(self) -> None:
+        """Pin the slimmed template gate's surviving contract.
 
-    @staticmethod
-    def lifecycle_script_bytes(variant: dict[str, object], name: str) -> bytes:
-        """Bytes for one script installed into a completion-gate fixture.
-
-        Each variant installs its own source's scripts: the generated
-        variant exercises the template's shipped completer/finalizer,
-        which stage D-3 batch B5 (#136) restored as the preserved-plan
-        transitions the completion gate directs to.
+        --plans-only is hook compatibility: it judges nothing and
+        passes even in a dirty worktree, while the default invocation
+        refuses a dirty worktree and passes a clean one.
         """
 
-        return (ROOT / str(variant["source"]) / name).read_bytes()
+        gate_source = (
+            ROOT / "template/.project-agent-workflow/scripts/check-agent-completion.sh"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            gate = repo / ".project-agent-workflow/scripts/check-agent-completion.sh"
+            gate.parent.mkdir(parents=True)
+            gate.write_bytes(gate_source.read_bytes())
+            gate.chmod(0o755)
+            (repo / "tracked.txt").write_text("clean\n", encoding="utf-8")
+            for args in (("init", "-q"), ("config", "user.email", "test@example.invalid"),
+                         ("config", "user.name", "Test"), ("add", "-A"),
+                         ("-c", "commit.gpgsign=false", "commit", "-qm", "install gate")):
+                subprocess.run(["git", *args], cwd=repo, check=True)
 
-    def build_completion_repo(
-        self,
-        repo: Path,
-        variant: dict[str, object],
-        *,
-        plan_status: str = "in_progress",
-        index_status: str | None = None,
-        plan_present: bool = True,
-        index_rows: bool = True,
-        index_text: str | None = None,
-        **plan_fields: object,
-    ) -> None:
-        """Install one completion gate with its plan lifecycle records."""
+            def run_gate(*argv: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    ["sh", str(gate), *argv],
+                    cwd=repo, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                )
 
-        install = repo / str(variant["install"])
-        install.mkdir(parents=True, exist_ok=True)
-        names = ["check-agent-completion.sh", "complete-plan.sh", "parallel-plan-state.py"]
-        if variant["linted"]:
-            names += ["lint-plan-docs.py", "planlib.py", "plan_validation_commands.py"]
-        if variant["name"] == "generated":
-            # The generated gate probes completion evidence through the
-            # surviving template probe (stage D-3 follow-up, #136); the root
-            # gate keeps using the retained root completer's read-only mode.
-            names += ["check-completion-evidence.sh"]
-        for name in names:
-            target = install / name
-            target.write_bytes(self.lifecycle_script_bytes(variant, name))
-            target.chmod(0o755)
-        if not variant["linted"]:
-            shared = repo / "template/.project-agent-workflow/scripts/planlib.py"
-            shared.parent.mkdir(parents=True, exist_ok=True)
-            shared.write_bytes(PLANLIB.read_bytes())
-        if variant["linted"]:
-            spec = repo / self.COMPLETION_SPEC
-            spec.parent.mkdir(parents=True, exist_ok=True)
-            spec.write_text("Generated plan workflow policy.\n", encoding="utf-8")
-            (spec.parent / "spec-index.yaml").write_text(
-                "version: 1\n\ntask_types:\n"
-                "  planning_docs:\n"
-                "    summary: Plan documents.\n"
-                f"    required:\n      - {self.COMPLETION_SPEC}\n",
-                encoding="utf-8",
-            )
-        # The completion gate consults the parallel group authority, which
-        # resolves enrolment from the repository, so the fixture is a Git repo.
-        if not (repo / ".git").exists():
-            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
-            subprocess.run(
-                ["git", "-C", str(repo), "config", "user.name", "Test"], check=True
-            )
-            subprocess.run(
-                ["git", "-C", str(repo), "config", "user.email", "test@example.invalid"],
-                check=True,
-            )
-        if plan_present:
-            plan = repo / self.COMPLETION_PLAN
-            plan.parent.mkdir(parents=True, exist_ok=True)
-            plan.write_text(
-                self.completion_plan_text(status=plan_status, **plan_fields),
-                encoding="utf-8",
-            )
-        index = repo / "docs/plan/plan.md"
-        index.parent.mkdir(parents=True, exist_ok=True)
-        if index_text is None:
-            index_text = (
-                "# Active Plan\n\nid\tpath\tstatus\n"
-                f"900\t{self.COMPLETION_PLAN}\t{index_status or plan_status}\n"
-                if index_rows
-                else "# Active Plan\n\nNo active development items.\n"
-            )
-        index.write_text(index_text, encoding="utf-8")
-        for args in (
-            ("init", "-q"),
-            ("config", "user.email", "test@example.invalid"),
-            ("config", "user.name", "Test"),
-            ("add", "-A"),
-            ("-c", "commit.gpgsign=false", "commit", "-qm", "install completion gate"),
-        ):
-            subprocess.run(["git", *args], cwd=repo, check=True)
+            self.assertEqual(run_gate().returncode, 0)
+            (repo / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+            refused = run_gate()
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("dirty worktree blocks completion report", refused.stderr)
+            self.assertEqual(run_gate("--plans-only").returncode, 0)
 
     @staticmethod
     def run_in_repo(repo: Path, *argv: str) -> subprocess.CompletedProcess:
@@ -4701,257 +3538,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             if not entry[0].startswith(".agent-artifacts/")
         )
 
-    def test_completion_gate_reports_a_completed_plan_without_mutation(self) -> None:
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            with self.subTest(gate=variant["name"]):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant)
-                    before = self.repository_state(repo)
-                    result = self.run_completion_gate(repo, variant)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stdout, "")
-                    self.assertIn(
-                        "completed plan is not marked ready: "
-                        f"{self.COMPLETION_PLAN} (status: in_progress)",
-                        result.stderr,
-                    )
-                    self.assertIn(
-                        f"Next: {variant['install']}/complete-plan.sh {self.COMPLETION_PLAN}",
-                        result.stderr,
-                    )
-                    if variant["name"] == "root":
-                        self.assertNotIn(".project-agent-workflow", result.stderr)
-                    self.assertNotIn("finalize-active-plan.sh", result.stderr)
-                    self.assertEqual(self.repository_state(repo), before)
-                    self.assertEqual(
-                        subprocess.run(
-                            ["git", "status", "--short"],
-                            cwd=repo,
-                            text=True,
-                            stdout=subprocess.PIPE,
-                            check=True,
-                        ).stdout,
-                        "",
-                    )
 
-    def test_completion_gate_stays_silent_for_incomplete_and_stopped_plans(self) -> None:
-        cases = {
-            "unchecked task": {"tasks": "- [ ] Still open."},
-            "mixed tasks": {"tasks": "- [x] Did the work.\n- [ ] Still open."},
-            "empty validation notes": {"notes": ""},
-            "pending validation notes": {"notes": "- Pending."},
-            "pending prefixed validation notes": {"notes": "- pending: implementation"},
-            "deferred plan": {"plan_status": "deferred"},
-            "replan required plan": {"plan_status": "replan_required"},
-            "index row is not in_progress": {
-                "plan_status": "in_progress",
-                "index_status": "deferred",
-            },
-            "plan file is not in_progress": {
-                "plan_status": "deferred",
-                "index_status": "in_progress",
-            },
-            "plan file is absent": {"plan_present": False},
-            "empty active index": {"index_rows": False},
-        }
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            for case, fields in cases.items():
-                with self.subTest(gate=variant["name"], silent=case):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        repo = Path(tmp)
-                        self.build_completion_repo(repo, variant, **fields)
-                        before = self.repository_state(repo)
-                        result = self.run_completion_gate(repo, variant)
-                        self.assertEqual(result.returncode, 0)
-                        self.assertEqual(result.stdout, "agent completion gate passed\n")
-                        self.assertEqual(result.stderr, "")
-                        self.assertEqual(self.repository_state(repo), before)
 
-    def test_completion_gate_preserves_its_existing_reports(self) -> None:
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            finalize = f"{variant['install']}/finalize-active-plan.sh"
-            with self.subTest(gate=variant["name"], report="ready to archive with evidence"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant, plan_status="ready_to_archive")
-                    before = self.repository_state(repo)
-                    result = self.run_completion_gate(repo, variant)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(
-                        "ready-to-archive plan blocks completion: "
-                        f"{self.COMPLETION_PLAN} (status: ready_to_archive)",
-                        result.stderr,
-                    )
-                    self.assertNotIn("Missing evidence", result.stderr)
-                    self.assertNotIn("complete-plan.sh", result.stderr)
-                    self.assertIn(f"Next: {finalize} {self.COMPLETION_PLAN}", result.stderr)
-                    self.assertEqual(self.repository_state(repo), before)
 
-            with self.subTest(gate=variant["name"], report="ready to archive without evidence"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(
-                        repo,
-                        variant,
-                        plan_status="ready_to_archive",
-                        summary=False,
-                        notes="",
-                    )
-                    result = self.run_completion_gate(repo, variant)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn("Missing evidence: checked_summary_ja", result.stderr)
-                    self.assertIn("Missing evidence: non-empty Validation Notes", result.stderr)
-                    self.assertIn(f"Next: {finalize} {self.COMPLETION_PLAN}", result.stderr)
 
-            with self.subTest(gate=variant["name"], report="dirty worktree"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant, tasks="- [ ] Still open.")
-                    (repo / "untracked.txt").write_text("generated\n", encoding="utf-8")
-                    result = self.run_completion_gate(repo, variant)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn("dirty worktree blocks completion report", result.stderr)
-                    plans_only = self.run_completion_gate(repo, variant, "--plans-only")
-                    self.assertEqual(plans_only.returncode, 0)
-                    self.assertEqual(plans_only.stdout, "agent completion gate passed\n")
 
-            with self.subTest(gate=variant["name"], report="completed plan before worktree"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant)
-                    (repo / "untracked.txt").write_text("generated\n", encoding="utf-8")
-                    result = self.run_completion_gate(repo, variant)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn("completed plan is not marked ready", result.stderr)
-                    self.assertNotIn("dirty worktree blocks completion report", result.stderr)
-                    plans_only = self.run_completion_gate(repo, variant, "--plans-only")
-                    self.assertEqual(plans_only.returncode, 1)
-                    self.assertIn("completed plan is not marked ready", plans_only.stderr)
-
-            with self.subTest(gate=variant["name"], report="unexpected argument"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant, tasks="- [ ] Still open.")
-                    result = self.run_completion_gate(repo, variant, "--plans-only", "extra")
-                    if variant["rejects_extra_arguments"]:
-                        self.assertEqual(result.returncode, 2)
-                        self.assertIn("Usage:", result.stderr)
-                    else:
-                        self.assertEqual(result.returncode, 0)
-                        self.assertEqual(result.stdout, "agent completion gate passed\n")
-
-    def test_generated_gate_refuses_a_missing_or_unusable_probe(self) -> None:
-        # Stage D-3 (#136) relocated the evidence probe out of the retired
-        # completer. Inside the branch that consults it (index row and plan
-        # file both in_progress) a missing or non-executable probe is a named
-        # blocking error, never "no evidence"; outside that branch the
-        # probe's absence changes nothing. The root gate is unchanged: its
-        # completer is retained, so only the generated variant has a probe.
-        variant = next(v for v in self.COMPLETION_GATE_VARIANTS if v["name"] == "generated")
-        probe = Path(str(variant["install"])) / "check-completion-evidence.sh"
-
-        def commit_removal(repo: Path) -> None:
-            for args in (
-                ("add", "-A"),
-                ("-c", "commit.gpgsign=false", "commit", "-qm", "remove the probe"),
-            ):
-                subprocess.run(["git", *args], cwd=repo, check=True)
-
-        for case, mutate in (
-            ("missing probe", lambda path: path.unlink()),
-            ("non-executable probe", lambda path: path.chmod(0o644)),
-        ):
-            with self.subTest(probe=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant)
-                    mutate(repo / probe)
-                    commit_removal(repo)
-                    result = self.run_completion_gate(repo, variant)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(
-                        "completion-evidence probe is missing or not executable",
-                        result.stderr,
-                    )
-                    self.assertIn("check-completion-evidence.sh", result.stderr)
-
-        with self.subTest(probe="missing probe without an in-progress row"):
-            with tempfile.TemporaryDirectory() as tmp:
-                repo = Path(tmp)
-                self.build_completion_repo(repo, variant, index_rows=False)
-                (repo / probe).unlink()
-                commit_removal(repo)
-                result = self.run_completion_gate(repo, variant)
-                self.assertEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "agent completion gate passed\n")
-                self.assertEqual(result.stderr, "")
-
-    def test_pending_verification_refuses_completion_and_finalization_without_effects(self) -> None:
-        # Completed checkboxes and a passing offline note cannot discharge an
-        # explicitly unassigned acceptance method, even after a forged ready status.
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            for operation in ("evidence", "complete", "finalize"):
-                with self.subTest(profile=variant["name"], operation=operation):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        repo = Path(tmp)
-                        self.build_completion_repo(
-                            repo, variant,
-                            plan_status="ready_to_archive" if operation == "finalize" else "in_progress",
-                            notes="- Partial offline state tests passed; whole acceptance remains unmet.",
-                        )
-                        plan = repo / self.COMPLETION_PLAN
-                        pending = json.dumps({
-                            "acceptance_sha256": self.witness_digest("Record the example work."),
-                            "reason": "Live acquisition and independent quality verification are not assigned.",
-                        })
-                        plan.write_text(plan.read_text().replace(
-                            "\n## Tasks", "\nvalidation_witness_schema: 1\nvalidation_witness_unassigned:\n  - " + pending + "\n\n## Tasks", 1
-                        ))
-                        finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
-                        (repo / finalizer).write_bytes(
-                            self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
-                        )
-                        (repo / "docs/plan/checked.md").write_text("# Checked Plan Index\n\nid\tpath\n")
-                        before = self.repository_state(repo)
-                        if operation == "finalize":
-                            result = self.run_in_repo(repo, str(finalizer), self.COMPLETION_PLAN)
-                        else:
-                            args = ("--check-completion-evidence",) if operation == "evidence" else ()
-                            result = self.run_completion_plan(repo, variant, *args, self.COMPLETION_PLAN)
-                        self.assertEqual(result.returncode, 1, result.stderr)
-                        self.assertIn("unassigned verification refuses", result.stderr)
-                        self.assertEqual(self.repository_state(repo), before)
-                        self.assertFalse((repo / "docs/plan/checked/2026").exists())
-                        self.assertFalse((repo / ".agent-artifacts").exists())
-
-    def test_legacy_evidence_probe_needs_no_pending_library_but_declarations_fail_closed(self) -> None:
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            for key in ("validation_witness_unassigned", "validation_witness_unassigned ",
-                        "\tvalidation_witness_unassigned", "\xa0validation_witness_unassigned"):
-                with self.subTest(profile=variant["name"], key=key):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        repo = Path(tmp)
-                        self.build_completion_repo(repo, variant)
-                        # Each variant's completer resolves its canonical
-                        # plan library from its own layout: the generated
-                        # completer (restored by stage D-3 batch B5, #136)
-                        # reads the installed library, the root completer
-                        # reads the template layout path.
-                        shared = repo / (".project-agent-workflow/scripts/planlib.py" if variant["linted"]
-                                         else "template/.project-agent-workflow/scripts/planlib.py")
-                        shared.unlink()  # The old minimal probe did not install this dependency.
-                        legacy = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
-                        self.assertEqual(legacy.returncode, 0, legacy.stderr)
-                        plan = repo / self.COMPLETION_PLAN
-                        plan.write_text(plan.read_text().replace(
-                            "\n## Tasks", "\n" + key + ":\n  - pending\n\n## Tasks", 1
-                        ))
-                        before = self.repository_state(repo)
-                        pending = self.run_completion_plan(repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN)
-                        self.assertEqual(pending.returncode, 1)
-                        self.assertIn("missing canonical plan verification authority", pending.stderr)
-                        self.assertEqual(self.repository_state(repo), before)
 
     def test_root_admission_refuses_unassigned_verification_before_acceptance(self) -> None:
         module = load_module(self.ROOT_POLICY, "root_pending_admission")
@@ -4978,205 +3569,15 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             module.check_plan_admission("docs/plan/backlog/900-example.md", values)
 
-    def test_completion_evidence_mode_reads_without_lifecycle_effects(self) -> None:
-        accepted = {
-            "checked tasks and settled notes": {},
-            "evidence complete while deferred": {"plan_status": "deferred"},
-        }
-        rejected = {
-            "unchecked task": {"tasks": "- [ ] Still open."},
-            "empty validation notes": {"notes": ""},
-            "pending validation notes": {"notes": "- Pending."},
-        }
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            for case, fields in {**accepted, **rejected}.items():
-                with self.subTest(mode=variant["name"], evidence=case):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        repo = Path(tmp)
-                        self.build_completion_repo(repo, variant, **fields)
-                        before = self.repository_state(repo)
-                        result = self.run_completion_plan(
-                            repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN
-                        )
-                        self.assertEqual(result.returncode, 0 if case in accepted else 1)
-                        self.assertEqual(result.stdout, "")
-                        self.assertEqual(result.stderr, "")
-                        self.assertEqual(self.repository_state(repo), before)
-                        self.assertFalse((repo / ".agent-artifacts").exists())
 
-            with self.subTest(mode=variant["name"], evidence="invalid invocation"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant)
-                    before = self.repository_state(repo)
-                    outside = self.run_completion_plan(
-                        repo, variant, "--check-completion-evidence", "docs/plan/backlog/900-example.md"
-                    )
-                    self.assertEqual(outside.returncode, 2)
-                    self.assertIn("expected active plan path", outside.stderr)
-                    missing = self.run_completion_plan(
-                        repo, variant, "--check-completion-evidence", "docs/plan/active/901-absent.md"
-                    )
-                    self.assertEqual(missing.returncode, 1)
-                    self.assertIn("missing plan: docs/plan/active/901-absent.md", missing.stderr)
-                    extra = self.run_completion_plan(
-                        repo, variant, "--check-completion-evidence", self.COMPLETION_PLAN, "extra"
-                    )
-                    self.assertEqual(extra.returncode, 2)
-                    self.assertIn("Usage:", extra.stderr)
-                    self.assertEqual(self.repository_state(repo), before)
-
-    def test_ordinary_completion_transition_stays_unchanged(self) -> None:
-        plan_path = self.COMPLETION_PLAN
-        rejected = {
-            "unchecked task": (
-                {"tasks": "- [ ] Still open."},
-                f"cannot mark plan ready: unchecked tasks remain in {plan_path}",
-            ),
-            "empty validation notes": (
-                {"notes": ""},
-                "cannot mark plan ready: Validation Notes are empty or pending in "
-                f"{plan_path}",
-            ),
-            "pending validation notes": (
-                {"notes": "- Pending."},
-                "cannot mark plan ready: Validation Notes are empty or pending in "
-                f"{plan_path}",
-            ),
-            "deferred plan": (
-                {"plan_status": "deferred"},
-                "cannot mark deferred plan ready",
-            ),
-            "replan required plan": (
-                {"plan_status": "replan_required"},
-                "cannot complete a plan that requires restructuring",
-            ),
-        }
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            for case, (fields, message) in rejected.items():
-                with self.subTest(transition=variant["name"], refused=case):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        repo = Path(tmp)
-                        self.build_completion_repo(repo, variant, **fields)
-                        plan = repo / self.COMPLETION_PLAN
-                        index = repo / "docs/plan/plan.md"
-                        before = (plan.read_bytes(), index.read_bytes())
-                        result = self.run_completion_plan(repo, variant, self.COMPLETION_PLAN)
-                        self.assertEqual(result.returncode, 1)
-                        self.assertIn(message, result.stderr)
-                        self.assertEqual((plan.read_bytes(), index.read_bytes()), before)
-
-            with self.subTest(transition=variant["name"], accepted="completed plan"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant)
-                    result = self.run_completion_plan(repo, variant, self.COMPLETION_PLAN)
-                    self.assertEqual(result.returncode, 0)
-                    self.assertEqual(result.stdout, f"{self.COMPLETION_PLAN}\n")
-                    self.assertIn(
-                        "status: ready_to_archive",
-                        (repo / self.COMPLETION_PLAN).read_text(encoding="utf-8"),
-                    )
-                    self.assertIn(
-                        f"900\t{self.COMPLETION_PLAN}\tready_to_archive",
-                        (repo / "docs/plan/plan.md").read_text(encoding="utf-8"),
-                    )
-                    gate = self.run_completion_gate(repo, variant, "--plans-only")
-                    self.assertEqual(gate.returncode, 1)
-                    self.assertIn("ready-to-archive plan blocks completion", gate.stderr)
-
-            with self.subTest(transition=variant["name"], refused="already ready to archive"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant, plan_status="ready_to_archive")
-                    result = self.run_completion_plan(repo, variant, self.COMPLETION_PLAN)
-                    self.assertEqual(result.returncode, variant["ready_returncode"])
-                    self.assertIn(str(variant["ready_message"]), result.stderr)
 
     UNADOPTED_ACTIVE_INDEXES = frozenset(
         {"blank file", "newline only", "content before the title", "leading blank line"}
     )
 
-    def test_completion_gate_rejects_a_malformed_active_index(self) -> None:
-        for case, malformed in self.rejected_active_indexes().items():
-            if not malformed:
-                continue
-            expected = (
-                "unadopted active plan index blocks completion"
-                if case in self.UNADOPTED_ACTIVE_INDEXES
-                else "malformed active plan index blocks completion"
-            )
-            for variant in self.COMPLETION_GATE_VARIANTS:
-                with self.subTest(gate=variant["name"], rejected=case):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        repo = Path(tmp)
-                        self.build_completion_repo(repo, variant, index_text=malformed)
-                        before = self.durable_state(repo)
-                        result = self.run_completion_gate(repo, variant, "--plans-only")
-                        self.assertEqual(result.returncode, 1)
-                        self.assertEqual(result.stdout, "")
-                        self.assertIn(expected, result.stderr)
-                        self.assertEqual(self.durable_state(repo), before)
 
-    def test_completion_stops_on_a_malformed_active_index(self) -> None:
-        malformed = self.ACTIVE_INDEX_POPULATED.replace("\t", "\\t")
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            with self.subTest(transition=variant["name"]):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(repo, variant, index_text=malformed)
-                    before = self.durable_state(repo)
-                    result = self.run_completion_plan(repo, variant, self.COMPLETION_PLAN)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn("active plan index", result.stderr)
-                    self.assertEqual(self.durable_state(repo), before)
 
-    def test_finalized_last_row_leaves_the_canonical_empty_index(self) -> None:
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            with self.subTest(finalization=variant["name"]):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(
-                        repo, variant, plan_status="ready_to_archive"
-                    )
-                    finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
-                    (repo / finalizer).write_bytes(
-                        self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
-                    )
-                    (repo / "docs/plan/checked.md").write_text(
-                        "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
-                    )
-                    result = self.run_in_repo(repo, str(finalizer), self.COMPLETION_PLAN)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(
-                        (repo / "docs/plan/plan.md").read_text(encoding="utf-8"),
-                        self.ACTIVE_INDEX_EMPTY,
-                    )
 
-    def test_finalization_stops_on_a_malformed_active_index(self) -> None:
-        malformed = self.ACTIVE_INDEX_POPULATED.replace("\t", "\\t")
-        for variant in self.COMPLETION_GATE_VARIANTS:
-            with self.subTest(finalization=variant["name"]):
-                with tempfile.TemporaryDirectory() as tmp:
-                    repo = Path(tmp)
-                    self.build_completion_repo(
-                        repo,
-                        variant,
-                        plan_status="ready_to_archive",
-                        index_text=malformed,
-                    )
-                    finalizer = Path(str(variant["install"])) / "finalize-active-plan.sh"
-                    (repo / finalizer).write_bytes(
-                        self.lifecycle_script_bytes(variant, "finalize-active-plan.sh")
-                    )
-                    (repo / "docs/plan/checked.md").write_text(
-                        "# Checked Plan Index\n\nid\tpath\n", encoding="utf-8"
-                    )
-                    before = self.durable_state(repo)
-                    result = self.run_in_repo(repo, str(finalizer), self.COMPLETION_PLAN)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn("active plan index", result.stderr)
-                    self.assertEqual(self.durable_state(repo), before)
 
     ROOT_PLAN_COMMAND_MODULE = ROOT / "scripts/plan_validation_commands.py"
     TEMPLATE_PLAN_COMMAND_MODULE = (
@@ -5232,12 +3633,15 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                 with self.assertRaises(module.ValidationCommandError):
                     module.parse_validation_command(command)
 
+    # Stage D-5R B4 (#136): the generated restructuring row retired
+    # with the template tool. The root row keeps the vintage matrix
+    # alive until the root tool retires in B5.
     RESTRUCTURE_MODULES = (
-        ("root", ROOT / "scripts/restructure-plan.py"),
-        (
-            "generated",
-            ROOT / "template/.project-agent-workflow/scripts/restructure-plan.py",
-        ),
+        # Stage D-5R B5 retired the root restructure tool; the vintage
+        # tests resolve historical archives, so they load the pinned
+        # era bytes (Amendment 11, consultation
+        # 2026-12-12-stageD5-impl-b5-followthrough-r2 Q1).
+        ("root", ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py"),
     )
 
     CHECKED_PATH = "docs/plan/checked/2026/07/01-15/001-example.md"
@@ -5370,25 +3774,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                 self.assertEqual(module.archived_closed_status(text, self.ACTIVE_PATH), "")
                 self.assertFalse(module.archive_is_closed(text, self.ACTIVE_PATH))
 
-    def test_the_closed_values_are_the_linter_set_without_the_open_statuses(self) -> None:
-        """A half-finalized archive stays a defect, so an open status is never closed."""
-
-        linter = (
-            ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
-        ).read_text(encoding="utf-8")
-        match = re.search(r"CLOSED_STATUS_VALUES = \{([^}]*)\}", linter)
-        self.assertIsNotNone(match)
-        linter_values = {
-            value.strip().strip('"') for value in match.group(1).split(",") if value.strip()
-        }
-        for name, source in self.RESTRUCTURE_MODULES:
-            with self.subTest(module=name):
-                module = load_module(source, f"restructure_values_{name}")
-                self.assertEqual(
-                    module.CLOSED_ARCHIVE_STATUS_VALUES,
-                    linter_values - module.ACTIVE_PLAN_STATUSES,
-                )
-                self.assertEqual(module.CLOSED_ARCHIVE_STATUS_VALUES, {"checked", "completed"})
 
 
     CHECKED_INDEX_HEADER = "# Checked Plan Index\n\nid\tpath\n"
@@ -5527,44 +3912,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     module.check_checked_index()
                     self.assertEqual(self.snapshot_fixture(root), before)
 
-    def test_generated_lint_shares_the_checked_index_rules(self) -> None:
-        for case, (rows, message) in self.rejected_checked_index_rows().items():
-            with self.subTest(rejected=case):
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    scripts = self.build_generated_index_fixture(
-                        root, self.ACTIVE_INDEX_POPULATED
-                    )
-                    index = self.build_checked_index_fixture(root)
-                    index.write_text(self.CHECKED_INDEX_HEADER + rows, encoding="utf-8")
-                    before = self.snapshot_fixture(root)
-                    module = self.load_generated_plan_module(
-                        root, scripts, "lint-plan-docs.py", f"gen_checked_{case.replace(' ', '_')}"
-                    )
-                    stderr = io.StringIO()
-                    with contextlib.redirect_stderr(stderr):
-                        with self.assertRaises(SystemExit):
-                            module.lint_checked_index()
-                    self.assertIn(message, stderr.getvalue())
-                    self.assertEqual(self.snapshot_fixture(root), before)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = self.build_generated_index_fixture(root, self.ACTIVE_INDEX_POPULATED)
-            index = self.build_checked_index_fixture(root)
-            index.write_text(
-                self.CHECKED_INDEX_HEADER + self.CHECKED_ARCHIVE_ROW, encoding="utf-8"
-            )
-            before = self.snapshot_fixture(root)
-            module = self.load_generated_plan_module(
-                root, scripts, "lint-plan-docs.py", "gen_checked_accepted"
-            )
-            module.lint_checked_index()
-            self.assertEqual(self.snapshot_fixture(root), before)
 
     def test_the_shared_check_reads_an_archive_older_than_todays_manifest(self) -> None:
         """The index relationship is judged; archive vintage is not re-linted."""
 
-        module = load_module(PLANLIB, "shared_checked_index_vintage")
+        module = load_module(PLAN_ARCHIVE, "shared_checked_index_vintage")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             index = self.build_checked_index_fixture(root)
@@ -5581,7 +3933,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             self.assertEqual(self.snapshot_fixture(root), before)
 
     def test_the_repository_checked_index_resolves_every_archived_plan(self) -> None:
-        module = load_module(PLANLIB, "repository_checked_index")
+        module = load_module(PLAN_ARCHIVE, "repository_checked_index")
         rows = module.validate_checked_index(ROOT)
         self.assertGreater(len(rows), 0)
         for plan_id, path in rows:
@@ -5589,7 +3941,13 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             self.assertTrue(Path(path).name.startswith(f"{plan_id}-"), path)
 
     def test_the_root_policy_run_carries_the_checked_index_call(self) -> None:
-        """The call must stay an unconditional statement on the ordinary path."""
+        """The call must stay an unconditional statement on the ordinary path.
+
+        Stage D-5 (#136): the former ordering clause against
+        check_active_plans() left with that call in B3; the surviving
+        invariant is that an ordinary root policy run validates the
+        checked archive index.
+        """
 
         tree = ast.parse(self.ROOT_POLICY.read_text(encoding="utf-8"))
         main = next(
@@ -5605,12 +3963,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             and isinstance(node.value.func, ast.Name)
         ]
         self.assertIn("check_checked_index", called)
-        self.assertLess(called.index("check_active_plans"), called.index("check_checked_index"))
 
     def test_a_relocated_archive_directory_is_refused(self) -> None:
         """A symlink at docs, docs/plan or checked/ moves the whole archive."""
 
-        module = load_module(PLANLIB, "relocated_checked_archive")
+        module = load_module(PLAN_ARCHIVE, "relocated_checked_archive")
         for relocated in ("docs", "docs/plan", "docs/plan/checked"):
             with self.subTest(relocated=relocated):
                 with tempfile.TemporaryDirectory() as tmp:
@@ -5655,256 +4012,11 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                 with self.assertRaises(module.PlanError):
                     module.validate_validation_witness_map({**base, **mutation})
 
-    def test_unassigned_lifecycle_refuses_before_plan_or_index_effects(self):
-        module = load_module(PLANLIB, "unassigned_lifecycle")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            module.ROOT = root
-            module.ACTIVE_DIR = root / "docs/plan/active"
-            module.BACKLOG_DIR = root / "docs/plan/backlog"
-            module.CHECKED_DIR = root / "docs/plan/checked"
-            module.SHELVED_DIR = root / "docs/plan/shelved"
-            module.PLAN = root / "docs/plan/plan.md"
-            module.BACKLOG_DIR.mkdir(parents=True)
-            module.ACTIVE_DIR.mkdir()
-            module.PLAN.write_text("# Active Plan\n\nNo active development items.\n", encoding="utf-8")
-            record = json.dumps({"acceptance_sha256": module.acceptance_digest("Keep approval unresolved."), "reason": "Authentic live approval has no assigned verification method."})
-            text = "status: backlog\nvalidation_witness_unassigned:\n  - " + record + "\n\n## Tasks\n"
-            source = module.BACKLOG_DIR / "991-unassigned.md"
-            source.write_text(text, encoding="utf-8")
-            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
-            operations = [
-                lambda: module.check_promotion("991", "docs/plan/backlog/991-unassigned.md", "docs/plan/active/991-unassigned.md"),
-                lambda: module.copy_with_status_exclusive("docs/plan/backlog/991-unassigned.md", "docs/plan/active/991-unassigned.md", "in_progress"),
-                lambda: module.require_predecessors_checked(source),
-                lambda: module.status_text(text, "in_progress"),
-                lambda: module.status_text(text, "checked"),
-            ]
-            for operation in operations:
-                with self.assertRaises(module.PlanError):
-                    operation()
-                self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
-            active = module.ACTIVE_DIR / source.name
-            active.write_text(text.replace("status: backlog", "status: in_progress"), encoding="utf-8")
-            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
-            with self.assertRaises(module.PlanError):
-                module.complete_transition("991", "docs/plan/active/991-unassigned.md", "in_progress")
-            with self.assertRaises(module.PlanError):
-                module.set_active_status("991", "docs/plan/active/991-unassigned.md", "in_progress", "ready_to_archive")
-            self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
 
-
-class PlanOverviewTest(unittest.TestCase):
-    """Behavioral tests for the read-only plan overview entrypoints."""
-
-    ROOT_ENTRYPOINT = ROOT / "scripts/render-plan-overview.py"
-    PLAN_MANIFEST = "status: {status}\nprimary_invariant: example\n"
-
-    def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temp.name)
-        for relative in ("docs/plan/active", "docs/plan/backlog", "docs/plan/checked/2026/01/01-15"):
-            (self.repository / relative).mkdir(parents=True)
-        self.planlib = load_module(PLANLIB, "plan_overview_reference_planlib")
-
-    def tearDown(self) -> None:
-        self.temp.cleanup()
-
-    def write(self, relative: str, content: str) -> Path:
-        path = self.repository / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        return path
-
-    def write_plan(self, relative: str, *, status: str, title: str = "Example plan") -> Path:
-        return self.write(relative, f"# {title}\n\n" + self.PLAN_MANIFEST.format(status=status))
-
-    def write_index(self, text: str) -> Path:
-        path = self.repository / "docs/plan/plan.md"
-        path.write_text(text, encoding="utf-8")
-        return path
-
-    def run_overview(self, *arguments: str, entrypoint: Path | None = None):
-        return subprocess.run(
-            [
-                sys.executable,
-                str(self.ROOT_ENTRYPOINT if entrypoint is None else entrypoint),
-                "--root",
-                str(self.repository),
-                *arguments,
-            ],
-            check=False,
-            text=True,
-            cwd=tempfile.gettempdir(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-    def snapshot(self) -> dict[str, bytes]:
-        return {
-            str(path.relative_to(self.repository)): path.read_bytes()
-            for path in sorted(self.repository.rglob("*"))
-            if path.is_file()
-        }
-
-    def planlib_accepts(self, text: str) -> bool:
-        try:
-            self.planlib.parse_active_index(text)
-        except self.planlib.ActiveIndexError:
-            return False
-        return True
-
-    def assert_refused(self, *arguments: str) -> None:
-        """Require the entrypoint to refuse without output or a rewrite."""
-
-        before = self.snapshot()
-        for entrypoint in (self.ROOT_ENTRYPOINT,):
-            with self.subTest(entrypoint=entrypoint.name):
-                result = self.run_overview(*arguments, entrypoint=entrypoint)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("plan overview failed", result.stderr)
-                self.assertEqual(result.stdout, "")
-        self.assertEqual(self.snapshot(), before)
-
-    def assert_accepted(self, *arguments: str) -> str:
-        before = self.snapshot()
-        outputs = set()
-        for entrypoint in (self.ROOT_ENTRYPOINT,):
-            with self.subTest(entrypoint=entrypoint.name):
-                result = self.run_overview(*arguments, entrypoint=entrypoint)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                outputs.add(result.stdout)
-        self.assertEqual(len(outputs), 1)
-        self.assertEqual(self.snapshot(), before)
-        return outputs.pop()
-
-    def populated_index(self) -> str:
-        self.write_plan("docs/plan/active/281-example.md", status="in_progress")
-        return "# Active Plan\n\nid\tpath\tstatus\n281\tdocs/plan/active/281-example.md\tin_progress\n"
-
-    def test_blank_active_index_is_refused(self) -> None:
-        self.write_index("")
-        self.assertFalse(self.planlib_accepts(""))
-        self.assert_refused("--json")
-
-    def test_empty_marker_with_trailing_content_is_refused(self) -> None:
-        text = "# Active Plan\n\nNo active development items.\nstray trailing content\n"
-        self.write_index(text)
-        self.assertFalse(self.planlib_accepts(text))
-        self.assert_refused("--json")
-
-    def test_missing_active_index_still_reports_no_active_rows(self) -> None:
-        self.write_plan("docs/plan/backlog/290-waiting.md", status="backlog")
-        self.assertFalse((self.repository / "docs/plan/plan.md").exists())
-        rows = json.loads(self.assert_accepted("--json"))
-        self.assertEqual([row["id"] for row in rows], ["290"])
-
-    def test_canonical_documents_agree_with_the_shared_parser(self) -> None:
-        accepted = {
-            "empty": "# Active Plan\n\nNo active development items.\n",
-            "populated": self.populated_index(),
-        }
-        for label, text in accepted.items():
-            with self.subTest(document=label):
-                self.write_index(text)
-                self.assertTrue(self.planlib_accepts(text))
-                self.assert_accepted("--json")
-
-    def test_malformed_documents_agree_with_the_shared_parser(self) -> None:
-        self.write_plan("docs/plan/active/281-example.md", status="in_progress")
-        row = "281\tdocs/plan/active/281-example.md\tin_progress"
-        rejected = {
-            "crlf": "# Active Plan\r\n\r\nNo active development items.\r\n",
-            "missing final newline": "# Active Plan\n\nNo active development items.",
-            "double final newline": "# Active Plan\n\nNo active development items.\n\n",
-            "header only": f"# Active Plan\n\n{self.planlib.ACTIVE_INDEX_HEADER}\n",
-            "missing blank line": f"# Active Plan\n{self.planlib.ACTIVE_INDEX_HEADER}\n{row}\n",
-            "duplicate id": f"# Active Plan\n\n{self.planlib.ACTIVE_INDEX_HEADER}\n{row}\n{row}\n",
-            "wrong id": (
-                f"# Active Plan\n\n{self.planlib.ACTIVE_INDEX_HEADER}\n"
-                "282\tdocs/plan/active/281-example.md\tin_progress\n"
-            ),
-            "invalid status": (
-                f"# Active Plan\n\n{self.planlib.ACTIVE_INDEX_HEADER}\n"
-                "281\tdocs/plan/active/281-example.md\tbacklog\n"
-            ),
-            "literal backslash-t": (
-                "# Active Plan\n\nid\\tpath\\tstatus\n"
-                "281\\tdocs/plan/active/281-example.md\\tin_progress\n"
-            ),
-            "unadopted prose": "Plans we are working on right now.\n",
-            "trailing row content": (
-                f"# Active Plan\n\n{self.planlib.ACTIVE_INDEX_HEADER}\n{row}\nstray note\n"
-            ),
-        }
-        for label, text in rejected.items():
-            with self.subTest(document=label):
-                self.write_index(text)
-                self.assertFalse(self.planlib_accepts(text), label)
-                self.assert_refused("--json")
-
-    def test_index_status_disagreement_is_refused(self) -> None:
-        self.write_plan("docs/plan/active/281-example.md", status="deferred")
-        self.write_index(
-            "# Active Plan\n\nid\tpath\tstatus\n281\tdocs/plan/active/281-example.md\tin_progress\n"
-        )
-        self.assert_refused("--json")
-
-    def test_index_row_without_its_plan_file_is_refused(self) -> None:
-        self.write_index(
-            "# Active Plan\n\nid\tpath\tstatus\n281\tdocs/plan/active/281-example.md\tin_progress\n"
-        )
-        self.assert_refused("--json")
-
-    def test_missing_requested_id_is_refused(self) -> None:
-        self.write_index("# Active Plan\n\nNo active development items.\n")
-        self.assert_refused("--json", "299")
-
-    def test_duplicate_lifecycle_files_for_one_id_are_refused(self) -> None:
-        self.write_index("# Active Plan\n\nNo active development items.\n")
-        self.write_plan("docs/plan/backlog/290-waiting.md", status="backlog")
-        self.write_plan("docs/plan/checked/2026/01/01-15/290-waiting.md", status="checked")
-        self.assert_refused("--json", "290")
-
-    def test_archived_and_shelved_ids_resolve(self) -> None:
-        self.write_index("# Active Plan\n\nNo active development items.\n")
-        self.write_plan("docs/plan/checked/2026/01/01-15/291-done.md", status="checked")
-        self.write_plan("docs/plan/replanned/2026/01/01-15/292-replaced.md", status="replanned")
-        self.write_plan("docs/plan/shelved/293-shelved.md", status="shelved")
-        rows = json.loads(self.assert_accepted("--json", "291", "292", "293"))
-        self.assertEqual(
-            [(row["id"], row["status"]) for row in rows],
-            [("291", "checked"), ("292", "replanned"), ("293", "shelved")],
-        )
-
-    def test_empty_backlog_renders_an_empty_table(self) -> None:
-        self.write_index("# Active Plan\n\nNo active development items.\n")
-        rendered = self.assert_accepted("--relative-to", "docs/plan/backlog/README.md")
-        self.assertEqual(rendered, "| id | status | title | path |\n| --- | --- | --- | --- |\n")
-
-    def test_markdown_links_stay_relative_to_the_report_path(self) -> None:
-        self.write_index(self.populated_index())
-        self.write_plan("docs/plan/backlog/290-waiting.md", status="backlog", title="Waiting plan")
-        rendered = self.assert_accepted("--relative-to", "docs/plan/backlog/README.md")
-        self.assertIn("[290](290-waiting.md)", rendered)
-        rendered_from_root = self.assert_accepted("--relative-to", "README.md")
-        self.assertIn("[290](docs/plan/backlog/290-waiting.md)", rendered_from_root)
-
-    def test_active_row_is_resolved_for_a_requested_id(self) -> None:
-        self.write_index(self.populated_index())
-        rows = json.loads(self.assert_accepted("--json", "281"))
-        self.assertEqual(
-            [(row["id"], row["status"], row["path"]) for row in rows],
-            [("281", "in_progress", "docs/plan/active/281-example.md")],
-        )
-
-    def test_the_overview_no_longer_carries_its_own_index_grammar(self) -> None:
-        source = (ROOT / "scripts/project_workflow/plan_overview.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("No active development items.", source)
-        self.assertIn("planlib", source)
-
-
-if __name__ == "__main__":
-    unittest.main()
+# PlanOverviewTest retired in B4 (stage D-5, Amendment 4 addendum 3):
+# the overview entrypoints (scripts/render-plan-overview.py and
+# scripts/project_workflow/plan_overview.py) retire in B4, pulled
+# forward from B5 because the tool loads the active-index grammar
+# from the template planlib that B4 deletes. Its subject — a live
+# overview of the plan indexes — ceased when the root index closed
+# in B3; the root checker keeps enforcing that closure.

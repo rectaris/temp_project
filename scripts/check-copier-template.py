@@ -176,7 +176,6 @@ def require_evidence_synthesizer() -> None:
 def require_orchestration_policy_markers() -> None:
     template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md").lower()
     template_agents = read("template/.project-agent-workflow/AGENTS.md.jinja").lower()
-    template_plan_workflow = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md").lower()
     root_orchestration = read("references/orchestration.md").lower()
     shared_markers = (
         "per-task user instruction",
@@ -285,7 +284,9 @@ def require_orchestration_policy_markers() -> None:
         "role",
         "scope",
         "acceptance",
-        "run-sandboxed-plan-worker.py",
+        # Stage D-5R B7: the generated AGENTS worker bullet retired with
+        # the template plan machinery (the worker no longer ships), so
+        # its "run-sandboxed-plan-worker.py" presence marker retires too.
         "read-only",
         "diagnosis_required",
         "confirmed",
@@ -312,39 +313,9 @@ def require_orchestration_policy_markers() -> None:
     ):
         if marker not in template_agents:
             fail(f"template managed AGENTS missing marker: {marker}")
-    for marker in (
-        "repair_required",
-        "diagnosis_required",
-        "failed-operation digest",
-        "observed exit status",
-        "confirmed",
-        "inconclusive",
-        "disputed",
-        "independently repairable defect",
-        "bounded write and validation scope",
-        "source-plan scope",
-        "validation authority",
-        "invariant boundaries",
-        "source acceptance",
-        "external-effect authority",
-        "separate bounded repair plan",
-        "never reopen a `repair_required` execution run",
-        "fresh plan digest",
-        "security-boundary",
-        "plan admission contract",
-        "plan_purpose",
-        "feasibility_evidence",
-        "completion_conditions",
-        "completion_witness_map",
-        "reproduced_defect",
-        "existing_mechanism",
-        "bounded_prototype",
-        "mechanical_transformation",
-        "independent_review_limit` is two",
-        "owner_continuation_authorization",
-    ):
-        if marker not in template_plan_workflow:
-            fail(f"template SPEC_PRESERVED_PLANS missing independent-repair marker: {marker}")
+    # The independent-repair marker set was asserted against the template
+    # preserved-plans specification, which retired with the template plan
+    # machinery in stage D-5R B4; the assertion retires with its subject.
     for marker in (
         "per-task user instruction",
         "without waiting for a per-task user instruction",
@@ -652,12 +623,9 @@ def require_orchestration_policy_markers() -> None:
         }
     ):
         fail("worker-contract integration evidence fixture bindings differ")
-    current_runner_digest = hashlib.sha256(
-        (ROOT / "scripts/run-sandboxed-plan-worker.py").read_bytes()
-    ).hexdigest()
-    current_template_runner_digest = hashlib.sha256(
-        (ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py").read_bytes()
-    ).hexdigest()
+    # Stage D-5R B5: both sandboxed worker copies retired, so the
+    # evidence bindings below verify the historical record only (the
+    # implementation commit's blobs); no live runner identity remains.
     implementation_commit = evidence.get("implementation_commit")
     if not isinstance(implementation_commit, str) or re.fullmatch(r"[0-9a-f]{40}", implementation_commit) is None:
         fail("worker-contract integration evidence implementation commit is invalid")
@@ -680,7 +648,6 @@ def require_orchestration_policy_markers() -> None:
         evidence.get("runner_sha256") != committed_digests[0]
         or evidence.get("template_runner_sha256") != committed_digests[1]
         or committed_digests[0] != committed_digests[1]
-        or current_runner_digest != current_template_runner_digest
     ):
         fail("worker-contract integration evidence runner bindings differ")
     expected_ids = [case["id"] for case in scenario_cases] + [
@@ -1278,7 +1245,25 @@ def require_decision_reuse_alignment() -> None:
         ),
     )
     for root_path, template_path in pairs:
-        if read(root_path) != normalized_template_core(template_path):
+        template_text = normalized_template_core(template_path)
+        if root_path.endswith("references/implementation-preflight.md"):
+            # The two sides name different canonical owner-return
+            # sources: root renamed its source in stage D-5R B3, and
+            # the generated side's definition moved into its
+            # orchestration specification when the preserved-plans
+            # specification retired in B4. Map the generated names onto
+            # the root name: the orchestration name for the moved route.
+            # (The retired name's remaining prose mentions were
+            # repointed to the same homes in B7, so no retired-name
+            # mapping remains.)
+            template_text = template_text.replace(
+                "docs/agent/SPEC_ORCHESTRATION.md",
+                "docs/agent/SPEC_EXECUTION_STATE.md",
+            ).replace(
+                "`SPEC_ORCHESTRATION.md`",
+                "`SPEC_EXECUTION_STATE.md`",
+            )
+        if read(root_path) != template_text:
             fail(f"decision-reuse root/template files differ: {root_path} != {template_path}")
 
     # The generated skills must carry the routed instruction itself, as whole
@@ -1486,12 +1471,6 @@ def require_parent_worktree_alignment() -> None:
     )
     if root_boundary != template_boundary:
         fail("root and generated task-worktree security boundaries differ")
-    root_group = ROOT / "scripts/parallel-plan-state.py"
-    template_group = ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py"
-    if root_group.read_bytes() != template_group.read_bytes():
-        fail("root and generated parallel-session authority differ")
-    if (root_group.stat().st_mode & 0o777) != (template_group.stat().st_mode & 0o777):
-        fail("root and generated parallel-session authority modes differ")
     root_cli = ROOT / "scripts/manage-task-worktrees.py"
     template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"
     if root_cli.read_bytes() != template_cli.read_bytes():
@@ -1653,34 +1632,20 @@ def require_shared_human_report_boundary() -> None:
             fail(f"generated human report CLI missing shared-report marker: {marker}")
 
 
-PLAN_WORKFLOW_ALIGNED_SECTIONS = (
-    "Bounded Descope",
-    "Review-Finding Budgets",
-    "Successor Backlog Deferral",
-    "Owner-approved development boundaries",
-    "Maintaining pinned controls for an owner-approved caller audit",
-    "Parent-held accepted Git inputs",
-)
 
 PLAN_ADMISSION_CONSTANT_SOURCES = (
-    "template/.project-agent-workflow/scripts/planlib.py",
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "scripts/project_workflow/plan_authoring.py",
     "scripts/check-root-agent-policy.py",
-    "scripts/restructure-plan.py",
 )
 
+# Stage D-5R B4/B5: the template planlib, both restructuring tools and
+# the template gate's plan branch retired with the plan machinery, so
+# they no longer embed or enforce the shared grammar.
 ACTIVE_INDEX_GRAMMAR_SOURCES = (
-    "template/.project-agent-workflow/scripts/planlib.py",
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "scripts/project_workflow/plan_authoring.py",
-    "template/.project-agent-workflow/scripts/restructure-plan.py",
     "scripts/check-root-agent-policy.py",
-    "scripts/restructure-plan.py",
-    "scripts/complete-plan.sh",
-    "scripts/finalize-active-plan.sh",
-    "scripts/check-agent-completion.sh",
-    "template/.project-agent-workflow/scripts/check-agent-completion.sh",
     "scripts/validate-changes.py",
     "template/.project-agent-workflow/scripts/validate-changes.py",
 )
@@ -1712,17 +1677,8 @@ def require_active_index_grammar_alignment() -> None:
     ):
         if marker not in grammar:
             fail(f"active plan index grammar missing marker: {marker}")
-    lint = read("template/.project-agent-workflow/scripts/lint-plan-docs.py")
-    for marker in ("planlib.parse_active_index", "planlib.ActiveIndexError"):
-        if marker not in lint:
-            fail(f"generated plan lint must reject a malformed active index: {marker}")
     for source in (
-        "template/.project-agent-workflow/scripts/planlib.py",
         "scripts/check-root-agent-policy.py",
-        "scripts/complete-plan.sh",
-        "scripts/finalize-active-plan.sh",
-        "scripts/check-agent-completion.sh",
-        "template/.project-agent-workflow/scripts/check-agent-completion.sh",
         "scripts/validate-changes.py",
         "template/.project-agent-workflow/scripts/validate-changes.py",
     ):
@@ -1771,22 +1727,6 @@ def plan_workflow_section(text: str, heading: str, source: str) -> str:
     return text[body_start:body_end]
 
 
-def require_plan_workflow_alignment() -> None:
-    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
-    template_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
-    for heading in PLAN_WORKFLOW_ALIGNED_SECTIONS:
-        root_section = plan_workflow_section(root_spec, heading, "root plan-workflow specification")
-        template_section = plan_workflow_section(
-            template_spec, heading, "generated plan-workflow specification"
-        )
-        expected = root_section.replace(
-            "`scripts/", "`.project-agent-workflow/scripts/"
-        )
-        expected = re.sub(r"`docs/agent/(?!delegation-policy\.json`)", "`.project-agent-workflow/docs/agent/", expected)
-        if template_section != expected:
-            fail(f"root and generated {heading} policy differ beyond command paths")
-
-
 def plan_admission_constants(text: str, source: str) -> str:
     matches = re.findall(
         r"^PLAN_PURPOSE_VALUES = \{.*?^ADMISSION_LIFECYCLE_PREFIXES = \(.*?^\)\n",
@@ -1806,13 +1746,15 @@ def require_plan_admission_alignment() -> None:
     if len(set(blocks.values())) != 1:
         fail("plan admission constants differ across the enforcing commands")
     reference = read(PLAN_ADMISSION_CONSTANT_SOURCES[0])
+    # Stage D-5R B4: validate_admission_record and
+    # product_changing_write_scope lived only in the retired template
+    # planlib; their marker assertions retire with it. The admission
+    # constant names survive in the authoring library.
     for marker in (
         '"plan_purpose"',
         '"feasibility_evidence"',
         '"completion_conditions"',
         '"completion_witness_map"',
-        "def validate_admission_record",
-        "def product_changing_write_scope",
     ):
         if marker not in reference:
             fail(f"generated plan library missing admission marker: {marker}")
@@ -1824,26 +1766,8 @@ def require_plan_admission_alignment() -> None:
     ):
         if marker not in root_policy:
             fail(f"root plan policy missing admission marker: {marker}")
-    lint = read("template/.project-agent-workflow/scripts/lint-plan-docs.py")
-    for marker in ("--check-admission", "--render-admission"):
-        if marker not in lint:
-            fail(f"generated plan lint missing admission option: {marker}")
-    restructure = read("scripts/restructure-plan.py")
-    for marker in (
-        "OWNER_CONTINUATION_SCHEMA_VERSIONS = {4}",
-        "OWNER_CONTINUATION_AUTHORIZATION_MAX_BYTES = 400",
-        "def validate_owner_continuation_authorization",
-        "def validate_created_plan_admission",
-        "RECONSTRUCTION_SCHEMA_VERSIONS = {1, 3, 4}",
-    ):
-        if marker not in restructure:
-            fail(f"plan restructuring missing schema-4 admission marker: {marker}")
-    for source in (
-        "scripts/execution-state-core.py",
-        "scripts/run-sandboxed-plan-worker.py",
-    ):
-        if "INDEPENDENT_REVIEW_LIMIT = 2" not in read(source):
-            fail(f"{source} must fix the run-wide independent review limit at two")
+    if "INDEPENDENT_REVIEW_LIMIT = 2" not in read("scripts/execution-state-core.py"):
+        fail("scripts/execution-state-core.py must fix the run-wide independent review limit at two")
     ledger = read("scripts/execution-state-core.py")
     for marker in (
         "MAX_CORRECTIONS = INDEPENDENT_REVIEW_LIMIT - 1",
@@ -1853,14 +1777,7 @@ def require_plan_admission_alignment() -> None:
     ):
         if marker not in ledger:
             fail(f"plan execution ledger must derive its budget from the review limit: {marker}")
-    if "MAX_CORRECTION_ROUNDS = INDEPENDENT_REVIEW_LIMIT - 1" not in read(
-        "scripts/run-sandboxed-plan-worker.py"
-    ):
-        fail("sandboxed plan worker must derive its correction budget from the review limit")
     # These finite constants verify historical schemas, not prospective ceilings.
-    prospective = read("template/.project-agent-workflow/scripts/plan-execution-state.py")
-    if read("scripts/plan-execution-state.py") != prospective:
-        fail("execution controller root/template scripts differ")
     prospective_core = read("template/.project-agent-workflow/scripts/execution-state-core.py")
     if ledger != prospective_core:
         fail("execution state core root/template scripts differ")
@@ -1881,100 +1798,15 @@ def require_plan_admission_alignment() -> None:
         fail("generated execution policy must carry no foreign owner authorization or history")
 
 
-def require_sandboxed_plan_worker_alignment() -> None:
-    root_runner = read("scripts/run-sandboxed-plan-worker.py")
-    template_runner = read("template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
-    if root_runner != template_runner:
-        fail("sandboxed plan worker root/template scripts differ")
-    root_mode = os.stat(ROOT / "scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
-    template_mode = os.stat(ROOT / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py").st_mode & 0o777
-    if root_mode != template_mode:
-        fail("sandboxed plan worker root/template script modes differ")
-    if root_mode & 0o111 == 0:
-        fail("sandboxed plan worker scripts must be executable")
-    copier_plan_alignment.require_plan_restructuring_alignment(ROOT, fail)
+def require_plan_library_alignment() -> None:
+    # Stage D-5R B5: the sandboxed plan worker and the restructuring
+    # tool retired; the surviving plan libraries keep their strict
+    # root/template correspondence here.
     copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
     copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
-    for marker in (
-        'DEFAULT_CODEX_MODEL = "gpt-5.6-terra"',
-        'DEFAULT_CODEX_REASONING = "medium"',
-        'DEFAULT_FALLBACK_CODEX_MODEL = "gpt-5.6-luna"',
-        'DEFAULT_FALLBACK_CODEX_REASONING = "max"',
-        "def classify_codex_unavailability",
-        'label="fallback"',
-        '"attempts"',
-        '"selected_attempt"',
-        '"fallback_reason"',
-        '"--fallback-codex-model"',
-        '"--fallback-codex-reasoning-effort"',
-        '"--no-model-fallback"',
-        "def select_plan_writable_profile",
-        "implementation_risk",
-        "implementation_ambiguity",
-        "WRITABLE_SOL_MODEL",
-        "AVAILABILITY_STATE_MAX_BYTES",
-        "def open_availability_state",
-        '"--availability-state"',
-        '"--orchestration-run-id"',
-        '"telemetry"',
-        '"skipped_known_unavailable_starts"',
-        "def correct_worker",
-        "def verify_candidate_manifest",
-        '"correct"',
-        "MAX_CORRECTION_ROUNDS",
-        '"correction_lineage"',
-        "def validate_candidate",
-        "def open_lifecycle_state",
-        '"--lifecycle-state"',
-        "VALIDATION_AUTHORITY_SCOPE",
-        '"authoritative_passed"',
-        '"apply requires exactly one successful authoritative validation"',
-        "load_plan_validation_commands",
-        '"focused_validation_count"',
-        '"authoritative_validation_count"',
-        "def validation_failure_identity",
-        '"failure": failure',
-        "network_enabled=False",
-        '"prepare-dependencies"',
-        '"--dependency-snapshot"',
-        "def verify_dependency_snapshot",
-        "def source_tree_metadata_fingerprint",
-        "read_only_shadows",
-        "WORKER_CONTRACT_SCHEMA_VERSION",
-        "def derive_worker_contract",
-        "def verify_worker_contract",
-        "WORKER_COMPLETION_RECEIPT_SCHEMA_VERSION",
-        "def validate_worker_completion_receipt",
-        "def write_attempt_completion_receipt",
-        "def write_attempt_process_result",
-        "worker_completion_receipt_path",
-        "worker_process_result_path",
-        "def derive_repository_identity",
-        "worker_attempt_label",
-        "require_safe_delegated_write_scope",
-        "NEW_FILE_ROOT",
-        "SANDBOXED_PLAN_WORKER_CONTRACT first",
-    ):
-        if marker not in template_runner:
-            fail(f"sandboxed plan worker missing model fallback marker: {marker}")
-    for relative in (
-        "template/.project-agent-workflow/AGENTS.md.jinja",
-        "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-    ):
-        text = read(relative).lower()
-        for marker in (
-            "gpt-5.6-terra", "gpt-5.6-luna", "max", "usage limit", "rate limit",
-            "primary_invariant", "exact file", "read-only", "contract",
-            "gpt-5.3-codex-spark", "is retired and is never selected",
-        ):
-            if marker not in text:
-                fail(f"{relative} missing sandboxed model fallback policy marker: {marker}")
-        require_spark_named_only_as_retired(relative, text)
-
-    copier_plan_alignment.require_plan_validation_witness_alignment(read, fail)
 
 
 
@@ -2221,72 +2053,6 @@ def require_update_boundaries(copier_yml: str) -> None:
             fail(f"copier.yml missing namespaced-layout migration marker: {marker}")
 
 
-VALIDATION_WITNESS_UPDATE_SOURCES = (
-    "template/.project-agent-workflow/AGENTS.md.jinja",
-    "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-    "template/.project-agent-workflow/scripts/planlib.py",
-    "template/.project-agent-workflow/scripts/plan_validation_commands.py",
-    "template/.project-agent-workflow/scripts/restructure-plan.py",
-)
-
-
-def require_validation_witness_copier_transition(copier_yml: str) -> None:
-    """Bind the witness boundary and its enforcement to one update inventory.
-
-    The fixture copies and stages the update source from a single inventory,
-    so a source that leaves the inventory is silently no longer part of the
-    update the fixture proves. Requiring the policy statements and the plan
-    commands that enforce the witness map to stay in that inventory keeps the
-    fixture an update of the enforcement, not only of the migration boundary.
-    """
-
-    migration_script = "scripts/snapshot-validation-witness-provenance.py"
-    expected_migrations = [
-        {
-            "version": "v1.4.5",
-            "command": [
-                "python3",
-                f"[[ _copier_conf.src_path ]]/{migration_script}",
-                "--destination",
-                ".",
-                "--stage",
-                stage,
-            ],
-            "when": f"[[ _stage == '{stage}' ]]",
-        }
-        for stage in ("before", "after")
-    ]
-    try:
-        copier_configuration = yaml.safe_load(copier_yml)
-    except yaml.YAMLError as exc:
-        fail(f"copier.yml is not valid YAML: {exc}")
-    if not isinstance(copier_configuration, dict):
-        fail("copier.yml must contain a mapping")
-    migrations = copier_configuration.get("_migrations")
-    if not isinstance(migrations, list):
-        fail("copier.yml must contain a migration list")
-    v145_migrations = [
-        migration
-        for migration in migrations
-        if isinstance(migration, dict) and migration.get("version") == "v1.4.5"
-    ]
-    if v145_migrations != expected_migrations:
-        fail("copier.yml has an incorrect v1.4.5 validation-witness boundary")
-
-    inventory_path = "tests/fixtures/orchestration/copier-update-source-inventory.txt"
-    inventory = read(inventory_path).splitlines()
-    for required in (
-        "copier.yml",
-        migration_script,
-        # The update task the fixture must exercise from the working tree,
-        # so a broken candidate updater cannot pass the focused Copier suite.
-        "scripts/update_agent_model_profiles.py",
-        *VALIDATION_WITNESS_UPDATE_SOURCES,
-    ):
-        if inventory.count(required) != 1:
-            fail(f"Copier update source inventory must contain exactly one {required}")
-
-
 COPIER_FIXTURE = "tests/copier-update.sh"
 
 # The libraries the fixture sources into its own shell. They run with the
@@ -2294,280 +2060,11 @@ COPIER_FIXTURE = "tests/copier-update.sh"
 # bytes and reads them under the same shadowing rule as the fixture itself.
 COPIER_FIXTURE_LIBRARIES = ("tests/lib-copier.sh",)
 
-COPIER_FIXTURE_SNAPSHOT_MARKER = "snapshot-validation-witness-provenance"
 
 # Exact source regions of the committed transition fixture. Every bounded
 # operation below is bound to the region that owns it, so moving an operation
 # out of its region reads as a removal rather than as a relocation.
-COPIER_FIXTURE_REGIONS = {
-    "the exit handler": ("\ncleanup() {\n", "\n}\ntrap cleanup EXIT HUP INT TERM\n"),
-    "the held before-stage migration": ("<<EOF_V145_HOLD\n", "\nEOF_V145_HOLD\n"),
-}
-
-COPIER_FIXTURE_TRANSITION_ANCHOR = '\nv145_project="$tmp/v145-project"\n'
-
-# Each entry binds one committed operation to the region that must contain it.
-# The operation must appear exactly once in that region and exactly once in the
-# whole fixture, so removal, duplication, and redefinition are all rejected.
 COPIER_FIXTURE_OPERATIONS: tuple[tuple[str, str, str], ...] = (
-    (
-        "the exit handler",
-        "the cleanup release path",
-        '  touch "$v145_release" 2>/dev/null || true\n',
-    ),
-    (
-        "the exit handler",
-        "the cleanup update-child waiter",
-        '    cleanup_waited=0\n'
-        '    while [ "$cleanup_waited" -lt 30 ]; do\n'
-        '      if ! kill -0 "$update_pid" 2>/dev/null; then\n'
-        "        break\n"
-        "      fi\n"
-        "      cleanup_waited=$((cleanup_waited + 1))\n"
-        "      sleep 1\n"
-        "    done\n",
-    ),
-    (
-        "the exit handler",
-        "the cleanup update-child reap and PID clear",
-        '    if kill -0 "$update_pid" 2>/dev/null; then\n'
-        '      kill -TERM "$update_pid" 2>/dev/null || true\n'
-        "      sleep 5\n"
-        '      kill -KILL "$update_pid" 2>/dev/null || true\n'
-        "    fi\n"
-        '    wait "$update_pid" 2>/dev/null || true\n'
-        "    update_pid=\n",
-    ),
-    (
-        "the exit handler",
-        "the cleanup guardian-PID entry sanitizer",
-        '  case "$guardian_pid" in\n'
-        "    ''|*[!0-9]*) guardian_pid=0 ;;\n"
-        "  esac\n",
-    ),
-    (
-        "the exit handler",
-        "the cleanup guardian-PID reader",
-        '    guardian_pid=$(sed -n \'s/^ *"guardian_pid": *\\([0-9][0-9]*\\),\\{0,1\\} *$/\\1/p\''
-        ' "$v145_attempt" 2>/dev/null || true)\n',
-    ),
-    (
-        "the exit handler",
-        "the cleanup guardian-PID recovery sanitizer",
-        '    case "$guardian_pid" in\n'
-        "      ''|*[!0-9]*) guardian_pid=0 ;;\n"
-        "    esac\n",
-    ),
-    (
-        "the exit handler",
-        "the cleanup guardian stop",
-        '  if [ "$guardian_pid" -gt 0 ]; then\n'
-        '    kill -TERM "$guardian_pid" 2>/dev/null || true\n'
-        "  fi\n",
-    ),
-    (
-        "the held before-stage migration",
-        "the ready emission",
-        ': >"$v145_ready"\n',
-    ),
-    (
-        "the held before-stage migration",
-        "the held release polling loop",
-        'while [ "\\$held" -lt 600 ]; do\n'
-        '  if [ -e "$v145_release" ]; then\n'
-        "    exit 0\n"
-        "  fi\n",
-    ),
-    (
-        "the transition",
-        "the asynchronous update dispatch",
-        '"$v145_project/.project-agent-workflow/scripts/update-from-copier.sh" \\\n'
-        '  --defaults --vcs-ref v1.4.5 >"$v145_log" 2>&1 &\n'
-        "update_pid=$!\n",
-    ),
-    (
-        "the transition",
-        "the parent ready polling loop",
-        "v145_ready_waited=0\n"
-        'while [ "$v145_ready_waited" -lt 300 ]; do\n'
-        '  if [ -e "$v145_ready" ]; then\n'
-        "    break\n"
-        "  fi\n"
-        "  v145_ready_waited=$((v145_ready_waited + 1))\n"
-        "  sleep 1\n"
-        "done\n",
-    ),
-    (
-        "the transition",
-        "the ready-failure release path",
-        'if [ ! -e "$v145_ready" ]; then\n  touch "$v145_release"\n',
-    ),
-    (
-        "the transition",
-        "the pending state assertion",
-        "grep -q '\"state\": \"pending\"' \"$v145_attempt\"\n",
-    ),
-    (
-        "the transition",
-        "the transition guardian-PID reader",
-        'guardian_pid=$(sed -n \'s/^ *"guardian_pid": *\\([0-9][0-9]*\\),\\{0,1\\} *$/\\1/p\''
-        ' "$v145_attempt")\n',
-    ),
-    (
-        "the transition",
-        "the positive guardian-PID assertion",
-        '\n[ "$guardian_pid" -gt 0 ]\n',
-    ),
-    (
-        "the transition",
-        "the normal release path",
-        '\ntouch "$v145_release"\n\nv145_exit_waited=0\n',
-    ),
-    (
-        "the transition",
-        "the update-child exit waiter",
-        "v145_exit_waited=0\n"
-        'while [ "$v145_exit_waited" -lt 30 ]; do\n'
-        '  if ! kill -0 "$update_pid" 2>/dev/null; then\n'
-        "    break\n"
-        "  fi\n"
-        "  v145_exit_waited=$((v145_exit_waited + 1))\n"
-        "  sleep 1\n"
-        "done\n",
-    ),
-    (
-        "the transition",
-        "the update-child reap and PID clear",
-        'if [ "$v145_reaped" -eq 0 ]; then\n'
-        '  kill -TERM "$update_pid" 2>/dev/null || true\n'
-        "  sleep 5\n"
-        '  kill -KILL "$update_pid" 2>/dev/null || true\n'
-        "fi\n"
-        'wait "$update_pid" 2>/dev/null || true\n'
-        "update_pid=\n",
-    ),
-    (
-        "the transition",
-        "the pre-schema project generation",
-        "run_copier copy -q -f --trust --defaults --vcs-ref v1.4.4 \\\n"
-        '  --data-file "$root/tests/fixtures/python.answers.yml" '
-        '"$update_source" "$v145_project" >/dev/null\n',
-    ),
-    (
-        "the transition",
-        "the pre-update answers-file assertion",
-        "grep -q '^_commit: v1.4.4$' \"$v145_project/.copier-answers.yml\"\n",
-    ),
-    (
-        "the transition",
-        "the pre-schema plan directories",
-        'mkdir -p "$v145_project/docs/plan/active" \\\n',
-    ),
-    (
-        "the transition",
-        "the pre-schema active plan body",
-        "cat >\"$v145_project/$v145_plan\" <<'EOF_V145_PLAN'\n",
-    ),
-    (
-        "the transition",
-        "the pre-schema replanned archive body",
-        "cat >\"$v145_project/$v145_archive\" <<'EOF_V145_ARCHIVE'\n",
-    ),
-    (
-        "the transition",
-        "the pre-schema replan contract writer",
-        'python3 - "$v145_project" "$v145_plan" "$v145_contract" "$v145_archive"'
-        " <<'PY_V145_CONTRACT'\n",
-    ),
-    (
-        "the transition",
-        "the attempt state path",
-        'v145_attempt="$v145_git_dir/project-agent-workflow'
-        '/validation-witness-provenance-v1.attempt.json"\n',
-    ),
-    (
-        "the transition",
-        "the consumed record path",
-        'v145_record="$v145_project/.project-agent-workflow-migration'
-        '/validation-witness-provenance-v1.json"\n',
-    ),
-    (
-        "the transition",
-        "the consumed state assertion",
-        "grep -q '\"state\": \"consumed\"' \"$v145_attempt\"\n",
-    ),
-    (
-        "the transition",
-        "the updated answers-file assertion",
-        "grep -q '^_commit: v1.4.5$' \"$v145_project/.copier-answers.yml\"\n",
-    ),
-    (
-        "the transition",
-        "the installed boundary marker assertion",
-        '\ngrep -qF "$v145_marker" "$v145_project/.project-agent-workflow'
-        '/docs/agent/SPEC_ORCHESTRATION.md"\n',
-    ),
-    (
-        "the transition",
-        "the consumed-record migration version assertion",
-        'grep -q \'"migration_version": "v1.4.5"\' "$v145_record"\n',
-    ),
-    (
-        "the transition",
-        "the consumed-record previous template ref assertion",
-        'grep -q \'"previous_template_ref": "v1.4.4"\' "$v145_record"\n',
-    ),
-    (
-        "the transition",
-        "the pre-schema active plan",
-        'v145_plan="docs/plan/active/902-pre-schema-integration.md"\n',
-    ),
-    (
-        "the transition",
-        "the pre-schema replan contract",
-        'v145_contract="docs/plan/replanned/contracts/901-source.json"\n',
-    ),
-    (
-        "the transition",
-        "the pre-schema replanned source archive",
-        'v145_archive="docs/plan/replanned/2026/08/16-31/901-source.md"\n',
-    ),
-    (
-        "the transition",
-        "the pre-schema project commit",
-        'fixture_git "$v145_project" add -A\n'
-        'fixture_git "$v145_project" commit -qm "Create the pre-schema v1.4.4 project"\n',
-    ),
-    (
-        "the transition",
-        "the consumed-record active-plan assertion",
-        'grep -q "\\"path\\": \\"$v145_plan\\"" "$v145_record"\n',
-    ),
-    (
-        "the transition",
-        "the preserved replan contract assertion",
-        'test -f "$v145_project/$v145_contract"\n',
-    ),
-    (
-        "the transition",
-        "the preserved replanned archive assertion",
-        'test -f "$v145_project/$v145_archive"\n',
-    ),
-    (
-        "the transition",
-        "the rejection-file absence assertion",
-        "if find \"$v145_project\" -name '*.rej' -print -quit | grep -q .; then\n",
-    ),
-    (
-        "the transition",
-        "the transition worktree cleanliness assertion",
-        'fixture_git "$v145_project" diff --check\n',
-    ),
-    (
-        "the transition",
-        "the fixture success emission",
-        '\necho "copier update test passed"\n',
-    ),
     (
         "the fixture",
         "the single Copier update source inventory",
@@ -2580,229 +2077,19 @@ COPIER_FIXTURE_OPERATIONS: tuple[tuple[str, str, str], ...] = (
         '  fixture_git "$update_source" add -- "$candidate_path"\n'
         'done < "$copier_update_inventory"\n',
     ),
-    (
-        "the fixture",
-        "the synthetic v1.4.4 boundary tag",
-        '\n  commit -qm "Create the pre-schema v1.4.4 boundary"\n'
-        "# The clone carries the released tags of this template, so both synthetic\n"
-        "# boundaries replace whatever the clone already names.\n"
-        'fixture_git "$update_source" tag -f v1.4.4\n',
-    ),
-    (
-        "the fixture",
-        "the synthetic v1.4.5 boundary tag",
-        '\n  commit -qm "Create the v1.4.5 validation-witness boundary"\n'
-        'fixture_git "$update_source" tag -f v1.4.5\n',
-    ),
 )
-
-# Ordered pairs of committed operations. Each earlier operation must be written
-# before the later one, so an accepted fixture cannot reorder the observation
-# sequence the transition depends on.
-COPIER_FIXTURE_ORDER: tuple[tuple[str, str], ...] = (
-    ("the cleanup release path", "the cleanup update-child waiter"),
-    ("the cleanup update-child waiter", "the cleanup update-child reap and PID clear"),
-    (
-        "the cleanup update-child reap and PID clear",
-        "the cleanup guardian-PID entry sanitizer",
-    ),
-    ("the cleanup guardian-PID entry sanitizer", "the cleanup guardian-PID reader"),
-    ("the cleanup guardian-PID reader", "the cleanup guardian-PID recovery sanitizer"),
-    ("the cleanup guardian-PID recovery sanitizer", "the cleanup guardian stop"),
-    ("the ready emission", "the held release polling loop"),
-    ("the synthetic v1.4.4 boundary tag", "the synthetic v1.4.5 boundary tag"),
-    ("the synthetic v1.4.5 boundary tag", "the pre-schema project generation"),
-    ("the pre-schema project generation", "the pre-update answers-file assertion"),
-    ("the pre-update answers-file assertion", "the pre-schema plan directories"),
-    ("the pre-schema plan directories", "the pre-schema active plan body"),
-    ("the pre-schema active plan", "the pre-schema active plan body"),
-    ("the pre-schema replanned source archive", "the pre-schema replanned archive body"),
-    ("the pre-schema active plan body", "the pre-schema replanned archive body"),
-    ("the pre-schema replanned archive body", "the pre-schema replan contract writer"),
-    ("the pre-schema replan contract", "the pre-schema replan contract writer"),
-    ("the pre-schema replan contract writer", "the pre-schema project commit"),
-    ("the pre-schema active plan", "the pre-schema project commit"),
-    ("the pre-schema replan contract", "the pre-schema project commit"),
-    ("the pre-schema replanned source archive", "the pre-schema project commit"),
-    ("the consumed record path", "the pre-schema project commit"),
-    ("the pre-schema project commit", "the asynchronous update dispatch"),
-    ("the attempt state path", "the asynchronous update dispatch"),
-    ("the asynchronous update dispatch", "the parent ready polling loop"),
-    ("the parent ready polling loop", "the ready-failure release path"),
-    ("the ready-failure release path", "the pending state assertion"),
-    ("the pending state assertion", "the transition guardian-PID reader"),
-    ("the transition guardian-PID reader", "the positive guardian-PID assertion"),
-    ("the positive guardian-PID assertion", "the normal release path"),
-    ("the normal release path", "the update-child exit waiter"),
-    ("the update-child exit waiter", "the update-child reap and PID clear"),
-    ("the update-child reap and PID clear", "the consumed state assertion"),
-    ("the consumed state assertion", "the updated answers-file assertion"),
-    ("the updated answers-file assertion", "the installed boundary marker assertion"),
-    (
-        "the installed boundary marker assertion",
-        "the consumed-record migration version assertion",
-    ),
-    (
-        "the consumed-record migration version assertion",
-        "the consumed-record previous template ref assertion",
-    ),
-    (
-        "the consumed-record previous template ref assertion",
-        "the consumed-record active-plan assertion",
-    ),
-    (
-        "the consumed-record active-plan assertion",
-        "the preserved replan contract assertion",
-    ),
-    (
-        "the preserved replan contract assertion",
-        "the preserved replanned archive assertion",
-    ),
-    ("the preserved replanned archive assertion", "the rejection-file absence assertion"),
-    (
-        "the rejection-file absence assertion",
-        "the transition worktree cleanliness assertion",
-    ),
-    ("the transition worktree cleanliness assertion", "the fixture success emission"),
-)
-
-
-# The constructed contents of the pre-schema project. Each entry binds the
-# whole body one heredoc writes, so emptying or neutralizing a body is rejected
-# instead of passing as an unchanged opening line.
-COPIER_FIXTURE_CONSTRUCTIONS: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "the pre-schema active plan body",
-        "cat >\"$v145_project/$v145_plan\" <<'EOF_V145_PLAN'\n",
-        "EOF_V145_PLAN\n",
-        "# Pre-schema integration\n"
-        "\n"
-        "status: in_progress\n"
-        "primary_invariant: preserve the committed integration identity\n"
-        "replan_contract: docs/plan/replanned/contracts/901-source.json\n"
-        "acceptance:\n"
-        "  - Preserve the pre-schema acceptance.\n"
-        "validation:\n"
-        "  - python3 scripts/validate-changes.py --all\n"
-        "checked_summary_ja: 移行前の統合計画を保持する。\n"
-        "\n"
-        "## Tasks\n"
-        "\n"
-        "- [ ] Preserve the integration boundary.\n",
-    ),
-    (
-        "the pre-schema replanned archive body",
-        "cat >\"$v145_project/$v145_archive\" <<'EOF_V145_ARCHIVE'\n",
-        "EOF_V145_ARCHIVE\n",
-        "# Replanned source\n"
-        "\n"
-        "status: replanned\n",
-    ),
-    (
-        "the pre-schema replan contract writer",
-        'python3 - "$v145_project" "$v145_plan" "$v145_contract" "$v145_archive"'
-        " <<'PY_V145_CONTRACT'\n",
-        "PY_V145_CONTRACT\n",
-        "import hashlib\n"
-        "import json\n"
-        "import sys\n"
-        "from pathlib import Path\n"
-        "\n"
-        "project = Path(sys.argv[1])\n"
-        "plan_path = sys.argv[2]\n"
-        "contract_path = sys.argv[3]\n"
-        "archive_path = sys.argv[4]\n"
-        "\n"
-        "\n"
-        "def digest(raw: bytes) -> str:\n"
-        "    return \"sha256:\" + hashlib.sha256(raw).hexdigest()\n"
-        "\n"
-        "\n"
-        "plan_raw = (project / plan_path).read_bytes()\n"
-        "acceptance = [\"Preserve the pre-schema acceptance.\"]\n"
-        "contract = {\n"
-        "    \"archive_path\": archive_path,\n"
-        "    \"contract_path\": contract_path,\n"
-        "    \"schema_version\": 1,\n"
-        "    \"successors\": [\n"
-        "        {\n"
-        "            \"acceptance_digests\": [digest(item.encode(\"utf-8\")) for item in acceptance],\n"
-        "            \"content\": plan_raw.decode(\"utf-8\"),\n"
-        "            \"content_digest\": digest(plan_raw),\n"
-        "            \"integration\": True,\n"
-        "            \"path\": plan_path,\n"
-        "        }\n"
-        "    ],\n"
-        "}\n"
-        "(project / contract_path).write_text(\n"
-        "    json.dumps(contract, ensure_ascii=False, sort_keys=True, indent=2) + \"\\n\",\n"
-        "    encoding=\"utf-8\",\n"
-        ")\n",
-    ),
-)
-
-
-# The exact number of times the fixture may name each constructed pre-schema
-# path. A construction that writes the bound contents proves nothing when a
-# later line overwrites the same path, so every reference is counted and a
-# further write, edit, or alias is rejected.
-COPIER_FIXTURE_CONSTRUCTED_PATHS: tuple[tuple[str, str, int], ...] = (
-    ("the pre-schema active plan path", "v145_plan", 4),
-    ("the pre-schema replanned archive path", "v145_archive", 4),
-    ("the pre-schema replan contract path", "v145_contract", 3),
-    (
-        "the pre-schema active plan location",
-        "docs/plan/active/902-pre-schema-integration.md",
-        1,
-    ),
-    (
-        "the pre-schema replan contract location",
-        "docs/plan/replanned/contracts/901-source.json",
-        2,
-    ),
-    (
-        "the pre-schema replanned archive location",
-        "docs/plan/replanned/2026/08/16-31/901-source.md",
-        1,
-    ),
-)
-
-def copier_fixture_construction(text: str, name: str, opening: str, closing: str) -> str:
-    """Return the exact body one uniquely delimited fixture heredoc writes."""
-
-    if text.count(opening) != 1:
-        fail(f"{COPIER_FIXTURE} must open {name} exactly once")
-    if text.count(closing) != 1:
-        fail(f"{COPIER_FIXTURE} must close {name} exactly once")
-    start = text.find(opening) + len(opening)
-    stop = text.find(closing, start)
-    if stop < 0:
-        fail(f"{COPIER_FIXTURE} must close {name} after opening it")
-    return text[start:stop]
-
-
-def copier_fixture_region(text: str, region: str) -> tuple[int, int]:
-    """Return the exact bounds of one uniquely delimited fixture region."""
-
-    opening, closing = COPIER_FIXTURE_REGIONS[region]
-    start = text.find(opening)
-    if start < 0 or text.find(opening, start + 1) >= 0:
-        fail(f"{COPIER_FIXTURE} must open {region} exactly once")
-    stop = text.find(closing, start + len(opening))
-    if stop < 0 or text.find(closing, stop + 1) >= 0:
-        fail(f"{COPIER_FIXTURE} must close {region} exactly once")
-    return start, stop + len(closing)
-
 
 def require_bounded_copier_fixture() -> None:
     """Reject removal, duplication, redefinition, or bypass of the fixture.
 
     The checked bounded validator owns the structural rules, so it is imported
-    and invoked here instead of restating them. That validator only rejects a
-    fixture that writes a *bad* transition; a fixture that dropped the
-    transition would satisfy it silently. The committed operations below close
-    that gap by binding each observation the v1.4.5 transition depends on to
-    the exact region that must contain it, exactly once.
+    and invoked here instead of restating them. The committed operations below
+    additionally bind the fixture's single update-source inventory and its
+    single inventory-driven copy loop, so the update the fixture proves is
+    always staged from that one inventory. (Until stage D-5R B4 this gate
+    also bound the v1.4.5 validation-witness transition operation by
+    operation; that transition retired with the witness migration, and the
+    validator's transition rules simply find no anchor in the fixture now.)
 
     The libraries the fixture sources are supplied with it, because a
     declaration written in a sourced file rebinds a command name for every
@@ -2834,50 +2121,9 @@ def require_bounded_copier_fixture() -> None:
         )
 
     text = source.decode("utf-8")
-    if COPIER_FIXTURE_SNAPSHOT_MARKER in text:
-        fail(
-            f"{COPIER_FIXTURE} must reach the migration through the update "
-            f"wrapper, not by naming {COPIER_FIXTURE_SNAPSHOT_MARKER}"
-        )
-
-    bounds = {
-        region: copier_fixture_region(text, region)
-        for region in COPIER_FIXTURE_REGIONS
-    }
-    transition_start = text.find(COPIER_FIXTURE_TRANSITION_ANCHOR)
-    if transition_start < 0 or text.find(
-        COPIER_FIXTURE_TRANSITION_ANCHOR, transition_start + 1
-    ) >= 0:
-        fail(f"{COPIER_FIXTURE} must open the transition exactly once")
-    bounds["the transition"] = (transition_start, len(text))
-    bounds["the fixture"] = (0, len(text))
-
-    offsets: dict[str, int] = {}
     for region, operation, needle in COPIER_FIXTURE_OPERATIONS:
         if text.count(needle) != 1:
             fail(f"{COPIER_FIXTURE} must write {operation} exactly once")
-        start, stop = bounds[region]
-        offset = text.find(needle)
-        if offset < start or offset + len(needle) > stop:
-            fail(f"{COPIER_FIXTURE} must write {operation} inside {region}")
-        offsets[operation] = offset
-
-    for earlier, later in COPIER_FIXTURE_ORDER:
-        if offsets[earlier] >= offsets[later]:
-            fail(f"{COPIER_FIXTURE} must write {earlier} before {later}")
-
-    start, stop = bounds["the transition"]
-    for name, opening, closing, body in COPIER_FIXTURE_CONSTRUCTIONS:
-        written = copier_fixture_construction(text, name, opening, closing)
-        if written != body:
-            fail(f"{COPIER_FIXTURE} must write the bound contents of {name}")
-        offset = text.find(opening)
-        if offset < start or text.find(closing, offset) + len(closing) > stop:
-            fail(f"{COPIER_FIXTURE} must write {name} inside the transition")
-
-    for name, needle, expected in COPIER_FIXTURE_CONSTRUCTED_PATHS:
-        if text.count(needle) != expected:
-            fail(f"{COPIER_FIXTURE} must name {name} exactly {expected} times")
 
 
 def require_context_compression_boundary() -> None:
@@ -2894,31 +2140,26 @@ def require_context_compression_boundary() -> None:
 def require_plan_standing_authorization_alignment() -> None:
     """Keep the plan-recorded standing authorization rule and field in generated projects."""
 
+    # Stage D-5R B4: the template preserved-plans specification, the
+    # template execution-state wrapper, the template restructuring tool
+    # and the template planlib retired with the template plan machinery;
+    # their entries leave this alignment. The authoring library and the
+    # orchestration specification survive and keep their assertions.
     for relative in (
         "template/.project-agent-workflow/AGENTS.md.jinja",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
     ):
         text = read(relative)
         for marker in ("`standing_continuation_authorization`", "verbatim words", "infer"):
             if marker not in text:
                 fail(f"{relative} missing plan-recorded standing authorization rule: {marker}")
     for relative, marker in (
-        ("template/.project-agent-workflow/scripts/plan-execution-state.py",
-         'STANDING_PLAN_FIELD = "standing_continuation_authorization"'),
-        ("template/.project-agent-workflow/scripts/plan-execution-state.py",
-         "require_plan_standing_registration(state)"),
         ("template/.project-agent-workflow/scripts/plan_authoring.py",
-         '"standing_continuation_authorization",'),
-        ("template/.project-agent-workflow/scripts/restructure-plan.py",
-         '"standing_continuation_authorization",'),
-        ("template/.project-agent-workflow/scripts/planlib.py",
          '"standing_continuation_authorization",'),
     ):
         if marker not in read(relative):
             fail(f"{relative} missing plan-recorded standing authorization support: {marker}")
     for relative in (
-        "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md",
         "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
     ):
         for marker in (
@@ -2950,9 +2191,6 @@ def require_review_turn_zero_contract() -> None:
         "template/.project-agent-workflow/scripts/check-agent-log-manifest.py": (
             "review_packet_start",
             "ReviewPacketStart",
-        ),
-        "template/.project-agent-workflow/scripts/plan-execution-state.py": (
-            "--review-resource-manifest",
         ),
         "template/.project-agent-workflow/scripts/execution-state-core.py": (
             "review_turn_zero_from_manifest",
@@ -3376,30 +2614,6 @@ def require_namespaced_reference_paths() -> None:
     if "`SPEC_EXTERNAL_SERVICES.md`" in skill:
         fail("SKILL.md still references stale external-services spec path: `SPEC_EXTERNAL_SERVICES.md`")
 
-    planning = read("references/planning.md")
-    planning_required = (
-        "`.project-agent-workflow/scripts/check-agent-completion.sh`",
-        "`.project-agent-workflow/scripts/select-task-context.sh docs/plan/active/NNN-slug.md`",
-        "`.project-agent-workflow/scripts/clean-handoffs.sh --dry-run`",
-        "`.project-agent-workflow/scripts/lint-plan-docs.py`",
-        "`.project-agent-workflow/scripts/lint-plan-docs.sh`",
-    )
-    for marker in planning_required:
-        if marker not in planning:
-            fail(f"references/planning.md missing managed path marker: {marker}")
-
-    planning_forbidden = (
-        "`scripts/check-agent-completion.sh`",
-        "`scripts/select-task-context.sh docs/plan/active/NNN-slug.md`",
-        "`scripts/clean-handoffs.sh --dry-run`",
-        "`scripts/format-plan-docs.py --check`",
-    )
-    for marker in planning_forbidden:
-        if marker in planning:
-            fail(f"references/planning.md still contains stale managed path marker: {marker}")
-
-    require_current_plan_manifest_reference(planning)
-
     validation = read("references/validation.md")
     validation_required = (
         "`.project-agent-workflow/scripts/validate-changes.py`: selects validation commands from staged or unstaged paths.",
@@ -3420,53 +2634,6 @@ def require_namespaced_reference_paths() -> None:
     for marker in validation_forbidden:
         if marker in validation:
             fail(f"references/validation.md still contains stale managed path marker: {marker}")
-
-
-def require_current_plan_manifest_reference(planning: str) -> None:
-    required_fields = (
-        "status",
-        "task_types",
-        "review_class",
-        "human_design_required",
-        "human_approval_status",
-        "write_scope",
-        "context_files",
-        "required_specs",
-        "validation",
-        "acceptance",
-        "checked_summary_ja",
-    )
-    optional_fields = (
-        "target_json",
-        "acceptance_focus",
-        "completion_deferred_reason",
-        "primary_invariant",
-        "integration_gates",
-        "replan_source",
-        "replan_contract",
-        "successor_plans",
-        "inherited_acceptance_digests",
-        "replan_reason_codes",
-    )
-    legacy_fields = ("task_type", "target_files", "expected_output")
-    try:
-        manifest_reference, _ = planning.split("## Lifecycle Scripts", 1)
-        required_section, optional_section = manifest_reference.split(
-            "Optional fields for new active and backlog plans:", 1
-        )
-    except ValueError:
-        fail("references/planning.md missing current active-plan manifest sections")
-    for field in required_fields:
-        if f"- `{field}`" not in required_section:
-            fail(f"references/planning.md missing required active-plan field: {field}")
-    for field in optional_fields:
-        if f"- `{field}`" not in optional_section:
-            fail(f"references/planning.md missing optional active-plan field: {field}")
-    for field in legacy_fields:
-        if f"- `{field}`" in manifest_reference:
-            fail(f"references/planning.md recommends removed active-plan field: {field}")
-        if f"`{field}`" not in optional_section:
-            fail(f"references/planning.md missing legacy archive note for: {field}")
 
 
 def require_mcp_execution_context_contract() -> None:
@@ -3837,7 +3004,6 @@ def require_completion_gate_distribution() -> None:
         "filter.$driver.smudge=",
         "--plans-only",
         ".project-agent-workflow/scripts/check-agent-completion.sh",
-        "scripts/check-agent-completion.sh",
         "git commit --no-verify",
         "trap 'rm -rf \"$snapshot\"' EXIT HUP INT TERM",
     ):
@@ -3932,23 +3098,19 @@ def require_completion_gate_distribution() -> None:
         if marker not in ownership:
             fail(f"Copier ownership does not reserve the completion-gate surface: {marker.strip()}")
 
-    root_spec = read("docs/agent/SPEC_PRESERVED_PLANS.md")
-    generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md")
-    for marker in (
-        "## Completion Gate Boundaries",
-        "## Separate Sessions",
-        "Ending a conversation turn is not a completion claim",
-        "git config core.hooksPath .githooks",
-        "git commit --no-verify",
-        "`.github/hooks/stop-review-gate.json`",
-        "`subagentStop`",
-    ):
+    # Stage D-5 retired the root Completion Gate Boundaries section and moved
+    # Separate Sessions into SPEC_GIT_RETIREMENT.md. B4 retired the
+    # generated preserved-plans specification that carried the generated
+    # Completion Gate Boundaries section, so that section and its marker
+    # assertions retire with it, symmetric with the root side; Separate
+    # Sessions lives in the generated git-retirement specification.
+    root_spec = read("docs/agent/SPEC_GIT_RETIREMENT.md")
+    generated_spec = read("template/.project-agent-workflow/docs/agent/SPEC_GIT_RETIREMENT.md")
+    for marker in ("## Separate Sessions",):
         if marker not in root_spec:
-            fail(f"root plan-workflow specification missing completion-gate marker: {marker}")
+            fail(f"root git-retirement specification missing session marker: {marker}")
         if marker not in generated_spec:
-            fail(f"generated plan-workflow specification missing completion-gate marker: {marker}")
-    if "lint-project-workflow.sh" in generated_spec:
-        fail("generated plan-workflow specification must not claim the root-only activation detector")
+            fail(f"generated git-retirement specification missing session marker: {marker}")
 
 
 def require_capability_delegate_skill() -> None:
@@ -4060,7 +3222,6 @@ def require_native_review_inputs() -> None:
             if inventory.count(relative) != 1:
                 fail(f"current Copier update fixture lacks a unique native review module: {relative}")
     for relative in (
-                     "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py",
                      "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md",
                      "template/.project-agent-workflow/skills/decision-audit/references/implementation-preflight.md"):
         if inventory.count(relative) != 1:
@@ -4163,7 +3324,6 @@ def main() -> int:
             fail(f"copier.yml missing question: {question}")
     require_japanese_prompts(copier_yml)
     require_update_boundaries(copier_yml)
-    require_validation_witness_copier_transition(copier_yml)
     require_bounded_copier_fixture()
     require_context_compression_boundary()
     require_review_turn_zero_contract()
@@ -4215,10 +3375,9 @@ def main() -> int:
     require_user_communication_alignment()
     require_git_retirement_alignment()
     require_parent_worktree_alignment()
-    require_plan_workflow_alignment()
     require_active_index_grammar_alignment()
     require_plan_admission_alignment()
-    require_sandboxed_plan_worker_alignment()
+    require_plan_library_alignment()
     require_hook_logging_parity()
     require_root_pre_tool_hardening()
     require_plan_standing_authorization_alignment()

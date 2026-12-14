@@ -449,46 +449,6 @@ class ReferentContractTest(unittest.TestCase):
             contract.write_text(json.dumps(value))
             self.assertIn("invalid", self.run_cli(cwd, "pending").stdout)
 
-    def test_plan_completion_and_archival_report_related_records_without_closing_them(self) -> None:
-        from validation_tools import plan as fixtures
-        helper = fixtures.PlanValidationCommandsTest()
-        for variant in helper.COMPLETION_GATE_VARIANTS:
-            with self.subTest(variant=variant["install"]), tempfile.TemporaryDirectory() as tmp:
-                cwd = Path(tmp)
-                helper.build_completion_repo(cwd, variant)
-                install = cwd / str(variant["install"])
-                for name in ("referent-contract.py", "finalize-active-plan.sh"):
-                    (install / name).write_bytes(
-                        helper.lifecycle_script_bytes(variant, name)
-                        if name == "finalize-active-plan.sh"
-                        else (ROOT / str(variant["source"]) / name).read_bytes()
-                    )
-                if variant["name"] == "generated":
-                    # The retained root lifecycle entrypoints resolve the
-                    # referent contract from the repository layout.
-                    contract_cli = cwd / "scripts/referent-contract.py"
-                    contract_cli.parent.mkdir(parents=True, exist_ok=True)
-                    contract_cli.write_bytes(
-                        (ROOT / str(variant["source"]) / "referent-contract.py").read_bytes()
-                    )
-                (cwd / "docs/plan/checked.md").write_text("# Checked Plan\n\nid\tpath\n")
-                contract = self.registered_draft(cwd, source=helper.COMPLETION_PLAN)
-                before = contract.read_bytes()
-                hook = ROOT / ".project-agent-workflow/hooks/semantic_guard_advisory.py"
-                output = subprocess.run(["python3", str(hook)], input="{}", cwd=cwd,
-                                        text=True, capture_output=True, check=True)
-                message = json.loads(output.stdout)
-                self.assertTrue(message["continue"])
-                self.assertIn("Closure pending", message["systemMessage"])
-                self.assertEqual(contract.read_bytes(), before)
-                for name in ("complete-plan.sh", "finalize-active-plan.sh"):
-                    result = helper.run_in_repo(cwd, str(install / name), helper.COMPLETION_PLAN)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("Closure pending", result.stderr)
-                    self.assertEqual(contract.read_bytes(), before)
-                self.assertFalse((cwd / helper.COMPLETION_PLAN).exists())
-                self.assertEqual(len(list((cwd / "docs/plan/checked").glob("**/900-*.md"))), 1)
-
     def test_root_and_template_cli_remain_identical(self) -> None:
         template_text = TEMPLATE_CLI.read_text(encoding="utf-8").replace(".project-agent-workflow/", "")
         self.assertEqual(CLI.read_text(encoding="utf-8"), template_text)

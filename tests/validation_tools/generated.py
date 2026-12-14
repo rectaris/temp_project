@@ -39,11 +39,6 @@ GATE_PLAN_BODY = (
 
 
 class GeneratedCiTest(unittest.TestCase):
-    GENERATED_LINT = ROOT / "template/.project-agent-workflow/scripts/lint-plan-docs.py"
-    GENERATED_GROUP_AUTHORITY = (
-        ROOT / "template/.project-agent-workflow/scripts/parallel-plan-state.py"
-    )
-
     AUTOFIX_PROCESSES = load_module(
         ROOT / "scripts/project_workflow/process_runtime.py", "generated_ci_local_processes"
     )
@@ -390,287 +385,14 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                             self.assertEqual(response["outputs"]["mode"], "patch-only")
                         self.assertEqual({path: path.read_bytes() for path in protected}, protected)
 
-    def build_generated_group_project(self, directory: Path, *, valid: bool = True) -> None:
-        """Create a generated-layout project holding one execution group description."""
 
-        import hashlib
-        import json
 
-        workflow = directory / ".project-agent-workflow"
-        (directory / "docs/plan/active").mkdir(parents=True)
-        (directory / "docs/plan/execution-groups").mkdir(parents=True)
-        (workflow / "scripts").mkdir(parents=True)
-        for name in (
-            "parallel-plan-state.py",
-            "lint-plan-docs.py",
-            "planlib.py",
-            "plan_validation_commands.py",
-        ):
-            source = ROOT / "template/.project-agent-workflow/scripts" / name
-            (workflow / "scripts" / name).write_bytes(source.read_bytes())
-        subprocess.run(["git", "init", "-q", "-b", "main", str(directory)], check=True)
-        subprocess.run(["git", "-C", str(directory), "config", "user.name", "Test"], check=True)
-        subprocess.run(
-            ["git", "-C", str(directory), "config", "user.email", "test@example.invalid"],
-            check=True,
-        )
 
-        def group_digest(value) -> str:
-            data = value if isinstance(value, bytes) else str(value).encode("utf-8")
-            return "sha256:" + hashlib.sha256(data).hexdigest()
 
-        members = []
-        for plan_id, slug, scope in (("284", "alpha", "src/alpha.py"), ("285", "beta", "src/beta.py")):
-            relative = f"docs/plan/active/{plan_id}-{slug}.md"
-            body = (
-                f"# Plan {plan_id}\n\n"
-                "status: in_progress\n"
-                "plan_purpose: implementation\n"
-                f"primary_invariant: invariant {plan_id}\n"
-                "execution_group: docs/plan/execution-groups/alpha-beta.json\n"
-                f"write_scope:\n  - {scope}\n"
-                "context_files:\n  - AGENTS.md\n"
-                "\n## Tasks\n\n- [ ] implement\n"
-            )
-            (directory / relative).write_text(body, encoding="utf-8")
-            members.append(
-                {
-                    "plan_id": plan_id,
-                    "plan_path": relative,
-                    "plan_digest": group_digest(body.encode("utf-8")),
-                    "write_scope_digest": group_digest(
-                        json.dumps([scope], sort_keys=True, separators=(",", ":"))
-                    ),
-                }
-            )
-        if not valid:
-            members[1]["write_scope_digest"] = group_digest("wrong")
-        description = {
-            "schema_version": 1,
-            "group_id": "alpha-beta",
-            "target_ref": "refs/heads/main",
-            "declared_independence": "disjoint modules with no shared interface",
-            "members": members,
-        }
-        (
-            directory / "docs/plan/execution-groups/alpha-beta.json"
-        ).write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(directory), "commit", "-qm", "fixture"], check=True)
 
-    def run_generated_group_lint(self, directory: Path) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [
-                sys.executable,
-                ".project-agent-workflow/scripts/lint-plan-docs.py",
-                "--check-execution-groups",
-            ],
-            cwd=directory,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
 
-    def test_generated_lint_accepts_a_valid_execution_group(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "project"
-            directory.mkdir()
-            self.build_generated_group_project(directory)
-            completed = self.run_generated_group_lint(directory)
-            self.assertEqual(completed.returncode, 0, completed.stderr)
 
-    def test_generated_lint_rejects_an_invalid_execution_group(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "project"
-            directory.mkdir()
-            self.build_generated_group_project(directory, valid=False)
-            completed = self.run_generated_group_lint(directory)
-            self.assertEqual(completed.returncode, 1)
-            self.assertIn("write scope digest", completed.stderr)
 
-    def test_generated_lint_accepts_a_project_without_execution_groups(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "project"
-            directory.mkdir()
-            self.build_generated_group_project(directory)
-            for path in (directory / "docs/plan/execution-groups").iterdir():
-                path.unlink()
-            for plan_id, slug in (("284", "alpha"), ("285", "beta")):
-                plan = directory / f"docs/plan/active/{plan_id}-{slug}.md"
-                plan.write_text(
-                    plan.read_text(encoding="utf-8").replace(
-                        "execution_group: docs/plan/execution-groups/alpha-beta.json\n",
-                        "",
-                    ),
-                    encoding="utf-8",
-                )
-            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
-            subprocess.run(
-                ["git", "-C", str(directory), "commit", "-qm", "remove groups"], check=True
-            )
-            completed = self.run_generated_group_lint(directory)
-            self.assertEqual(completed.returncode, 0, completed.stderr)
-
-    def test_generated_lint_fails_closed_on_a_worktree_only_group_deletion(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw) / "project"
-            directory.mkdir()
-            self.build_generated_group_project(directory)
-            (directory / "docs/plan/execution-groups/alpha-beta.json").unlink()
-            completed = self.run_generated_group_lint(directory)
-            self.assertEqual(completed.returncode, 1, completed.stdout)
-            self.assertIn("tracked but missing from the working tree", completed.stderr)
-
-    def test_generated_group_authority_matches_the_root_authority(self) -> None:
-        root_authority = ROOT / "scripts/parallel-plan-state.py"
-        self.assertEqual(
-            root_authority.read_bytes(), self.GENERATED_GROUP_AUTHORITY.read_bytes()
-        )
-        self.assertTrue(os.access(self.GENERATED_GROUP_AUTHORITY, os.X_OK))
-
-    def test_group_authority_is_registered_in_the_install_inventory(self) -> None:
-        inventory = load_module(
-            ROOT / "scripts/project_workflow/copier_inventory.py", "group_inventory"
-        )
-        self.assertIn("scripts/parallel-plan-state.py", inventory.SOURCE_REQUIRED)
-        self.assertIn(
-            "template/.project-agent-workflow/scripts/parallel-plan-state.py",
-            inventory.SOURCE_REQUIRED,
-        )
-        self.assertIn(
-            ".project-agent-workflow/scripts/parallel-plan-state.py",
-            inventory.GENERATED_REQUIRED,
-        )
-
-    def test_generated_parallel_session_tools_match_the_root_tools(self) -> None:
-        for name in ("run-parallel-plans.py", "verify-parallel-plan-sessions.py"):
-            root_tool = ROOT / "scripts" / name
-            generated = ROOT / "template/.project-agent-workflow/scripts" / name
-            self.assertEqual(root_tool.read_bytes(), generated.read_bytes(), name)
-            self.assertTrue(os.access(root_tool, os.X_OK), name)
-            self.assertTrue(os.access(generated, os.X_OK), name)
-
-    def test_parallel_session_tools_are_registered_in_the_install_inventory(self) -> None:
-        inventory = load_module(
-            ROOT / "scripts/project_workflow/copier_inventory.py", "session_inventory"
-        )
-        for name in ("run-parallel-plans.py", "verify-parallel-plan-sessions.py"):
-            self.assertIn(f"scripts/{name}", inventory.SOURCE_REQUIRED)
-            self.assertIn(
-                f"template/.project-agent-workflow/scripts/{name}",
-                inventory.SOURCE_REQUIRED,
-            )
-            self.assertIn(
-                f".project-agent-workflow/scripts/{name}", inventory.GENERATED_REQUIRED
-            )
-
-    def test_generated_lifecycle_gates_consult_the_live_evidence_verifier(self) -> None:
-        # Stage D-3 (#136) removed the generated complete/finalize
-        # entrypoints; the completion gate is the surviving generated
-        # lifecycle gate.
-        for name in ("check-agent-completion.sh",):
-            text = (ROOT / "template/.project-agent-workflow/scripts" / name).read_text(
-                encoding="utf-8"
-            )
-            self.assertIn(
-                ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py", text, name
-            )
-
-    def test_every_command_the_template_gate_names_is_shipped(self) -> None:
-        # Stage D-4 (#136) class guard: the completion gate's remedies
-        # name the commands a preserved plan needs (the evidence probe,
-        # the completer, the finalizer, the live-evidence verifier).
-        # If a future deletion removes one of them, a preserved plan
-        # blocks forever on a "restore the command" remedy that can
-        # never be satisfied, so the gate text and the shipped template
-        # are pinned together here: every script path the template gate
-        # names must exist in the template scripts directory, and shell
-        # commands must be executable there (a fresh generation copies
-        # those bytes and modes verbatim).
-        gate = (
-            ROOT / "template/.project-agent-workflow/scripts/check-agent-completion.sh"
-        ).read_text(encoding="utf-8")
-        named = set(
-            re.findall(r"\.project-agent-workflow/scripts/([A-Za-z0-9._-]+\.(?:sh|py))", gate)
-        )
-        self.assertTrue(
-            {
-                "check-completion-evidence.sh",
-                "complete-plan.sh",
-                "finalize-active-plan.sh",
-                "verify-parallel-plan-sessions.py",
-            }
-            <= named,
-            f"the gate no longer names its preserved-plan commands: {sorted(named)}",
-        )
-        scripts = ROOT / "template/.project-agent-workflow/scripts"
-        for name in sorted(named):
-            candidate = scripts / name
-            self.assertTrue(candidate.is_file(), f"gate-named command not shipped: {name}")
-            if name.endswith(".sh"):
-                self.assertTrue(
-                    candidate.stat().st_mode & 0o111,
-                    f"gate-named shell command not executable: {name}",
-                )
-
-    def test_generated_live_evidence_records_stay_outside_the_project(self) -> None:
-        """The obligation record is evidence about a project, not project bytes.
-
-        A generated project installs the verifier, so its record identity must
-        still resolve under the account home. A repository-local location would
-        let an install, a template update or a second checkout lose or replace
-        historical evidence.
-        """
-
-        verifier = load_module(
-            ROOT / "template/.project-agent-workflow/scripts/verify-parallel-plan-sessions.py",
-            "generated_live_verifier",
-        )
-        with tempfile.TemporaryDirectory() as temporary:
-            project = Path(temporary) / "project"
-            (project / "docs/plan/active").mkdir(parents=True)
-            subprocess.run(
-                ["git", "init", "-q", "-b", "main"], cwd=project, check=True
-            )
-            subprocess.run(
-                [
-                    "git", "remote", "add", "origin",
-                    "https://example.invalid/owner/generated.git",
-                ],
-                cwd=project,
-                check=True,
-            )
-            plan = "docs/plan/active/900-generated.md"
-            (project / plan).write_text("# Generated\n", encoding="utf-8")
-            record = verifier.requirement_path(project, plan)
-            transfers = verifier.transfer_directory()
-            home = verifier.account_home()
-            self.assertFalse(record.is_relative_to(project))
-            self.assertFalse(transfers.is_relative_to(project))
-            self.assertTrue(record.is_relative_to(home))
-            self.assertTrue(transfers.is_relative_to(home))
-
-    def test_generated_policy_documents_the_obligation_transfer(self) -> None:
-        workflow = (
-            ROOT
-            / "template/.project-agent-workflow/docs/agent/SPEC_PRESERVED_PLANS.md"
-        ).read_text(encoding="utf-8")
-        self.assertIn(
-            ".project-agent-workflow/scripts/verify-parallel-plan-sessions.py transfer",
-            workflow,
-        )
-        self.assertIn("records custody, never completed live acceptance", workflow)
-        orchestration = (
-            ROOT / "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-        ).read_text(encoding="utf-8")
-        self.assertIn(
-            "Do not delegate the live-evidence obligation transfer", orchestration
-        )
-
-    def test_default_generated_lint_checks_execution_groups(self) -> None:
-        text = self.GENERATED_LINT.read_text(encoding="utf-8")
-        self.assertIn("--check-execution-groups", text)
-        self.assertIn("lint_execution_groups()", text)
 
     def test_generated_workflow_is_namespaced_and_workflow_scoped(self) -> None:
         root_workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -704,30 +426,16 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
 
     def test_large_python_suites_run_as_independent_root_ci_jobs(self) -> None:
         jobs = self.root_workflow_jobs()
-        dedicated = {
-            "plan-restructure": "python3 tests/test-plan-restructure.py",
-            "sandboxed-plan-worker": "python3 tests/test-sandboxed-plan-worker.py",
-        }
-        for job, command in dedicated.items():
-            with self.subTest(job=job):
-                self.assertIn(job, jobs)
-                self.assertIn(f"        run: {command}\n", jobs[job])
-                self.assertIn("    runs-on: ubuntu-latest\n", jobs[job])
-                self.assertIn("        uses: actions/checkout@v4\n", jobs[job])
-                self.assert_only_classify_needs(jobs[job])
-                self.assertNotIn(command, jobs["validate-static"])
-        self.assertIn("bubblewrap", jobs["sandboxed-plan-worker"])
-        # The plan-execution-state suite runs as one matrix job split into
-        # four shards instead of one direct command.
-        self.assertIn("plan-execution-state", jobs)
-        shard_job = jobs["plan-execution-state"]
-        self.assertIn("    runs-on: ubuntu-latest\n", shard_job)
-        self.assertIn("        uses: actions/checkout@v4\n", shard_job)
-        self.assert_only_classify_needs(shard_job)
-        self.assertIn("        shard: [0, 1, 2, 3]\n", shard_job)
-        self.assertIn("tests/test-plan-execution-state.py", shard_job)
-        self.assertIn('SHARD_COUNT: "4"', shard_job)
-        self.assertNotIn("tests/test-plan-execution-state.py", jobs["validate-static"])
+        # Stage D-5R B6 (#136): the three dedicated plan lanes retired
+        # with their subjects; their suites are gone from the live
+        # tree and no job may name them. The ci-gate job keeps its
+        # name and aggregator identity (the protect-main required
+        # check) and must not need any retired lane.
+        for retired in ("plan-restructure", "plan-execution-state", "sandboxed-plan-worker"):
+            with self.subTest(job=retired):
+                self.assertNotIn(retired, jobs)
+                self.assertNotIn(f"      - {retired}\n", jobs["ci-gate"])
+        self.assertIn("ci-gate", jobs)
         # The Copier update flow runs as one matrix job split into four
         # section shards instead of one serial script run inside
         # validate-smoke.
@@ -907,7 +615,7 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
         plan: bool = True,
     ) -> None:
         (directory / "scripts").mkdir(parents=True)
-        for name in ("check-agent-completion.sh", "complete-plan.sh"):
+        for name in ("check-agent-completion.sh",):
             (directory / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         (directory / "docs/plan/active").mkdir(parents=True)
         rows = ["# Active Plan", ""]
@@ -931,24 +639,6 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
             stderr=subprocess.PIPE,
             check=False,
         )
-
-    def test_gate_rejects_a_completed_in_progress_plan(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw)
-            self.build_gate_tree(directory)
-            completed = self.run_gate(directory)
-        self.assertEqual(completed.returncode, 1, completed.stdout)
-        self.assertIn("completed plan is not marked ready", completed.stderr)
-        self.assertIn("scripts/complete-plan.sh", completed.stderr)
-
-    def test_gate_rejects_a_ready_to_archive_plan_with_the_finalization_command(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            directory = Path(raw)
-            self.build_gate_tree(directory, lifecycle="ready_to_archive", indexed="ready_to_archive")
-            completed = self.run_gate(directory)
-        self.assertEqual(completed.returncode, 1, completed.stdout)
-        self.assertIn("ready-to-archive plan blocks completion", completed.stderr)
-        self.assertIn("scripts/finalize-active-plan.sh", completed.stderr)
 
     def test_gate_accepts_sampled_unfinished_states(self) -> None:
         samples = {

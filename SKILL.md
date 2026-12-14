@@ -39,7 +39,7 @@ The wrapper `scripts/init-project-workflow.sh` is available for local convenienc
 ## Reference Selection
 
 - For file routing and `spec-index.yaml`: read `references/routing.md`.
-- For planning, active/backlog/checked files, and handoffs: read `references/planning.md`.
+- For the retired numbered-plan records (active/backlog/checked files and handoffs are history): read `docs/plan/retired-plans.md`.
 - For validation matrices and completion checks: read `references/validation.md`.
 - For safe file edits and cleanup policy: read `references/file-management.md`.
 - For helper agents and delegation boundaries: read `references/orchestration.md`.

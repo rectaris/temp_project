@@ -11,14 +11,14 @@ stage-1 classification scheme:
 - A failed classification fails the gate.
 
 On pull requests from forks, the heavy jobs that carry the existing
-fork guard (copier-update, plan-execution-state, sandboxed-plan-worker)
+fork guard (copier-update)
 may be skipped even when required; the gate accepts that skip only when
 told the run is for a fork pull request.
 
 Usage:
     ci-gate.py evaluate --needs needs.json --classify-result success \
-        --full false --run-tools true --run-plan true \
-        --run-sandboxed false --run-copier false --run-minimum false \
+        --full false --run-tools true \
+        --run-copier false --run-minimum false \
         --run-fixture-validator false --fork false
     ci-gate.py --self-test
 
@@ -37,14 +37,11 @@ TOOLS_JOBS = (
     "validate-tests-feedback",
     "validate-tests-tools",
 )
-PLAN_JOBS = ("plan-restructure", "plan-execution-state")
-FORK_EXEMPT_JOBS = {"copier-update", "plan-execution-state", "sandboxed-plan-worker"}
+FORK_EXEMPT_JOBS = {"copier-update"}
 
 # Selection flag -> job ids that the flag makes required.
 FLAG_JOBS = {
     "run_tools": TOOLS_JOBS,
-    "run_plan": PLAN_JOBS,
-    "run_sandboxed": ("sandboxed-plan-worker",),
     "run_copier": ("copier-update",),
     "run_minimum": ("minimum-compatibility",),
     "run_fixture_validator": ("copier-fixture-validator",),
@@ -144,7 +141,7 @@ def self_test():
             make_needs(
                 **{
                     **{job: "success" for job in ALL_JOBS},
-                    "plan-restructure": "cancelled",
+                    "copier-update": "cancelled",
                 }
             ),
             "success",
