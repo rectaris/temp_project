@@ -2,6 +2,41 @@
 
 ## 未リリース
 
+## 2026-12-14 v1.7.0
+
+- 計画の保持の仕組みを、root とテンプレートの両方から退役した（段階D-5、Issue #136、PR #140）。
+  テンプレート側では、`plan-execution-state.py` のラッパー（計画のライフサイクルを操作するコマンド一式）を削除し、存続側が使う中核だけを `execution-state-core.py` として残した。あわせて、遷移スクリプト（`complete-plan.sh`、`finalize-active-plan.sh`）、並列計画の実行部品（`run-parallel-plans.py`、`verify-parallel-plan-sessions.py`）、サンドボックス計画ワーカー（`run-sandboxed-plan-worker.py`）、計画文書の検査と整形（`lint-plan-docs`、`format-plan-docs`）、計画用のスキル（plan-archive、sequential-plan-orchestrator）、`SPEC_PRESERVED_PLANS.md` を削除した。
+  完了ゲート（`check-agent-completion.sh`）は、ファイル自体と計画以外の確認を残し、計画側の分岐だけを退役した。
+  `restructure-plan.py`、`parallel-plan-state.py`、`planlib.py` は、存続する中核が公表済みの版として読む固定コピーとしてテンプレートに残る。計画を操作する道具としては、もう使わない。
+  root 側では、対応する保持の仕組み一式に加えて、計画リスク予測の2本（`build-plan-question-set.py`、`score-plan-features.py`）と `create-root-plan.py` を削除した。ルートの延期計画9件は、元のバイト列を残したまま管理上の退役とし、登録簿（`docs/plan/retired-plans.md` と同名の JSON、パス・SHA-256・後継 Issue を記録）へ記録した。
+  計画専用の CI ジョブ3件（plan-execution-state の4分割、plan-restructure、sandboxed-plan-worker）も削除し、CI のジョブ数は25件から19件になった。配布先への影響と取り込み時の扱いは、この節の末尾にある「配布先向けの更新案内」にまとめた。
+
+- 計画の実行まわりを削除した（段階D-4、Issue #136、PR #139）。
+  計画ワークフローの仕様（`SPEC_PLAN_WORKFLOW.md`）を、実行の節を持たない形へ分割し直し、計画の実行にだけ使われていた部品を削除した。作業ツリーの管理は `manage-task-worktrees.py` へ改名して残した（旧名も互換のために残る）。
+
+- テンプレートから plan 文書部品を削除した（段階D-3、Issue #136、PR #138）。
+  計画文書のひな形と索引の足場（`template/docs/plan/` 配下）、計画の作成・棚卸し・検索のスクリプト（`create-plan.sh`、`next-plan-id.sh`、`promote-plan.sh`、`shelve-plan.sh`、`search-plan-archive.py` など）を削除した。
+  あわせて、Copier の更新がテンプレート側で消えたパスを配布先の実内容ごと黙って消すことが分かったため、削除は分類済みの一覧と既知のハッシュに一致するものだけに限り、未知のものは失敗として止める守りを更新の検証へ入れた。
+
+- `plan-execution-state.py` から、存続側が使う necessity の中核を `execution-state-core.py` へ抽出した（段階D-2、Issue #136、PR #137）。
+  中核の切り分けは到達可能性で行い、存続する利用者（native review、PR レビュー修復、ワークフローのフック）から届く部分だけを残すための土台とした。
+
+- lineage walker が retirement 種別の link にも無条件の祖先チェックを適用し、文書化された回復ケースを拒否していた問題を直した（Issue #133、PR #135）。
+  retirement link では、同ループ内の retirement 専用検証が権威になるよう、`necessity_prior_states()` の扱いを改めた。
+
+### 配布先向けの更新案内（v1.7.0 への一度きりの移行）
+
+v1.7.0 は、生成先プロジェクトにとって移行を伴う版である。v1.6.0 で開発作業の記録の標準が Issue + プルリクエスト + 完了記録へ移ったことを受け、番号付き plan の作成・実行・保持の仕組みをテンプレートから取り除いた。生成先が v1.7.0 を取り込むときの扱いは、次のとおりである。
+
+- 削除されるもの: 計画のライフサイクルを操作するスクリプト（`plan-execution-state.py` のラッパー、遷移スクリプト、並列計画の実行部品、サンドボックス計画ワーカー）、計画文書の検査・整形、計画用のスキルと仕様、テンプレート側の計画文書の足場ファイル。これらは分類済みの削除一覧に載るものだけが、更新の仕組みによって削除される。一覧に無いファイルは、更新では削除されない。
+- 残るもの: `execution-state-core.py`（存続側が使う中核）と、それが公表済みの版として読む固定コピーの3本（`planlib.py`、`restructure-plan.py`、`parallel-plan-state.py`）。この3本は削除一覧に入っていないため、取り込み後もそのまま残る。手で消さないこと。
+- 完了ゲートは、計画側の分岐が無くなった形で届く。計画の状態を理由にゲートが止まることは、取り込み後は無くなる。
+- 既存の計画記録（`docs/plan/` 配下にプロジェクトが書いたファイル）は、更新では書き換えも削除もされない（Copier の `_skip_if_exists` の対象）。過去の計画は、履歴としてそのまま残る。
+- 計画の索引などの足場ファイルを、実内容を入れて採用していたプロジェクトでは、更新で足場が消える前に、必要な内容をプロジェクト自身のファイルとして残すこと。具体的な保全と復元の手順は、取り込み作業の中で実物を確認して決める。
+- 導入済みの pre-commit フックへの注意: 古い版のフックが入ったままのプロジェクトでは、ゲートが無い木を失敗とみなす古いフックが、取り込みのコミット自体を拒否する場合がある。その場合は、先にフックを新しい木のものへ入れ替えてから、取り込みのコミットを作り直すこと。
+- 進行中の計画があるプロジェクトは、取り込みを止めて個別に対応すること。生きている（未完了の）計画の手続きは、更新で強制的に終わらせない。
+- 旧い計画記録を後から正式に閉じる場合の手続き: 記録のバイト列は書き換えず、退役の登録を別に残す。書式は root の登録簿（`docs/plan/retired-plans.md`）と同じ形（対象のパス、SHA-256、後継となる Issue）とし、テーマ単位の扱いは移行手順書（`.project-agent-workflow/docs/agent/WORK_LOG_MIGRATION.md`）の Issue 化の手順に従う。
+
 ## 2026-12-10 v1.6.0
 
 - 計画574の完了条件4について、所有者の解釈（文面どおりに読むこと）を記録し、更新済み consumer への逐次ファイル編集の起動ケース登録を追加した。
