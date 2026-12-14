@@ -12,13 +12,20 @@ named in two groups, or a named module the aggregate no longer
 provides, fails the run instead of silently changing coverage. Any
 module not named here falls into the "rest" group, so a newly added
 module is always executed exactly once.
+
+MEASUREMENT BRANCH (Issue #141): this copy of the runner additionally
+records per-method durations (see TimingTextTestResult). The change is
+disposable measurement instrumentation for a single CI run; it is not
+intended to be merged.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
+import time
 import unittest
 
 GROUPS: dict[str, frozenset[str]] = {
@@ -91,6 +98,69 @@ def select(group: str, tests: list) -> unittest.TestSuite:
     return unittest.TestSuite(selected)
 
 
+class TimingTextTestResult(unittest.TextTestResult):
+    """TextTestResult that records per-method durations.
+
+    MEASUREMENT ONLY (Issue #141, disposable branch): records the
+    wall-clock duration of every test method so CI logs can be mined
+    for method-level timings. Execution order and test semantics are
+    unchanged; timings are printed by main() after the run finishes.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.timings: list[dict] = []
+        self._started_at: float | None = None
+        self._outcome = "success"
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._outcome = "success"
+        self._started_at = time.perf_counter()
+
+    def addSuccess(self, test):
+        self._outcome = "success"
+        super().addSuccess(test)
+
+    def addFailure(self, test, err):
+        self._outcome = "failure"
+        super().addFailure(test, err)
+
+    def addError(self, test, err):
+        self._outcome = "error"
+        super().addError(test, err)
+
+    def addSkip(self, test, reason):
+        self._outcome = "skipped"
+        super().addSkip(test, reason)
+
+    def addExpectedFailure(self, test, err):
+        self._outcome = "expected-failure"
+        super().addExpectedFailure(test, err)
+
+    def addUnexpectedSuccess(self, test):
+        self._outcome = "unexpected-success"
+        super().addUnexpectedSuccess(test)
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            self._outcome = "failure"
+        super().addSubTest(test, subtest, err)
+
+    def stopTest(self, test):
+        started_at = self._started_at
+        super().stopTest(test)
+        elapsed = time.perf_counter() - started_at if started_at is not None else 0.0
+        self._started_at = None
+        self.timings.append(
+            {
+                "id": test.id(),
+                "seconds": round(elapsed, 3),
+                "outcome": self._outcome,
+            }
+        )
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         raise SystemExit(f"Usage: {argv[0]} <group>")
@@ -98,7 +168,21 @@ def main(argv: list[str]) -> int:
     tests = list(flatten(load_aggregate()))
     selected = select(group, tests)
     print(f"validation tools group {group}: {selected.countTestCases()} of {len(tests)} tests")
-    result = unittest.TextTestRunner(verbosity=1).run(selected)
+    result = unittest.TextTestRunner(
+        verbosity=1, resultclass=TimingTextTestResult
+    ).run(selected)
+    # Measurement output (Issue #141): one machine-readable line per
+    # test method, printed only after the run so test output and the
+    # standard result summary stay untouched.
+    total = 0.0
+    for entry in result.timings:
+        total += entry["seconds"]
+        print("MEASURE " + json.dumps(entry), flush=True)
+    print(
+        f"MEASURE-SUMMARY group={group} methods={len(result.timings)} "
+        f"total_seconds={total:.3f}",
+        flush=True,
+    )
     return 0 if result.wasSuccessful() else 1
 
 
