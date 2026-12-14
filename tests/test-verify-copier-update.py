@@ -1248,7 +1248,7 @@ class DownstreamBaselineTest(unittest.TestCase):
     def test_the_committed_record_names_every_downstream_project(self) -> None:
         baselines = self.load_record(BASELINES.read_text(encoding="utf-8"))
         self.assertEqual(
-            ["curiretas-gakumas-portal", "gakumasu-timeline", "supportcard-status"],
+            ["curiretas-account", "curiretas-gakumas-portal", "gakumasu-timeline", "supportcard-status"],
             sorted(baseline.identifier for baseline in baselines),
         )
         for baseline in baselines:
