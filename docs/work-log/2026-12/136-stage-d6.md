@@ -1,7 +1,7 @@
 # 段階D-6: v1.7.0 リリースと配布先4件への配布
 
 - Issue: [#136](https://github.com/rectaris/temp_project/issues/136)
-- プルリクエスト: [#142](https://github.com/rectaris/temp_project/pull/142)（リリース準備）、[#143](https://github.com/rectaris/temp_project/pull/143)（配布先ベースライン記録）、[#148](https://github.com/rectaris/temp_project/pull/148)（基準記録の前進）、この記録の追加（番号は第2コミットで記入）
+- プルリクエスト: [#142](https://github.com/rectaris/temp_project/pull/142)（リリース準備）、[#143](https://github.com/rectaris/temp_project/pull/143)（配布先ベースライン記録）、[#148](https://github.com/rectaris/temp_project/pull/148)（基準記録の前進）、[#149](https://github.com/rectaris/temp_project/pull/149)（この記録の追加）
 - 完了日: 2026-12-15
 - 結果: 完了
 - 記録の種別: 通常
