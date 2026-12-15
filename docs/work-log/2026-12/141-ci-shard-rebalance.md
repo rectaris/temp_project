@@ -1,7 +1,7 @@
 # Issue #141 段階0・1・3: validate-tests-tools の6区分への分け直しと受け入れ測定
 
 - Issue: [#141](https://github.com/rectaris/temp_project/issues/141)
-- プルリクエスト: [#145](https://github.com/rectaris/temp_project/pull/145)（段階1の実施）
+- プルリクエスト: [#145](https://github.com/rectaris/temp_project/pull/145)（段階1の実施）、[#147](https://github.com/rectaris/temp_project/pull/147)（この記録の追加）
 - 完了日: 2026-12-15
 - 結果: 完了（段階0・1・3のみ。Issue #141 は段階4以降が残るため閉じない）
 - 記録の種別: 通常
