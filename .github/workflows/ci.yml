@@ -376,7 +376,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [intake, worktrees, plan, rest]
+        group: [shard-1, shard-2, shard-3, shard-4, shard-5, shard-6]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -438,7 +438,7 @@ jobs:
         run: python3 tests/validation-tools-shard.py ${{ matrix.group }}
 
       - name: Test Copier update verification
-        if: always() && matrix.group == 'rest'
+        if: always() && matrix.group == 'shard-1'
         run: python3 tests/test-verify-copier-update.py
 
   validate-smoke:

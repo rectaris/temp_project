@@ -488,24 +488,19 @@ const context = {repo: fixture.repository, eventName: fixture.event, payload: fi
                 self.assertIn(command, jobs[job])
         self.assertIn("python3 tests/test-copier-fixture-validator.py", jobs["copier-fixture-validator"])
         self.assertIn("tests/copier-minimum.sh", jobs["minimum-compatibility"])
-        # The validation-tools matrix groups match the shard runner's
-        # groups: the runner partitions the aggregate suite by module,
-        # and "rest" is its catch-all group.
+        # The validation-tools matrix groups are the numbered shards of
+        # the committed assignment table (Issue #141): the runner reads
+        # tests/validation-tools-assignment.json and collates it against
+        # the aggregate suite before running one shard.
         tools_job = jobs["validate-tests-tools"]
         matrix_match = re.search(r"group: \[([^\]]+)\]", tools_job)
         self.assertIsNotNone(matrix_match)
         self.assertEqual(
             sorted(name.strip() for name in matrix_match.group(1).split(",")),
-            ["intake", "plan", "rest", "worktrees"],
+            ["shard-1", "shard-2", "shard-3", "shard-4", "shard-5", "shard-6"],
         )
         runner_text = (ROOT / "tests/validation-tools-shard.py").read_text(encoding="utf-8")
-        for module_name in (
-            "validation_tools.pr_review_intake",
-            "validation_tools.worktrees",
-            "validation_tools.plan",
-            "validation_tools.plan_authoring",
-        ):
-            self.assertIn(module_name, runner_text)
+        self.assertIn("validation-tools-assignment.json", runner_text)
 
     @staticmethod
     def root_workflow_jobs() -> dict[str, str]:
