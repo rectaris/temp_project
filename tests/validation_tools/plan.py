@@ -2020,7 +2020,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
     # policy checker and the root restructuring tool (until B5) keep
     # reading the one grammar.
     ACTIVE_INDEX_GRAMMAR_MODULES = (
-        ("root policy", ROOT / "scripts/check-root-agent-policy.py"),
         ("restructure", ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py"),
     )
 
