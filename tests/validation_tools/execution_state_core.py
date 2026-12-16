@@ -6547,6 +6547,169 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
         return result
 
+    def parent_timeout_tree_manifest(self, root):
+        """Content manifest of a built case tree.
+
+        The repeated-build parent-timeout exercises compare a restored
+        tree against this manifest before driving it, so a restore that
+        lost or altered any entry fails explicitly instead of letting a
+        later case run on a partial tree.
+        """
+        manifest = {}
+        for directory, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for name in dirnames + filenames:
+                path = Path(directory) / name
+                relative = str(path.relative_to(root))
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    manifest[relative] = ("link", os.readlink(path))
+                elif stat.S_ISDIR(mode):
+                    manifest[relative] = ("dir", stat.S_IMODE(mode))
+                elif stat.S_ISREG(mode):
+                    manifest[relative] = ("file", stat.S_IMODE(mode),
+                                          digest(path.read_bytes()))
+                else:
+                    manifest[relative] = ("other", stat.S_IMODE(mode))
+        return manifest
+
+    def parent_timeout_tree_entries(self, root):
+        """Entry kinds of a case tree, without reading file content.
+
+        Used on a tree a case has driven, which may contain entries
+        (such as a fifo lock) whose content must never be read.
+        """
+        entries = {}
+        for directory, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for name in dirnames + filenames:
+                path = Path(directory) / name
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    kind = "link"
+                elif stat.S_ISDIR(mode):
+                    kind = "dir"
+                elif stat.S_ISREG(mode):
+                    kind = "file"
+                else:
+                    kind = "other"
+                entries[str(path.relative_to(root))] = kind
+        return entries
+
+    def parent_timeout_snapshot_case(self, case, snapshot):
+        """Save one fully built parent-timeout case tree for same-path reuse.
+
+        Issue #141 goal 2 (L-1): the build itself stays a real CLI run;
+        only the identical rebuild at the start of each later case is
+        replaced by restoring this snapshot at the same path. The
+        snapshot lives outside the case tree, inside the owning test's
+        own disposable base, and is never shared across test methods or
+        runs. Returns the tree manifest and the case attributes the
+        build established, for restoration before each later case.
+        """
+        shutil.copytree(case.base, snapshot, symlinks=True)
+        manifest = self.parent_timeout_tree_manifest(case.base)
+        if manifest != self.parent_timeout_tree_manifest(snapshot):
+            raise AssertionError("parent-timeout snapshot does not match the built case tree")
+        # In-place restoration rewrites file content, so two paths
+        # sharing one inode would corrupt each other; refuse such a
+        # tree instead of snapshotting it unsafely.
+        identities = {}
+        for relative, entry in manifest.items():
+            if entry[0] != "file":
+                continue
+            info = (case.base / relative).lstat()
+            if info.st_nlink > 1:
+                identities.setdefault((info.st_dev, info.st_ino), []).append(relative)
+        shared = {key: paths for key, paths in identities.items() if len(paths) > 1}
+        if shared:
+            raise AssertionError(f"parent-timeout snapshot cannot cover hardlinked files: {sorted(shared.values())}")
+        attributes = {name: getattr(case, name) for name in
+                      ("state", "lifecycle", "run_id", "source", "driver", "serial")}
+        return manifest, attributes
+
+    def parent_timeout_restore_case(self, case, snapshot, saved):
+        """Restore a case tree to its saved snapshot at the same path.
+
+        Restoration is in place rather than destroy-and-copy: the
+        execution-state core binds a state file to its journal by
+        (device, inode), so a copied tree is refused as a replaced
+        journal. Files the snapshot contains therefore keep their
+        identity and have only their bytes and permissions rewritten;
+        entries a case added are removed, and entries a case removed
+        are recreated. Any failure raises, so a case never drives a
+        partially restored tree and a broken restore cannot pass
+        silently.
+        """
+        manifest, attributes = saved
+
+        def make_writable(function, path, _error):
+            os.chmod(path, 0o700)
+            function(path)
+
+        current = self.parent_timeout_tree_entries(case.base)
+        for relative in sorted(set(current) - set(manifest),
+                               key=lambda name: name.count("/"), reverse=True):
+            path = case.base / relative
+            if current[relative] == "dir":
+                path.rmdir()
+            else:
+                path.unlink()
+        for relative, entry in manifest.items():
+            path = case.base / relative
+            kind = current.get(relative)
+            if entry[0] == "dir":
+                if kind not in (None, "dir"):
+                    path.unlink()
+                    kind = None
+                if kind is None:
+                    path.mkdir()
+                os.chmod(path, entry[1])
+            elif entry[0] == "link":
+                if kind == "link" and os.readlink(path) == entry[1]:
+                    continue
+                if kind == "dir":
+                    shutil.rmtree(path, onexc=make_writable)
+                elif kind is not None:
+                    path.unlink()
+                path.symlink_to(entry[1])
+            elif entry[0] == "file":
+                data = (snapshot / relative).read_bytes()
+                if kind == "file":
+                    os.chmod(path, 0o600)
+                    path.write_bytes(data)
+                else:
+                    if kind == "dir":
+                        shutil.rmtree(path, onexc=make_writable)
+                    elif kind is not None:
+                        path.unlink()
+                    path.write_bytes(data)
+                os.chmod(path, entry[1])
+            else:
+                raise AssertionError(f"parent-timeout snapshot holds an unrestorable entry: {relative}")
+        if self.parent_timeout_tree_manifest(case.base) != manifest:
+            raise AssertionError("restored parent-timeout case tree does not match its snapshot")
+        self.assert_parent_timeout_journal_identity(case)
+        for name, value in attributes.items():
+            setattr(case, name, value)
+
+    def assert_parent_timeout_journal_identity(self, case):
+        """Fail explicitly if restoration lost a bound journal's identity.
+
+        The source state built by parent_timeout_fixture records its
+        journal's (device, inode); the core refuses a state whose
+        journal was replaced. Catching a lost identity here names the
+        restoration as the cause instead of surfacing later as a
+        product refusal inside a case.
+        """
+        source_state = case.base / "necessity.json"
+        if not source_state.is_file():
+            return
+        journal = json.loads(source_state.read_text())["journal"]
+        info = Path(journal["path"]).lstat()
+        if (info.st_dev, info.st_ino) != (journal["device"], journal["inode"]):
+            raise AssertionError("restored parent-timeout case tree lost its journal identity")
+
     def exercise_parent_timeout_contract(self, *, generated=False, prepare=False):
         fixture = self.parent_timeout_fixture(generated=generated)
         self.assert_parent_timeout_refusal(fixture, prepare=prepare, explicit=False)
@@ -6957,20 +7120,25 @@ if record["outcome"] != "completed" or record["exit_status"] != 0:
         self.exercise_parent_timeout_fifo_evidence(generated=True)
 
     def exercise_parent_timeout_registry_recheck_races(self, *, generated=False):
-        for kind in ("missing_lock", "fifo_registry", "public_registry", "hardlink_registry"):
-            with self.subTest(registry_race=kind):
-                case = NecessityExecutionTest()
-                case.setUp()
-                original_driver = None
-                try:
-                    fixture = case.parent_timeout_fixture(generated=generated)
-                    registry = case.f.registry
-                    lock = Path(str(registry) + ".lock")
-                    saved = case.base / "saved-registry-race-input"
-                    alias = case.base / "raced-registry-hardlink"
-                    original_driver = case.driver
-                    actor = case.base / "registry-race-controller.py"
-                    actor.write_text(f"""
+        case = NecessityExecutionTest()
+        case.setUp()
+        try:
+            fixture = case.parent_timeout_fixture(generated=generated)
+            snapshot = self.base / "parent-timeout-registry-race-snapshot"
+            snapshot_saved = self.parent_timeout_snapshot_case(case, snapshot)
+            for index, kind in enumerate(("missing_lock", "fifo_registry", "public_registry", "hardlink_registry")):
+                with self.subTest(registry_race=kind):
+                    if index:
+                        self.parent_timeout_restore_case(case, snapshot, snapshot_saved)
+                    original_driver = None
+                    try:
+                        registry = case.f.registry
+                        lock = Path(str(registry) + ".lock")
+                        saved = case.base / "saved-registry-race-input"
+                        alias = case.base / "raced-registry-hardlink"
+                        original_driver = case.driver
+                        actor = case.base / "registry-race-controller.py"
+                        actor.write_text(f"""
 import importlib.util
 import os
 from pathlib import Path
@@ -7010,27 +7178,26 @@ try:
     controller.necessity_init(parser().parse_args())
 except (controller.StateError, OSError):
     raise SystemExit(77)
-""")
-                    case.driver = actor
-                    refused = case.parent_timeout_start(fixture, check=False, timeout=30)
-                    self.assertEqual(refused.returncode, 77, refused.stderr)
-                    self.assertFalse(case.state.exists())
-                    self.assertFalse(case.lifecycle.exists())
-                    self.assertFalse(Path(str(case.state) + ".events.jsonl").exists())
-                    self.assertFalse(Path(str(case.state) + ".events.jsonl.records").exists())
-                    self.assertFalse(Path(str(case.state) + ".lock").exists())
-                    self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
-                    if kind == "missing_lock":
-                        self.assertTrue(saved.is_file())
-                        self.assertFalse(lock.exists())
-                    elif kind == "fifo_registry":
-                        self.assertTrue(stat.S_ISFIFO(registry.stat().st_mode))
-                    elif kind == "public_registry":
-                        self.assertEqual(stat.S_IMODE(registry.stat().st_mode), 0o644)
-                    else:
-                        self.assertEqual(registry.stat().st_nlink, 2)
-                finally:
-                    try:
+                        """)
+                        case.driver = actor
+                        refused = case.parent_timeout_start(fixture, check=False, timeout=30)
+                        self.assertEqual(refused.returncode, 77, refused.stderr)
+                        self.assertFalse(case.state.exists())
+                        self.assertFalse(case.lifecycle.exists())
+                        self.assertFalse(Path(str(case.state) + ".events.jsonl").exists())
+                        self.assertFalse(Path(str(case.state) + ".events.jsonl.records").exists())
+                        self.assertFalse(Path(str(case.state) + ".lock").exists())
+                        self.assertEqual(fixture["pointer"].read_bytes(), fixture["pointer_bytes"])
+                        if kind == "missing_lock":
+                            self.assertTrue(saved.is_file())
+                            self.assertFalse(lock.exists())
+                        elif kind == "fifo_registry":
+                            self.assertTrue(stat.S_ISFIFO(registry.stat().st_mode))
+                        elif kind == "public_registry":
+                            self.assertEqual(stat.S_IMODE(registry.stat().st_mode), 0o644)
+                        else:
+                            self.assertEqual(registry.stat().st_nlink, 2)
+                    finally:
                         if original_driver is not None:
                             case.driver = original_driver
                             if saved.exists():
@@ -7040,8 +7207,8 @@ except (controller.StateError, OSError):
                             registry.chmod(0o600)
                             alias.unlink(missing_ok=True)
                             self.assertEqual({path: path.read_bytes() for path in fixture["originals"]}, fixture["originals"])
-                    finally:
-                        case.tearDown()
+        finally:
+            case.tearDown()
 
     def test_parent_timeout_registry_races_refuse_without_recreating_locks(self):
         self.exercise_parent_timeout_registry_recheck_races()
@@ -7050,12 +7217,16 @@ except (controller.StateError, OSError):
         self.exercise_parent_timeout_registry_recheck_races(generated=True)
 
     def exercise_parent_timeout_unsafe_state_lock(self, *, generated=False):
-        for kind in ("fifo", "public", "hardlink"):
-            with self.subTest(state_lock=kind):
-                case = NecessityExecutionTest()
-                case.setUp()
-                try:
-                    fixture = case.parent_timeout_fixture(generated=generated)
+        case = NecessityExecutionTest()
+        case.setUp()
+        try:
+            fixture = case.parent_timeout_fixture(generated=generated)
+            snapshot = self.base / "parent-timeout-unsafe-state-lock-snapshot"
+            saved = self.parent_timeout_snapshot_case(case, snapshot)
+            for index, kind in enumerate(("fifo", "public", "hardlink")):
+                with self.subTest(state_lock=kind):
+                    if index:
+                        self.parent_timeout_restore_case(case, snapshot, saved)
                     lock = Path(str(case.state) + ".lock")
                     unrelated = case.base / "unrelated-private-lock-storage"
                     unrelated.write_bytes(b"preserve independent storage\n")
@@ -7091,8 +7262,8 @@ except (controller.StateError, OSError):
                     lock.chmod(0o600)
                     case.parent_timeout_start(fixture, prepare=generated)
                     self.assertEqual(case.snapshot()["current_work"], STATE_MODULE.necessity_initial_work())
-                finally:
-                    case.tearDown()
+        finally:
+            case.tearDown()
 
     def test_parent_timeout_rejects_unsafe_existing_state_locks(self):
         self.exercise_parent_timeout_unsafe_state_lock()
