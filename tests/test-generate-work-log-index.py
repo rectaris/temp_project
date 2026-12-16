@@ -224,12 +224,19 @@ class GenerateWorkLogIndexTest(unittest.TestCase):
             # Only the result column (the cell before the trailing
             # empty split piece) may differ.
             self.assertEqual(current_cells[:-2], generated_cells[:-2], name)
-        swapped = list(current_order)
+        # Before the migration the hand-maintained order holds the pair as
+        # (first, second) and generation swaps them; after the stage-3
+        # regeneration the current index already holds the generated
+        # order, so the swap candidate only applies when the old adjacent
+        # pair is actually present.
+        candidates = [current_order]
         first, second = EXPECTED_SWAP_RECORDS
-        first_at = swapped.index(first)
-        self.assertEqual(swapped[first_at + 1], second)
-        swapped[first_at], swapped[first_at + 1] = second, first
-        self.assertIn(generated_order, (current_order, swapped))
+        first_at = current_order.index(first)
+        if first_at + 1 < len(current_order) and current_order[first_at + 1] == second:
+            swapped = list(current_order)
+            swapped[first_at], swapped[first_at + 1] = second, first
+            candidates.append(swapped)
+        self.assertIn(generated_order, candidates)
 
 
 if __name__ == "__main__":
