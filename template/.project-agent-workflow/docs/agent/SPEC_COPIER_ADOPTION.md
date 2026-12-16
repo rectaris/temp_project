@@ -72,6 +72,30 @@ The final validator also rejects a result in which a file matching the updated i
 
 In a changed agent profile, every line the project already had must survive byte for byte and in place. The only permitted rewrite substitutes `gpt-5.6-terra` for the retired value on its own `model` line, keeping that line's key, quoting and comment. An inserted default must take the form `field = "value"` with optional leading indentation, and a final line without a newline may gain only the newline that precedes an inserted default.
 
+## Handling Divergence From The Template
+
+A project's Copier-managed files can drift away from the template between updates: a project may edit a managed file for its own reasons, or keep an older shape after the template has moved on.
+
+The template-side inventory command `scripts/inventory-downstream-divergence.py` in the template repository lists those divergences per project, against both the template version the project has adopted and a candidate version.
+
+The inventory is not a gate.
+
+A listed divergence never fails an update or a release by itself; it is a work item to resolve, not a permanent record of an accepted difference.
+
+Handle each divergence under the project's own unification issue, following these rules:
+
+- The default is to align the file with the template's design.
+- A small divergence is tracked as an item in the unification issue; a divergence whose alignment is large work, or whose review condition is far off, is split out into its own issue linked from the unification issue.
+- The only exception is a change that is necessary to deal with a problem that is actually happening (for example, a job timeout added so a runaway job cannot consume the project's monthly CI allowance).
+  Record the reason and the condition for reviewing it in the issue, and keep the issue open instead of closing it as accepted.
+  When the problem is resolved, or the template adopts the change, align the file and close the issue.
+- A divergence with no problem behind it is aligned actively rather than left in place.
+- A divergence where the project is ahead of the template (the project added a check the template does not have yet) is aligned in the other direction when it belongs in the template: propose it to the template instead of simply reverting the project.
+
+Do not record divergences in a project document as a standing allowance.
+
+The open issue is the record, and closing it is what shows the divergence is gone.
+
 ## Bridge Files
 
 A bridge file is a small host-discovered file that points to the managed core without duplicating its policy or implementation.

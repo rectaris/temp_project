@@ -116,6 +116,7 @@ SOURCE_REQUIRED = [
     "scripts/run-read-only-worker.py",
     "scripts/summarize-agent-run.py",
     "scripts/verify-downstream-baselines.py",
+    "scripts/inventory-downstream-divergence.py",
     "scripts/execution-state-core.py",
     "scripts/referent-contract.py",
     "scripts/retire-merged-worktrees.py",

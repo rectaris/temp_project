@@ -19,6 +19,12 @@
 #                     project's recorded _src_path must name template_remote
 #   validation_commands  optional; the project's own commands that must still pass
 #                     afterwards, limited to commands the isolated clone can run
+#   unification_issue optional; the downstream issue that tracks aligning this
+#                     project's template-derived files with the template. The
+#                     baseline verification ignores this field; the divergence
+#                     inventory (scripts/inventory-downstream-divergence.py)
+#                     reads it so its report can link each project to the issue
+#                     where its divergences are handled.
 #
 # A verification runs inside a fresh clone, which carries no installed dependencies,
 # so a project whose own gate builds or generates types cannot declare that gate here.
@@ -38,6 +44,7 @@ baselines:
     remote: git@github.com:rectaris/curiretas-gakumas-portal.git
     baseline_ref: main
     template_commit: v1.7.0
+    unification_issue: https://github.com/rectaris/curiretas-gakumas-portal/issues/12
     # npm run verify runs check:types, test and build, all of which need installed
     # dependencies that the isolated clone does not carry.
     validation_commands: []
@@ -47,6 +54,7 @@ baselines:
     remote: git@github.com:rectaris/gakumasu-timeline.git
     baseline_ref: main
     template_commit: v1.7.0
+    unification_issue: https://github.com/rectaris/gakumasu-timeline/issues/18
     # npm run verify runs validate:data, verify:tests and build, and its type checks
     # call wrangler, so none of it runs in the isolated clone.
     validation_commands: []
@@ -57,6 +65,7 @@ baselines:
     remote: git@github.com:rectaris/calc-sapo.git
     baseline_ref: main
     template_commit: v1.7.0
+    unification_issue: https://github.com/rectaris/calc-sapo/issues/78
     # npm run verify runs build, vitest, a structure check and a security scan, all of
     # which need installed dependencies.
     validation_commands: []
@@ -66,6 +75,7 @@ baselines:
     remote: git@github.com:rectaris/curiretas-account.git
     baseline_ref: main
     template_commit: v1.7.0
+    unification_issue: https://github.com/rectaris/curiretas-account/issues/5
     # npm run verify runs check:types, lint, test, a local database migration and
     # build, and its type checks call wrangler, so none of it runs in the isolated
     # clone.
