@@ -235,6 +235,12 @@ def tree_files(root: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
     for directory, dirnames, filenames in os.walk(root):
         dirnames[:] = [name for name in dirnames if name != ".git"]
+        for name in dirnames:
+            full = Path(directory) / name
+            if full.is_symlink():
+                relative = full.relative_to(root).as_posix()
+                if not is_noise(relative):
+                    found[relative] = full
         for name in filenames:
             full = Path(directory) / name
             relative = full.relative_to(root).as_posix()
@@ -286,7 +292,31 @@ def compare_trees(
             )
             return
         if rendered_file is not None and downstream_file is not None:
-            if rendered_file.read_bytes() == downstream_file.read_bytes():
+            if rendered_file.is_symlink() or downstream_file.is_symlink():
+                if (
+                    rendered_file.is_symlink()
+                    and downstream_file.is_symlink()
+                    and os.readlink(rendered_file) == os.readlink(downstream_file)
+                ):
+                    entries.append(Divergence(path, STATE_MATCH, layer))
+                else:
+                    entries.append(
+                        Divergence(
+                            path, STATE_CONTENT_DIVERGENCE, layer, "symlink differs"
+                        )
+                    )
+                return
+            try:
+                rendered_bytes = rendered_file.read_bytes()
+                downstream_bytes = downstream_file.read_bytes()
+            except OSError as exc:
+                entries.append(
+                    Divergence(
+                        path, STATE_CONTENT_DIVERGENCE, layer, f"unreadable: {exc}"
+                    )
+                )
+                return
+            if rendered_bytes == downstream_bytes:
                 # A tracked file's mode is read from the Git index when it is
                 # known, because a checkout's filesystem modes can carry the
                 # local umask and would report differences Git does not hold.
@@ -377,34 +407,19 @@ def extract_ref(template_root: Path, ref: str, destination: Path) -> Path:
     return source
 
 
-def question_names(source: Path) -> set[str]:
-    try:
-        import yaml
-    except ModuleNotFoundError as exc:
-        raise InventoryError("reading the template questions requires the YAML library") from exc
-    try:
-        loaded = yaml.safe_load((source / "copier.yml").read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise InventoryError(f"template questions are unavailable: {exc}") from exc
-    except yaml.YAMLError as exc:
-        raise InventoryError(f"copier.yml is not valid YAML: {exc}") from exc
-    if not isinstance(loaded, dict):
-        raise InventoryError("copier.yml must hold a mapping")
-    return {
-        key
-        for key, value in loaded.items()
-        if isinstance(value, dict) and "type" in value and not key.startswith("_")
-    }
-
-
 def render_template(source: Path, answers: dict[str, object], destination: Path) -> Path:
     """Render the template at one extracted source with a project's answers.
 
     Copier itself performs the rendering, so Jinja-templated files and the
     answer-dependent exclusions are interpreted exactly as an update would
-    interpret them. Only answers that name a declared question are passed;
-    the recorded ``_commit`` and ``_src_path`` describe the adoption, not the
-    rendering.
+    interpret them. Every recorded scalar answer is passed, not only the
+    ones that name a currently declared question: defaults in ``copier.yml``
+    still read legacy answers that are no longer declared questions (for
+    example ``use_skillspector`` selects the ``skillspector_mode`` default
+    and ``use_hooks`` the ``codex_hooks_mode`` default), and dropping them
+    would render a different configuration than the project's own update
+    would. Only the underscore-prefixed metadata (``_commit``, ``_src_path``)
+    is withheld, because it describes the adoption, not the rendering.
     """
 
     try:
@@ -414,7 +429,7 @@ def render_template(source: Path, answers: dict[str, object], destination: Path)
     data = {
         key: value
         for key, value in answers.items()
-        if key in question_names(source) and isinstance(value, (str, int, float, bool))
+        if not key.startswith("_") and isinstance(value, (str, int, float, bool))
     }
     rendered = destination / "rendered"
     copier.run_copy(
@@ -490,9 +505,15 @@ def inventory_baseline(
             report.blocked_reason = f"layer {layer} at {ref}: {exc}"
             report.entries = []
             return report
-        for entry in compare_trees(
-            rendered, checkout, managed, layer, tracked, ignored, downstream_modes
-        ):
+        try:
+            compared = compare_trees(
+                rendered, checkout, managed, layer, tracked, ignored, downstream_modes
+            )
+        except Exception as exc:  # noqa: BLE001 - one baseline blocks, others continue
+            report.blocked_reason = f"layer {layer} at {ref}: {exc}"
+            report.entries = []
+            return report
+        for entry in compared:
             if entry.path in links:
                 entry.issue = links[entry.path]
             report.entries.append(entry)

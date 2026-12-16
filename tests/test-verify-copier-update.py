@@ -1493,6 +1493,59 @@ class DownstreamDivergenceInventoryTest(unittest.TestCase):
         self.assertEqual("content_divergence", entries[0].state)
         self.assertEqual("mode differs", entries[0].note)
 
+    def test_a_symlink_to_identical_content_is_a_divergence(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {"linked.txt": "a"})
+            downstream = self.write_tree(base / "downstream", {"target.txt": "a"})
+            os.symlink("target.txt", downstream / "linked.txt")
+            entries = self.inventory.compare_trees(
+                rendered, downstream, ("linked.txt",), "A", {"linked.txt"}, set()
+            )
+        self.assertEqual("content_divergence", entries[0].state)
+        self.assertEqual("symlink differs", entries[0].note)
+
+    def test_a_dangling_symlink_is_a_divergence_not_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {"linked.txt": "a"})
+            downstream = self.write_tree(base / "downstream", {})
+            os.symlink("missing-target.txt", downstream / "linked.txt")
+            entries = self.inventory.compare_trees(
+                rendered, downstream, ("linked.txt",), "A", {"linked.txt"}, set()
+            )
+        self.assertEqual("content_divergence", entries[0].state)
+        self.assertEqual("symlink differs", entries[0].note)
+
+    def test_render_template_preserves_legacy_answers(self) -> None:
+        import types
+
+        captured: dict[str, object] = {}
+        fake_copier = types.SimpleNamespace()
+
+        def run_copy(*args, **kwargs):
+            captured.update(kwargs["data"])
+            rendered = Path(kwargs.get("dst_path", args[1] if len(args) > 1 else ""))
+            rendered.mkdir(parents=True, exist_ok=True)
+
+        fake_copier.run_copy = run_copy
+        answers = {
+            "_commit": "v1.0.0",
+            "_src_path": "/somewhere",
+            "project_name": "one",
+            "use_skillspector": True,
+            "use_hooks": False,
+        }
+        with tempfile.TemporaryDirectory() as raw:
+            destination = Path(raw) / "work"
+            destination.mkdir()
+            with mock.patch.dict(sys.modules, {"copier": fake_copier}):
+                self.inventory.render_template(Path(raw), answers, destination)
+        self.assertEqual(
+            {"project_name": "one", "use_skillspector": True, "use_hooks": False},
+            captured,
+        )
+
     def test_ignored_untracked_is_reference_only_not_unaddressed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)
