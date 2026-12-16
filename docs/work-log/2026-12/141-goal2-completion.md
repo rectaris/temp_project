@@ -1,7 +1,7 @@
 # Issue #141 最終記録: 目標2の監査・軽量化の実施と再計測、段階6の確定
 
 - Issue: [#141](https://github.com/rectaris/temp_project/issues/141)
-- プルリクエスト: [#152](https://github.com/rectaris/temp_project/pull/152)（目標2の実施）、この記録の追加（本プルリクエスト）
+- プルリクエスト: [#152](https://github.com/rectaris/temp_project/pull/152)（目標2の実施）、[#155](https://github.com/rectaris/temp_project/pull/155)（この記録の追加）
 - 完了日: 2026-12-16
 - 結果: 完了（Issue #141 は本記録の対象範囲をもって閉じた。前段の記録は `141-ci-shard-rebalance.md`）
 - 記録の種別: 通常
