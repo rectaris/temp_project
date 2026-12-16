@@ -93,23 +93,23 @@ No work item ends without a record.
 
 ## Implementation Tiers
 
-Classify every change into exactly one tier before creating plan artifacts. Plan weight, review depth, and available stop transitions follow from that tier. Tier selection is a bounded parent decision recorded as `implementation_tier` in the active plan; when two tiers are defensible, choose the higher one.
+Classify every change into exactly one tier before starting the work. The tier decides whether the small-work exception applies and how deep the review goes; it does not create a plan artifact for new work. Tier selection is a bounded parent decision recorded as `implementation_tier` in the Issue (for work under the small-work exception, in the pull request body instead); when two tiers are defensible, choose the higher one.
 
 - Tier 0: one file, reversible, already covered by an existing validation command, with no new external effect and an unchanged security boundary. Implement directly and commit without a plan file.
-- Tier 1: bounded multi-file change whose security boundary, validation authority, and external-effect authority are unchanged. Use a short active plan carrying `primary_invariant`, `write_scope`, `validation`, and exactly one `acceptance` item. New admission accepts exactly one item and rejects zero or several; a plan that needs several acceptance items is Tier 2.
-- Tier 2: security-boundary change, irreversible effect, external write authority, lifecycle or validation-authority change, or a write scope that cannot be enumerated as exact paths. Use the full manifest contract, review gates, and restructuring contract.
+- Tier 1: bounded multi-file change whose security boundary, validation authority, and external-effect authority are unchanged. Record in the Issue the `primary_invariant`, the `write_scope`, the `validation` commands, and exactly one `acceptance` item. A change that needs several acceptance items is Tier 2.
+- Tier 2: security-boundary change, irreversible effect, external write authority, lifecycle or validation-authority change, or a write scope that cannot be enumerated as exact paths. Use the deepest review gates: record the full scope, the risks, and the validation in the Issue, and proceed in stages, each with its own pull request and review. No manifest or restructuring contract is created for new work; those contracts keep governing only the plan files already in progress.
 
-A Tier 1 plan is light when its change satisfies all five light-boundary conditions:
+A Tier 1 change is light when it satisfies all five light-boundary conditions:
 
 - a failure cannot damage user files: every write target is a generated artifact, a test, a document, or a reversible configuration value;
 - it does not touch authority or isolation: parent authority, sandboxed execution, the capability registry, and delegation policy are unchanged;
-- it does not change what the machinery refuses: validation and admission predicates keep their current conditions, although code that merely uses those predicates may change;
+- it does not change what the machinery refuses: validation predicates keep their current conditions, although code that merely uses those predicates may change;
 - it does not change the shape of what is distributed to generated projects: the generated project layout and the update flow are unchanged;
 - it has no external write: no network publication, no account change, and no other write outside the repository.
 
-A light Tier 1 plan carries exactly four procedural items: `primary_invariant`, `write_scope`, exactly one `acceptance` item, and `focused_validation`. It omits `feasibility_evidence`, `completion_conditions`, `completion_witness_map`, and `validation_witness_map`. The single acceptance item is checked directly against the declared `focused_validation` commands by the reviewer, without a digest-bound map. Declaring that the boundary conditions hold takes the place of feasibility evidence, because the conditions themselves record that the change finishes inside existing mechanisms.
+A light Tier 1 change records exactly four procedural items in its Issue: `primary_invariant`, `write_scope`, exactly one `acceptance` item, and `focused_validation`. It omits `feasibility_evidence`, `completion_conditions`, `completion_witness_map`, and `validation_witness_map`. The single acceptance item is checked directly against the declared `focused_validation` commands by the reviewer, without a digest-bound map. Declaring that the boundary conditions hold takes the place of feasibility evidence, because the conditions themselves record that the change finishes inside existing mechanisms.
 
-- When any light-boundary condition fails, or its satisfaction is in doubt, the plan is not light: a Tier 1 plan then keeps the full admission contract, and a change that crosses a Tier 2 boundary stays Tier 2. Lightness reduces no review, validation, or security obligation beyond the omitted fields, and it never applies retroactively to an already admitted plan.
+- When any light-boundary condition fails, or its satisfaction is in doubt, the change is not light: Tier 1 work then records the full item set in its Issue, including feasibility evidence and completion conditions, and a change that crosses a Tier 2 boundary stays Tier 2. Lightness reduces no review, validation, or security obligation beyond the omitted fields, and it never applies retroactively to work already in progress under a recorded tier.
 
 Count one exact mirrored pair as one Tier 0 file. A single mechanical edit and the same edit in that file's established counterpart, such as a source document and its generated copy, stay Tier 0 together when every remaining Tier 0 condition holds for both files.
 
@@ -118,7 +118,7 @@ Count one exact mirrored pair as one Tier 0 file. A single mechanical edit and t
 - Exclude a behavior change, two independent edits carried in one change, an edit that reaches only one side or differs in shape between the sides, a change to a counterpart-only branch, a change to a validation definition, and a change to what a rule means.
 - Escalate every excluded case to the tier it already takes. The pair exception widens no other Tier 0 condition and lowers no review, validation, or security requirement.
 
-- Escalate a tier as soon as new evidence crosses its boundary, and treat the escalation as a plan update rather than a stop.
+- Escalate a tier as soon as new evidence crosses its boundary, and treat the escalation as an update to the Issue that records the work, rather than a stop.
 - Never lower a recorded tier without explicit user authorization.
 - Do not route Tier 0 or Tier 1 work through the restructuring contract.
-- A Tier 1 plan carries one acceptance item, so it cannot partition that item and cannot take a bounded descope. When such work must stop, stop it for the owner with its single requirement intact: keep the existing stopped or deferred state and its evidence, and never split, rewrite, or drop the requirement to make a descope look feasible.
+- A Tier 1 work item carries one acceptance item, so it cannot partition that item and cannot take a bounded descope. When such work must stop, stop it for the owner with its single requirement intact: record the stop and its reason in the Issue, keep the existing evidence, and never split, rewrite, or drop the requirement to make a descope look feasible.
