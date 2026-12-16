@@ -1645,7 +1645,6 @@ PLAN_ADMISSION_CONSTANT_SOURCES = (
 ACTIVE_INDEX_GRAMMAR_SOURCES = (
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "scripts/project_workflow/plan_authoring.py",
-    "scripts/check-root-agent-policy.py",
     "scripts/validate-changes.py",
     "template/.project-agent-workflow/scripts/validate-changes.py",
 )
@@ -1678,7 +1677,6 @@ def require_active_index_grammar_alignment() -> None:
         if marker not in grammar:
             fail(f"active plan index grammar missing marker: {marker}")
     for source in (
-        "scripts/check-root-agent-policy.py",
         "scripts/validate-changes.py",
         "template/.project-agent-workflow/scripts/validate-changes.py",
     ):
