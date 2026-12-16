@@ -194,6 +194,54 @@ class ReferentContractTest(unittest.TestCase):
             self.run_cli(cwd, "close-advisory", str(contract), "--reason", "Independent review deferred")
             self.run_cli(cwd, "check", str(contract))
 
+    def prepare_contract_with_unknown(self, cwd: Path, *, nonblocking: bool) -> Path:
+        contract = self.init_contract(cwd, mode="required")
+        unknown_args = [
+            "add-unknown",
+            str(contract),
+            "--id",
+            "U1",
+            "--description",
+            "The required fact is not known",
+            "--evidence-needed",
+            "Collect the missing fact",
+        ]
+        if nonblocking:
+            unknown_args.append("--nonblocking")
+        self.run_cli(cwd, *unknown_args)
+        self.run_cli(cwd, "review-unknowns", str(contract))
+        self.add_referent(cwd, contract, "R1", "the configured history amount", "value")
+        self.run_cli(cwd, "seal-referents", str(contract))
+        self.run_cli(
+            cwd,
+            "assign-label",
+            str(contract),
+            "--id",
+            "R1",
+            "--label",
+            "Compaction threshold",
+            "--definition",
+            "Compaction threshold means the configured history amount.",
+        )
+        return contract
+
+    def test_finalize_labels_rejects_naming_blocking_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            contract = self.prepare_contract_with_unknown(cwd, nonblocking=False)
+            result = self.run_cli(cwd, "finalize-labels", str(contract), expected=1)
+            self.assertIn("naming-blocking unknowns remain", result.stderr)
+            value = json.loads(contract.read_text(encoding="utf-8"))
+            self.assertEqual(value["state"], "referents_sealed")
+
+    def test_finalize_labels_allows_nonblocking_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            contract = self.prepare_contract_with_unknown(cwd, nonblocking=True)
+            self.run_cli(cwd, "finalize-labels", str(contract))
+            value = json.loads(contract.read_text(encoding="utf-8"))
+            self.assertEqual(value["state"], "labels_assigned")
+
     def test_rejects_one_label_for_two_referents(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
