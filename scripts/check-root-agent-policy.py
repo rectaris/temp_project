@@ -368,7 +368,8 @@ TIER_ZERO_PAIR_BLOCK_LINES = (
     "or security requirement.",
     "",
     "- escalate a tier as soon as new evidence crosses its boundary, and treat "
-    "the escalation as a plan update rather than a stop.",
+    "the escalation as an update to the issue that records the work, rather "
+    "than a stop.",
 )
 TIER_ZERO_PAIR_BLOCK = "\n".join(TIER_ZERO_PAIR_BLOCK_LINES)
 
@@ -391,7 +392,7 @@ TIER_ZERO_FILE_MENTIONS = 8
 # the last section of the work-log specification, and the separator is host
 # layout (text hygiene owns the end-of-file shape), not policy text.
 TIER_ZERO_SECTION_DIGEST = (
-    "sha256:027dffdf3157b246c36650a0c1cdd77296b71f9614ccba71a7edf5f1b35d70e6"
+    "sha256:5c92456d629adb0132d582f46a270e32845e2b22d3c2b994497030b28f6ae7fe"
 )
 
 
