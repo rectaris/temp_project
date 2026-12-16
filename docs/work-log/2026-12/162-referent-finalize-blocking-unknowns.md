@@ -1,7 +1,7 @@
 # finalize-labels が、名前付けを阻む未解決の unknown を拒否するようにする
 
 - Issue: [#162](https://github.com/rectaris/temp_project/issues/162)
-- プルリクエスト: （作成後に記入）
+- プルリクエスト: [#163](https://github.com/rectaris/temp_project/pull/163)
 - 完了日: 2026-12-16
 - 結果: 完了
 - 記録の種別: 通常
@@ -26,7 +26,7 @@
 - 結果:
   - テストは既存17件＋新規2件の全19件が合格した。一般化の3条件（blocking＋label→失敗／nonblocking→成功／label 無し→従来どおり成功＝preserves テスト）を通しで確認した。
   - テンプレート検査、Ruff、`git diff --check` はいずれも合格した。
-- CI: （プルリクエストの CI を参照）
+- CI: https://github.com/rectaris/temp_project/pull/163 の CI を参照
 - 行っていない検証と、その理由: 全体スイートと smoke は CI へ委任した（対象を絞った事前検証の進め方による）。
 
 ## 影響と、問題が起きたときに戻す方法
