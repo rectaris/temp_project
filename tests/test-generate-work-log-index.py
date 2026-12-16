@@ -210,7 +210,17 @@ class GenerateWorkLogIndexTest(unittest.TestCase):
 
         current_order, current_rows = rows_by_record(current_index)
         generated_order, generated_rows = rows_by_record(generated_index)
-        self.assertEqual(len(current_order), 13)
+        # Derive the expected count from the record files themselves
+        # (the same YYYY-MM/*.md set the generator collects), so adding
+        # a new completion record does not break this test.
+        record_count = sum(
+            1
+            for month_dir in real_work_log.iterdir()
+            if month_dir.is_dir() and re.fullmatch(r"\d{4}-\d{2}", month_dir.name)
+            for _ in month_dir.glob("*.md")
+        )
+        self.assertEqual(len(current_order), record_count)
+        self.assertEqual(len(generated_order), record_count)
         self.assertEqual(set(current_order), set(generated_order))
         differing = {
             name for name in current_order if current_rows[name] != generated_rows[name]
