@@ -1,7 +1,7 @@
 # Issue #131: 配布先の乖離棚卸しコマンド
 
 - Issue: [#131](https://github.com/rectaris/temp_project/issues/131)
-- プルリクエスト: （作成後に追記）
+- プルリクエスト: [#153](https://github.com/rectaris/temp_project/pull/153)
 - 完了日: 2026-12-16
 - 結果: 棚卸しコマンドの実装まで完了（マージはユーザー）
 - 記録の種別: 通常
