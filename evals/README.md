@@ -628,9 +628,14 @@ uses the same case, balanced ordering, two repetitions and four-run budget:
 python3 scripts/agent-eval.py resolve evals/experiments/codex-reviewer-trace-cli-0-164-0-dev.json
 ```
 
-Keep `codex-current`, `codex-current-replica`,
-`codex-reviewer-trace-dev.json` and their artifacts unchanged; those original
-configurations still declare `codex-cli 0.157.1`.
+`codex-current` and `codex-current-replica` are the current-environment
+configurations: when only the Codex CLI version changes while the model and
+reasoning effort stay the same, update both configurations together to the
+actual CLI version, so they keep differing only in `configuration_id`.
+When the model or the reasoning effort changes, do not repurpose these
+configurations; declare a separate configuration id instead.
+They now declare `codex-cli 0.178.0`.
+Keep `codex-reviewer-trace-dev.json` and its artifacts unchanged.
 A CLI version declaration is not evidence of actual model execution or permission.
 The real `run` still needs a permitted execution context, data payload and current
 subscription and credit checks. Distinguish spending existing credits from buying
