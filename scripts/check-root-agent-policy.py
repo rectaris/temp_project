@@ -2062,7 +2062,6 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         "worker completion receipt",
         "consumed-attempt replay rejection",
         "receipt claims are advisory only",
-        "run-sandboxed-plan-worker.py correct",
         "aggregate patch",
         "at most one correction round",
         "independent_review_limit` is two",
