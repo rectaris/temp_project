@@ -1461,6 +1461,31 @@ class _Relay:
             with contextlib.suppress(Exception):
                 peer.shutdown(socket.SHUT_RDWR)
 
+    def _break_connect_at_deadline(
+        self,
+        connection: http.client.HTTPConnection,
+        established: threading.Event,
+    ) -> None:
+        """Break a connection whose establishment outlives the deadline.
+
+        The socket timeout bounds each individual read, so a peer that keeps
+        dribbling bytes (a proxy trickling CONNECT response headers is the
+        concrete case) can hold connect() past the attempt deadline forever.
+        When the deadline passes with the handshake still unfinished, shut
+        the socket down the same way shutdown_active does, so the blocked
+        connect() fails instead of completing on a dead attempt.
+        """
+
+        wait = self.state.deadline - time.monotonic()
+        if wait <= 0 or established.wait(wait):
+            return
+        sock = connection.sock
+        if sock is not None:
+            with contextlib.suppress(Exception):
+                sock.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(Exception):
+            connection.close()
+
     def open_upstream(self) -> http.client.HTTPConnection:
         """Return an already connected upstream connection that cannot reopen.
 
@@ -1468,9 +1493,20 @@ class _Relay:
         always owns a real socket, so shutdown_active can actually break it.
         Clearing auto_open makes a later request on a closed connection raise
         instead of silently dialling again and sending the credential.
+
+        The connection is registered before dialling, not after connect()
+        returns: a CONNECT handshake (or a slow direct dial) is exactly the
+        phase shutdown has to be able to interrupt, and an unregistered
+        in-progress connection would leave close() waiting on the handler
+        thread until the peer gave up. The attempt deadline is enforced over
+        the whole establishment by _break_connect_at_deadline, because the
+        socket timeout alone bounds only individual reads.
         """
 
-        timeout = max(1.0, min(30.0, self.state.remaining))
+        remaining = self.state.remaining
+        if remaining <= 0:
+            raise TransportError(DEADLINE_DETAIL, code=STATUS_DEADLINE_EXCEEDED)
+        timeout = min(30.0, remaining)
         proxy = self.proxy
         if proxy is None:
             if self.target.tls:
@@ -1482,34 +1518,63 @@ class _Relay:
                 connection = http.client.HTTPConnection(
                     self.target.host, self.target.port, timeout=timeout
                 )
-            connection.connect()
-            connection.auto_open = 0
-            return connection
-        # The proxy is dialled instead of the target, and the tunnel target is
-        # always this relay's fixed UpstreamTarget: the proxy settings carry
-        # no destination, so this branch cannot become a way to reach anywhere
-        # else. set_tunnel lets http.client own the CONNECT exchange, so a
-        # byte that arrives with the CONNECT response is handed to the TLS
-        # layer instead of being dropped. The proxy authorization is sent only
-        # on the CONNECT, by the parent, and never reaches the upstream.
-        tunnel_headers: dict[str, str] = {}
-        if proxy.authorization is not None:
-            tunnel_headers["Proxy-Authorization"] = proxy.authorization.reveal()
-        if self.target.tls:
-            connection = http.client.HTTPSConnection(
-                proxy.host,
-                proxy.port,
-                timeout=timeout,
-                context=ssl.create_default_context(),
-            )
         else:
-            connection = http.client.HTTPConnection(
-                proxy.host, proxy.port, timeout=timeout
+            # The proxy is dialled instead of the target, and the tunnel target is
+            # always this relay's fixed UpstreamTarget: the proxy settings carry
+            # no destination, so this branch cannot become a way to reach anywhere
+            # else. set_tunnel lets http.client own the CONNECT exchange, so a
+            # byte that arrives with the CONNECT response is handed to the TLS
+            # layer instead of being dropped. The proxy authorization is sent only
+            # on the CONNECT, by the parent, and never reaches the upstream.
+            tunnel_headers: dict[str, str] = {}
+            if proxy.authorization is not None:
+                tunnel_headers["Proxy-Authorization"] = proxy.authorization.reveal()
+            if self.target.tls:
+                connection = http.client.HTTPSConnection(
+                    proxy.host,
+                    proxy.port,
+                    timeout=timeout,
+                    context=ssl.create_default_context(),
+                )
+            else:
+                connection = http.client.HTTPConnection(
+                    proxy.host, proxy.port, timeout=timeout
+                )
+            connection.set_tunnel(
+                self.target.host, self.target.port, headers=tunnel_headers
             )
-        connection.set_tunnel(
-            self.target.host, self.target.port, headers=tunnel_headers
+        self.track_upstream(connection)
+        established = threading.Event()
+        breaker = threading.Thread(
+            target=self._break_connect_at_deadline,
+            args=(connection, established),
+            name="opencode-go-relay-connect-deadline",
+            daemon=True,
         )
-        connection.connect()
+        breaker.start()
+        try:
+            connection.connect()
+        except BaseException:
+            self.forget_upstream(connection)
+            with contextlib.suppress(Exception):
+                connection.close()
+            raise
+        finally:
+            established.set()
+        with self._active_lock:
+            terminating = self._terminating
+        if terminating or self.state.remaining <= 0:
+            # Termination latched (or the deadline passed) while the handshake
+            # was in flight, possibly after shutdown_active had already copied
+            # its set: this connection must not go on to carry the credential.
+            self.forget_upstream(connection)
+            with contextlib.suppress(Exception):
+                connection.close()
+            raise TransportError(
+                "the attempt stopped before this upstream request was sent",
+                code=self.state.status if self.state.status in TERMINAL_STATUSES
+                else STATUS_CANCELLED,
+            )
         connection.auto_open = 0
         return connection
 

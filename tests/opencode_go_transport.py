@@ -291,6 +291,20 @@ class _FakeProxyServer:
                 time.sleep(float(behavior.get("seconds", 10.0)))
                 connection.close()
                 return
+            if kind == "trickle":
+                # Send the status line and then one header at a time without
+                # ever terminating the response: every individual read stays
+                # inside the socket timeout, so only a whole-handshake bound
+                # (or a shutdown that can reach the in-progress connection)
+                # can end the CONNECT exchange.
+                connection.sendall(b"HTTP/1.1 200 Connection Established\r\n")
+                end = time.monotonic() + float(behavior.get("seconds", 6.0))
+                interval = float(behavior.get("interval", 0.1))
+                while time.monotonic() < end:
+                    connection.sendall(b"X-Trickle: x\r\n")
+                    time.sleep(interval)
+                connection.close()
+                return
             upstream = socket.create_connection(self._upstream_address, timeout=10)
             connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             if rest:
@@ -1723,6 +1737,38 @@ class ProxyConnectionTests(TransportTestCase):
         self.assertEqual(self.upstream.count, 0)
         self.assertEqual(self.proxy_server.connect_count, 1)
         self.assertLess(elapsed, 9.0)
+
+    def test_a_trickling_proxy_cannot_hold_the_handshake_past_the_deadline(
+        self,
+    ) -> None:
+        # The socket timeout bounds individual reads, so a proxy that keeps
+        # dribbling CONNECT headers would hold connect() past the deadline
+        # if the in-progress connection were not registered for shutdown and
+        # the deadline were not enforced over the whole handshake.
+        self.proxy_server.set_behavior(
+            {"kind": "trickle", "seconds": 6.0, "interval": 0.1}
+        )
+        limits = TRANSPORT.TransportLimits(wall_deadline_seconds=0.5)
+        errors: list[BaseException] = []
+
+        def issue() -> None:
+            try:
+                self.post()
+            except BaseException as error:  # noqa: BLE001 - the socket may be cut
+                errors.append(error)
+
+        with self.start(proxy=self.proxy_settings(), limits=limits) as transport:
+            caller = threading.Thread(target=issue, daemon=True)
+            started = time.monotonic()
+            caller.start()
+            caller.join(timeout=3.0)
+            elapsed = time.monotonic() - started
+            self.assertFalse(caller.is_alive())
+            self.assertLess(elapsed, 3.0)
+            result = transport.result()
+        self.assertEqual(result.status, TRANSPORT.STATUS_DEADLINE_EXCEEDED)
+        self.assertEqual(self.upstream.count, 0)
+        self.assertEqual(self.proxy_server.connect_count, 1)
 
     def test_no_connect_happens_before_admission_or_after_a_budget_is_spent(self) -> None:
         with self.start(
