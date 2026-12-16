@@ -1,7 +1,7 @@
 # OpenCode Go transport へ egress proxy 対応を足す（Issue #48、段階1.5-A 実装）
 
 - Issue: [#48](https://github.com/rectaris/temp_project/issues/48)
-- プルリクエスト: （作成後に記入する）
+- プルリクエスト: [#159](https://github.com/rectaris/temp_project/pull/159)
 - 完了日: 2026-12-16
 - 結果: 完了（この段階の範囲）
 - 記録の種別: 通常

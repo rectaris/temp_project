@@ -14,4 +14,4 @@
 | [#146](https://github.com/rectaris/temp_project/issues/146) | [146-spec-work-log-tiers.md](2026-12/146-spec-work-log-tiers.md) | [#150](https://github.com/rectaris/temp_project/pull/150) | 2026-12-16 | 完了 |
 | [#134](https://github.com/rectaris/temp_project/issues/134) | [134-detect-ignored-managed-files.md](2026-12/134-detect-ignored-managed-files.md) | [#151](https://github.com/rectaris/temp_project/pull/151) | 2026-12-16 | 段階3まで完了 |
 | [#131](https://github.com/rectaris/temp_project/issues/131) | [131-downstream-divergence-inventory.md](2026-12/131-downstream-divergence-inventory.md) | [#153](https://github.com/rectaris/temp_project/pull/153) | 2026-12-16 | 実装まで完了 |
-| [#48](https://github.com/rectaris/temp_project/issues/48) | [48-opencode-go-transport-egress-proxy.md](2026-12/48-opencode-go-transport-egress-proxy.md) | （作成後に記入する） | 2026-12-16 | 完了（段階1.5-A 実装） |
+| [#48](https://github.com/rectaris/temp_project/issues/48) | [48-opencode-go-transport-egress-proxy.md](2026-12/48-opencode-go-transport-egress-proxy.md) | [#159](https://github.com/rectaris/temp_project/pull/159) | 2026-12-16 | 完了（段階1.5-A 実装） |
