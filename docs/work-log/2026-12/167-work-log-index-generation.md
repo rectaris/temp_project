@@ -1,7 +1,7 @@
 # work-log の索引を生成に切り替え、通常 PR では触らないようにする（案A）
 
 - Issue: [#167](https://github.com/rectaris/temp_project/issues/167)
-- プルリクエスト: [#168](https://github.com/rectaris/temp_project/pull/168), #<stage3-pr>（この記録の追加）
+- プルリクエスト: [#168](https://github.com/rectaris/temp_project/pull/168), [#170](https://github.com/rectaris/temp_project/pull/170)（この記録の追加）
 - 完了日: 2026-12-16
 - 結果: 完了
 - 記録の種別: 通常
