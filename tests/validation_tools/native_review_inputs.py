@@ -35,6 +35,15 @@ class NativeReviewInputsTest(unittest.TestCase):
         self.addCleanup(setattr, sys, "dont_write_bytecode", sys.dont_write_bytecode)
         self.addCleanup(setattr, sys, "pycache_prefix", sys.pycache_prefix)
 
+    # Issue #154 PR-3: the A group and the dispatch/collect C group
+    # drive the native review procedures through this test-only entry
+    # instead of the retired worker's CLI. The entry reproduces only
+    # the worker's thin CLI layer (argument parsing, loading of the
+    # fixture-installed module copies, delegation, exit-code
+    # conversion); the CLI-form guarantees retired with the worker are
+    # recorded in the entry's docstring and PR3-PREP.md §2.4.
+    test_entry = ROOT / "tests/validation_tools/native_review_test_entry.py"
+
     def command(self, args, cwd, *, check=True, **kwargs):
         result = subprocess.run(list(map(str, args)), cwd=cwd, text=True,
                                 capture_output=True, **kwargs)
@@ -483,7 +492,7 @@ for line in sys.stdin:
         if purpose != "route":
             extra += ["--lifecycle-state", fixture.lifecycle]
         result = self.command([
-            sys.executable, "-I", "-B", runner, "dispatch-native-review", "--purpose", purpose,
+            sys.executable, "-I", "-B", self.test_entry, "dispatch-native-review", "--purpose", purpose,
             "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
             "--native-run-id", native_run_id, "--native-executable", binary,
             "--native-executable-digest", binary_digest, "--native-account-home", account,
@@ -951,16 +960,17 @@ for line in sys.stdin:
                 with self.subTest(generated=generated, selection=selection), self.metadata_case(
                         generated=generated, validation=["false"]) as (fixture, runner):
                     fixture.route()
-                    report = self.reserve_failure_diagnosis(fixture, runner, generated=generated)
+                    report = self.reserve_failure_diagnosis(fixture, runner, generated=generated,
+                                                            direct=True)
                     selected = fixture.file("inspected-parent-report", report)
                     approved = "sha256:" + hashlib.sha256(selected.read_bytes()).hexdigest()
                     expected = None if selection == "missing" else "invalid" if selection == "malformed" else approved
                     if selection == "substituted":
                         report["observations"][0]["summary"] = "Different valid bytes after inspection."
                         selected.write_text(json.dumps(report))
-                    self.assertEqual(report, self.parent_observations(self.prepare(
+                    self.assertEqual(report, self.parent_observations(self.prepare_direct(
                         fixture, runner, "--purpose", "diagnosis",
-                        "--diagnosis-observations", selected).stdout))
+                        "--diagnosis-observations", selected)))
                     state = fixture.snapshot()
                     result, process, requests, destination = self.dispatch_metadata(
                         fixture, runner, purpose="diagnosis", diagnosis_observations=selected,
@@ -978,7 +988,8 @@ for line in sys.stdin:
             with self.subTest(generated=generated), self.metadata_case(
                     generated=generated, validation=["false"]) as (fixture, runner):
                 fixture.route()
-                report = self.reserve_failure_diagnosis(fixture, runner, generated=generated)
+                report = self.reserve_failure_diagnosis(fixture, runner, generated=generated,
+                                                        direct=True)
                 selected = fixture.file("dispatched-parent-report", report)
                 original = selected.read_bytes()
                 result, process, _, destination = self.dispatch_metadata(
@@ -995,7 +1006,7 @@ for line in sys.stdin:
                 changed["observations"][0]["summary"] = "A different bounded parent observation."
                 selected.write_text(json.dumps(changed))
                 before = self.snapshot(fixture)
-                arguments = [sys.executable, runner, "collect-native-review",
+                arguments = [sys.executable, self.test_entry, "collect-native-review",
                              "--evidence-directory", destination, "--event-id", "offline-diagnosis"]
                 refused = self.command(arguments, fixture.repo, check=False)
                 self.assertNotEqual(0, refused.returncode)
@@ -1027,7 +1038,7 @@ for line in sys.stdin:
         destination = fixture.base / "not-dispatched"
         before = self.snapshot(fixture)
         result = self.command(
-            [sys.executable, runner, "dispatch-native-review", "--purpose", "review",
+            [sys.executable, self.test_entry, "dispatch-native-review", "--purpose", "review",
              "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
              "--lifecycle-state", fixture.lifecycle, "--native-run-id", "offline-no-authority",
              "--evidence-directory", destination],
@@ -1048,7 +1059,7 @@ for line in sys.stdin:
                 source.chmod(mode)
                 before = self.snapshot(fixture)
                 result = self.command(
-                    [sys.executable, runner, "collect-native-review", "--evidence-directory", destination,
+                    [sys.executable, self.test_entry, "collect-native-review", "--evidence-directory", destination,
                      "--event-id", "never-admitted"],
                     fixture.repo, check=False,
                 )
@@ -2268,8 +2279,8 @@ for line in sys.stdin:
                     generated=generated) as (fixture, runner):
                 fixture.route()
                 fixture.reserve_review()
-                report = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--read-guidance").stdout)
+                report = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--read-guidance"))
                 selected = fixture.file("dispatched-guidance-prior", report)
                 original = selected.read_bytes()
                 result, process, _, destination = self.dispatch_metadata(
@@ -2282,7 +2293,7 @@ for line in sys.stdin:
                 (destination / "process.json").write_text(json.dumps(process))
                 selected.write_bytes(b" \n" + original)  # Same parsed report, different selected bytes.
                 before = self.snapshot(fixture)
-                arguments = [sys.executable, runner, "collect-native-review",
+                arguments = [sys.executable, self.test_entry, "collect-native-review",
                              "--evidence-directory", destination, "--event-id", "offline-guidance"]
                 refused = self.command(arguments, fixture.repo, check=False)
                 self.assertNotEqual(0, refused.returncode)
