@@ -17,3 +17,4 @@
 | [#48](https://github.com/rectaris/temp_project/issues/48) | [48-codex-cli-version-alignment.md](2026-12/48-codex-cli-version-alignment.md) | [#157](https://github.com/rectaris/temp_project/pull/157) | 2026-12-16 | 完了（構成記録の整合段階） |
 | [#108](https://github.com/rectaris/temp_project/issues/108) | [108-work-log-evidence-fields.md](2026-12/108-work-log-evidence-fields.md) | [#160](https://github.com/rectaris/temp_project/pull/160) | 2026-12-16 | 段階3まで完了 |
 | [#48](https://github.com/rectaris/temp_project/issues/48) | [48-opencode-go-transport-egress-proxy.md](2026-12/48-opencode-go-transport-egress-proxy.md) | [#159](https://github.com/rectaris/temp_project/pull/159) | 2026-12-16 | 完了（段階1.5-A 実装） |
+| [#161](https://github.com/rectaris/temp_project/issues/161) | [161-stop-review-gate-spec.md](2026-12/161-stop-review-gate-spec.md) | [#165](https://github.com/rectaris/temp_project/pull/165) | 2026-12-16 | PR 作成まで完了 |
