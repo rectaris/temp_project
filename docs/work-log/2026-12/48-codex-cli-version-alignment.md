@@ -1,7 +1,7 @@
 # Codex 構成の CLI 版記録を実物へそろえる（Issue #48、構成記録の整合段階）
 
 - Issue: [#48](https://github.com/rectaris/temp_project/issues/48)
-- プルリクエスト: （作成後に記入）
+- プルリクエスト: [#157](https://github.com/rectaris/temp_project/pull/157)
 - 完了日: 2026-12-16
 - 結果: 完了（この段階の範囲）
 - 記録の種別: 通常
