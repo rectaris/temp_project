@@ -1,7 +1,7 @@
 # Issue #134 段階3: 無視された管理対象ファイルの検出
 
 - Issue: [#134](https://github.com/rectaris/temp_project/issues/134)
-- プルリクエスト: このプルリクエスト（番号は作成後に記入）
+- プルリクエスト: [#151](https://github.com/rectaris/temp_project/pull/151)
 - 完了日: 2026-12-16
 - 結果: 段階3の実装まで完了（Issue #134 は段階4が残るため閉じない）
 - 記録の種別: 通常
