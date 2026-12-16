@@ -80,6 +80,9 @@ Establish the task's required facts in the actual provider-call context before i
 The plan credential is a denied payload, not a task input.
 Never place it in a prompt, a delegated task description, a sandbox environment, a repository file, a plan, a log, or a provider payload, and never hand it to delegated code that the current session does not control.
 `scripts/project_workflow/opencode_go_transport.py` is the only route that satisfies this boundary: the parent process keeps the credential in memory, serves a Unix-domain socket that the sandbox mounts, attaches the credential itself, and lets the delegated process see only a loopback address and a placeholder key.
+The parent relay may establish its upstream connection through the egress proxy named by the parent process's own `https_proxy` (or `HTTPS_PROXY`) environment, using an HTTP CONNECT tunnel to the same fixed destination.
+The proxy setting names no destination, is resolved once in the parent only and only for the fixed upstream, and never reaches the delegated process or its sandbox environment.
+An unreadable proxy value refuses the start instead of falling back to a direct connection, and the proxy userinfo is held to the same secrecy standard as the plan credential and is sent only on the CONNECT request to the proxy itself.
 
 The transport enforces the boundary rather than trusting the caller.
 It refuses a destination other than the fixed upstream, discards downstream authentication headers, refuses routing and forwarding headers, rejects a request body that names a destination, credential, provider, or protocol, and stops the relay on a redirect, an authentication failure, an authorization failure, a rate limit, an upstream server error, an exhausted request or byte budget, a passed deadline, a cancellation, and a truncated response.
