@@ -250,11 +250,11 @@ Consider delegation or a separate review when:
 
 ## Stop Review Gate
 
-- The Stop gate blocks only when a deterministic repository lifecycle check fails, such as a completed plan that still needs archiving.
+- The Stop gate never blocks ending a turn. When a deterministic repository lifecycle check fails, such as a completed plan that still needs archiving, it reports the finding on stderr as an advisory reminder and still returns an empty decision.
 - Do not use message length, selected words, bullet count, dirty-path count, or broad path categories as evidence that review did not occur.
 - Codex runs every matching hook from every active hook source independently, so hook-source precedence is not a deduplication mechanism.
 - Configure the project hook to call the canonical implementation under `.project-agent-workflow/hooks/` once.
-- Keep the legacy `.codex/hooks/stop_review_gate.py` compatibility bridge non-blocking so an older user-level probe cannot invoke the canonical blocker a second time.
+- The legacy `.codex/hooks/stop_review_gate.py` compatibility bridge forwards to the canonical implementation under `.project-agent-workflow/hooks/` instead of carrying its own logic. Even when an older user-level probe invokes the bridge as an additional hook source, the canonical implementation stays advisory only and returns an empty decision, so the extra invocation cannot block ending the turn either.
 
 ## Fallback
 
