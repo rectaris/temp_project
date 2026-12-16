@@ -14,6 +14,7 @@ conclusion these tests exist to prevent.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import http.client
 import importlib.util
@@ -185,6 +186,148 @@ class _FakeUpstreamServer(HTTPServer):
     def count(self) -> int:
         with self._lock:
             return len(self.requests)
+
+
+class _FakeProxyServer:
+    """Accept CONNECT the way an egress proxy does, then relay raw bytes.
+
+    The proxy records each tunnel request, so a test can prove the tunnel
+    target the relay chose and that the proxy authorization arrived on the
+    proxy hop only. Its behavior can be switched to the refusal shapes a real
+    proxy produces, none of which may turn into a retry or a direct dial.
+    """
+
+    def __init__(self, upstream_address: tuple[str, int]) -> None:
+        self._upstream_address = upstream_address
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(8)
+        self._listener.settimeout(0.1)
+        self.port = int(self._listener.getsockname()[1])
+        self._lock = threading.Lock()
+        self.connects: list[dict[str, Any]] = []
+        self._behavior: dict[str, Any] = {"kind": "establish"}
+        self._closed = False
+        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._thread.start()
+
+    @property
+    def connect_count(self) -> int:
+        with self._lock:
+            return len(self.connects)
+
+    def set_behavior(self, behavior: dict[str, Any]) -> None:
+        with self._lock:
+            self._behavior = dict(behavior)
+
+    def close(self) -> None:
+        self._closed = True
+        with contextlib.suppress(OSError):
+            self._listener.close()
+        self._thread.join(timeout=5)
+
+    def _accept_loop(self) -> None:
+        while not self._closed:
+            try:
+                connection, _address = self._listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(
+                target=self._handle, args=(connection,), daemon=True
+            ).start()
+
+    def _handle(self, connection: socket.socket) -> None:
+        try:
+            connection.settimeout(10)
+            buffer = b""
+            while b"\r\n\r\n" not in buffer:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    connection.close()
+                    return
+                buffer += chunk
+            head, _, rest = buffer.partition(b"\r\n\r\n")
+            lines = head.decode("latin-1").split("\r\n")
+            method, target, _version = lines[0].split(" ", 2)
+            headers: dict[str, str] = {}
+            for line in lines[1:]:
+                name, _, value = line.partition(":")
+                headers[name.strip().lower()] = value.strip()
+            with self._lock:
+                self.connects.append(
+                    {
+                        "method": method,
+                        "target": target,
+                        "proxy_authorization": headers.get("proxy-authorization"),
+                    }
+                )
+                behavior = dict(self._behavior)
+            kind = behavior.get("kind", "establish")
+            if kind == "refuse":
+                body = behavior.get("body", b"proxy refused")
+                status = int(behavior.get("status", 407))
+                reason = str(behavior.get("reason", "Refused"))
+                connection.sendall(
+                    (
+                        f"HTTP/1.1 {status} {reason}\r\n"
+                        f"Content-Length: {len(body)}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode("latin-1")
+                    + body
+                )
+                connection.close()
+                return
+            if kind == "garbage":
+                connection.sendall(b"this is not an HTTP response\r\n\r\n")
+                connection.close()
+                return
+            if kind == "eof":
+                connection.close()
+                return
+            if kind == "stall":
+                time.sleep(float(behavior.get("seconds", 10.0)))
+                connection.close()
+                return
+            upstream = socket.create_connection(self._upstream_address, timeout=10)
+            connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            if rest:
+                upstream.sendall(rest)
+            pumps = [
+                threading.Thread(
+                    target=self._pump, args=(connection, upstream), daemon=True
+                ),
+                threading.Thread(
+                    target=self._pump, args=(upstream, connection), daemon=True
+                ),
+            ]
+            for pump in pumps:
+                pump.start()
+            for pump in pumps:
+                pump.join(timeout=15)
+            with contextlib.suppress(OSError):
+                upstream.close()
+            with contextlib.suppress(OSError):
+                connection.close()
+        except OSError:
+            with contextlib.suppress(OSError):
+                connection.close()
+
+    @staticmethod
+    def _pump(source: socket.socket, destination: socket.socket) -> None:
+        try:
+            while True:
+                data = source.recv(65536)
+                if not data:
+                    break
+                destination.sendall(data)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                destination.shutdown(socket.SHUT_WR)
 
 
 class TransportTestCase(unittest.TestCase):
@@ -1387,6 +1530,246 @@ class SandboxedCredentialIsolationTests(TransportTestCase):
         self.assertEqual(result.status, TRANSPORT.STATUS_OK)
         self.assertEqual(self.upstream.count, 1)
         self.assertEqual(self.upstream.requests[0]["authorization"], f"Bearer {SENTINEL}")
+
+
+class ProxyConnectionTests(TransportTestCase):
+    """The parent relay may dial out through an egress proxy, and only that.
+
+    These tests use a fake proxy on loopback and an explicitly supplied proxy
+    setting, so no real proxy and no real credential is involved. The values
+    that look like proxy userinfo are dummies chosen by the test.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.proxy_server = _FakeProxyServer(self.upstream.server_address)
+        self.addCleanup(self.proxy_server.close)
+        # The machine running the tests may itself sit behind a proxy. Clear
+        # both names so each test declares exactly the environment it means,
+        # and restore the original values afterwards.
+        self._saved_proxy_environment = {
+            name: os.environ.get(name) for name in TRANSPORT.PROXY_ENVIRONMENT_NAMES
+        }
+        for name in TRANSPORT.PROXY_ENVIRONMENT_NAMES:
+            os.environ.pop(name, None)
+        self.addCleanup(self._restore_proxy_environment)
+
+    def _restore_proxy_environment(self) -> None:
+        for name, value in self._saved_proxy_environment.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def proxy_url(self, userinfo: str = "") -> str:
+        authority = f"127.0.0.1:{self.proxy_server.port}"
+        if userinfo:
+            authority = f"{userinfo}@{authority}"
+        return f"http://{authority}"
+
+    def proxy_settings(self, userinfo: str = ""):
+        return TRANSPORT.resolve_proxy_settings(self.proxy_url(userinfo))
+
+    def start_default_target(self, socket_name: str = "relay.sock"):
+        transport = TRANSPORT.create_transport(
+            socket_path=self.workspace / socket_name,
+            model=self.model,
+            credential_source=self.credential_source(),
+            authorize=self.allow_all,
+        )
+        self.addCleanup(transport.close)
+        return transport
+
+    def test_an_explicit_proxy_carries_the_request_and_keeps_its_authorization_on_the_proxy_hop(
+        self,
+    ) -> None:
+        settings = self.proxy_settings("relay-user:dummy-proxy-password")
+        with self.start(proxy=settings):
+            status, _headers, _body = self.post()
+        self.assertEqual(status, 200)
+        self.assertEqual(self.upstream.count, 1)
+        self.assertEqual(self.proxy_server.connect_count, 1)
+        connect = self.proxy_server.connects[0]
+        self.assertEqual(connect["method"], "CONNECT")
+        self.assertEqual(
+            connect["target"], f"127.0.0.1:{self.upstream.server_address[1]}"
+        )
+        expected = "Basic " + base64.b64encode(
+            b"relay-user:dummy-proxy-password"
+        ).decode("ascii")
+        self.assertEqual(connect["proxy_authorization"], expected)
+        seen = self.upstream.requests[0]
+        self.assertNotIn("proxy-authorization", seen["header_names"])
+        self.assertEqual(seen["authorization"], f"Bearer {SENTINEL}")
+
+    def test_proxy_url_parsing_names_only_the_proxy_and_redacts_its_userinfo(self) -> None:
+        plain = TRANSPORT.resolve_proxy_settings("http://proxy.example")
+        self.assertEqual(plain.host, "proxy.example")
+        self.assertEqual(plain.port, 80)
+        self.assertIsNone(plain.authorization)
+        with_userinfo = TRANSPORT.resolve_proxy_settings(
+            "http://relay-user:dummy-proxy-password@proxy.example:3128"
+        )
+        self.assertEqual(with_userinfo.host, "proxy.example")
+        self.assertEqual(with_userinfo.port, 3128)
+        self.assertIsNotNone(with_userinfo.authorization)
+        expected = "Basic " + base64.b64encode(
+            b"relay-user:dummy-proxy-password"
+        ).decode("ascii")
+        self.assertEqual(with_userinfo.authorization.reveal(), expected)
+        self.assertNotIn("dummy-proxy-password", repr(with_userinfo))
+        self.assertNotIn(expected, repr(with_userinfo))
+
+    def test_proxy_url_parsing_refuses_ambiguous_or_unsafe_shapes(self) -> None:
+        refused = (
+            "https://proxy.example:3128",
+            "http://:3128",
+            "http://proxy.example:0",
+            "http://proxy.example:not-a-port",
+            "http://proxy.example:3128/path",
+            "http://proxy.example:3128?query=1",
+            "http://proxy.example:3128#fragment",
+            "http://proxy.example:3128 ",
+            " http://proxy.example:3128",
+            "http://proxy.example\\:3128",
+            "http://user@name@proxy.example:3128",
+            "http://%ff@proxy.example:3128",
+            "",
+            "   ",
+        )
+        for raw in refused:
+            with self.subTest(raw=raw):
+                with self.assertRaises(TRANSPORT.TransportError):
+                    TRANSPORT.resolve_proxy_settings(raw)
+
+    def test_an_environment_proxy_is_never_applied_to_a_loopback_target(self) -> None:
+        os.environ["https_proxy"] = self.proxy_url()
+        with self.start():
+            status, _headers, _body = self.post()
+        self.assertEqual(status, 200)
+        self.assertEqual(self.upstream.count, 1)
+        self.assertEqual(self.proxy_server.connect_count, 0)
+
+    def test_a_broken_environment_proxy_refuses_the_default_target_instead_of_dialling_directly(
+        self,
+    ) -> None:
+        os.environ["https_proxy"] = f"https://127.0.0.1:{self.proxy_server.port}"
+        with self.assertRaises(TRANSPORT.TransportError):
+            self.start_default_target()
+        self.assertEqual(self.proxy_server.connect_count, 0)
+        self.assertEqual(self.upstream.count, 0)
+
+    def test_a_proxy_refusal_ends_as_upstream_unavailable_without_a_retry_or_a_leak(
+        self,
+    ) -> None:
+        marker = "dummy-proxy-refusal-marker"
+        shapes = (
+            {"kind": "refuse", "status": 407, "reason": "Proxy Authentication Required", "body": marker.encode("utf-8")},
+            {"kind": "refuse", "status": 302, "reason": "Found", "body": marker.encode("utf-8")},
+            {"kind": "garbage"},
+            {"kind": "eof"},
+        )
+        for shape in shapes:
+            with self.subTest(shape=shape["kind"], status=shape.get("status")):
+                self.proxy_server.set_behavior(shape)
+                connects_before = self.proxy_server.connect_count
+                with self.start(proxy=self.proxy_settings()) as transport:
+                    status, _headers, body = self.post()
+                    result = transport.result()
+                self.assertEqual(status, 502)
+                self.assertEqual(
+                    self.error_code(body), TRANSPORT.STATUS_UPSTREAM_UNAVAILABLE
+                )
+                self.assertEqual(result.status, TRANSPORT.STATUS_UPSTREAM_UNAVAILABLE)
+                self.assertEqual(self.upstream.count, 0)
+                self.assertEqual(self.proxy_server.connect_count, connects_before + 1)
+                self.assertNotIn(marker, body.decode("utf-8"))
+                self.assertNotIn(marker, json.dumps(result.to_dict()))
+
+    def test_a_stalled_proxy_bounds_the_connection_attempt_by_the_socket_timeout(
+        self,
+    ) -> None:
+        self.proxy_server.set_behavior({"kind": "stall", "seconds": 10.0})
+        limits = TRANSPORT.TransportLimits(wall_deadline_seconds=3.0)
+        payload = json.dumps(
+            {"model": self.model, "messages": [{"role": "user", "content": "hi"}]}
+        ).encode("utf-8")
+        request = (
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            b"Host: opencode-go-relay\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\n".encode("latin-1")
+            + b"Connection: close\r\n\r\n"
+            + payload
+        )
+        started = time.monotonic()
+        with self.start(proxy=self.proxy_settings(), limits=limits) as transport:
+            raw = self.raw_exchange(request)
+            result = transport.result()
+        elapsed = time.monotonic() - started
+        # The deadline teardown may drop the downstream connection before the
+        # error response is written, so an empty reply is an admissible shape
+        # here; what this test fixes is the bound and the absence of a send.
+        if raw:
+            head = raw.split(b"\r\n", 1)[0].decode("latin-1")
+            self.assertTrue(head.startswith("HTTP/1.1 502"), msg=head)
+        self.assertIn(
+            result.status,
+            (
+                TRANSPORT.STATUS_UPSTREAM_UNAVAILABLE,
+                TRANSPORT.STATUS_DEADLINE_EXCEEDED,
+            ),
+        )
+        self.assertEqual(self.upstream.count, 0)
+        self.assertEqual(self.proxy_server.connect_count, 1)
+        self.assertLess(elapsed, 9.0)
+
+    def test_no_connect_happens_before_admission_or_after_a_budget_is_spent(self) -> None:
+        with self.start(
+            proxy=self.proxy_settings(), authorize=lambda _request: False
+        ):
+            status, _headers, body = self.post()
+        self.assertEqual(status, 502)
+        self.assertEqual(
+            self.error_code(body), TRANSPORT.STATUS_AUTHORIZATION_DENIED
+        )
+        self.assertEqual(self.proxy_server.connect_count, 0)
+
+        limits = TRANSPORT.TransportLimits(max_request_bytes=1024)
+        with self.start(proxy=self.proxy_settings(), limits=limits):
+            status, _headers, body = self.post(raw_body=b"x" * 2048)
+        self.assertEqual(status, 400)
+        self.assertEqual(self.error_code(body), TRANSPORT.STATUS_MALFORMED_REQUEST)
+        self.assertEqual(self.proxy_server.connect_count, 0)
+
+        limits = TRANSPORT.TransportLimits(max_upstream_requests=1)
+        with self.start(proxy=self.proxy_settings(), limits=limits):
+            first = self.post()
+            second = self.post()
+        self.assertEqual(first[0], 200)
+        self.assertEqual(second[0], 502)
+        self.assertEqual(
+            self.error_code(second[2]), TRANSPORT.STATUS_REQUEST_BUDGET_EXHAUSTED
+        )
+        self.assertEqual(self.upstream.count, 1)
+        self.assertEqual(self.proxy_server.connect_count, 1)
+
+    def test_the_environment_proxy_is_resolved_once_at_start_with_lower_case_priority(
+        self,
+    ) -> None:
+        os.environ["HTTPS_PROXY"] = "http://127.0.0.1:9"
+        os.environ["https_proxy"] = self.proxy_url()
+        transport = self.start_default_target()
+        self.assertIsNotNone(transport.proxy)
+        self.assertEqual(transport.proxy.host, "127.0.0.1")
+        self.assertEqual(transport.proxy.port, self.proxy_server.port)
+        os.environ["https_proxy"] = "http://127.0.0.1:1"
+        self.assertEqual(transport.proxy.port, self.proxy_server.port)
+
+        del os.environ["https_proxy"]
+        second = self.start_default_target("relay-second.sock")
+        self.assertIsNotNone(second.proxy)
+        self.assertEqual(second.proxy.port, 9)
 
 
 if __name__ == "__main__":
