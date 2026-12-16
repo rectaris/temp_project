@@ -15,4 +15,5 @@
 | [#134](https://github.com/rectaris/temp_project/issues/134) | [134-detect-ignored-managed-files.md](2026-12/134-detect-ignored-managed-files.md) | [#151](https://github.com/rectaris/temp_project/pull/151) | 2026-12-16 | 段階3まで完了 |
 | [#131](https://github.com/rectaris/temp_project/issues/131) | [131-downstream-divergence-inventory.md](2026-12/131-downstream-divergence-inventory.md) | [#153](https://github.com/rectaris/temp_project/pull/153) | 2026-12-16 | 実装まで完了 |
 | [#48](https://github.com/rectaris/temp_project/issues/48) | [48-codex-cli-version-alignment.md](2026-12/48-codex-cli-version-alignment.md) | [#157](https://github.com/rectaris/temp_project/pull/157) | 2026-12-16 | 完了（構成記録の整合段階） |
+| [#108](https://github.com/rectaris/temp_project/issues/108) | [108-work-log-evidence-fields.md](2026-12/108-work-log-evidence-fields.md) | [#160](https://github.com/rectaris/temp_project/pull/160) | 2026-12-16 | 段階3まで完了 |
 | [#162](https://github.com/rectaris/temp_project/issues/162) | [162-referent-finalize-blocking-unknowns.md](2026-12/162-referent-finalize-blocking-unknowns.md) | [#163](https://github.com/rectaris/temp_project/pull/163) | 2026-12-16 | 完了 |
