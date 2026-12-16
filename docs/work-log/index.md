@@ -14,3 +14,4 @@
 | [#146](https://github.com/rectaris/temp_project/issues/146) | [146-spec-work-log-tiers.md](2026-12/146-spec-work-log-tiers.md) | [#150](https://github.com/rectaris/temp_project/pull/150) | 2026-12-16 | 完了 |
 | [#134](https://github.com/rectaris/temp_project/issues/134) | [134-detect-ignored-managed-files.md](2026-12/134-detect-ignored-managed-files.md) | [#151](https://github.com/rectaris/temp_project/pull/151) | 2026-12-16 | 段階3まで完了 |
 | [#131](https://github.com/rectaris/temp_project/issues/131) | [131-downstream-divergence-inventory.md](2026-12/131-downstream-divergence-inventory.md) | [#153](https://github.com/rectaris/temp_project/pull/153) | 2026-12-16 | 実装まで完了 |
+| [#108](https://github.com/rectaris/temp_project/issues/108) | [108-work-log-evidence-fields.md](2026-12/108-work-log-evidence-fields.md) | （作成後に追記） | 2026-12-16 | 段階3まで完了 |
