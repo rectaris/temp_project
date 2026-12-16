@@ -68,6 +68,8 @@ The flag declares copy intent; it does not prove erased history, every bare layo
 
 The final validator rejects changes to existing project-owned or unclassified paths except the insertion of an absent `model` or `model_reasoning_effort` default, the replacement of a declared retired `gpt-5.3-codex-spark` model with `gpt-5.6-terra`, and the exact recognized sequential-worker transition. Replacing any other model field the project already declared is rejected.
 
+The final validator also rejects a result in which a file matching the updated inventory's `copier_managed` patterns exists on disk but is untracked because the destination's own ignore rules match it. Copier renders such a file, yet it never appears in `git status`, is not staged by `git add -A`, and silently misses the update commit. The rejection names each path and the ignore rule that caught it (`git check-ignore -v`). The validator never edits project-owned ignore files or force-adds files: the destination fixes its ignore rule, or tracks the file explicitly with `git add -f`, and reruns the validation. Update-time noise that Copier never ships (`__pycache__`, `*.pyc`) is exempt, and seeded project-owned paths are out of scope.
+
 In a changed agent profile, every line the project already had must survive byte for byte and in place. The only permitted rewrite substitutes `gpt-5.6-terra` for the retired value on its own `model` line, keeping that line's key, quoting and comment. An inserted default must take the form `field = "value"` with optional leading indentation, and a final line without a newline may gain only the newline that precedes an inserted default.
 
 ## Bridge Files

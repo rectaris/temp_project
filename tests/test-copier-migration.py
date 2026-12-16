@@ -300,6 +300,72 @@ developer_instructions = """Preserve this instruction."""
         agent.write_text(original, encoding="utf-8")
 
 
+    def write_ignored_file(
+        self, repository: Path, relative: str, rule: str, content: str = "rendered\n"
+    ) -> Path:
+        gitignore = repository / ".gitignore"
+        gitignore.write_text(rule + "\n", encoding="utf-8")
+        subprocess.run(["git", "add", ".gitignore"], cwd=repository, check=True)
+        subprocess.run(["git", "commit", "-qm", "add ignore rule"], cwd=repository, check=True)
+        path = repository / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_rejects_an_ignored_untracked_managed_file(self) -> None:
+        temporary, repository = self.make_repository()
+        self.addCleanup(temporary.cleanup)
+        # The gakumasu-timeline case (#134): its project-owned
+        # .gitignore hid the rendered PR template from every update
+        # commit. The rejection must name the path and the rule source.
+        self.write_ignored_file(
+            repository, ".github/pull_request_template.md", ".github/**.md"
+        )
+        with self.assertRaises(VALIDATOR.UpdateValidationError) as caught:
+            VALIDATOR.validate(repository)
+        message = str(caught.exception)
+        self.assertIn(".github/pull_request_template.md", message)
+        self.assertIn(".gitignore:1:.github/**.md", message)
+
+    def test_allows_an_ignored_managed_file_once_tracked(self) -> None:
+        temporary, repository = self.make_repository()
+        self.addCleanup(temporary.cleanup)
+        self.write_ignored_file(
+            repository, ".github/pull_request_template.md", ".github/**.md"
+        )
+        subprocess.run(
+            ["git", "add", "-f", ".github/pull_request_template.md"],
+            cwd=repository,
+            check=True,
+        )
+        subprocess.run(["git", "commit", "-qm", "track the PR template"], cwd=repository, check=True)
+        VALIDATOR.validate(repository)
+
+    def test_allows_an_ignored_file_outside_the_managed_patterns(self) -> None:
+        temporary, repository = self.make_repository()
+        self.addCleanup(temporary.cleanup)
+        self.write_ignored_file(repository, "notes/local.md", "notes/")
+        VALIDATOR.validate(repository)
+
+    def test_allows_ignored_update_noise_under_a_managed_directory(self) -> None:
+        temporary, repository = self.make_repository()
+        self.addCleanup(temporary.cleanup)
+        self.write_ignored_file(
+            repository,
+            ".project-agent-workflow/scripts/__pycache__/validate-copier-update.cpython-311.pyc",
+            "__pycache__/",
+            content="bytecode\n",
+        )
+        VALIDATOR.validate(repository)
+
+    def test_allows_an_ignored_seeded_project_owned_file(self) -> None:
+        temporary, repository = self.make_repository()
+        self.addCleanup(temporary.cleanup)
+        # README.md is seeded project-owned content: after seeding the
+        # project may ignore or drop it without failing the update.
+        self.write_ignored_file(repository, "README.md", "README.md", content="local only\n")
+        VALIDATOR.validate(repository)
+
     def test_model_like_instruction_lines_remain_project_owned(self) -> None:
         temporary, repository = self.make_repository()
         self.addCleanup(temporary.cleanup)
