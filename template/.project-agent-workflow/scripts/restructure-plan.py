@@ -3462,8 +3462,13 @@ def repair_controller(control_worktree: Any = None):
                 except ValueError as exc:
                     raise RestructureError("retained control needs this actor's trusted entrypoint") from exc
                 dependencies = api.necessity_control_paths(actor)
-                unevaluated_helper = next(actor / relative for relative, physical in dependencies
-                                          if physical.name == "repair_validation.py")
+                # Issue #125 PR-2 (DESIGN §2.3): repair_validation.py was
+                # retired into the core, so a post-retirement adopted core
+                # lists no unevaluated helper here; the exemption then
+                # simply has nothing to exempt. A pre-retirement pin still
+                # lists it and keeps the exemption below.
+                unevaluated_helper = next((actor / relative for relative, physical in dependencies
+                                           if physical.name == "repair_validation.py"), None)
                 for dependency_relative, _physical in dependencies:
                     dependency = actor / dependency_relative
                     if dependency in {entrypoint, unevaluated_helper}:
