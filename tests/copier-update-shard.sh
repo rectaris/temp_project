@@ -39,7 +39,7 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 
 # Line ranges of the fixture (1-based, inclusive). The prologue (1-147)
 # prepares the scratch directory, the update source, and the exit
-# handler. The shared definitions (534-1578) hold the installed-case
+# handler. The shared definitions (534-1572) hold the installed-case
 # helpers the root-and-fresh section calls; the first section does not
 # use them. Each range is anchored to the exact text of its first
 # line, and the runner refuses to extract when an anchor no longer
@@ -48,14 +48,14 @@ selected=${COPIER_UPDATE_SECTIONS:-all}
 range_of() {
   case "$1" in
     01-update-boundaries) echo "148 533" ;;
-    02-root-cases) echo "1579 1590" ;;
-    02-root-serial) echo "1591 1592" ;;
-    02-root-timeout) echo "1593 1609" ;;
-    02-fresh-cases) echo "1610 1629" ;;
-    02-fresh-serial) echo "1630 1639" ;;
-    02-fresh-timeout) echo "1640 1644" ;;
-    02-opencode) echo "1645 1723" ;;
-    06-future-preservation) echo "1724 2267" ;;
+    02-root-cases) echo "1573 1584" ;;
+    02-root-serial) echo "1585 1586" ;;
+    02-root-timeout) echo "1587 1603" ;;
+    02-fresh-cases) echo "1604 1623" ;;
+    02-fresh-serial) echo "1624 1633" ;;
+    02-fresh-timeout) echo "1634 1638" ;;
+    02-opencode) echo "1639 1717" ;;
+    06-future-preservation) echo "1718 2261" ;;
   esac
 }
 
@@ -75,7 +75,7 @@ anchor_of() {
 
 # Ranges that must precede a section's own range because the section
 # acts on state an earlier section created. The fresh-copy creation
-# (1610-1613) opens 02-fresh-cases; the two fresh sub-sections that can
+# (1604-1607) opens 02-fresh-cases; the two fresh sub-sections that can
 # run without it repeat it, in their own scratch directory. Section 06
 # carried a prefix repeating the section-01 consumer creations while
 # the fixture's completion-condition-4 epilogue ran the serial
@@ -85,7 +85,7 @@ anchor_of() {
 # ended the contract it covered, and the prefix retired with it.
 prefix_of() {
   case "$1" in
-    02-fresh-serial|02-fresh-timeout) echo "1610 1613" ;;
+    02-fresh-serial|02-fresh-timeout) echo "1604 1607" ;;
     *) echo "" ;;
   esac
 }
@@ -94,7 +94,7 @@ prefix_of() {
 # keyed by that line number.
 prefix_anchor_of() {
   case "$1" in
-    1610) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
+    1604) echo 'fresh_refresh_out="$tmp/pr-refresh-fresh"' ;;
   esac
 }
 
@@ -175,7 +175,7 @@ trap 'rm -f "$slice"' EXIT HUP INT TERM
   done
   if [ "$needs_helpers" -eq 1 ]; then
     check_anchor 534 'run_pr_refresh_case() {'
-    extract 534 1578
+    extract 534 1572
   fi
   for name in 02-root-cases 02-root-serial 02-root-timeout 02-fresh-cases 02-fresh-serial 02-fresh-timeout 02-opencode 06-future-preservation; do
     if section_selected "$name"; then
