@@ -2980,7 +2980,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def test_root_accepts_exact_reconstructed_plan_commands(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_reconstructed_plan_commands")
         for command in (
-            "python3 scripts/restructure-plan.py --verify",
             "python3 tests/test-copier-fixture.py",
             "python3 -m py_compile "
             "scripts/project_workflow/copier_fixture.py tests/test-copier-fixture.py",
@@ -2992,6 +2991,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def test_root_rejects_reconstructed_plan_command_near_matches(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_reconstructed_plan_near_matches")
         for command in (
+            "python3 scripts/restructure-plan.py --verify",
             "python3 scripts/restructure-plan.py",
             "python3 scripts/restructure-plan.py --verify extra",
             "python3 scripts/restructure_plan.py --verify",
