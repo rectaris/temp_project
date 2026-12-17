@@ -553,7 +553,7 @@
     {"id": "validation_tools.plan.PlanValidationCommandsTest.test_static_witness_requires_its_concrete_context_predicate", "seconds": 0.017, "shard": "shard-3"},
     {"id": "validation_tools.plan.PlanValidationCommandsTest.test_template_accepts_namespaced_hook_and_script_compilation", "seconds": 0.003, "shard": "shard-5"},
     {"id": "validation_tools.plan.PlanValidationCommandsTest.test_template_compiles_a_generated_copier_verification_helper_anywhere", "seconds": 0.003, "shard": "shard-4"},
-    {"id": "validation_tools.plan.PlanValidationCommandsTest.test_template_lint_compatibility_uses_exact_v050_bridged_aliases", "seconds": 0.007, "shard": "shard-5"},
+    {"id": "validation_tools.plan.PlanValidationCommandsTest.test_template_lint_compatibility_no_longer_accepts_v050_bridged_aliases", "seconds": 0.007, "shard": "shard-5"},
     {"id": "validation_tools.plan.PlanValidationCommandsTest.test_template_planning_docs_route_keeps_the_parent_required_specs", "seconds": 0.0, "shard": "shard-2"},
     {"id": "validation_tools.plan.PlanValidationCommandsTest.test_template_validation_command_tables_name_only_installed_helpers", "seconds": 0.003, "shard": "shard-2"},
     {"id": "validation_tools.plan.PlanValidationCommandsTest.test_the_generated_counterpart_never_allowlists_the_root_only_selector", "seconds": 0.003, "shard": "shard-6"},
