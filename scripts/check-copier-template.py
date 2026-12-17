@@ -1799,7 +1799,6 @@ def require_plan_library_alignment() -> None:
     # root/template correspondence here.
     copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
-    copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
     copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
 

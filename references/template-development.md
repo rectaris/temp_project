@@ -9,14 +9,13 @@
 
 ## Root-Only Plan Source Checks
 
-`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, repair-validation, execution-state and validation-witness source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
+`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, execution-state and validation-witness source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
 
 | Responsibility | Helper | Existing specification |
 | --- | --- | --- |
 | Plan restructuring script byte and mode parity | `require_plan_restructuring_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md` |
 | Authoring library byte and mode parity | `require_plan_authoring_library_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input |
 | Scope-candidate library byte and mode parity | `require_plan_scope_candidates_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input |
-| Repair-validation library byte and mode parity | `require_plan_repair_validation_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md` |
 | Authoring library and command markers | `require_plan_authoring_entrypoint_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input |
 | Later execution-state byte, mode and required-marker checks | `require_plan_execution_state_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`; `references/orchestration.md`, reviewer registry and checkpoint migration |
 | Generated plan-parser and root/template validation-command witness markers | `require_plan_validation_witness_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input; `references/orchestration.md`, validation-witness migration guardian |

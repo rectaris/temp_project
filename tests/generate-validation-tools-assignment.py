@@ -28,19 +28,11 @@ import json
 import sys
 from pathlib import Path
 
-SPLIT_PROHIBITION_GROUPS: list[dict] = [
-    {
-        "name": "execution-state-core-composition",
-        "methods": [
-            "validation_tools.execution_state_core.NecessityExecutionTest.test_generated_versioned_repair_rebind_maintenance_pin_composition",
-            "validation_tools.execution_state_core.NecessityExecutionTest.test_retirement_successor_advancement_from_maintenance_resume",
-            "validation_tools.execution_state_core.NecessityExecutionTest.test_retirement_successor_inherits_maintenance_correspondence",
-            "validation_tools.execution_state_core.NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin",
-            "validation_tools.execution_state_core.NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source",
-            "validation_tools.execution_state_core.NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition",
-        ],
-    }
-]
+# The former execution-state-core-composition group named only the
+# versioned repair-composition methods, which retired with the
+# repair-validation module (Issue #125); no split-prohibition group
+# remains.
+SPLIT_PROHIBITION_GROUPS: list[dict] = []
 
 
 def build_units(timings: dict[str, float]) -> list[dict]:
