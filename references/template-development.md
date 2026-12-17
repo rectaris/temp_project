@@ -9,14 +9,13 @@
 
 ## Root-Only Plan Source Checks
 
-`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, repair-validation, execution-state and validation-witness source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
+`scripts/check-copier-template.py` retains the established check order and its `ROOT`, `read` and `fail` implementations. `scripts/project_workflow/copier_plan_alignment.py` groups plan restructuring, authoring, scope-candidate, execution-state and validation-witness source checks instead of maintaining their bodies in the entrypoint or creating one module per function.
 
 | Responsibility | Helper | Existing specification |
 | --- | --- | --- |
 | Plan restructuring script byte and mode parity | `require_plan_restructuring_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md` |
 | Authoring library byte and mode parity | `require_plan_authoring_library_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input |
 | Scope-candidate library byte and mode parity | `require_plan_scope_candidates_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input |
-| Repair-validation library byte and mode parity | `require_plan_repair_validation_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md` |
 | Authoring library and command markers | `require_plan_authoring_entrypoint_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input |
 | Later execution-state byte, mode and required-marker checks | `require_plan_execution_state_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`; `references/orchestration.md`, reviewer registry and checkpoint migration |
 | Generated plan-parser and root/template validation-command witness markers | `require_plan_validation_witness_alignment` | `docs/agent/SPEC_EXECUTION_STATE.md`, Checked Authoring Input; `references/orchestration.md`, validation-witness migration guardian |
@@ -80,16 +79,6 @@ These routes identify the relevant definitions, callers, fixture and normative s
 Add future prose/routing predicates or offline MCP rules to their respective owner; keep file reads and failure reporting at the callers, and never make a leaf import an entrypoint or another authority subsystem. A genuinely different responsibility needs its own concrete placement decision, not a generic plugin registry or one module per function. Keep the narrow fixed-leaf import check; it is not a repository-wide import ban.
 
 For a cutover, retain matched ordinary CLI success/refusal outputs and check order separately from actual selected-code/module-origin observations under cold/populated caches, another cwd and supported isolated startup. Then obtain independent review of the complete final diff and run all declared focused checks, including `uv run --locked tests/copier-update.sh --require-copier`, plus the unchanged mandatory lint/smoke pair. A helper, test or inventory result alone does not complete the responsibility assessment, prove a complete graph or demonstrate lower reading/maintenance cost.
-
-## Managed Checked-Repair History Regression
-
-`NecessityExecutionTest.test_checked_repair_resume_restores_after_managed_publication` in `tests/validation_tools/execution_state_core.py` composes the existing real CLI paths: a stopped managed source, a separately accepted checked repair, fresh `checked_repair_resume` in the original task, actual producer publication/retirement, and advisory restoration from another managed task. It preserves the stopped state/journal, original candidate and both accepted records; corrupting the actually selected relocated transcript refuses restoration, while restoring its exact bytes succeeds. The receiver cannot inherit the retired source task's effect custody.
-
-For this boundary, read that method and its short local manager helpers, then the existing `setup_policy`, `governed_checkout`, `confirm_current_repair_failure`, `initialize_plan` and `accept_and_archive` helpers. Follow the existing repair policy in `docs/agent/SPEC_EXECUTION_STATE.md`, task ownership in `docs/agent/SPEC_GIT_RETIREMENT.md`, and the referenced `current-work`/manager entrypoints rather than the unrelated historical test bodies in full.
-
-The receipts are explicitly offline fixture inputs, not live-provider reviews or operational adoption. Metadata authoring and both producer tasks use actual manager publication; the no-change reader uses the existing fixture teardown, not an empty-commit publication. This is one composed consumer boundary, not proof of all lifecycle cases or an investigation-time improvement.
-
-Run the already registered full focused command `uv run --locked python3 tests/test-validation-tools.py`; retain the mandatory lint/smoke pair above in the task's own locked environment and obtain independent review of the exact final product. A selected-method diagnostic or this offline path never replaces those gates.
 
 ## Update-Safe Design
 

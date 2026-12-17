@@ -241,7 +241,6 @@ def require_orchestration_policy_markers() -> None:
         "disputed",
         "repair_required",
         "repair-evidence",
-        "fresh plan digest",
         "replan_required",
         "requirement change needs separate explicit user authorization",
         "elapsed time is telemetry",
@@ -295,7 +294,6 @@ def require_orchestration_policy_markers() -> None:
         "validation authority",
         "invariant boundaries",
         "source plan `deferred`",
-        "fresh run",
         "never reopen a stopped ledger run",
         "never relabel requirement, authority, or security-boundary drift",
         "implementation-start authorization",
@@ -1799,7 +1797,6 @@ def require_plan_library_alignment() -> None:
     # root/template correspondence here.
     copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
-    copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
     copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
 

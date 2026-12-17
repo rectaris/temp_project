@@ -3004,6 +3004,57 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                 self.assertEqual(self.state.read_bytes(), before)
 
 
+    def test_repair_inventory_includes_repair_validation_only_for_era_core(self) -> None:
+        bootstrap = load_module(ROOT / "scripts/pr-review-repair.py", "repair_bootstrap_inventory_test")
+        era = ROOT / "tests/fixtures/execution-state-era"
+        tool_paths = (
+            "scripts/pr-review-repair.py",
+            "scripts/check-external-service-policy.py",
+            "docs/agent/external-services.yaml",
+            "scripts/project_workflow/pr_review_repair.py",
+            "scripts/project_workflow/pr_review_intake.py",
+            "scripts/project_workflow/parent_authority.py",
+            "scripts/project_workflow/process_runtime.py",
+            "scripts/project_workflow/native_review_execution.py",
+            "scripts/project_workflow/worker_backends.py",
+            "scripts/project_workflow/sandbox_runtime.py",
+            "scripts/project_workflow/worktree_guard.py",
+            "scripts/check-agent-log-manifest.py",
+            "scripts/plan_validation_commands.py",
+            "template/.project-agent-workflow/scripts/agent_log_manifest.py",
+            "template/.project-agent-workflow/scripts/check-agent-log-manifest.py",
+            "docs/agent/spec-index.yaml",
+            "template/.project-agent-workflow/scripts/template-feedback.py",
+            "template/.project-agent-workflow/scripts/check-external-service-policy.py",
+        )
+        tree = self.base / "tool-tree"
+        for relative in tool_paths:
+            destination = tree / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        core = tree / "scripts/execution-state-core.py"
+        shutil.copy2(ROOT / "scripts/execution-state-core.py", core)
+        repair = tree / "scripts/project_workflow/repair_validation.py"
+
+        # Live core without the retired module: the inventory succeeds
+        # and does not name the repair module.
+        _root, _content, manifest = bootstrap.inventory(tree / "scripts")
+        self.assertNotIn("scripts/project_workflow/repair_validation.py", manifest["files"])
+
+        # Era core with the repair module present: it stays inventoried.
+        shutil.copy2(era / "root-managed/execution-state-core.py", core)
+        for name in ("plan-execution-state.py", "restructure-plan.py", "parallel-plan-state.py"):
+            shutil.copy2(era / "root-managed" / name, tree / "scripts" / name)
+        shutil.copy2(era / "scaffolding/repair_validation.py", repair)
+        _root, _content, manifest = bootstrap.inventory(tree / "scripts")
+        self.assertIn("scripts/project_workflow/repair_validation.py", manifest["files"])
+
+        # Era core without the repair module: the inventory fails, as
+        # it did before the retirement.
+        repair.unlink()
+        with self.assertRaises(FileNotFoundError):
+            bootstrap.inventory(tree / "scripts")
+
     def test_repair_request_and_state_cannot_live_in_a_clean_ignored_pr_directory(self) -> None:
         case = self.repair_fixture()
         source = case[2]
@@ -3254,6 +3305,15 @@ def _installed_repair_case(project: Path) -> None:
             "complete-plan.sh": era / "managed/complete-plan.sh",
             "finalize-active-plan.sh": era / "managed/finalize-active-plan.sh",
             "restructure-plan.py": era / "scaffolding/restructure-plan.py",
+            # Issue #125 PR-2: repair_validation.py retired from the
+            # template, so a fresh render no longer ships it — but the
+            # staged era core loads it as a published module from the
+            # adoption commit (necessity_published_module's git show),
+            # and the borrowed suite's fixture commits the staged files
+            # before init. Stage the era pin like the other retired
+            # files above; without it init fails with the path missing
+            # from the fixture's adoption commit.
+            "repair_validation.py": era / "scaffolding/repair_validation.py",
             # Stage D-5R round 12 (#136, Amendment 23): both staged era
             # transitions invoke lint-plan-docs.py unconditionally
             # (--check-manifest / --check-active-mapping /
