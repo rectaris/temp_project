@@ -224,19 +224,6 @@ def parse_validation_commands(commands: list[str]) -> list[ValidationCommand]:
 def load_planlib() -> ModuleType:
     candidate = Path(__file__).with_name("planlib.py")
     if not candidate.is_file():
-        # Stage D-5R B4 retired the managed planlib; in the template's
-        # own repository the witness-map validation this module
-        # performs is over historical manifests, so the pinned era
-        # planlib is the surviving implementation (Amendment 11).
-        # Generated projects without that fixture tree keep the
-        # original refusal.
-        era_candidate = (
-            Path(__file__).resolve().parents[3]
-            / "tests/fixtures/execution-state-era/managed/planlib.py"
-        )
-        if era_candidate.is_file():
-            candidate = era_candidate
-    if not candidate.is_file():
         raise ValidationCommandError("could not locate managed planlib.py")
     spec = importlib.util.spec_from_file_location("plan_validation_commands_planlib", candidate)
     if spec is None or spec.loader is None:
