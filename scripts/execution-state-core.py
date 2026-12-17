@@ -4500,17 +4500,121 @@ def _adopted_routing_relative(root: Path, control: str, fallback: str) -> str:
     return fallback
 
 
+def _control_tree_entries(root: Path, control: str,
+                          relatives: list[str]) -> dict[str, tuple[bytes, bytes, bytes, bytes]]:
+    """Read every control entry from the adopted commit with one ls-tree.
+
+    Keys are the requested relative paths; values keep the split shape of a
+    single-path ls-tree line (mode, type, object id, path).  Any output that
+    cannot be parsed exactly yields no entries, so the caller falls back to
+    the per-path queries and their original failure behaviour.
+    """
+    try:
+        raw = git_output(root, "ls-tree", "-z", control, "--", *relatives)
+    except StateError:
+        return {}
+    entries: dict[str, tuple[bytes, bytes, bytes, bytes]] = {}
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        metadata, separator, path = record.partition(b"\t")
+        fields = metadata.split()
+        if not separator or len(fields) != 3:
+            return {}
+        if re.fullmatch(rb"[0-9a-f]{40}([0-9a-f]{24})?", fields[2]) is None:
+            return {}
+        entries[os.fsdecode(path)] = (fields[0], fields[1], fields[2], path)
+    return entries
+
+
+def _control_blob_contents(root: Path, requests: dict[str, bytes]) -> dict[str, bytes]:
+    """Fetch committed control blobs with one cat-file --batch process.
+
+    ``requests`` maps a relative path to the object id already fixed by
+    ls-tree, so the batch is only ever asked for exact objects.  A response
+    is accepted only when it names the requested object as a blob and its
+    bytes arrive intact within the per-file bound; anything else stops the
+    batch and leaves that path (and every later one) to the caller's
+    per-path fallback, which reproduces the original failure behaviour.
+    At most one blob is held at a time.
+    """
+    if not requests:
+        return {}
+    environment = sanitized_git_environment()
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    try:
+        process = subprocess.Popen(
+            ["git", "-c", "core.fsmonitor=false", "cat-file", "--batch"],
+            cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=environment)
+    except OSError:
+        return {}
+    contents: dict[str, bytes] = {}
+    stream = process.stdout
+    drained = False
+    try:
+        for relative, oid in requests.items():
+            try:
+                process.stdin.write(oid + b"\n")
+                process.stdin.flush()
+                fields = stream.readline().split()
+                if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob":
+                    break
+                size = int(fields[2])
+                if size < 0 or size > CANDIDATE_MANIFEST_MAX_BYTES + 1:
+                    break
+                data = stream.read(size)
+                terminator = stream.read(1)
+            except (OSError, ValueError):
+                break
+            if len(data) != size or terminator != b"\n":
+                break
+            contents[relative] = data
+        else:
+            drained = True
+    finally:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        if not drained:
+            # The batch stopped early, so unread response bytes may still
+            # be in flight; the process could be blocked writing them.
+            # End it instead of waiting for output nobody will read.
+            process.kill()
+        process.wait()
+    return contents
+
+
 def necessity_verify_control(policy: dict[str, Any]) -> None:
     root = repository_root()
     control = policy["value"]["controller_adoption_commit"]
+    resolved: list[tuple[str, Path]] = []
     for relative, physical in necessity_control_paths(root):
         if relative.endswith("docs/agent/spec-index.yaml"):
             relative = _adopted_routing_relative(root, control, relative)
-        expected = git_output(root, "show", f"{control}:{relative}")
+        resolved.append((relative, physical))
+    entries = _control_tree_entries(
+        root, control, [relative for relative, _ in resolved])
+    requests = {relative: entries[relative][2]
+                for relative, _ in resolved
+                if relative in entries
+                and entries[relative][1] == b"blob"
+                and entries[relative][0] in {b"100644", b"100755"}}
+    contents = _control_blob_contents(root, requests)
+    for relative, physical in resolved:
+        entry = entries.get(relative)
+        if entry is not None and relative in contents:
+            expected = contents[relative]
+        else:
+            expected = git_output(root, "show", f"{control}:{relative}")
+            entry = None
         for file in (root / relative, physical):
             reject_symlink_ancestors(file, include_target=True)
             mode, raw = open_read(file, CANDIDATE_MANIFEST_MAX_BYTES)
-            entry = git_output(root, "ls-tree", control, "--", relative).split()
+            if entry is None:
+                entry = git_output(root, "ls-tree", control, "--", relative).split()
             if len(entry) < 4 or entry[1] != b"blob" or entry[0] not in {b"100644", b"100755"}:
                 raise StateError("prospective control is not a regular committed file")
             if raw != expected or bool(mode & 0o111) != (entry[0] == b"100755"):
