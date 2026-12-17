@@ -5672,7 +5672,15 @@ def necessity_prior_states(state: dict[str, Any], *, registry: dict[str, Any] | 
             raise StateError("retained repair transition can no longer be verified; the repair resume form is retired")
         correction = isinstance(transition, dict) and transition.get("repair_validation_correction") is not None
         if (changed_policy or correction) and not independent and not parent_timeout:
-            raise StateError("retained continuation changed its adopted policy or carries a repair correction; such history can no longer be verified")
+            if changed_policy and not correction and previous["state"] == "accepted" and transition is None:
+                # An accepted predecessor whose adopted policy advanced
+                # only in its controller adoption commit is ordinary
+                # continuation, not one of the retired repair forms:
+                # verify the retained policy link with the migrated
+                # historical policy check instead of refusing it.
+                historical_policy(previous, child["execution_policy"])
+            else:
+                raise StateError("retained continuation changed its adopted policy or carries a repair correction; such history can no longer be verified")
         if transition is not None:
             if not isinstance(transition, dict) or transition.get("kind") not in {
                 "reconstruction", "independent_repair", "checked_repair_resume", "independent_work",
