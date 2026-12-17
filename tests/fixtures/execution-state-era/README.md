@@ -32,12 +32,12 @@ fix shape; consultation Q5).
 Round 2 (Amendment 11) completed the lint/format helper set so the
 legacy-bridge existence rule can be satisfied from the era toolset:
 source eb6158b4^ (the last template bytes before the B4 retirement).
-
-| file | sha256 |
-| --- | --- |
-| lint-plan-docs.sh | ef43b8450a8fd0bcbca8b2f17004cdb06956bd518901bb68b6da48e2549df41f |
-| format-plan-docs.py | c78426afde7b0cb411152a596ee7e5ee3831ba618b7fd90f0fc067eba64a1325 |
-| format-plan-docs.sh | 691de3b73fcf1b0a65fca87d6b274d31f1dfb309436195f1e531463ec10b9627 |
+The `.sh` wrappers and `format-plan-docs.py` were removed again by
+Issue #125 PR-4 (2026-12-17): the legacy-bridge existence rule ended
+with PR-3 and no remaining consumer copies or loads them. Their
+bytes remain traceable in git history at the source above
+(sha256: lint-plan-docs.sh ef43b845…, format-plan-docs.py
+c78426af…, format-plan-docs.sh 691de3b7…).
 
 Round 3 (Amendment 12) added the live-evidence verifier: the
 Copier-update preservation scenario resolves the private evidence
@@ -115,12 +115,17 @@ Source: dc2c19e1, path `scripts/parallel-plan-state.py`.
 | restructure-plan.py | e41e9e2d1bdba1f58181f6b9835b0da27d8239e51a600b340d9dfb2a0c98c5fd |
 | plan-execution-state.py | 1de9042e581324f3245f04d54801a23bab8e211543f6444fa9ff6898390b7a16 |
 | execution-state-core.py | dbe5d5681e29cb44263b636d2ff4fb7f5585c8a851ec2c49d4952d738002b973 |
-| run-sandboxed-plan-worker.py | 7329a9e520091addfb31a06fd35e2696d5d6db24b5848c412354f759698d76b3 |
 
-The same worker bytes are also pinned for the generated layout at
+The worker bytes pinned here and for the generated layout at
 `managed/run-sandboxed-plan-worker.py` (source: eb6158b4^, the last
-template bytes before the B4 retirement; the root and template copies
-were byte-identical mirrors, sha256 7329a9e5… as above).
+template bytes before the B4 retirement; the root and template
+copies were byte-identical mirrors, sha256
+7329a9e520091addfb31a06fd35e2696d5d6db24b5848c412354f759698d76b3)
+were removed by Issue #125 PR-4 (2026-12-17). Their only consumer
+was NativeReviewInputsTest, whose uses were placement and identity
+only apart from one execution check that PR-4 retired; the suite
+now installs a generated stand-in at the runner path instead. The
+bytes remain traceable in git history at the sources above.
 
 Also added in round 2: `run-parallel-plans.py` (source: eb6158b4, the
 last root bytes before the B5 retirement), the adapter the worktree
