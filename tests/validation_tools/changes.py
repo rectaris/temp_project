@@ -719,10 +719,11 @@ class ValidateChangesTest(unittest.TestCase):
                     self.assertIn("git diff --cached --name-only", payload["error"])
 
     def test_managed_plan_validation_follows_the_index_being_kept(self) -> None:
-        """Keeping docs/plan/plan.md selects the plan commands at the root; its contents do not.
+        """Keeping docs/plan/plan.md does not select the retired plan commands in either layout.
 
-        The template leg asserts the retired selection instead (see the
-        in-loop disposition below).
+        Both selectors retired the lint/format selection together with
+        the helpers (see the in-loop disposition below); the index's
+        contents do not change that.
         """
 
         for index, (plan_path, validate_path) in enumerate(
@@ -760,18 +761,17 @@ class ValidateChangesTest(unittest.TestCase):
                         any(part.endswith("format-plan-docs.py") for part in command)
                         for command in managed_commands
                     )
-                    if index == 0:
-                        self.assertTrue(selects_lint)
-                        self.assertTrue(selects_format)
-                    else:
-                        # The template selector retired its lint/format
-                        # selection with the helpers themselves (stage
-                        # D-5R B4; round 9 Amendment 20, consultation
-                        # r9 Q1): keeping the plan index must not select
-                        # commands the shipped template no longer
-                        # installs.
-                        self.assertFalse(selects_lint)
-                        self.assertFalse(selects_format)
+                    # Neither selector selects the retired plan-doc
+                    # helpers: the template selector retired its
+                    # lint/format selection with the helpers themselves
+                    # (stage D-5R B4; round 9 Amendment 20, consultation
+                    # r9 Q1), and the root selector retired its own
+                    # selection with the allowlist entries (Issue #125
+                    # PR-3, DESIGN-removal.md section 2.4 addendum):
+                    # keeping the plan index must not select commands
+                    # whose helpers no longer exist.
+                    self.assertFalse(selects_lint)
+                    self.assertFalse(selects_format)
 
     def test_malformed_managed_plan_index_fails_instead_of_deselecting(self) -> None:
         malformed = {
