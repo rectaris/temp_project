@@ -3054,6 +3054,17 @@ class NecessityExecutionTest(unittest.TestCase):
         with chdir(self.repo):
             self.assertEqual(STATE_MODULE.read_state(stopped_state)["state"], "repair_required")
 
+    def load_native_review_execution_module(self):
+        candidates = (STATE_SCRIPT.parent / "project_workflow" / "native_review_execution.py",
+                      STATE_SCRIPT.parent / "native_review_execution.py")
+        path = next(candidate for candidate in candidates if candidate.is_file())
+        spec = importlib.util.spec_from_file_location("native_review_execution_fixture", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(module)
+        return module
+
     def test_native_capture_and_acceptance_bounds_agree(self):
         api = STATE_MODULE
         native = self.load_native_review_execution_module()
