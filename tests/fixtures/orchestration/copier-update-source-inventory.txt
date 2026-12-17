@@ -7,7 +7,6 @@ scripts/project_workflow/native_review_inputs.py
 scripts/project_workflow/native_review_execution.py
 scripts/project_workflow/parent_authority.py
 .project-agent-workflow/hooks/pre_tool_hardening_gate.py
-scripts/project_workflow/repair_validation.py
 docs/agent/SPEC_HARNESS_EVALUATION.md
 docs/agent/harness-instructions.json
 template/AGENTS.md.jinja
@@ -45,7 +44,6 @@ template/.project-agent-workflow/scripts/parent-authority.py
 template/.project-agent-workflow/scripts/plan_scope_candidates.py
 template/.project-agent-workflow/docs/agent/SPEC_DECISION_AUDIT.md
 template/.project-agent-workflow/scripts/plan_validation_commands.py
-template/.project-agent-workflow/scripts/repair_validation.py
 template/.project-agent-workflow/scripts/validate-changes.py
 template/.agents/skills/browser-ops/SKILL.md
 template/.agents/skills/natural-japanese/SKILL.md
