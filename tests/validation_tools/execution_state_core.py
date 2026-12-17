@@ -2875,12 +2875,35 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertEqual(self.snapshot()["current_work"]["failure"]["event_digest"], failure)
 
     def test_matching_hold_revalidation_preserves_each_stopped_phase(self):
+        # The independent_repair and coupled_reconstruction modes share
+        # one build up to the recorded review failure: both set the same
+        # policy, initialize, drive, diagnose the failure, and record
+        # the review failure, and they first diverge at the repair
+        # classification recorded afterwards. The shared build therefore
+        # runs once, under independent_repair, and saves itself at that
+        # point; coupled_reconstruction restores the saved build at the
+        # same path before diverging, under the same in-place snapshot
+        # contract as the parent-timeout exercises (restoration keeps
+        # the state file's journal identity, and any restore failure
+        # raises instead of driving a partial tree). If the shared
+        # build never reached its save point, coupled_reconstruction
+        # builds in full, so each mode's result stays independent.
+        shared_fixture = None
+        shared_snapshot = None
+        shared_saved = None
         for mode in ("supported_reconstruction", "independent_repair", "coupled_reconstruction"):
             with self.subTest(mode=mode):
-                fixture = NecessityExecutionTest()
-                fixture.setUp()
+                restored = mode == "coupled_reconstruction" and shared_fixture is not None
+                if restored:
+                    fixture = shared_fixture
+                else:
+                    fixture = NecessityExecutionTest()
+                    fixture.setUp()
+                keep_shared = False
                 try:
-                    if mode == "supported_reconstruction":
+                    if restored:
+                        self.parent_timeout_restore_case(fixture, shared_snapshot, shared_saved)
+                    elif mode == "supported_reconstruction":
                         fixture.ready()
                         fixture.review(["Medium"])
                     else:
@@ -2897,10 +2920,16 @@ class NecessityExecutionTest(unittest.TestCase):
                             "review_receipt_digest": work["review"]["evidence"]["receipt_digest"], "result": "confirmed",
                             "invariant_digest": fixture.snapshot()["primary_invariant_digest"],
                             "reproduction_digest": digest("actual offline false command")})
-                    fixture.reserve_review()
-                    reservation = fixture.snapshot()["current_work"]["open_review"]
-                    fixture.record("review_failed", {"reservation_digest": reservation["event_digest"], "reason": "capacity",
-                                                     "evidence_digest": digest("settled offline capacity failure")})
+                    if not restored:
+                        fixture.reserve_review()
+                        reservation = fixture.snapshot()["current_work"]["open_review"]
+                        fixture.record("review_failed", {"reservation_digest": reservation["event_digest"], "reason": "capacity",
+                                                         "evidence_digest": digest("settled offline capacity failure")})
+                        if mode == "independent_repair":
+                            shared_snapshot = self.base / "matching-hold-revalidation-snapshot"
+                            shared_saved = self.parent_timeout_snapshot_case(fixture, shared_snapshot)
+                            shared_fixture = fixture
+                            keep_shared = True
                     if mode == "supported_reconstruction":
                         fixture.record("scope_drift", {"cause": "offline source boundary changed while capacity held",
                                                      "evidence_digest": digest("offline boundary observation")})
@@ -2940,8 +2969,9 @@ class NecessityExecutionTest(unittest.TestCase):
                     # phase now rejects it.
                     self.assertNotEqual(fixture.gate("repair_plan").returncode, 0)
                 finally:
-                    fixture.tearDown()
-                    fixture.doCleanups()
+                    if not keep_shared:
+                        fixture.tearDown()
+                        fixture.doCleanups()
 
     def test_confirmed_coupled_failure_requires_reconstruction_not_independent_repair(self):
         command = "python3 -c 'from pathlib import Path; assert Path(\"allowed.txt\").read_text() == \"repaired\\n\"'"
