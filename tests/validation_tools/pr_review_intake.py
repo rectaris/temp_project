@@ -3305,6 +3305,15 @@ def _installed_repair_case(project: Path) -> None:
             "complete-plan.sh": era / "managed/complete-plan.sh",
             "finalize-active-plan.sh": era / "managed/finalize-active-plan.sh",
             "restructure-plan.py": era / "scaffolding/restructure-plan.py",
+            # Issue #125 PR-2: repair_validation.py retired from the
+            # template, so a fresh render no longer ships it — but the
+            # staged era core loads it as a published module from the
+            # adoption commit (necessity_published_module's git show),
+            # and the borrowed suite's fixture commits the staged files
+            # before init. Stage the era pin like the other retired
+            # files above; without it init fails with the path missing
+            # from the fixture's adoption commit.
+            "repair_validation.py": era / "scaffolding/repair_validation.py",
             # Stage D-5R round 12 (#136, Amendment 23): both staged era
             # transitions invoke lint-plan-docs.py unconditionally
             # (--check-manifest / --check-active-mapping /
