@@ -49,6 +49,7 @@ The completion record is what preserves that state inside the repository, at the
 
 A change that satisfies every Tier 0 condition in the Implementation Tiers section of this specification (one file, reversible, already covered by an existing validation command, no new external effect, unchanged security boundary) may proceed with a pull request only and no Issue.
 In that case the pull request body states, in its task section, that no Issue was created and why the change qualifies for the exception.
+An index-update pull request (a dedicated pull request whose only change is the regenerated `docs/work-log/index.md`) also qualifies for this exception: it is one file, reversible, and covered by the `--check` mode of the generator script.
 Counting one exact mirrored pair as one Tier 0 file follows the same rule as in the Implementation Tiers section of this specification.
 
 ## The Pull Request Is The Implementation Record
@@ -67,10 +68,11 @@ Counting one exact mirrored pair as one Tier 0 file follows the same rule as in 
 - For a theme Issue, write one record per finished large stage and a final record when the Issue closes. A stage record names the stage in its slug, so the records of one theme stay distinguishable.
 - Path: `docs/work-log/YYYY-MM/<issue-number>-<slug>.md`, where `YYYY-MM` is the month the work item, or the stage of a theme, finished.
 - Start from `docs/work-log/TEMPLATE.md`.
-  The record names the Issue and every pull request with links, the completion date, the result (`completed` or `cancelled`), the record type (`normal` or `retrospective`), any decision made during the work with its reason, a one-to-five-line summary of the change, the validation that was run with its commands and results plus a link to CI, the affected areas and how to revert, and any remaining work as links to follow-up Issues.
+  The record names the Issue and every pull request with links, the completion date, the result (`completed` or `cancelled`), the record type (`normal` or `retrospective`), any decision made during the work with its reason and, for each decision, its source (who instructed or decided it, with a reference to that instruction or decision), a one-to-five-line summary of the change, the validation that was run with its commands and results, the version that was checked (such as the target commit or the pull request head), plus a link to CI, the affected areas and how to revert, and any remaining work as links to follow-up Issues.
 - The record is part of the work item's final pull request, so a merged pull request guarantees the record exists in the repository. A stage record of a theme is part of the pull request that finishes that stage, or of a small documentation pull request made for the record.
-- The record names its own pull request, whose number does not exist when the record is first written. After creating the pull request, add a second commit to the same pull request that fills in the pull request number in the record and in `docs/work-log/index.md`.
-- Add one row for the record to `docs/work-log/index.md` in the same change.
+- The record names its own pull request, whose number does not exist when the record is first written. After creating the pull request, add a second commit to the same pull request that fills in the pull request number in the record.
+- The index `docs/work-log/index.md` is a generated file: do not add or edit its rows in a normal pull request. It is regenerated from the completion records with `.project-agent-workflow/scripts/generate-work-log-index.py`, so a record appears in the index when the next index update runs.
+- Index updates happen in bulk, in a dedicated pull request whose only change is the generated `docs/work-log/index.md`, titled `docs(work-log): 索引を生成結果へ更新する`: at release time (required; the release acceptance includes `.project-agent-workflow/scripts/generate-work-log-index.py --check` passing), when five records are not yet reflected in the index, or manually when needed.
 - CI raw logs stay on the hosting service and are not preserved; the record therefore always carries the commands that were run and a summary of their results, not only a link.
 
 ### Cancelled Work

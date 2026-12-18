@@ -24,6 +24,7 @@ COVERAGE = SKILL / "scripts/check-triage-coverage.py"
 TABLE = SKILL / "references/update-triage.yaml"
 TEMPLATE_SKILL = ROOT / "template/.project-agent-workflow/skills/verify-copier-update"
 DOWNSTREAM = ROOT / "scripts/verify-downstream-baselines.py"
+INVENTORY = ROOT / "scripts/inventory-downstream-divergence.py"
 BASELINES = ROOT / "docs/downstream-baselines.yaml"
 
 
@@ -1426,6 +1427,274 @@ class DownstreamBaselineTest(unittest.TestCase):
             )
         self.assertEqual(2, process.returncode)
         self.assertIn("already exists", process.stderr)
+
+
+class DownstreamDivergenceInventoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.inventory = load_module("inventory_downstream_divergence", INVENTORY)
+
+    def write_tree(self, root: Path, files: dict[str, str]) -> Path:
+        root.mkdir(parents=True, exist_ok=True)
+        for relative, content in files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return root
+
+    def states(self, entries) -> dict[str, str]:
+        return {entry.path: entry.state for entry in entries}
+
+    def test_compare_classifies_every_state(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {
+                "same.txt": "a",
+                "diff.txt": "new",
+                "missing.txt": "x",
+                "managed/from-template.txt": "t",
+            })
+            downstream = self.write_tree(base / "downstream", {
+                "same.txt": "a",
+                "diff.txt": "old",
+                "managed/from-template.txt": "t",
+                "managed/extra.txt": "e",
+            })
+            managed = (
+                "same.txt", "diff.txt", "missing.txt", "conditional.txt", "managed/**",
+            )
+            tracked = {
+                "same.txt", "diff.txt", "managed/from-template.txt", "managed/extra.txt",
+            }
+            entries = self.inventory.compare_trees(
+                rendered, downstream, managed, "A", tracked, set()
+            )
+        self.assertEqual(
+            {
+                "same.txt": "match",
+                "diff.txt": "content_divergence",
+                "missing.txt": "absent_unexplained",
+                "conditional.txt": "absent_conditional",
+                "managed/from-template.txt": "match",
+                "managed/extra.txt": "downstream_only",
+            },
+            self.states(entries),
+        )
+
+    def test_mode_difference_is_a_content_divergence(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {"run.sh": "x"})
+            downstream = self.write_tree(base / "downstream", {"run.sh": "x"})
+            os.chmod(rendered / "run.sh", 0o755)
+            os.chmod(downstream / "run.sh", 0o644)
+            entries = self.inventory.compare_trees(
+                rendered, downstream, ("run.sh",), "A", {"run.sh"}, set()
+            )
+        self.assertEqual("content_divergence", entries[0].state)
+        self.assertEqual("mode differs", entries[0].note)
+
+    def test_a_symlink_to_identical_content_is_a_divergence(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {"linked.txt": "a"})
+            downstream = self.write_tree(base / "downstream", {"target.txt": "a"})
+            os.symlink("target.txt", downstream / "linked.txt")
+            entries = self.inventory.compare_trees(
+                rendered, downstream, ("linked.txt",), "A", {"linked.txt"}, set()
+            )
+        self.assertEqual("content_divergence", entries[0].state)
+        self.assertEqual("symlink differs", entries[0].note)
+
+    def test_a_dangling_symlink_is_a_divergence_not_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {"linked.txt": "a"})
+            downstream = self.write_tree(base / "downstream", {})
+            os.symlink("missing-target.txt", downstream / "linked.txt")
+            entries = self.inventory.compare_trees(
+                rendered, downstream, ("linked.txt",), "A", {"linked.txt"}, set()
+            )
+        self.assertEqual("content_divergence", entries[0].state)
+        self.assertEqual("symlink differs", entries[0].note)
+
+    def test_render_template_preserves_legacy_answers(self) -> None:
+        import types
+
+        captured: dict[str, object] = {}
+        fake_copier = types.SimpleNamespace()
+
+        def run_copy(*args, **kwargs):
+            captured.update(kwargs["data"])
+            rendered = Path(kwargs.get("dst_path", args[1] if len(args) > 1 else ""))
+            rendered.mkdir(parents=True, exist_ok=True)
+
+        fake_copier.run_copy = run_copy
+        answers = {
+            "_commit": "v1.0.0",
+            "_src_path": "/somewhere",
+            "project_name": "one",
+            "use_skillspector": True,
+            "use_hooks": False,
+        }
+        with tempfile.TemporaryDirectory() as raw:
+            destination = Path(raw) / "work"
+            destination.mkdir()
+            with mock.patch.dict(sys.modules, {"copier": fake_copier}):
+                self.inventory.render_template(Path(raw), answers, destination)
+        self.assertEqual(
+            {"project_name": "one", "use_skillspector": True, "use_hooks": False},
+            captured,
+        )
+
+    def test_ignored_untracked_is_reference_only_not_unaddressed(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            rendered = self.write_tree(base / "rendered", {"kept.txt": "x"})
+            downstream = self.write_tree(base / "downstream", {"kept.txt": "x"})
+            entries = self.inventory.compare_trees(
+                rendered, downstream, ("kept.txt",), "A", set(), {"kept.txt"}
+            )
+            report = self.inventory.BaselineReport("one", str(downstream), "")
+            report.entries = entries
+        self.assertEqual("ignored_untracked", entries[0].state)
+        self.assertFalse(entries[0].unaddressed)
+        self.assertEqual(0, report.counts()["unaddressed"])
+
+    def test_parse_ownership_inventory_reads_only_managed(self) -> None:
+        text = (
+            "version: 1\n"
+            "copier_managed:\n"
+            "  - a.txt\n"
+            "  - managed/**\n"
+            "seeded_project_owned:\n"
+            "  - docs/agent/**\n"
+        )
+        self.assertEqual(("a.txt", "managed/**"), self.inventory.parse_ownership_inventory(text))
+
+    def test_committed_record_links_every_project_to_its_unification_issue(self) -> None:
+        records = self.inventory.load_records(BASELINES, ROOT)
+        links = {record.identifier: record.unification_issue for record in records}
+        self.assertEqual(
+            {
+                "curiretas-gakumas-portal":
+                    "https://github.com/rectaris/curiretas-gakumas-portal/issues/12",
+                "gakumasu-timeline":
+                    "https://github.com/rectaris/gakumasu-timeline/issues/18",
+                "supportcard-status":
+                    "https://github.com/rectaris/calc-sapo/issues/78",
+                "curiretas-account":
+                    "https://github.com/rectaris/curiretas-account/issues/5",
+            },
+            links,
+        )
+
+    def fixture_template(self, root: Path) -> Path:
+        template = root / "template-repo"
+        template.mkdir(parents=True)
+        (template / "copier.yml").write_text("project_name:\n  type: str\n", encoding="utf-8")
+        for arguments in (
+            ("init", "-q", "-b", "main"),
+            ("config", "user.name", "Test"),
+            ("config", "user.email", "test@example.invalid"),
+            ("add", "copier.yml"),
+            ("commit", "-qm", "template"),
+        ):
+            run(["git", "-C", str(template), *arguments], root)
+        return template
+
+    def fake_render(self, source, answers, destination):
+        rendered = Path(destination) / "rendered"
+        self.write_tree(rendered, {
+            ".project-agent-workflow/ownership.yaml":
+                "version: 1\ncopier_managed:\n  - diff.txt\n"
+                "seeded_project_owned:\n  - docs/agent/**\n",
+            "diff.txt": "new",
+        })
+        return rendered
+
+    def fixture_record(self, root: Path) -> Path:
+        checkout = self.write_tree(root / "one", {
+            ".copier-answers.yml": f"_commit: HEAD\n_src_path: {TEMPLATE_REMOTE}\n",
+            "diff.txt": "old",
+        })
+        record = root / "downstream-baselines.yaml"
+        record.write_text(
+            "schema_version: 1\n"
+            f"template_remote: {TEMPLATE_REMOTE}\n"
+            "baselines:\n"
+            "  - id: one\n"
+            "    path: one\n"
+            "    remote: git@github.com:owner/one.git\n"
+            "    baseline_ref: main\n"
+            "    template_commit: v1.0.0\n"
+            "    unification_issue: https://example.invalid/issues/1\n"
+            "    validation_commands: []\n",
+            encoding="utf-8",
+        )
+        return record
+
+    def run_inventory(self, root: Path, record: Path, template: Path, render) -> tuple[int, str]:
+        import io
+        from contextlib import redirect_stdout
+
+        stream = io.StringIO()
+        with mock.patch.object(self.inventory, "render_template", render):
+            with redirect_stdout(stream):
+                code = self.inventory.main([
+                    "--template-root", str(template),
+                    "--baselines", str(record),
+                    "--checkout-root", str(root),
+                    "--candidate-ref", "HEAD",
+                    "--format", "json",
+                ])
+        return code, stream.getvalue()
+
+    def test_divergences_do_not_fail_the_inventory_and_unlinked_are_unaddressed(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            template = self.fixture_template(root)
+            record = self.fixture_record(root)
+            code, output = self.run_inventory(root, record, template, self.fake_render)
+        self.assertEqual(0, code)
+        report = json.loads(output)["baselines"][0]
+        self.assertEqual(1, report["counts"]["content_divergence"])
+        self.assertEqual(1, report["counts"]["unaddressed"])
+        self.assertEqual("https://example.invalid/issues/1", report["unification_issue"])
+
+    def test_a_linked_divergence_is_addressed(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            template = self.fixture_template(root)
+            record = self.fixture_record(root)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            records = self.inventory.load_records(record, root)
+            with mock.patch.object(self.inventory, "render_template", self.fake_render):
+                report = self.inventory.inventory_baseline(
+                    records[0], template, "HEAD",
+                    {"one": {"diff.txt": "https://example.invalid/issues/9"}},
+                    scratch,
+                )
+        self.assertFalse(report.blocked, report.blocked_reason)
+        divergence = [
+            entry for entry in report.entries if entry.state == "content_divergence"
+        ][0]
+        self.assertEqual("https://example.invalid/issues/9", divergence.issue)
+        self.assertFalse(divergence.unaddressed)
+
+    def test_a_render_failure_blocks_only_that_inventory_run(self) -> None:
+        def broken_render(source, answers, destination):
+            raise RuntimeError("rendering exploded")
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            template = self.fixture_template(root)
+            record = self.fixture_record(root)
+            code, output = self.run_inventory(root, record, template, broken_render)
+        self.assertEqual(1, code)
+        report = json.loads(output)["baselines"][0]
+        self.assertTrue(report["blocked"])
+        self.assertIn("rendering exploded", report["blocked_reason"])
 
 
 if __name__ == "__main__":

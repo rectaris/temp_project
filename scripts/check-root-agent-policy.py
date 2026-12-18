@@ -2062,7 +2062,6 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         "worker completion receipt",
         "consumed-attempt replay rejection",
         "receipt claims are advisory only",
-        "run-sandboxed-plan-worker.py correct",
         "aggregate patch",
         "at most one correction round",
         "independent_review_limit` is two",
@@ -2089,7 +2088,6 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         "disputed",
         "repair_required",
         "repair-evidence",
-        "fresh plan digest",
         "replan_required",
         "requirement change needs separate explicit user authorization",
         "elapsed time is telemetry",
@@ -2141,7 +2139,6 @@ def check_orchestration_policy(*, include_holdout: bool = False) -> None:
         "validation authority",
         "invariant boundaries",
         "source plan `deferred`",
-        "fresh run",
         "never reopen a stopped ledger run",
         "never relabel requirement, authority, or security-boundary drift",
         "implementation-start authorization",
@@ -2883,184 +2880,6 @@ def check_plan_id_uniqueness() -> None:
         fail(f"shared plan-id uniqueness check refused this repository: {exc}")
 
 
-def check_retired_plans() -> None:
-    """Archive-consistency check for the retired-plans registry.
-
-    Replaces the live-index obligations (stage D-5, Issue #136): the
-    registry must hold exactly its expected entries, every registered
-    path must exist with matching bytes, and the Markdown and JSON
-    registries must agree entry for entry. The check verifies identity
-    and integrity of the archive only; it never re-verifies a retired
-    plan's contents.
-    """
-
-    registry_path = ROOT / "docs/plan/retired-plans.json"
-    markdown_path = ROOT / "docs/plan/retired-plans.md"
-    if not registry_path.is_file() or not markdown_path.is_file():
-        fail("retired-plans registry is missing (docs/plan/retired-plans.md/.json)")
-    registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    if not registry.get("baseline_commit"):
-        fail("retired-plans registry records no baseline commit")
-    entries = registry.get("entries")
-    if not isinstance(entries, list) or not entries:
-        fail("retired-plans registry holds no entries")
-    markdown = markdown_path.read_text(encoding="utf-8")
-    # Compare the registries entry for entry, not token by token: a
-    # token that merely occurs somewhere in the Markdown (another
-    # plan's successor issue, a swapped path or digest) must not
-    # satisfy a different plan's row. Parse the table rows and hold
-    # each row against its own JSON entry.
-    markdown_rows: dict[str, list[str]] = {}
-    for line in markdown.splitlines():
-        if not line.startswith("|"):
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 6 or cells[0] in ("Plan",) or set(cells[0]) <= {"-"}:
-            continue
-        if cells[0] in markdown_rows:
-            fail(f"retired-plans.md duplicates the row for plan {cells[0]}")
-        markdown_rows[cells[0]] = cells
-    seen: set[str] = set()
-    for entry in entries:
-        plan_id = entry.get("plan_id")
-        if not isinstance(plan_id, str) or not plan_id:
-            fail("retired-plans registry entry without a plan_id")
-        if plan_id in seen:
-            fail(f"retired-plans registry duplicates plan {plan_id}")
-        seen.add(plan_id)
-        relative = entry.get("path")
-        target = ROOT / str(relative)
-        if not target.is_file():
-            fail(f"retired plan {plan_id} is missing its file: {relative}")
-        digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        if digest != entry.get("sha256"):
-            fail(f"retired plan {plan_id} bytes do not match the registry digest")
-        row = markdown_rows.get(plan_id)
-        if row is None:
-            fail(f"retired-plans.md holds no row for plan {plan_id}")
-        expected_row = (
-            plan_id,
-            f"`{relative}`",
-            f"`{entry.get('sha256')}`",
-            f"#{entry.get('successor_issue')}",
-            "—" if entry.get("handoff_pr") is None else f"#{entry.get('handoff_pr')}",
-            str(entry.get("retired_in")),
-        )
-        if tuple(row) != expected_row:
-            fail(f"retired-plans.md does not agree with the JSON registry for plan {plan_id}")
-    if set(markdown_rows) != seen:
-        fail("retired-plans.md holds rows the JSON registry does not")
-    expected = {"425", "438", "442", "443", "445", "446", "448", "449", "573"}
-    if seen != expected:
-        fail(f"retired-plans registry must hold exactly the nine retired plans, found {sorted(seen)}")
-    index_path = ROOT / "docs/plan/plan.md"
-    try:
-        rows = parse_active_index(read_active_index(index_path))
-    except ActiveIndexError as exc:
-        fail(str(exc))
-    if rows:
-        fail("the active plan index must be empty after administrative retirement")
-
-
-# --- active plan index grammar: keep byte-identical across enforcing commands ---
-ACTIVE_INDEX_TITLE = "# Active Plan"
-ACTIVE_INDEX_EMPTY_BODY = "No active development items."
-ACTIVE_INDEX_HEADER = "id\tpath\tstatus"
-ACTIVE_INDEX_STATUSES = ("in_progress", "ready_to_archive", "deferred", "replan_required")
-ACTIVE_INDEX_ID_RE = re.compile(r"[0-9]{3}")
-ACTIVE_INDEX_ROW_PATH_RE = re.compile(r"docs/plan/active/([0-9]{3})-[a-z0-9][a-z0-9-]*\.md")
-ACTIVE_INDEX_NOT_ADOPTED = (
-    "docs/plan/plan.md does not open with the active plan index title, so it has not "
-    "adopted the index format. This is not a first-line defect: the whole document must "
-    'be the title "# Active Plan", one blank line, and then either the single line '
-    '"No active development items." or the tab header "id\\tpath\\tstatus" followed by '
-    "one tab-separated row per active plan. Nothing else may remain. Adopting the format "
-    "therefore discards whatever this document holds now, so when that content is owned "
-    "by the project rather than the template, confirm the change with its owner instead "
-    "of rewriting the document to satisfy this check."
-)
-
-
-class ActiveIndexError(ValueError):
-    """Raised when the active plan index is not one accepted representation."""
-
-
-def read_active_index(path: Path) -> str:
-    """Read one active plan index without newline translation."""
-
-    try:
-        return path.read_bytes().decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ActiveIndexError(f"active plan index is not UTF-8 text: {exc}") from exc
-
-
-def parse_active_index(text: str) -> list[tuple[str, str, str]]:
-    """Return the rows of one exact accepted active plan index document.
-
-    The empty representation is the title, one blank line, and the empty
-    marker. The populated representation is the title, one blank line, the
-    actual-tab header, and one or more actual-tab rows. Every other nonempty
-    document is rejected whole instead of being partially parsed.
-
-    Whether the document opens with the title is decided before the
-    document-wide newline rules, because a document that never adopted this
-    format must be named as such rather than reported for a stray line ending
-    it was never expected to carry.
-    """
-
-    if text.split("\n", 1)[0].rstrip("\r") != ACTIVE_INDEX_TITLE:
-        raise ActiveIndexError(ACTIVE_INDEX_NOT_ADOPTED)
-    if "\r" in text or not text.endswith("\n") or text.endswith("\n\n"):
-        raise ActiveIndexError("active plan index must end with exactly one trailing newline")
-    lines = text.split("\n")[:-1]
-    if lines[:2] != [ACTIVE_INDEX_TITLE, ""]:
-        raise ActiveIndexError("active plan index must start with its title and one blank line")
-    body = lines[2:]
-    if not body:
-        raise ActiveIndexError("active plan index must hold the empty marker or the header")
-    if body[0] == ACTIVE_INDEX_EMPTY_BODY:
-        if len(body) > 1:
-            raise ActiveIndexError("empty active plan index must hold no other content")
-        return []
-    if body[0] != ACTIVE_INDEX_HEADER:
-        raise ActiveIndexError(f"active plan index needs the exact tab header: {body[0]!r}")
-    if len(body) == 1:
-        raise ActiveIndexError("active plan index header must be followed by at least one row")
-    rows: list[tuple[str, str, str]] = []
-    for line in body[1:]:
-        columns = line.split("\t")
-        if len(columns) != 3:
-            raise ActiveIndexError(f"active plan index row needs three tab columns: {line!r}")
-        plan_id, path, status = columns
-        if ACTIVE_INDEX_ID_RE.fullmatch(plan_id) is None:
-            raise ActiveIndexError(f"active plan index row needs a three-digit id: {line!r}")
-        match = ACTIVE_INDEX_ROW_PATH_RE.fullmatch(path)
-        if match is None:
-            raise ActiveIndexError(f"active plan index row needs a normalized path: {line!r}")
-        if match.group(1) != plan_id:
-            raise ActiveIndexError(f"active plan index row id does not match its file: {line!r}")
-        if status not in ACTIVE_INDEX_STATUSES:
-            raise ActiveIndexError(f"active plan index row status is not allowed: {line!r}")
-        if any(plan_id == row[0] for row in rows):
-            raise ActiveIndexError(f"duplicate active plan index id: {plan_id}")
-        if any(path == row[1] for row in rows):
-            raise ActiveIndexError(f"duplicate active plan index path: {path}")
-        rows.append((plan_id, path, status))
-    return rows
-
-
-def render_active_index(rows: list[tuple[str, str, str]]) -> str:
-    """Serialize fully parsed rows as the single canonical representation."""
-
-    if rows:
-        body = "\n".join("\t".join(row) for row in rows)
-        text = f"{ACTIVE_INDEX_TITLE}\n\n{ACTIVE_INDEX_HEADER}\n{body}\n"
-    else:
-        text = f"{ACTIVE_INDEX_TITLE}\n\n{ACTIVE_INDEX_EMPTY_BODY}\n"
-    if parse_active_index(text) != rows:
-        raise ActiveIndexError("canonical active plan index serialization failed")
-    return text
-# --- end active plan index grammar ---
 
 
 def self_test() -> None:
@@ -3371,11 +3190,6 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--include-holdout", action="store_true")
     parser.add_argument(
-        "--check-retired-plans",
-        action="store_true",
-        help="run only the retired-plans archive-consistency check",
-    )
-    parser.add_argument(
         "--check-plan-admission",
         metavar="PLAN",
         help="check one root plan file against the numbered-plan admission boundary",
@@ -3397,11 +3211,6 @@ def main() -> int:
             parse_plan_manifest(path.read_text(encoding="utf-8")),
         )
         print(f"{args.check_plan_admission} admission check passed")
-        return 0
-
-    if args.check_retired_plans:
-        check_retired_plans()
-        print("retired-plans archive-consistency check passed")
         return 0
 
     if args.self_test:
@@ -3430,7 +3239,6 @@ def main() -> int:
     check_locked_validation_environment()
     check_orchestration_policy(include_holdout=args.include_holdout)
     check_plan_admission_boundary()
-    check_retired_plans()
     check_checked_index()
     check_plan_id_uniqueness()
     print("root agent policy check passed")

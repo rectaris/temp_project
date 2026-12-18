@@ -237,13 +237,6 @@ def select_commands(paths: list[str], diff_mode: str) -> list[list[str]]:
     if any(path.endswith(".toml") or path.startswith(".codex/") for path in paths) and existing("scripts/check-codex-toml.py"):
         add_command(commands, ["python3", "scripts/check-codex-toml.py"])
 
-    managed_plan_format = uses_managed_plan_format()
-    if managed_plan_format and any(path.startswith("docs/plan/") or path.startswith("scripts/") for path in paths) and existing("scripts/lint-plan-docs.py"):
-        add_command(commands, ["python3", "scripts/lint-plan-docs.py"])
-
-    if managed_plan_format and any(path.startswith("docs/plan/") for path in paths) and existing("scripts/format-plan-docs.py"):
-        add_command(commands, ["python3", "scripts/format-plan-docs.py", "--check"])
-
     if any(path.startswith(".github/") or path.startswith("scripts/") for path in paths) and existing("scripts/security-static-check.py"):
         add_command(commands, ["python3", "scripts/security-static-check.py", "--changed"])
 

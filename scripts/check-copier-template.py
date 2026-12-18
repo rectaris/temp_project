@@ -217,7 +217,6 @@ def require_orchestration_policy_markers() -> None:
         "worker completion receipt",
         "consumed-attempt replay rejection",
         "receipt claims are advisory only",
-        "run-sandboxed-plan-worker.py correct",
         "aggregate patch",
         "at most one correction round",
         "independent_review_limit` is two",
@@ -242,7 +241,6 @@ def require_orchestration_policy_markers() -> None:
         "disputed",
         "repair_required",
         "repair-evidence",
-        "fresh plan digest",
         "replan_required",
         "requirement change needs separate explicit user authorization",
         "elapsed time is telemetry",
@@ -261,7 +259,6 @@ def require_orchestration_policy_markers() -> None:
         "plan_execution_attempt_id",
         "at least 30 percent lower median",
         "p95 time no more than 10 percent worse",
-        "run-sandboxed-plan-worker.py run",
         "read-only",
         "worker completion receipt",
         "admitted patch digest",
@@ -297,7 +294,6 @@ def require_orchestration_policy_markers() -> None:
         "validation authority",
         "invariant boundaries",
         "source plan `deferred`",
-        "fresh run",
         "never reopen a stopped ledger run",
         "never relabel requirement, authority, or security-boundary drift",
         "implementation-start authorization",
@@ -338,7 +334,6 @@ def require_orchestration_policy_markers() -> None:
         "final high-risk",
         "write scope",
         "acceptance",
-        "run-sandboxed-plan-worker.py run",
         "read-only",
         "at most one correction round",
         "independent_review_limit` is two",
@@ -1645,7 +1640,6 @@ PLAN_ADMISSION_CONSTANT_SOURCES = (
 ACTIVE_INDEX_GRAMMAR_SOURCES = (
     "template/.project-agent-workflow/scripts/plan_authoring.py",
     "scripts/project_workflow/plan_authoring.py",
-    "scripts/check-root-agent-policy.py",
     "scripts/validate-changes.py",
     "template/.project-agent-workflow/scripts/validate-changes.py",
 )
@@ -1678,7 +1672,6 @@ def require_active_index_grammar_alignment() -> None:
         if marker not in grammar:
             fail(f"active plan index grammar missing marker: {marker}")
     for source in (
-        "scripts/check-root-agent-policy.py",
         "scripts/validate-changes.py",
         "template/.project-agent-workflow/scripts/validate-changes.py",
     ):
@@ -1804,7 +1797,6 @@ def require_plan_library_alignment() -> None:
     # root/template correspondence here.
     copier_plan_alignment.require_plan_authoring_library_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_scope_candidates_alignment(ROOT, fail)
-    copier_plan_alignment.require_plan_repair_validation_alignment(ROOT, fail)
     copier_plan_alignment.require_plan_authoring_entrypoint_alignment(read, fail)
     copier_plan_alignment.require_plan_execution_state_alignment(ROOT, fail)
 

@@ -2020,7 +2020,6 @@ class PlanValidationCommandsTest(unittest.TestCase):
     # policy checker and the root restructuring tool (until B5) keep
     # reading the one grammar.
     ACTIVE_INDEX_GRAMMAR_MODULES = (
-        ("root policy", ROOT / "scripts/check-root-agent-policy.py"),
         ("restructure", ROOT / "tests/fixtures/execution-state-era/root-managed/restructure-plan.py"),
     )
 
@@ -2981,7 +2980,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def test_root_accepts_exact_reconstructed_plan_commands(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_reconstructed_plan_commands")
         for command in (
-            "python3 scripts/restructure-plan.py --verify",
             "python3 tests/test-copier-fixture.py",
             "python3 -m py_compile "
             "scripts/project_workflow/copier_fixture.py tests/test-copier-fixture.py",
@@ -2993,6 +2991,7 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
     def test_root_rejects_reconstructed_plan_command_near_matches(self) -> None:
         root_module = load_module(PLAN_COMMAND_MODULES[0], "root_reconstructed_plan_near_matches")
         for command in (
+            "python3 scripts/restructure-plan.py --verify",
             "python3 scripts/restructure-plan.py",
             "python3 scripts/restructure-plan.py --verify extra",
             "python3 scripts/restructure_plan.py --verify",
@@ -3248,7 +3247,14 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                         with self.assertRaises(module.ValidationCommandError):
                             module.parse_validation_command(f"{head} -n {path}")
 
-    def test_template_lint_compatibility_uses_exact_v050_bridged_aliases(self) -> None:
+    def test_template_lint_compatibility_no_longer_accepts_v050_bridged_aliases(self) -> None:
+        """The v0.5.0 bridge acceptance retired with Issue #125 PR-3.
+
+        The legacy spellings stay rejected even when the adopting project
+        still carries the exact compatibility bridges and the adoption
+        manifest that used to verify them.
+        """
+
         module = load_module(PLAN_COMMAND_MODULES[1], "template_legacy_plan_commands")
         commands = (
             "python3 scripts/check-external-service-policy.py check",
@@ -3265,14 +3271,31 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
             "scripts/format-plan-docs.sh --check",
             "scripts/check-agent-completion.sh",
         )
+        python_bridge = """#!/usr/bin/env python3
+\"\"\"Compatibility bridge to Copier-managed workflow.\"\"\"
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+managed = Path(__file__).resolve().parents[1] / ".project-agent-workflow/scripts/{name}"
+os.execv(sys.executable, [sys.executable, str(managed), *sys.argv[1:]])
+"""
+        shell_bridge = """#!/bin/sh
+# Compatibility bridge to Copier-managed workflow.
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$script_dir/../.project-agent-workflow/scripts/{name}" "$@"
+"""
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             bridged_paths = sorted(
-                {
-                    script
-                    for command in commands
-                    if (script := module.legacy_bridge_script(tuple(command.split()))) is not None
-                }
+                {command.split()[1] if command.split()[0] in {"python3", "sh"} else command.split()[0]
+                 for command in commands}
             )
             manifest = repo / ".project-agent-workflow-migration/v1-pre-namespace/manifest.json"
             manifest.parent.mkdir(parents=True)
@@ -3286,79 +3309,30 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                 ),
                 encoding="utf-8",
             )
-            for command in commands:
-                argv = tuple(command.split())
-                script = module.legacy_bridge_script(argv)
-                self.assertIsNotNone(script)
-                assert script is not None
+            for script in bridged_paths:
                 bridge = repo / script
                 managed = repo / ".project-agent-workflow/scripts" / bridge.name
                 bridge.parent.mkdir(parents=True, exist_ok=True)
                 managed.parent.mkdir(parents=True, exist_ok=True)
                 managed.write_text("managed helper\n", encoding="utf-8")
                 managed.chmod(0o755)
-                content = (
-                    module.python_bridge_content(bridge.name)
-                    if bridge.suffix == ".py"
-                    else module.shell_bridge_content(bridge.name)
+                content = (python_bridge if bridge.suffix == ".py" else shell_bridge).format(
+                    name=bridge.name
                 )
                 bridge.write_text(content, encoding="utf-8")
                 bridge.chmod(0o755)
 
-                with self.subTest(compatible=command):
-                    module.parse_validation_command(command, legacy_bridge_root=repo)
+            for command in commands:
+                with self.subTest(rejected=command):
                     with self.assertRaises(module.ValidationCommandError):
                         module.parse_validation_command(command)
 
-            manifest.write_text(
-                json.dumps(
-                    {
-                        "bridged_legacy_cli_paths": [],
-                        "operation": "recopy_adoption",
-                        "previous_ref": "v0.5.0",
-                    }
-                ),
-                encoding="utf-8",
-            )
-            with self.assertRaises(module.ValidationCommandError):
-                module.parse_validation_command(
-                    "python3 scripts/check-codex-toml.py",
-                    legacy_bridge_root=repo,
-                )
-            manifest.write_text(
-                json.dumps(
-                    {
-                        "bridged_legacy_cli_paths": bridged_paths,
-                        "operation": "recopy_adoption",
-                        "previous_ref": "v0.5.0",
-                    }
-                ),
-                encoding="utf-8",
-            )
-            modified = repo / "scripts/lint-plan-docs.py"
-            modified.write_text(modified.read_text(encoding="utf-8") + "# modified\n", encoding="utf-8")
-            with self.assertRaises(module.ValidationCommandError):
-                module.parse_validation_command(
-                    "python3 scripts/lint-plan-docs.py",
-                    legacy_bridge_root=repo,
-                )
-            with self.assertRaises(module.ValidationCommandError):
-                module.parse_validation_command(
-                    "python3 scripts/security-static-check.py --changed",
-                    legacy_bridge_root=repo,
-                )
-            with self.assertRaises(module.ValidationCommandError):
-                module.parse_validation_command(
-                    "python3 scripts/plan_validation_commands.py --self-test",
-                    legacy_bridge_root=repo,
-                )
-            direct_shell = repo / "scripts/check-agent-completion.sh"
-            direct_shell.chmod(0o644)
-            with self.assertRaises(module.ValidationCommandError):
-                module.parse_validation_command(
-                    "scripts/check-agent-completion.sh",
-                    legacy_bridge_root=repo,
-                )
+        module.parse_validation_command(
+            "python3 .project-agent-workflow/scripts/check-codex-toml.py"
+        )
+        module.parse_validation_command(
+            "python3 .project-agent-workflow/scripts/validate-changes.py --all --print-only --json"
+        )
 
     def test_template_validation_command_tables_name_only_installed_helpers(self) -> None:
         module = load_module(PLAN_COMMAND_MODULES[1], "template_command_table_targets")
@@ -3375,27 +3349,6 @@ assert refuses(root_check), 'original caller did not observe the same refreshed 
                     continue
                 with self.subTest(managed=managed):
                     self.assertTrue((ROOT / "template" / managed).is_file(), managed)
-        # A verified legacy bridge also requires the managed counterpart of
-        # every bridgeable alias to exist in the template (batch D3-B6).
-        # Stage D-5R B4 retired the lint/format plan-docs helpers from
-        # the template; their counterparts are the pinned era bytes, and
-        # a legacy bridge delegates to the adopting project's own era
-        # copy, so the era toolset also satisfies the existence rule
-        # (Amendment 11).
-        era_managed = ROOT / "tests/fixtures/execution-state-era/managed"
-        legacy_tables = (
-            module.LEGACY_PYTHON_SCRIPT_ARGUMENTS,
-            module.LEGACY_SHELL_SCRIPT_ARGUMENTS,
-            module.LEGACY_DIRECT_SCRIPT_ARGUMENTS,
-        )
-        for table in legacy_tables:
-            for legacy in table:
-                with self.subTest(legacy=legacy):
-                    self.assertTrue(
-                        (template_scripts / Path(legacy).name).is_file()
-                        or (era_managed / Path(legacy).name).is_file(),
-                        legacy,
-                    )
 
     def test_template_planning_docs_route_keeps_the_parent_required_specs(self) -> None:
         index = (

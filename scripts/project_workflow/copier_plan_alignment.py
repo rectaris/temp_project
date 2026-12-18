@@ -28,17 +28,6 @@ def require_plan_scope_candidates_alignment(
         fail("plan scope candidate root/template helper modes differ")
 
 
-def require_plan_repair_validation_alignment(
-    root: Path, fail: Callable[[str], None]
-) -> None:
-    root_repair = root / "scripts/project_workflow/repair_validation.py"
-    template_repair = root / "template/.project-agent-workflow/scripts/repair_validation.py"
-    if root_repair.read_bytes() != template_repair.read_bytes():
-        fail("repair validation root/template libraries differ")
-    if (root_repair.stat().st_mode & 0o777) != (template_repair.stat().st_mode & 0o777):
-        fail("repair validation root/template library modes differ")
-
-
 def require_plan_authoring_entrypoint_alignment(
     read: Callable[[str], str], fail: Callable[[str], None]
 ) -> None:

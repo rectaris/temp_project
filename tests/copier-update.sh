@@ -617,9 +617,6 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
-      NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
-      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
-      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
       PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \
@@ -630,9 +627,6 @@ run_serial_publication_case() {
       NecessityExecutionTest.test_serial_publication_refuses_stale_acceptance \
       NecessityExecutionTest.test_serial_publication_refuses_changed_authority \
       NecessityExecutionTest.test_serial_publication_holds_authority_through_source_advance \
-      NecessityExecutionTest.test_versioned_repair_rebind_maintenance_pin_composition \
-      NecessityExecutionTest.test_versioned_checked_resumed_repair_preserves_original_source \
-      NecessityExecutionTest.test_versioned_accepted_history_survives_descendant_pin \
       PlanExecutionStateTest.test_maintenance_and_execution_reviews_share_global_session_uniqueness \
       NecessityExecutionTest.test_serial_file_edit_startup_rejects_guard_drift_before_callbacks \
       NecessityExecutionTest.test_serial_file_edit_startup_refuses_promisor_fetch_without_effects \

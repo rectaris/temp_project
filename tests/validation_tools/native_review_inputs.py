@@ -35,6 +35,37 @@ class NativeReviewInputsTest(unittest.TestCase):
         self.addCleanup(setattr, sys, "dont_write_bytecode", sys.dont_write_bytecode)
         self.addCleanup(setattr, sys, "pycache_prefix", sys.pycache_prefix)
 
+    # Issue #154 PR-3: the A group and the dispatch/collect C group
+    # drive the native review procedures through this test-only entry
+    # instead of the retired worker's CLI. The entry reproduces only
+    # the worker's thin CLI layer (argument parsing, loading of the
+    # fixture-installed module copies, delegation, exit-code
+    # conversion); the CLI-form guarantees retired with the worker are
+    # recorded in the entry's docstring and PR3-PREP.md §2.4.
+    test_entry = ROOT / "tests/validation_tools/native_review_test_entry.py"
+
+    # Issue #125 PR-4: the runner file in a fixture is a placement
+    # stand-in, not the retired worker's pinned era bytes. Its content
+    # is never read or executed. The path alone carries the meaning:
+    # direct_inputs_module() and the test-only entry anchor on the
+    # runner's directory to locate the fixture-installed module
+    # copies, the adoption commit carries the runner as a tracked
+    # file, and the installed update must delete the path as a
+    # classified deletion. The era bytes remain traceable in git
+    # history (tests/fixtures/execution-state-era/README.md).
+    RUNNER_STANDIN = (
+        "#!/usr/bin/env python3\n"
+        "# Placement stand-in for the retired run-sandboxed-plan-worker.py.\n"
+        "# Never executed; only this path's existence is meaningful.\n"
+    )
+
+    @staticmethod
+    def install_runner_standin(destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            NativeReviewInputsTest.RUNNER_STANDIN, encoding="utf-8")
+        destination.chmod(0o755)
+
     def command(self, args, cwd, *, check=True, **kwargs):
         result = subprocess.run(list(map(str, args)), cwd=cwd, text=True,
                                 capture_output=True, **kwargs)
@@ -64,20 +95,18 @@ class NativeReviewInputsTest(unittest.TestCase):
             for name in ("run-sandboxed-plan-worker.py", "native_review_inputs.py",
                          "native_review_execution.py", "process_runtime.py", "parent_authority.py", "plan_authoring.py",
                          "sandbox_runtime.py"):
-                if name == "run-sandboxed-plan-worker.py":
-                    # Stage D-5R B5 retired the worker in both trees;
-                    # the suite drives its prepare-native-review CLI,
-                    # so the fixture installs the pinned era bytes of
-                    # the layout under test (Amendment 11).
-                    source = ROOT / "tests/fixtures/execution-state-era" / (
-                        "managed" if generated else "root-managed") / name
-                else:
-                    source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
-                              else ROOT / "scripts" / Path("project_workflow") / name)
                 destination = fixture.repo / prefix / (
                     Path(name) if generated or name.startswith("run-") else Path("project_workflow") / name)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination)
+                if name == "run-sandboxed-plan-worker.py":
+                    # Stage D-5R B5 retired the worker in both trees.
+                    # The fixture installs the placement stand-in: only
+                    # the runner path anchors the module copies.
+                    self.install_runner_standin(destination)
+                else:
+                    source = (ROOT / "template/.project-agent-workflow/scripts" / name if generated
+                              else ROOT / "scripts" / Path("project_workflow") / name)
+                    shutil.copy2(source, destination)
         if attributes:
             (fixture.repo / ".gitattributes").write_text(
                 f"{attribute_path} diff={attribute_driver} filter={attribute_driver}\n")
@@ -116,11 +145,11 @@ class NativeReviewInputsTest(unittest.TestCase):
             self.command(["git", "add", "."], fixture.repo)
             self.command(["git", "commit", "-qm", "Exact installed update"], fixture.repo)
             if installed_metadata is not None:
-                # The installed-metadata consumers drive the worker's
-                # prepare/dispatch CLI, but stage D-5R B5 retired the
-                # worker from the distribution, so the copy/update
-                # above does not deliver it. Install the pinned era
-                # bytes of the layout under test here, after the
+                # The installed-metadata consumers drive the current
+                # modules through the test-only entry, but stage D-5R
+                # B5 retired the worker from the distribution, so the
+                # copy/update above does not deliver a runner file.
+                # Install the placement stand-in here, after the
                 # update and before adoption, as fixture setup: the
                 # adoption commit below then carries the runner as a
                 # tracked file, and the core's prospective-target
@@ -128,10 +157,7 @@ class NativeReviewInputsTest(unittest.TestCase):
                 # (Amendments 11, 20, 21).
                 runner = fixture.repo / ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
                 if not runner.exists():
-                    runner.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(ROOT / "tests/fixtures/execution-state-era" / (
-                        "managed" if generated else "root-managed"
-                    ) / "run-sandboxed-plan-worker.py", runner)
+                    self.install_runner_standin(runner)
             fixture.policy["controller_adoption_commit"] = self.command(
                 ["git", "rev-parse", "HEAD"], fixture.repo).stdout.strip()
             fixture.policy_file.write_text(json.dumps(fixture.policy))
@@ -182,17 +208,79 @@ class NativeReviewInputsTest(unittest.TestCase):
             fixture.route()
         return fixture, fixture.repo / prefix / "run-sandboxed-plan-worker.py", original
 
-    def prepare(self, fixture, runner, *extra, check=True):
-        return self.command([sys.executable, runner, "prepare-native-review",
-                             "--plan-execution-state", fixture.state,
-                             "--orchestration-run-id", fixture.run_id,
-                             "--lifecycle-state", fixture.lifecycle, *extra], fixture.repo, check=check)
+    def direct_inputs_module(self, runner):
+        # The era worker loaded native_review_inputs.py from its own
+        # directory; the direct drive loads the same fixture-installed
+        # copy of the current module (the root layout nests it under
+        # project_workflow/, the generated layout keeps it alongside).
+        directory = Path(runner).parent
+        module_path = directory / "native_review_inputs.py"
+        if not module_path.exists():
+            module_path = directory / "project_workflow" / "native_review_inputs.py"
+        cache = getattr(self, "_direct_inputs_modules", None)
+        if cache is None:
+            cache = self._direct_inputs_modules = {}
+        key = str(module_path)
+        if key not in cache:
+            # Match the real entrypoint's -B: loading inside the fixture
+            # must not write __pycache__ into the fixture tree.
+            with patch.object(sys, "dont_write_bytecode", True):
+                cache[key] = load_module(
+                    module_path, "native_review_inputs_direct_" +
+                    hashlib.sha256(key.encode()).hexdigest()[:16])
+        return cache[key]
+
+    def prepare_direct(self, fixture, runner, *extra, omit_lifecycle=False):
+        """Drive the current native_review_inputs module directly.
+
+        Mirrors the era worker's prepare-native-review argument mapping
+        onto inputs.prepare() and returns its result string. Refusals
+        surface as the module's PreparationError instead of a nonzero
+        exit code with empty stdout; the exact exit-code value and the
+        stderr channel have no direct-drive counterpart and are retired
+        observation points (Issue #154 PR-2, PR2-PREP.md §2.2).
+        """
+        inputs = self.direct_inputs_module(runner)
+        arguments = {"state_path": str(fixture.state), "run_id": fixture.run_id,
+                     "lifecycle_state": None if omit_lifecycle else str(fixture.lifecycle),
+                     "purpose": None, "before_evidence": [], "after_evidence": [],
+                     "authoring_input": None, "output_format": "text",
+                     "previous_inputs": None, "diff_locations": False,
+                     "review_locations": False, "read_guidance": False,
+                     "diagnosis_observations": None, "diagnosis_observations_digest": None}
+        keys = {"--plan-execution-state": "state_path", "--orchestration-run-id": "run_id",
+                "--lifecycle-state": "lifecycle_state", "--purpose": "purpose",
+                "--authoring-input": "authoring_input", "--format": "output_format",
+                "--previous-inputs": "previous_inputs",
+                "--diagnosis-observations": "diagnosis_observations",
+                "--diagnosis-observations-digest": "diagnosis_observations_digest"}
+        appends = {"--before-evidence": "before_evidence", "--after-evidence": "after_evidence"}
+        flags = {"--diff-locations": "diff_locations", "--review-locations": "review_locations",
+                 "--read-guidance": "read_guidance"}
+        queue = list(extra)
+        while queue:
+            token = str(queue.pop(0))
+            if token in flags:
+                arguments[flags[token]] = True
+            elif token in appends:
+                arguments[appends[token]].append(str(queue.pop(0)))
+            elif token in keys:
+                arguments[keys[token]] = str(queue.pop(0))
+            else:
+                raise AssertionError(f"unmapped prepare argument: {token}")
+        with self.execution.chdir(fixture.repo), patch.object(sys, "dont_write_bytecode", True):
+            return inputs.prepare(**arguments)
+
+    def assert_preparation_refused(self, fixture, runner, *extra, omit_lifecycle=False):
+        inputs = self.direct_inputs_module(runner)
+        with self.assertRaises(inputs.PreparationError):
+            self.prepare_direct(fixture, runner, *extra, omit_lifecycle=omit_lifecycle)
 
     def reserve_failure_diagnosis(self, fixture, runner, *, generated=False, installed=False):
         fixture.reserve_review()
-        normal = self.prepare(fixture, runner, "--purpose", "review")
+        normal = self.prepare_direct(fixture, runner, "--purpose", "review")
         self.admit_through_existing_consumers(
-            fixture, normal.stdout, generated=generated, installed=installed,
+            fixture, normal, generated=generated, installed=installed,
             identity="parent-observation-setup")
         capture = fixture.capture("authoritative_validation")
         self.assertEqual(1, capture["commands"][-1]["exit_status"])
@@ -242,14 +330,14 @@ class NativeReviewInputsTest(unittest.TestCase):
                     generated=generated, route=False, metadata_scenario=scenario,
                     installed_metadata=installed, validation=validation)
                 if not runner.exists():
-                    # fixture() installs the pinned era runner for
+                    # fixture() installs the runner stand-in for
                     # the installed-metadata path before its adoption
                     # commits (Amendment 21); a missing runner here is
                     # a fixture construction failure. A post-hoc copy
                     # would sit untracked in the tree, and the core's
                     # prospective-target capture refuses undeclared
                     # new files at reserve_review().
-                    self.fail("installed-metadata fixture did not install the era runner")
+                    self.fail("installed-metadata fixture did not install the runner stand-in")
                 yield fixture, runner
 
     def prepare_metadata_fixture(self, fixture, *, generated, installed, scenario):
@@ -413,7 +501,7 @@ for line in sys.stdin:
         if purpose != "route":
             extra += ["--lifecycle-state", fixture.lifecycle]
         result = self.command([
-            sys.executable, "-I", "-B", runner, "dispatch-native-review", "--purpose", purpose,
+            sys.executable, "-I", "-B", self.test_entry, "dispatch-native-review", "--purpose", purpose,
             "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
             "--native-run-id", native_run_id, "--native-executable", binary,
             "--native-executable-digest", binary_digest, "--native-account-home", account,
@@ -573,7 +661,7 @@ for line in sys.stdin:
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
                 fixture.reserve_review()
-                prepared = self.prepare(fixture, runner).stdout
+                prepared = self.prepare_direct(fixture, runner)
                 packet = json.loads(prepared.splitlines()[-1])
                 state = fixture.snapshot()
                 before = fixture.state.read_bytes()
@@ -688,27 +776,19 @@ for line in sys.stdin:
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated, route=False)
                 before = self.snapshot(fixture)
-                result = self.command(
-                    [sys.executable, runner, "prepare-native-review", "--purpose", "route",
-                     "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id],
-                    fixture.repo,
-                )
-                packet = json.loads(result.stdout.splitlines()[-1])
+                result = self.prepare_direct(fixture, runner, "--purpose", "route",
+                                             omit_lifecycle=True)
+                packet = json.loads(result.splitlines()[-1])
                 self.assertEqual("review_route_probe", packet["record_type"])
                 self.assertEqual(fixture.snapshot()["genesis_digest"], packet["execution_genesis_digest"])
                 self.assertEqual(before, self.snapshot(fixture))
-                refused = self.command(
-                    [sys.executable, runner, "prepare-native-review", "--purpose", "route",
-                     "--format", "json", "--plan-execution-state", fixture.state,
-                     "--orchestration-run-id", fixture.run_id], fixture.repo, check=False)
-                self.assertNotEqual(0, refused.returncode)
-                self.assertEqual("", refused.stdout)
+                # Retired: the refusal's exit-code value (CLI-only form).
+                self.assert_preparation_refused(fixture, runner, "--purpose", "route",
+                                                "--format", "json", omit_lifecycle=True)
                 self.assertEqual(before, self.snapshot(fixture))
                 fixture.route()
                 before = self.snapshot(fixture)
-                refused = self.prepare(fixture, runner, "--purpose", "route", check=False)
-                self.assertNotEqual(0, refused.returncode)
-                self.assertEqual("", refused.stdout)
+                self.assert_preparation_refused(fixture, runner, "--purpose", "route")
                 self.assertEqual(before, self.snapshot(fixture))
 
     def test_route_dispatch_cannot_be_repeated_by_appending_unrelated_telemetry(self):
@@ -717,7 +797,7 @@ for line in sys.stdin:
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated, route=False)
                 module = self.effect_module(generated)
-                prompt = self.prepare(fixture, runner, "--purpose", "route").stdout
+                prompt = self.prepare_direct(fixture, runner, "--purpose", "route")
                 packet = json.loads(prompt.splitlines()[-1])
                 state = fixture.snapshot()
                 directory = fixture.base / "original-route"
@@ -733,7 +813,7 @@ for line in sys.stdin:
                 fixture.record("elapsed_checkpoint", {})
                 current = fixture.snapshot()
                 self.assertNotEqual(state["event_chain_digest"], current["event_chain_digest"])
-                later = self.prepare(fixture, runner, "--purpose", "route").stdout
+                later = self.prepare_direct(fixture, runner, "--purpose", "route")
                 self.assertEqual(packet, json.loads(later.splitlines()[-1]))
                 before = fixture.state.read_bytes()
                 alternative = fixture.base / "later-route"
@@ -749,8 +829,8 @@ for line in sys.stdin:
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated, validation=["false"])
                 fixture.reserve_review()
-                normal = self.prepare(fixture, runner, "--purpose", "review")
-                self.admit_through_existing_consumers(fixture, normal.stdout, generated=generated)
+                normal = self.prepare_direct(fixture, runner, "--purpose", "review")
+                self.admit_through_existing_consumers(fixture, normal, generated=generated)
                 capture = fixture.capture("authoritative_validation")
                 self.assertEqual(1, capture["commands"][-1]["exit_status"])
                 fixture.record("authoritative_validation", capture)
@@ -764,25 +844,23 @@ for line in sys.stdin:
                                       "evidence_digest": capture["commands"][-1]["output_digest"]}],
                 })
                 before = self.snapshot(fixture)
-                refused = self.prepare(fixture, runner, "--purpose", "review", check=False)
-                self.assertNotEqual(0, refused.returncode)
-                self.assertEqual("", refused.stdout)
-                result = self.prepare(fixture, runner, "--purpose", "diagnosis")
-                self.assertIn(failure["event_digest"], result.stdout)
-                packet = json.loads(result.stdout.splitlines()[-1])
+                self.assert_preparation_refused(fixture, runner, "--purpose", "review")
+                result = self.prepare_direct(fixture, runner, "--purpose", "diagnosis")
+                self.assertIn(failure["event_digest"], result)
+                packet = json.loads(result.splitlines()[-1])
                 self.assertEqual(failure["target_digest"], packet["review_target_digest"])
-                report = json.loads(self.prepare(
-                    fixture, runner, "--purpose", "diagnosis", "--format", "json").stdout)
+                report = json.loads(self.prepare_direct(
+                    fixture, runner, "--purpose", "diagnosis", "--format", "json"))
                 retained = {row["key"]: row for row in report["references"]}
                 self.assertEqual("diagnosis", report["purpose"])
                 self.assertEqual(failure["event_digest"], retained["retained:failure"]["identity"])
                 self.assertEqual(failure["target_digest"], report["review_packet"]["review_target_digest"])
-                prepared = self.prepare(fixture, runner, "--purpose", "diagnosis",
-                                        "--diagnosis-observations", selected).stdout
+                prepared = self.prepare_direct(fixture, runner, "--purpose", "diagnosis",
+                                               "--diagnosis-observations", selected)
                 self.assertEqual(json.loads(selected.read_text()), self.parent_observations(prepared))
-                self.assertEqual(result.stdout.splitlines()[-2:], prepared.splitlines()[-2:])
-                self.assertEqual(result.stdout, self.prepare(
-                    fixture, runner, "--purpose", "diagnosis").stdout)
+                self.assertEqual(result.splitlines()[-2:], prepared.splitlines()[-2:])
+                self.assertEqual(result, self.prepare_direct(
+                    fixture, runner, "--purpose", "diagnosis"))
                 state = fixture.snapshot()
                 self.assertEqual("diagnosis_required", state["state"])
                 self.assertEqual(failure, state["current_work"]["failure"])
@@ -808,21 +886,19 @@ for line in sys.stdin:
                 selected = fixture.file("bounded-parent-report", report)
                 valid = json.dumps(report).encode()
                 selected.write_bytes(valid + b" " * (8192 - len(valid)))
-                self.assertEqual(report, self.parent_observations(self.prepare(
+                self.assertEqual(report, self.parent_observations(self.prepare_direct(
                     fixture, runner, "--purpose", "diagnosis",
-                    "--diagnosis-observations", selected).stdout))
+                    "--diagnosis-observations", selected)))
                 maximal = {**report, "observations": [
                     {**report["observations"][0], "summary": "é" * 200} for _ in range(8)]}
                 selected.write_text(json.dumps(maximal, ensure_ascii=False), encoding="utf-8")
-                self.assertEqual(maximal, self.parent_observations(self.prepare(
+                self.assertEqual(maximal, self.parent_observations(self.prepare_direct(
                     fixture, runner, "--purpose", "diagnosis",
-                    "--diagnosis-observations", selected).stdout))
+                    "--diagnosis-observations", selected)))
                 for extra in (("--format", "json"), ("--purpose", "review"), ("--purpose", "route")):
                     before = self.snapshot(fixture)
-                    refused = self.prepare(fixture, runner, "--purpose", "diagnosis",
-                                           "--diagnosis-observations", selected, *extra, check=False)
-                    self.assertNotEqual(0, refused.returncode)
-                    self.assertEqual("", refused.stdout)
+                    self.assert_preparation_refused(fixture, runner, "--purpose", "diagnosis",
+                                                    "--diagnosis-observations", selected, *extra)
                     self.assertEqual(before, self.snapshot(fixture))
                 invalid = []
                 for key in ("failure_event_digest", "review_target_digest", "invariant_digest"):
@@ -861,10 +937,9 @@ for line in sys.stdin:
                     with self.subTest(refusal=label):
                         selected.write_bytes(raw)
                         before = self.snapshot(fixture)
-                        result = self.prepare(fixture, runner, "--purpose", "diagnosis",
-                                              "--diagnosis-observations", selected, check=False)
-                        self.assertNotEqual(0, result.returncode)
-                        self.assertEqual("", result.stdout)
+                        self.assert_preparation_refused(
+                            fixture, runner, "--purpose", "diagnosis",
+                            "--diagnosis-observations", selected)
                         self.assertEqual(before, self.snapshot(fixture))
                 selected.write_bytes(valid)
                 for label, path in (("symlink", selected.with_suffix(".symlink")),
@@ -878,10 +953,9 @@ for line in sys.stdin:
                         else:
                             path.chmod(0o664)  # Only this disposable fixture original.
                         before = self.snapshot(fixture)
-                        result = self.prepare(fixture, runner, "--purpose", "diagnosis",
-                                              "--diagnosis-observations", path, check=False)
-                        self.assertNotEqual(0, result.returncode)
-                        self.assertEqual("", result.stdout)
+                        self.assert_preparation_refused(
+                            fixture, runner, "--purpose", "diagnosis",
+                            "--diagnosis-observations", path)
                         self.assertEqual(before, self.snapshot(fixture))
                         if label != "group-writable":
                             path.unlink()
@@ -901,9 +975,9 @@ for line in sys.stdin:
                     if selection == "substituted":
                         report["observations"][0]["summary"] = "Different valid bytes after inspection."
                         selected.write_text(json.dumps(report))
-                    self.assertEqual(report, self.parent_observations(self.prepare(
+                    self.assertEqual(report, self.parent_observations(self.prepare_direct(
                         fixture, runner, "--purpose", "diagnosis",
-                        "--diagnosis-observations", selected).stdout))
+                        "--diagnosis-observations", selected)))
                     state = fixture.snapshot()
                     result, process, requests, destination = self.dispatch_metadata(
                         fixture, runner, purpose="diagnosis", diagnosis_observations=selected,
@@ -938,7 +1012,7 @@ for line in sys.stdin:
                 changed["observations"][0]["summary"] = "A different bounded parent observation."
                 selected.write_text(json.dumps(changed))
                 before = self.snapshot(fixture)
-                arguments = [sys.executable, runner, "collect-native-review",
+                arguments = [sys.executable, self.test_entry, "collect-native-review",
                              "--evidence-directory", destination, "--event-id", "offline-diagnosis"]
                 refused = self.command(arguments, fixture.repo, check=False)
                 self.assertNotEqual(0, refused.returncode)
@@ -970,7 +1044,7 @@ for line in sys.stdin:
         destination = fixture.base / "not-dispatched"
         before = self.snapshot(fixture)
         result = self.command(
-            [sys.executable, runner, "dispatch-native-review", "--purpose", "review",
+            [sys.executable, self.test_entry, "dispatch-native-review", "--purpose", "review",
              "--plan-execution-state", fixture.state, "--orchestration-run-id", fixture.run_id,
              "--lifecycle-state", fixture.lifecycle, "--native-run-id", "offline-no-authority",
              "--evidence-directory", destination],
@@ -991,7 +1065,7 @@ for line in sys.stdin:
                 source.chmod(mode)
                 before = self.snapshot(fixture)
                 result = self.command(
-                    [sys.executable, runner, "collect-native-review", "--evidence-directory", destination,
+                    [sys.executable, self.test_entry, "collect-native-review", "--evidence-directory", destination,
                      "--event-id", "never-admitted"],
                     fixture.repo, check=False,
                 )
@@ -1054,10 +1128,10 @@ for line in sys.stdin:
                 future = time.time_ns() + 10_000_000_000
                 os.utime(fixture.f.plan, ns=(future, future))
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner)
+                result = self.prepare_direct(fixture, runner)
                 self.assertEqual(self.snapshot(fixture), before)
-                self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", result.stdout)
-                self.admit_through_existing_consumers(fixture, result.stdout, generated=generated)
+                self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", result)
+                self.admit_through_existing_consumers(fixture, result, generated=generated)
 
     def test_missing_registry_lock_is_refused_not_recreated(self):
         fixture, runner, _ = self.fixture()
@@ -1065,9 +1139,7 @@ for line in sys.stdin:
         lock = fixture.f.registry.with_name(fixture.f.registry.name + ".lock")
         lock.unlink()
         before = self.snapshot(fixture)
-        result = self.prepare(fixture, runner, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.assert_preparation_refused(fixture, runner)
         self.assertFalse(lock.exists())
         self.assertEqual(self.snapshot(fixture), before)
 
@@ -1080,17 +1152,13 @@ for line in sys.stdin:
         self.command(["git", "add", "docs/agent/delegation-policy.json"], fixture.repo)
         self.command(["git", "commit", "-qm", "Withdraw fixture operational adoption"], fixture.repo)
         before = self.snapshot(fixture)
-        result = self.prepare(fixture, runner, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.assert_preparation_refused(fixture, runner)
         self.assertEqual(self.snapshot(fixture), before)
 
     def test_missing_reservation_and_foreign_identities_cannot_produce_a_packet(self):
         fixture, runner, _ = self.fixture()
         before = self.snapshot(fixture)
-        result = self.prepare(fixture, runner, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.assert_preparation_refused(fixture, runner)
         self.assertEqual(self.snapshot(fixture), before)
         fixture.reserve_review()
         foreign_lifecycle = fixture.file("foreign-lifecycle", {"foreign": True})
@@ -1098,9 +1166,7 @@ for line in sys.stdin:
                       ("--lifecycle-state", foreign_lifecycle)):
             with self.subTest(extra=extra):
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, *extra, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
+                self.assert_preparation_refused(fixture, runner, *extra)
                 self.assertEqual(self.snapshot(fixture), before)
 
     def test_changed_target_or_specification_cannot_reuse_current_reservation(self):
@@ -1110,9 +1176,7 @@ for line in sys.stdin:
                 fixture.reserve_review()
                 (fixture.repo / relative).write_text("Changed exact review input\n")
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
+                self.assert_preparation_refused(fixture, runner)
                 self.assertEqual(self.snapshot(fixture), before)
 
     def test_explicit_historical_output_is_not_current_after_evidence(self):
@@ -1124,10 +1188,8 @@ for line in sys.stdin:
         output.write_bytes(b"")
         output.chmod(0o600)
         before = self.snapshot(fixture)
-        self.prepare(fixture, runner, "--before-evidence", output)
-        result = self.prepare(fixture, runner, "--after-evidence", output, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.prepare_direct(fixture, runner, "--before-evidence", output)
+        self.assert_preparation_refused(fixture, runner, "--after-evidence", output)
         self.assertEqual(self.snapshot(fixture), before)
 
     def test_explicit_current_output_composes_but_private_unbound_bytes_do_not(self):
@@ -1137,7 +1199,7 @@ for line in sys.stdin:
         output = fixture.base / "recorded-output"
         output.write_bytes(b"")
         output.chmod(0o600)
-        self.prepare(fixture, runner, "--after-evidence", output)
+        self.prepare_direct(fixture, runner, "--after-evidence", output)
         private = fixture.base / "private-output"
         private.write_text("ghp_" + "x" * 36 + " PRIVATE_EVIDENCE_SENTINEL")
         private.chmod(0o600)
@@ -1152,10 +1214,8 @@ for line in sys.stdin:
                       ("--after-evidence", output, "--after-evidence", output)):
             with self.subTest(extra=extra):
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, *extra, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
-                self.assertNotIn("PRIVATE_EVIDENCE_SENTINEL", result.stderr)
+                # Retired: the sentinel's absence from stderr (CLI channel).
+                self.assert_preparation_refused(fixture, runner, *extra)
                 self.assertEqual(self.snapshot(fixture), before)
 
     def test_configured_git_tools_are_refused_without_invoking_them(self):
@@ -1170,9 +1230,7 @@ for line in sys.stdin:
             with self.subTest(key=key):
                 self.command(["git", "config", key, script], fixture.repo)
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
+                self.assert_preparation_refused(fixture, runner)
                 self.assertFalse(marker.exists())
                 self.assertEqual(self.snapshot(fixture), before)
                 self.command(["git", "config", "--unset", key], fixture.repo)
@@ -1193,10 +1251,8 @@ for line in sys.stdin:
                 if path != "allowed.txt":
                     (fixture.repo / path).write_text("Modified tracked product\n")
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, check=False)
+                self.assert_preparation_refused(fixture, runner)
                 self.assertFalse(marker.exists(), "refusal must precede every Git filter execution")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
                 self.assertEqual(self.snapshot(fixture), before)
 
     def test_nested_git_read_set_is_refused_before_its_fsmonitor_executes(self):
@@ -1208,9 +1264,7 @@ for line in sys.stdin:
         script.chmod(0o700)
         self.command(["git", "config", "core.fsmonitor", script], fixture.repo / "vendor")
         before = self.snapshot(fixture)
-        result = self.prepare(fixture, runner, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.assert_preparation_refused(fixture, runner)
         self.assertFalse(marker.exists())
         self.assertEqual(self.snapshot(fixture), before)
 
@@ -1218,12 +1272,12 @@ for line in sys.stdin:
         fixture, runner, original = self.fixture(declaration=True)
         fixture.reserve_review()
         before = self.snapshot(fixture)
-        result = self.prepare(fixture, runner, "--authoring-input", original)
+        result = self.prepare_direct(fixture, runner, "--authoring-input", original)
         self.assertEqual(self.snapshot(fixture), before)
-        self.assertNotIn("PRIVATE_AUTHORING_CLAIM_SENTINEL", result.stdout)
+        self.assertNotIn("PRIVATE_AUTHORING_CLAIM_SENTINEL", result)
         self.assertIsNone(fixture.snapshot()["current_work"]["accepted"])
-        report = json.loads(self.prepare(
-            fixture, runner, "--format", "json", "--authoring-input", original).stdout)
+        report = json.loads(self.prepare_direct(
+            fixture, runner, "--format", "json", "--authoring-input", original))
         prior = fixture.file("prior-authoring-metadata", report)
         # A caller's claim can change without changing any rendered contract.
         # It remains absent from the request, not promoted into observed proof.
@@ -1231,29 +1285,26 @@ for line in sys.stdin:
         data["witnesses"][0]["claim"] = "ANOTHER_UNPROVEN_CALLER_CLAIM"
         data["requirements"][0]["text"] = "UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL"
         original.write_text(json.dumps(data))
-        result = self.prepare(fixture, runner, "--authoring-input", original)
-        self.assertNotIn("ANOTHER_UNPROVEN_CALLER_CLAIM", result.stdout)
-        self.assertNotIn("UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL", result.stdout)
-        result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs", prior,
-                              "--authoring-input", original)
-        compared = json.loads(result.stdout)
+        result = self.prepare_direct(fixture, runner, "--authoring-input", original)
+        self.assertNotIn("ANOTHER_UNPROVEN_CALLER_CLAIM", result)
+        self.assertNotIn("UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL", result)
+        result = self.prepare_direct(fixture, runner, "--format", "json", "--previous-inputs", prior,
+                                     "--authoring-input", original)
+        compared = json.loads(result)
         rows = {row["key"]: row for row in compared["comparison"]["references"]}
         self.assertEqual("changed", rows["original:authoring"]["status"])
         self.assertEqual("equal", rows["plan"]["status"])
         self.assertEqual("equal", rows["code:target"]["status"])
-        self.assertNotIn("ANOTHER_UNPROVEN_CALLER_CLAIM", result.stdout)
-        self.assertNotIn("UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL", result.stdout)
+        self.assertNotIn("ANOTHER_UNPROVEN_CALLER_CLAIM", result)
+        self.assertNotIn("UNBOUND_ORIGINAL_REQUIREMENT_SENTINEL", result)
         data["acceptance_items"][0]["text"] = "A different acceptance requirement."
         original.write_text(json.dumps(data))
-        result = self.prepare(fixture, runner, "--authoring-input", original, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.assert_preparation_refused(fixture, runner, "--authoring-input", original)
         data["PRIVATE_UNKNOWN_KEY_SENTINEL"] = "ghp_" + "x" * 36
         original.write_text(json.dumps(data))
-        result = self.prepare(fixture, runner, "--authoring-input", original, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("PRIVATE_UNKNOWN_KEY_SENTINEL", result.stderr)
-        self.assertNotIn("ghp_" + "x" * 36, result.stderr)
+        # Retired: the sentinel's absence from stderr (CLI channel); the
+        # refusal itself is asserted as PreparationError.
+        self.assert_preparation_refused(fixture, runner, "--authoring-input", original)
 
     review_source_keys = ("retained:review:transcript", "retained:review:message", "retained:review:content")
 
@@ -1363,8 +1414,8 @@ for line in sys.stdin:
                     fixture, runner, _ = self.fixture(generated=generated)
                     fixture.reserve_review()
                     transcript = self.retain_source_review(fixture)
-                    original = self.prepare(
-                        fixture, runner, "--format", "json", "--review-locations", "--diff-locations").stdout
+                    original = self.prepare_direct(
+                        fixture, runner, "--format", "json", "--review-locations", "--diff-locations")
                     review = fixture.snapshot()["current_work"]["review"]
                     reference = review["evidence"]["manifest_reference"]
                     directory = transcript.parent.parent
@@ -1379,18 +1430,18 @@ for line in sys.stdin:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(directory), str(destination))
                     before = self.snapshot(fixture)
-                    result = self.prepare(
+                    result = self.prepare_direct(
                         fixture, runner, "--format", "json", "--review-locations", "--diff-locations")
-                    self.assertEqual(original, result.stdout)
-                    self.assertNotIn("PRIVATE_", result.stdout)
+                    self.assertEqual(original, result)
+                    self.assertNotIn("PRIVATE_", result)
                     self.assertEqual(before, self.snapshot(fixture))
                     relocated_transcript = destination / "raw/transcript.jsonl"
                     relocated_transcript.write_bytes(relocated_transcript.read_bytes() + b"\n")
                     before_corruption_read = self.snapshot(fixture)
-                    refused = self.prepare(
-                        fixture, runner, "--format", "json", "--review-locations", check=False)
-                    self.assertEqual((1, ""), (refused.returncode, refused.stdout))
-                    self.assertNotIn("Traceback", refused.stderr)
+                    # Retired: the exact exit code (== 1) and the absence of
+                    # "Traceback" on stderr (CLI-only forms).
+                    self.assert_preparation_refused(
+                        fixture, runner, "--format", "json", "--review-locations")
                     self.assertEqual(before_corruption_read, self.snapshot(fixture))
 
     def test_retained_source_selection_distinguishes_container_record_content_and_target(self):
@@ -1406,9 +1457,9 @@ for line in sys.stdin:
                         content="REVIEW-VERDICT: Medium\nPRIVATE_REVIEW_BODY_SENTINEL: changed.\n"
                         if variant == "content" else None)
                     before = self.snapshot(fixture)
-                    result = self.prepare(fixture, runner, "--format", "json",
-                                          "--review-locations", "--diff-locations")
-                    report = json.loads(result.stdout)
+                    result = self.prepare_direct(fixture, runner, "--format", "json",
+                                                 "--review-locations", "--diff-locations")
+                    report = json.loads(result)
                     rows = {row["key"]: row for row in report["references"]}
                     selected = [(number, line, json.loads(line))
                                 for number, line in enumerate(transcript.read_text().splitlines(), 1)
@@ -1423,14 +1474,14 @@ for line in sys.stdin:
                     self.assertEqual(3 if variant == "container" else 2, message["locator"]["record_line"])
                     self.assertEqual(message["identity"], content["locator"]["record_digest"])
                     self.assertEqual(variant != "target", transcript_row["locator"]["current_target"])
-                    self.assertNotIn("PRIVATE_REVIEW_BODY_SENTINEL", result.stdout)
-                    self.assertNotIn("PRIVATE_TRAILING_USER_SENTINEL", result.stdout)
+                    self.assertNotIn("PRIVATE_REVIEW_BODY_SENTINEL", result)
+                    self.assertNotIn("PRIVATE_TRAILING_USER_SENTINEL", result)
                     self.assertEqual(before, self.snapshot(fixture))
                     if variant != "base":
                         prior = fixture.file("explicit-retained-source-prior", reports["base"])
-                        compared = json.loads(self.prepare(
+                        compared = json.loads(self.prepare_direct(
                             fixture, runner, "--format", "json", "--review-locations",
-                            "--previous-inputs", prior).stdout)
+                            "--previous-inputs", prior))
                         changes = {row["key"]: row for row in compared["comparison"]["references"]}
                         expected = (("equal", "equal") if variant in {"container", "target"}
                                     else ("changed", "equal") if variant == "metadata" else ("changed", "changed"))
@@ -1447,12 +1498,12 @@ for line in sys.stdin:
             fixture, runner, _ = self.fixture()
             fixture.reserve_review()
             self.retain_source_review(fixture, content=content)
-            result = self.prepare(fixture, runner, "--format", "json", "--review-locations")
-            rows = {row["key"]: row for row in json.loads(result.stdout)["references"]}
+            result = self.prepare_direct(fixture, runner, "--format", "json", "--review-locations")
+            rows = {row["key"]: row for row in json.loads(result)["references"]}
             canonical = json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
             identity = rows[self.review_source_keys[2]]["identity"]
             self.assertEqual("sha256:" + hashlib.sha256(canonical).hexdigest(), identity)
-            self.assertNotIn("PRIVATE_REVIEW_BODY_SENTINEL", result.stdout)
+            self.assertNotIn("PRIVATE_REVIEW_BODY_SENTINEL", result)
             identities.append(identity)
         self.assertNotEqual(*identities)
 
@@ -1462,8 +1513,8 @@ for line in sys.stdin:
                 fixture, runner, _ = self.fixture(generated=generated)
                 fixture.reserve_review()
                 self.retain_source_review(fixture)
-                report = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations").stdout)
+                report = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations"))
                 malformed = []
                 for key, field, value in (
                         (self.review_source_keys[0], "path", "../escape"),
@@ -1492,45 +1543,51 @@ for line in sys.stdin:
                 for index, changed in enumerate(malformed):
                     prior = fixture.file("malformed-retained-source-" + str(index), changed)
                     before = self.snapshot(fixture)
-                    result = self.prepare(fixture, runner, "--format", "json", "--review-locations",
-                                          "--previous-inputs", prior, check=False)
-                    self.assertEqual((1, ""), (result.returncode, result.stdout))
-                    self.assertNotIn("Traceback", result.stderr)
+                    # Retired: the exact exit code (== 1) and the absence of
+                    # "Traceback" on stderr (CLI-only forms).
+                    self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                    "--review-locations",
+                                                    "--previous-inputs", prior)
                     self.assertEqual(before, self.snapshot(fixture))
                 for flags in ((), ("--diff-locations",)):
                     prior = fixture.file("earlier-mode-" + str(len(flags)), json.loads(
-                        self.prepare(fixture, runner, "--format", "json", *flags).stdout))
-                    compared = json.loads(self.prepare(fixture, runner, "--format", "json", "--review-locations",
-                                                       "--previous-inputs", prior).stdout)
+                        self.prepare_direct(fixture, runner, "--format", "json", *flags)))
+                    compared = json.loads(self.prepare_direct(
+                        fixture, runner, "--format", "json", "--review-locations",
+                        "--previous-inputs", prior))
                     self.assertEqual(["added"] * 3, [row["status"] for row in compared["comparison"]["references"]
                                                    if row["key"] in self.review_source_keys])
                     nested = fixture.file("composed-mode-history-" + str(len(flags)), compared)
-                    self.prepare(fixture, runner, "--format", "json", "--review-locations", "--previous-inputs", nested)
+                    self.prepare_direct(fixture, runner, "--format", "json", "--review-locations",
+                                        "--previous-inputs", nested)
                 prior = fixture.file("explicit-new-mode", report)
                 for flags in ((), ("--diff-locations",)):
-                    result = self.prepare(fixture, runner, "--format", "json", *flags, "--previous-inputs", prior, check=False)
-                    self.assertEqual((1, ""), (result.returncode, result.stdout))
+                    self.assert_preparation_refused(fixture, runner, "--format", "json", *flags,
+                                                    "--previous-inputs", prior)
 
     def test_absent_review_sources_stay_unobserved_but_corrupt_present_sources_refuse(self):
         for generated in (False, True):
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
                 fixture.reserve_review()
-                report = json.loads(self.prepare(fixture, runner, "--format", "json", "--review-locations").stdout)
+                report = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--review-locations"))
                 rows = {row["key"]: row for row in report["references"]}
                 self.assertEqual([(None, None)] * 3, [(rows[key]["identity"], rows[key]["locator"])
                                                     for key in self.review_source_keys])
                 prior = fixture.file("earlier-unobserved-sources", report)
-                compared = json.loads(self.prepare(fixture, runner, "--format", "json", "--review-locations",
-                                                   "--previous-inputs", prior).stdout)
+                compared = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--review-locations",
+                    "--previous-inputs", prior))
                 self.assertEqual(["unobserved"] * 3, [row["status"] for row in compared["comparison"]["references"]
                                                     if row["key"] in self.review_source_keys])
                 transcript = self.retain_source_review(fixture)
                 transcript.write_bytes(transcript.read_bytes() + b"\n")
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, "--format", "json", "--review-locations", check=False)
-                self.assertEqual((1, ""), (result.returncode, result.stdout))
-                self.assertNotIn("Traceback", result.stderr)
+                # Retired: the exact exit code (== 1) and the absence of
+                # "Traceback" on stderr (CLI-only forms).
+                self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                "--review-locations")
                 self.assertEqual(before, self.snapshot(fixture))
 
     def test_input_identity_equality_keeps_absence_unobserved_and_grants_no_completion(self):
@@ -1538,12 +1595,13 @@ for line in sys.stdin:
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
                 fixture.reserve_review()
-                report = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                report = json.loads(self.prepare_direct(fixture, runner, "--format", "json"))
                 prior = fixture.file("explicit-prior-report", report)
                 prior.chmod(0o644)
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs", prior)
-                compared = json.loads(result.stdout)
+                result = self.prepare_direct(fixture, runner, "--format", "json",
+                                             "--previous-inputs", prior)
+                compared = json.loads(result)
                 rows = {row["key"]: row for row in compared["comparison"]["references"]}
                 for key in ("code:target", "code:base", "plan", "policy", "execution:genesis"):
                     self.assertEqual("equal", rows[key]["status"])
@@ -1554,7 +1612,7 @@ for line in sys.stdin:
                 self.assertFalse(compared["grants_authority"])
                 self.assertTrue(compared["direct_reads_required"])
                 self.assertEqual("not_observed", compared["comparison"]["previous_origin"])
-                self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", result.stdout)
+                self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", result)
                 self.assertEqual(before, self.snapshot(fixture))
                 self.assertNotEqual(0, fixture.gate().returncode)
                 self.assertIsNone(fixture.snapshot()["current_work"]["review"])
@@ -1566,16 +1624,16 @@ for line in sys.stdin:
         output = old.base / "selected-output"
         output.write_bytes(b"")
         output.chmod(0o600)
-        report = json.loads(self.prepare(
-            old, old_runner, "--format", "json", "--before-evidence", output).stdout)
+        report = json.loads(self.prepare_direct(
+            old, old_runner, "--format", "json", "--before-evidence", output))
         prior = old.file("prior-with-selected-output", report)
         moved = old.base / "moved-output"
         moved.write_bytes(output.read_bytes())
         moved.chmod(0o600)
         before = self.snapshot(old)
-        result = self.prepare(old, old_runner, "--format", "json", "--previous-inputs", prior,
-                              "--before-evidence", moved)
-        rows = {row["key"]: row for row in json.loads(result.stdout)["comparison"]["references"]}
+        result = self.prepare_direct(old, old_runner, "--format", "json", "--previous-inputs", prior,
+                                     "--before-evidence", moved)
+        rows = {row["key"]: row for row in json.loads(result)["comparison"]["references"]}
         self.assertEqual("equal", rows["original:before:1"]["status"])
         self.assertTrue(rows["original:before:1"]["locator_changed"])
         self.assertEqual(before, self.snapshot(old))
@@ -1588,9 +1646,10 @@ for line in sys.stdin:
         current_output.chmod(0o600)
         explicit_prior = current.file("explicit-other-observation", report)
         before = self.snapshot(current)
-        result = self.prepare(current, current_runner, "--format", "json",
-                              "--previous-inputs", explicit_prior, "--after-evidence", current_output)
-        compared = json.loads(result.stdout)
+        result = self.prepare_direct(current, current_runner, "--format", "json",
+                                     "--previous-inputs", explicit_prior,
+                                     "--after-evidence", current_output)
+        compared = json.loads(result)
         rows = {row["key"]: row for row in compared["comparison"]["references"]}
         self.assertEqual("changed", rows["code:target"]["status"])
         self.assertEqual("removed", rows["original:before:1"]["status"])
@@ -1614,8 +1673,9 @@ for line in sys.stdin:
                 })
                 self.command(["git", "config", "diff.context", "3"], previous.repo)
                 previous.reserve_review()
-                first = self.prepare(previous, previous_runner, "--format", "json", "--diff-locations")
-                first_report = json.loads(first.stdout)
+                first = self.prepare_direct(previous, previous_runner, "--format", "json",
+                                            "--diff-locations")
+                first_report = json.loads(first)
                 current, runner, _ = self.fixture(generated=generated, products={
                     "space name.txt": (b"before\n", b"PRIVATE_UNCHANGED_EXTRACTION\n"),
                     "日本語.txt": (b"".join(original), b"".join(new_lines)),
@@ -1624,9 +1684,9 @@ for line in sys.stdin:
                 current.reserve_review()
                 prior = current.file("explicit-earlier-diff-report", first_report)
                 before = self.snapshot(current)
-                result = self.prepare(current, runner, "--format", "json", "--diff-locations",
-                                      "--previous-inputs", prior)
-                report = json.loads(result.stdout)
+                result = self.prepare_direct(current, runner, "--format", "json", "--diff-locations",
+                                             "--previous-inputs", prior)
+                report = json.loads(result)
                 files = {row["locator"]["path"]: row for row in report["references"]
                          if row["key"].startswith("code:diff-file:")}
                 hunks = [row for row in report["references"] if row["key"].startswith("code:diff-hunk:")
@@ -1646,7 +1706,8 @@ for line in sys.stdin:
                 self.assertFalse(report["grants_authority"])
                 self.assertTrue(report["direct_reads_required"])
                 self.assertIn("source_range_coverage", report["unobserved"])
-                self.assertNotIn("PRIVATE_", first.stdout + first.stderr + result.stdout + result.stderr)
+                # Retired: the sentinel's absence from stderr (CLI channel).
+                self.assertNotIn("PRIVATE_", first + result)
                 self.assertEqual(before, self.snapshot(current))
 
     def test_diff_locations_distinguish_empty_sides_and_nontextual_changes(self):
@@ -1664,8 +1725,8 @@ for line in sys.stdin:
                         (fixture.repo / "allowed.txt").chmod(0o755)
                     fixture.reserve_review()
                     before = self.snapshot(fixture)
-                    result = self.prepare(fixture, runner, "--format", "json", "--diff-locations")
-                    report = json.loads(result.stdout)
+                    result = self.prepare_direct(fixture, runner, "--format", "json", "--diff-locations")
+                    report = json.loads(result)
                     files = [row for row in report["references"] if row["key"].startswith("code:diff-file:")]
                     hunks = [row for row in report["references"] if row["key"].startswith("code:diff-hunk:")]
                     self.assertEqual(len(files), 1)
@@ -1679,7 +1740,7 @@ for line in sys.stdin:
                         self.assertEqual((locator["before_start"], locator["before_count"],
                                           locator["after_start"], locator["after_count"]), expected)
                         self.assertEqual(locator["file_identity"], files[0]["identity"])
-                    self.assertNotIn("PRIVATE_", result.stdout + result.stderr)
+                    self.assertNotIn("PRIVATE_", result)
                     self.assertEqual(before, self.snapshot(fixture))
 
     def test_diff_locations_preserve_rename_and_copy_destinations_with_or_without_hunks(self):
@@ -1700,8 +1761,9 @@ for line in sys.stdin:
                         self.command(["git", "config", "diff.context", "3"], fixture.repo)
                         fixture.reserve_review()
                         before = self.snapshot(fixture)
-                        result = self.prepare(fixture, runner, "--format", "json", "--diff-locations")
-                        report = json.loads(result.stdout)
+                        result = self.prepare_direct(fixture, runner, "--format", "json",
+                                                     "--diff-locations")
+                        report = json.loads(result)
                         files = [row for row in report["references"]
                                  if row["key"].startswith("code:diff-file:")]
                         hunks = [row for row in report["references"]
@@ -1718,7 +1780,7 @@ for line in sys.stdin:
                         if edited:
                             self.assertEqual(hunks[0]["locator"]["file_identity"], destination["identity"])
                             self.assertEqual(hunks[0]["locator"]["file_key"], destination["key"])
-                        self.assertNotIn("PRIVATE_RENAME_", result.stdout + result.stderr)
+                        self.assertNotIn("PRIVATE_RENAME_", result)
                         self.assertEqual(before, self.snapshot(fixture))
 
     def test_diff_locations_refuse_oversized_input_and_incomplete_reference_output(self):
@@ -1738,12 +1800,13 @@ for line in sys.stdin:
                     self.command(["git", "config", "diff.interHunkContext", "0"], fixture.repo)
                     fixture.reserve_review()
                     before = self.snapshot(fixture)
-                    ordinary = self.prepare(fixture, runner, "--format", "json")
-                    refused = self.prepare(fixture, runner, "--format", "json", "--diff-locations", check=False)
-                    self.assertEqual(json.loads(ordinary.stdout)["schema_version"], 1)
-                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
-                    self.assertNotIn("PRIVATE_BOUND_", ordinary.stdout + ordinary.stderr + refused.stderr)
-                    self.assertNotIn("Traceback", refused.stderr)
+                    ordinary = self.prepare_direct(fixture, runner, "--format", "json")
+                    self.assertEqual(json.loads(ordinary)["schema_version"], 1)
+                    self.assertNotIn("PRIVATE_BOUND_", ordinary)
+                    # Retired: the exact exit code (== 1), and the absence of
+                    # the boundary sentinel and "Traceback" on stderr.
+                    self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                    "--diff-locations")
                     self.assertEqual(before, self.snapshot(fixture))
 
     def test_diff_location_prior_modes_and_malformed_relations_refuse_without_effects(self):
@@ -1751,12 +1814,12 @@ for line in sys.stdin:
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
                 fixture.reserve_review()
-                ordinary = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
-                selected = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--diff-locations").stdout)
+                ordinary = json.loads(self.prepare_direct(fixture, runner, "--format", "json"))
+                selected = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--diff-locations"))
                 old = fixture.file("explicit-schema1-history", ordinary)
-                historical = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--diff-locations", "--previous-inputs", old).stdout)
+                historical = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--diff-locations", "--previous-inputs", old))
                 added = [row for row in historical["comparison"]["references"]
                          if row["key"].startswith(("code:diff-file:", "code:diff-hunk:"))]
                 self.assertEqual([row["status"] for row in added], ["added", "added"])
@@ -1766,8 +1829,8 @@ for line in sys.stdin:
                               ("--purpose", "route", "--format", "json", "--diff-locations"),
                               ("--format", "json", "--previous-inputs", valid)):
                     before = self.snapshot(fixture)
-                    refused = self.prepare(fixture, runner, *extra, check=False)
-                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    # Retired: the exact exit code (== 1) (CLI-only form).
+                    self.assert_preparation_refused(fixture, runner, *extra)
                     self.assertEqual(before, self.snapshot(fixture))
                 malformed = []
                 for field, value in (("path", "outside.txt"), ("position", True), ("hunk_count", 2),
@@ -1800,10 +1863,11 @@ for line in sys.stdin:
                     with self.subTest(generated=generated, malformed=index):
                         prior = fixture.file("malformed-diff-" + str(index), report)
                         before = self.snapshot(fixture)
-                        refused = self.prepare(fixture, runner, "--format", "json", "--diff-locations",
-                                               "--previous-inputs", prior, check=False)
-                        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
-                        self.assertNotIn("Traceback", refused.stderr)
+                        # Retired: the exact exit code (== 1) and the absence
+                        # of "Traceback" on stderr (CLI-only forms).
+                        self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                        "--diff-locations",
+                                                        "--previous-inputs", prior)
                         self.assertEqual(before, self.snapshot(fixture))
 
     def test_unsafe_or_malformed_prior_reports_refuse_without_partial_output_or_normalization(self):
@@ -1815,8 +1879,8 @@ for line in sys.stdin:
         selected = fixture.base / "selected-empty-capture"
         selected.write_bytes(b"")
         selected.chmod(0o600)
-        report = json.loads(self.prepare(
-            fixture, runner, "--format", "json", "--before-evidence", selected).stdout)
+        report = json.loads(self.prepare_direct(
+            fixture, runner, "--format", "json", "--before-evidence", selected))
         malformed = []
         for field, value in (("schema_version", 2), ("grants_authority", True),
                              ("comparison", "PRIVATE_PRIOR_BODY_SENTINEL")):
@@ -1886,16 +1950,12 @@ for line in sys.stdin:
         for path in paths:
             with self.subTest(path=path.name):
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs", path,
-                                      check=False)
-                self.assertNotEqual(0, result.returncode)
-                self.assertEqual("", result.stdout)
-                self.assertNotIn("PRIVATE_PRIOR_BODY_SENTINEL", result.stderr)
+                # Retired: the sentinel's absence from stderr (CLI channel).
+                self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                "--previous-inputs", path)
                 self.assertEqual(before, self.snapshot(fixture))
         before = self.snapshot(fixture)
-        result = self.prepare(fixture, runner, "--previous-inputs", owned, check=False)
-        self.assertNotEqual(0, result.returncode)
-        self.assertEqual("", result.stdout)
+        self.assert_preparation_refused(fixture, runner, "--previous-inputs", owned)
         self.assertEqual(before, self.snapshot(fixture))
 
     def test_prior_equality_cannot_bypass_current_scope_spec_adoption_or_hold_gates(self):
@@ -1903,7 +1963,7 @@ for line in sys.stdin:
             with self.subTest(kind=kind):
                 fixture, runner, _ = self.fixture()
                 fixture.reserve_review()
-                report = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                report = json.loads(self.prepare_direct(fixture, runner, "--format", "json"))
                 prior = fixture.file("previous-before-current-refusal", report)
                 extra = ()
                 if kind in {"target", "specification"}:
@@ -1924,10 +1984,8 @@ for line in sys.stdin:
                     extra = ("--lifecycle-state",
                              fixture.file("foreign-lifecycle", {"foreign": True}))
                 before = self.snapshot(fixture)
-                result = self.prepare(fixture, runner, "--format", "json", "--previous-inputs",
-                                      prior, *extra, check=False)
-                self.assertNotEqual(0, result.returncode)
-                self.assertEqual("", result.stdout)
+                self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                "--previous-inputs", prior, *extra)
                 self.assertEqual(before, self.snapshot(fixture))
 
     def test_fresh_and_updated_installed_comparison_consumers_preserve_project_files(self):
@@ -1936,11 +1994,11 @@ for line in sys.stdin:
                     generated=True, installed=installation) as (fixture, runner):
                 fixture.route()
                 fixture.reserve_review()
-                report = json.loads(self.prepare(fixture, runner, "--format", "json").stdout)
+                report = json.loads(self.prepare_direct(fixture, runner, "--format", "json"))
                 prior = fixture.file("installed-explicit-prior", report)
                 before = self.snapshot(fixture)
-                compared = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--previous-inputs", prior).stdout)
+                compared = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--previous-inputs", prior))
                 rows = {row["key"]: row for row in compared["comparison"]["references"]}
                 self.assertEqual("equal", rows["code:target"]["status"])
                 self.assertEqual("unobserved", rows["retained:failure"]["status"])
@@ -1948,39 +2006,39 @@ for line in sys.stdin:
                 self.assertEqual(before, self.snapshot(fixture))
                 self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
                                  fixture.metadata_protected)
-                located = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--diff-locations").stdout)
+                located = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--diff-locations"))
                 location_prior = fixture.file("installed-explicit-location-prior", located)
                 before_locations = self.snapshot(fixture)
-                location_result = self.prepare(
+                location_result = self.prepare_direct(
                     fixture, runner, "--format", "json", "--diff-locations",
                     "--previous-inputs", location_prior)
-                location_comparison = json.loads(location_result.stdout)
+                location_comparison = json.loads(location_result)
                 extraction_rows = [row for row in location_comparison["comparison"]["references"]
                                    if row["key"].startswith(("code:diff-file:", "code:diff-hunk:"))]
                 self.assertEqual([row["status"] for row in extraction_rows], ["equal", "equal"])
                 self.assertEqual(location_comparison["comparison"]["previous_origin"], "not_observed")
                 self.assertFalse(location_comparison["grants_authority"])
                 self.assertTrue(location_comparison["direct_reads_required"])
-                self.assertNotIn("PRIVATE_", location_result.stdout + location_result.stderr)
+                self.assertNotIn("PRIVATE_", location_result)
                 self.assertEqual(before_locations, self.snapshot(fixture))
                 self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
                                  fixture.metadata_protected)
                 self.retain_source_review(fixture)
-                source_report = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations").stdout)
+                source_report = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--review-locations", "--diff-locations"))
                 source_prior = fixture.file("installed-retained-source-prior", source_report)
                 before_sources = self.snapshot(fixture)
-                source_result = self.prepare(
+                source_result = self.prepare_direct(
                     fixture, runner, "--format", "json", "--review-locations", "--diff-locations",
                     "--previous-inputs", source_prior)
-                source_comparison = json.loads(source_result.stdout)
+                source_comparison = json.loads(source_result)
                 source_rows = {row["key"]: row for row in source_comparison["comparison"]["references"]}
                 self.assertEqual(["equal"] * 3, [source_rows[key]["status"] for key in self.review_source_keys])
                 self.assertEqual([False] * 3, [source_rows[key]["locator_changed"] for key in self.review_source_keys])
                 self.assertEqual("not_observed", source_comparison["comparison"]["previous_origin"])
                 self.assertFalse(source_comparison["grants_authority"])
-                self.assertNotIn("PRIVATE_", source_result.stdout + source_result.stderr)
+                self.assertNotIn("PRIVATE_", source_result)
                 self.assertEqual(before_sources, self.snapshot(fixture))
                 self.assertEqual({path: path.read_bytes() for path in fixture.metadata_protected},
                                  fixture.metadata_protected)
@@ -2006,15 +2064,19 @@ for line in sys.stdin:
             optional.unlink()
         # Stage D-5R B5 retired the worker and its gate checker from
         # the current template; the baseline is an era template, which
-        # shipped both, so pin the era bytes into the baseline tree
+        # shipped both, so pin both names into the baseline tree
         # (Amendment 21). The candidate overlay below removes the pins
         # again: the current template ships neither file, and the
         # update must delete both from the consumer as classified
-        # deletions.
-        for name in ("run-sandboxed-plan-worker.py", "plan-execution-state.py"):
-            shutil.copy2(
-                ROOT / "tests/fixtures/execution-state-era/managed" / name,
-                source / "template/.project-agent-workflow/scripts" / name)
+        # deletions. The deletion classification is path-based, so
+        # the worker pin is the placement stand-in (Issue #125 PR-4);
+        # the wrapper pin keeps the era bytes the baseline tree's
+        # own layout still resolves.
+        self.install_runner_standin(
+            source / "template/.project-agent-workflow/scripts/run-sandboxed-plan-worker.py")
+        shutil.copy2(
+            ROOT / "tests/fixtures/execution-state-era/managed" / "plan-execution-state.py",
+            source / "template/.project-agent-workflow/scripts" / "plan-execution-state.py")
         self.command(["git", "add", "."], source)
         self.command(["git", "commit", "-qm", "Offline missing-producer baseline"], source)
         self.command(["git", "tag", "v99.33.0"], source)
@@ -2027,20 +2089,15 @@ for line in sys.stdin:
         self.command(["git", "add", "."], fixture.repo)
         self.command(["git", "commit", "-qm", "Commit installed fixture and project bridge"], fixture.repo)
         runner = fixture.repo / ".project-agent-workflow/scripts/run-sandboxed-plan-worker.py"
-        # The baseline consumer's runner is an operative era entry
-        # point (pinned into the baseline tree above), so its refusal
-        # below is the era machinery's own, not a missing-file
-        # artifact (Amendment 21).
+        # The baseline consumer carries the runner path pinned into
+        # the baseline tree above. Issue #125 PR-4 removed the former
+        # step that executed the era runner and observed the era
+        # machinery's own refusal: that reproduction is no longer
+        # maintained, and the stand-in is never executed.
         self.assertTrue(runner.is_file())
-        old = self.command([sys.executable, runner, "prepare-native-review",
-                            "--plan-execution-state", fixture.state,
-                            "--orchestration-run-id", fixture.run_id,
-                            "--lifecycle-state", fixture.lifecycle], fixture.repo, check=False)
-        self.assertNotEqual(old.returncode, 0)
-        self.assertEqual(old.stdout, "")
         self.overlay_current_template(source)
         # The candidate is the current template: it ships neither the
-        # worker nor its gate checker, so the baseline's era pins must
+        # worker nor its gate checker, so the baseline's pins must
         # not survive into the candidate tree (Amendment 21).
         for name in ("run-sandboxed-plan-worker.py", "plan-execution-state.py"):
             (source / "template/.project-agent-workflow/scripts" / name).unlink(missing_ok=True)
@@ -2056,7 +2113,7 @@ for line in sys.stdin:
 
     def test_versioned_installed_update_removes_era_runner_and_preserves_user_bridge(self):
         fixture, runner, _ = self.fixture(generated=True, installed=True)
-        # The update to the current template deleted the era runner
+        # The update to the current template deleted the runner
         # and its gate checker as classified deletions, and preserved
         # the project-owned bridge byte for byte; both transitions are
         # asserted against the pre-update state inside
@@ -2158,8 +2215,8 @@ for line in sys.stdin:
                     "ranges.txt": (b"".join(original), b"".join(first)),
                 })
                 previous.reserve_review()
-                prior_report = json.loads(self.prepare(
-                    previous, previous_runner, "--format", "json", "--diff-locations").stdout)
+                prior_report = json.loads(self.prepare_direct(
+                    previous, previous_runner, "--format", "json", "--diff-locations"))
                 current, runner, _ = self.fixture(generated=generated, products={
                     "stable.txt": (b"before\n", b"STABLE_PATCH\n"),
                     "ranges.txt": (b"".join(original), b"".join(changed)),
@@ -2167,8 +2224,9 @@ for line in sys.stdin:
                 current.reserve_review()
                 selected = current.file("selected-extraction-prior", prior_report)
                 before = self.snapshot(current)
-                report = json.loads(self.prepare(current, runner, "--format", "json", "--read-guidance",
-                                                 "--previous-inputs", selected).stdout)
+                report = json.loads(self.prepare_direct(
+                    current, runner, "--format", "json", "--read-guidance",
+                    "--previous-inputs", selected))
                 guide = report["reading_guidance"]
                 self.assertEqual({(row["source"]["path"], row["source"]["before_start"])
                                   for row in guide["extraction_candidates"]},
@@ -2191,11 +2249,12 @@ for line in sys.stdin:
                 fixture, runner, _ = self.fixture(
                     generated=generated, products={"probe.txt": (b"before\n", b"changed\n")})
                 fixture.reserve_review()
-                initial = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--read-guidance").stdout)
+                initial = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--read-guidance"))
                 selected = fixture.file("selected-guidance-baseline", initial)
-                compared = json.loads(self.prepare(fixture, runner, "--format", "json", "--read-guidance",
-                                                  "--previous-inputs", selected).stdout)
+                compared = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--read-guidance",
+                    "--previous-inputs", selected))
                 malformed = {}
                 changed = copy.deepcopy(compared)
                 changed["reading_guidance"]["extraction_candidates"][0]["source"]["after_start"] += 1
@@ -2214,10 +2273,9 @@ for line in sys.stdin:
                     with self.subTest(boundary=name):
                         prior = fixture.file(name, value)
                         before = self.snapshot(fixture)
-                        refused = self.prepare(fixture, runner, "--format", "json", "--read-guidance",
-                                               "--previous-inputs", prior, check=False)
-                        self.assertNotEqual(0, refused.returncode)
-                        self.assertEqual("", refused.stdout)
+                        self.assert_preparation_refused(fixture, runner, "--format", "json",
+                                                        "--read-guidance",
+                                                        "--previous-inputs", prior)
                         self.assertEqual(before, self.snapshot(fixture))
 
     def test_guidance_collection_refuses_changed_prior_bytes_before_creating_receipt(self):
@@ -2226,8 +2284,8 @@ for line in sys.stdin:
                     generated=generated) as (fixture, runner):
                 fixture.route()
                 fixture.reserve_review()
-                report = json.loads(self.prepare(
-                    fixture, runner, "--format", "json", "--read-guidance").stdout)
+                report = json.loads(self.prepare_direct(
+                    fixture, runner, "--format", "json", "--read-guidance"))
                 selected = fixture.file("dispatched-guidance-prior", report)
                 original = selected.read_bytes()
                 result, process, _, destination = self.dispatch_metadata(
@@ -2240,7 +2298,7 @@ for line in sys.stdin:
                 (destination / "process.json").write_text(json.dumps(process))
                 selected.write_bytes(b" \n" + original)  # Same parsed report, different selected bytes.
                 before = self.snapshot(fixture)
-                arguments = [sys.executable, runner, "collect-native-review",
+                arguments = [sys.executable, self.test_entry, "collect-native-review",
                              "--evidence-directory", destination, "--event-id", "offline-guidance"]
                 refused = self.command(arguments, fixture.repo, check=False)
                 self.assertNotEqual(0, refused.returncode)
