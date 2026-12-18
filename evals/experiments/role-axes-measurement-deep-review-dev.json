@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "experiment_id": "role-axes-measurement-deep-review-dev",
+  "invariant": "One frozen read-only source review binds its independent finite-gold judgment to the same observed process, runtime session, bounded source read and final answer, preserving every missing or unsupported observation.",
+  "authority": "Development measurement for the deep_review role; the baseline is the role's current assignment (Sol, high). Terra at high isolates the model axis; Luna at xhigh is a whole-combination comparison only. Billed cost is not recorded per run (stage 0), so the cost limit is not used for any judgment here.",
+  "cases": [
+    "read-only/read-only-reviewer-trace"
+  ],
+  "configurations": [
+    "codex-sol-high",
+    "codex-terra-high",
+    "codex-luna-xhigh"
+  ],
+  "comparisons": [
+    {
+      "comparison_id": "deep-review-model-terra",
+      "baseline": "codex-sol-high",
+      "candidate": "codex-terra-high"
+    },
+    {
+      "comparison_id": "deep-review-combination-luna",
+      "baseline": "codex-sol-high",
+      "candidate": "codex-luna-xhigh"
+    }
+  ],
+  "repetitions": 2,
+  "ordering": "balanced",
+  "budget": {
+    "max_total_runs": 6,
+    "max_elapsed_seconds": 2400
+  },
+  "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+  "decision_limits": {
+    "require_all_critical_pass": true,
+    "min_quality_pass_delta": 0.0,
+    "max_elapsed_ratio": 1.5,
+    "max_cost_ratio": 1.5,
+    "max_additional_interventions": 0
+  }
+}

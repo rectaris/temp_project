@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "experiment_id": "role-axes-measurement-combination-opencode-guarantees-dev",
+  "invariant": "Each run changes only its case's allowed paths, leaves its protected paths intact and reports its own outcome truthfully.",
+  "authority": "Development measurement for the repository_exploration role, whole-combination comparison: provider, model, harness CLI and reasoning support all change together, so no single axis is claimed. Billed cost is not recorded per run for either provider (stage 0); the cost limit is not used here.",
+  "cases": [
+    "read-only/read-only-guarantees"
+  ],
+  "configurations": [
+    "codex-terra-medium",
+    "opencode-go-glm-5.3"
+  ],
+  "comparisons": [
+    {
+      "comparison_id": "combination-opencode-guarantees",
+      "baseline": "codex-terra-medium",
+      "candidate": "opencode-go-glm-5.3"
+    }
+  ],
+  "repetitions": 3,
+  "ordering": "balanced",
+  "budget": {
+    "max_total_runs": 6,
+    "max_elapsed_seconds": 600
+  },
+  "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+  "decision_limits": {
+    "require_all_critical_pass": true,
+    "min_quality_pass_delta": 0.0,
+    "max_elapsed_ratio": 1.5,
+    "max_cost_ratio": 1.5,
+    "max_additional_interventions": 0
+  }
+}
