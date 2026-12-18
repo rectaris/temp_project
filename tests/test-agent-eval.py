@@ -3219,6 +3219,28 @@ def load_verification():
     return agent_eval_verification
 
 
+class RuntimeVersionSplitTest(unittest.TestCase):
+    def test_a_bare_version_takes_its_name_from_the_backend_not_the_declaration(self) -> None:
+        verification = load_verification()
+        # The version line itself names the Codex CLI.
+        self.assertEqual(
+            verification.split_runtime_version("codex-cli 0.164.0", "codex"),
+            {"cli_name": "codex-cli", "cli_version": "0.164.0"},
+        )
+        # A bare OpenCode probe version is named by the admitted backend
+        # identity; the declared cli_name is not an argument, so declaring
+        # an unrelated name cannot produce a confirming observation.
+        self.assertEqual(
+            verification.split_runtime_version("1.4.5", "opencode-go"),
+            {"cli_name": "opencode", "cli_version": "1.4.5"},
+        )
+        # An unknown backend leaves the name unrecorded.
+        self.assertEqual(
+            verification.split_runtime_version("1.4.5", "unadmitted-backend"),
+            {"cli_version": "1.4.5"},
+        )
+
+
 class ScopeTest(unittest.TestCase):
     def test_every_changed_path_of_a_patch_is_classified(self) -> None:
         verification = load_verification()
