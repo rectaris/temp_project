@@ -4471,6 +4471,7 @@ def build_suite() -> unittest.TestSuite:
         ReadOnlyRuntimeTest,
         ReviewerTraceRuntimeTest,
         OpenCodeEvaluationTest,
+        ProxyEnvironmentTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
