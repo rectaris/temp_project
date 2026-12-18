@@ -355,6 +355,10 @@ jobs:
         if: always()
         run: python3 tests/test-development-direction.py
 
+      - name: Test release weight
+        if: always()
+        run: python3 tests/test-release-weight.py
+
       - name: Test text hygiene
         if: always()
         run: python3 tests/test-text-hygiene.py
