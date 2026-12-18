@@ -1278,6 +1278,15 @@ def not_observed(fields: Sequence[str]) -> dict[str, Any]:
     return {"status": "not_observed", **{name: None for name in fields}}
 
 
+def split_runtime_version(value: str, declared_runtime: dict[str, Any]) -> dict[str, Any]:
+    """Split one reported version line into the harness CLI name and version."""
+
+    name, separator, version = value.rpartition(" ")
+    if separator and name and version:
+        return {"cli_name": name, "cli_version": version}
+    return {"cli_name": declared_runtime.get("cli_name"), "cli_version": value}
+
+
 def build_observation(
     *,
     protocol: dict[str, Any],
@@ -1316,12 +1325,22 @@ def build_observation(
             else not_observed(("identity", "resolved_snapshot"))
         ),
         "observed_reasoning_settings": not_observed(("supported", "effort")),
-        # Run launches only the Codex CLI, so its reported version is the whole
-        # observed runtime and no other tool version is observed.
+        # The reported version line is the whole observed runtime and no
+        # other tool version is observed. Its leading name is the harness
+        # CLI name when the line carries one (the Codex CLI reports
+        # "codex-cli <version>"); a bare version (the OpenCode runtime
+        # probe) takes the name its frozen declaration records.
         "observed_runtime": (
-            {"status": "observed", "cli_version": runtime["value"], "tool_versions": {}}
+            {
+                "status": "observed",
+                **split_runtime_version(
+                    runtime["value"],
+                    protocol["configurations"][run["configuration_id"]]["dimensions"]["harness"]["runtime"],
+                ),
+                "tool_versions": {},
+            }
             if runtime.get("status") == "observed"
-            else not_observed(("cli_version", "tool_versions"))
+            else not_observed(("cli_name", "cli_version", "tool_versions"))
         ),
         "instruction_loading": {
             "status": "not_observed",

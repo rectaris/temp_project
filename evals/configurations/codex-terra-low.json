@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "configuration_id": "codex-terra-low",
+  "backend": "codex",
+  "provider": "openai",
+  "runtime": {
+    "cli_name": "codex-cli",
+    "cli_version": "0.179.0",
+    "tool_versions": {}
+  },
+  "model": "gpt-5.6-terra",
+  "reasoning": {
+    "supported": true,
+    "effort": "low"
+  },
+  "instruction_assets": [
+    "evals/prompts/task-frame-v1.md"
+  ],
+  "harness_profile_selection": null,
+  "context_policy": "task_frame_then_case_task",
+  "tool_policy": "codex_exec_workspace_write",
+  "subagent_topology": "single_agent",
+  "environment_id": "bwrap-default"
+}

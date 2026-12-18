@@ -95,6 +95,7 @@ CONFIGURATION_KEYS = {
     "schema_version",
     "configuration_id",
     "backend",
+    "provider",
     "runtime",
     "model",
     "reasoning",
@@ -129,7 +130,7 @@ EXPERIMENT_KEYS = {
     "human_intervention_rule",
     "decision_limits",
 }
-RUNTIME_KEYS = {"cli_version", "tool_versions"}
+RUNTIME_KEYS = {"cli_name", "cli_version", "tool_versions"}
 REASONING_KEYS = {"supported", "effort"}
 SELECTION_REFERENCE_KEYS = {"path"}
 COMPARISON_KEYS = {"comparison_id", "baseline", "candidate"}
@@ -967,7 +968,9 @@ def parse_configuration(
         "configuration_id": configuration_id,
         "definition": {"path": definition_path, "digest": digest_bytes(data)},
         "backend": require_id(payload["backend"], f"{label} backend"),
+        "provider": require_id(payload["provider"], f"{label} provider"),
         "runtime": {
+            "cli_name": require_scalar_text(runtime["cli_name"], f"{label} runtime cli_name"),
             "cli_version": require_scalar_text(runtime["cli_version"], f"{label} runtime cli_version"),
             "tool_versions": parsed_tools,
         },
@@ -1247,6 +1250,7 @@ def configuration_dimensions(
         asset_order.extend(item["asset_path"] for item in selection["selected_revisions"])
     return {
         "harness": {"backend": configuration["backend"], "runtime": configuration["runtime"]},
+        "provider": configuration["provider"],
         "declared_model": configuration["model"],
         "reasoning_settings": configuration["reasoning_settings"],
         "instructions": {

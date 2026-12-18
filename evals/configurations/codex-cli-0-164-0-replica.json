@@ -2,8 +2,10 @@
   "schema_version": 1,
   "configuration_id": "codex-cli-0-164-0-replica",
   "backend": "codex",
+  "provider": "openai",
   "runtime": {
-    "cli_version": "codex-cli 0.164.0",
+    "cli_name": "codex-cli",
+    "cli_version": "0.164.0",
     "tool_versions": {}
   },
   "model": "gpt-5.6-terra",

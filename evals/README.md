@@ -40,7 +40,8 @@ The commit does not depend on this repository's history, the host clock, the uma
 
 ## Run configuration
 
-A run configuration declares `configuration_id`, `backend`, `runtime` (`cli_version` and `tool_versions`), `model`, `reasoning` (`supported` and `effort`, which is null when reasoning is unsupported), `instruction_assets`, `harness_profile_selection`, `context_policy`, `tool_policy`, `subagent_topology` and `environment_id`.
+A run configuration declares `configuration_id`, `backend`, `provider`, `runtime` (`cli_name`, `cli_version` and `tool_versions`), `model`, `reasoning` (`supported` and `effort`, which is null when reasoning is unsupported), `instruction_assets`, `harness_profile_selection`, `context_policy`, `tool_policy`, `subagent_topology` and `environment_id`.
+`provider` names the model provider as its own field, separate from `backend`, which selects the execution mechanism; `runtime` records the harness CLI's name and version separately, so the four axes a measurement varies (provider, model, harness CLI, reasoning effort) are each readable from the declaration.
 
 - `instruction_assets` lists one to sixteen files under `evals/`, each bound by its byte digest.
 - `harness_profile_selection` is null or `{"path": ...}` naming either the repository's `docs/agent/harness-profile.json` or a selection document under `evals/`. `scripts/check-harness-profile.py`'s own parser checks the selection and resolves it against `docs/agent/harness-instructions.json`, exactly as its `check` command does, so an invalid, unknown or drifted selection is refused. The resolved record binds the selection and catalog digests and the selected revisions, and every selected asset joins `instruction_asset_digests`. Harness Profile meaning stays with `docs/agent/SPEC_HARNESS_PROFILES.md`.
@@ -459,7 +460,7 @@ Passing this synthetic case establishes neither agent/controller recovery, durab
 
 The development replication with a real model runs outside numbered plans as an evaluation operation. It spends provider tokens on eight runs.
 
-1. Refresh the host Codex login shortly before the experiment, check that `codex --version` prints the `cli_version` both configurations declare, and check that the account can use `gpt-5.6-terra`. A different version stays unconfirmed in the report.
+1. Refresh the host Codex login shortly before the experiment, check that `codex --version` prints the `cli_name` and `cli_version` both configurations declare, and check that the account can use `gpt-5.6-terra`. A different version stays unconfirmed in the report.
 2. Make sure `.agent-artifacts/evaluations/codex-replication-dev/` does not exist. A repeated replication needs a copy of the experiment under a new experiment id.
 3. `python3 scripts/agent-eval.py resolve evals/experiments/codex-replication-dev.json`
 4. `python3 scripts/agent-eval.py run evals/experiments/codex-replication-dev.json`. A stop leaves the runs recorded so far; the experiment cannot be run again.
@@ -634,7 +635,7 @@ reasoning effort stay the same, update both configurations together to the
 actual CLI version, so they keep differing only in `configuration_id`.
 When the model or the reasoning effort changes, do not repurpose these
 configurations; declare a separate configuration id instead.
-They now declare `codex-cli 0.178.0`.
+They now declare `codex-cli` at version `0.179.0`.
 Keep `codex-reviewer-trace-dev.json` and its artifacts unchanged.
 A CLI version declaration is not evidence of actual model execution or permission.
 The real `run` still needs a permitted execution context, data payload and current
