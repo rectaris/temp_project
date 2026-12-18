@@ -1725,6 +1725,17 @@ class RunExecutionTest(RunFixture):
                 self.assertIn("agent-eval run failed:", result.stderr)
                 self.assertFalse((self.output / "runs").exists())
 
+    def test_a_provider_the_backend_cannot_implement_is_refused_before_any_run(self) -> None:
+        # The Codex backend executes through OpenAI whatever the declared
+        # provider says, so a different declared provider is refused rather
+        # than recorded as though the run had used it.
+        edit_json(self.root, REPLICA, lambda item: item.update(provider="unrelated-provider"))
+        self.assertEqual(self.resolve().returncode, 0)
+        result = self.run_command(self.fake(mode="complete"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("provider 'unrelated-provider' is not supported by run", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+
     def test_unsupported_policies_and_a_missing_credential_are_refused_before_any_run(self) -> None:
         edit_json(self.root, REPLICA, lambda item: item.update(tool_policy="codex_exec_read_only"))
         self.assertEqual(self.resolve().returncode, 0)
@@ -3357,6 +3368,28 @@ def load_verification():
         sys.dont_write_bytecode = previous
         sys.path.remove(str(ROOT / "scripts"))
     return agent_eval_verification
+
+
+class RuntimeVersionSplitTest(unittest.TestCase):
+    def test_a_bare_version_takes_its_name_from_the_backend_not_the_declaration(self) -> None:
+        verification = load_verification()
+        # The version line itself names the Codex CLI.
+        self.assertEqual(
+            verification.split_runtime_version("codex-cli 0.164.0", "codex"),
+            {"cli_name": "codex-cli", "cli_version": "0.164.0"},
+        )
+        # A bare OpenCode probe version is named by the admitted backend
+        # identity; the declared cli_name is not an argument, so declaring
+        # an unrelated name cannot produce a confirming observation.
+        self.assertEqual(
+            verification.split_runtime_version("1.4.5", "opencode-go"),
+            {"cli_name": "opencode", "cli_version": "1.4.5"},
+        )
+        # An unknown backend leaves the name unrecorded.
+        self.assertEqual(
+            verification.split_runtime_version("1.4.5", "unadmitted-backend"),
+            {"cli_version": "1.4.5"},
+        )
 
 
 class ScopeTest(unittest.TestCase):

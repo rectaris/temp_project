@@ -1295,6 +1295,30 @@ def not_observed(fields: Sequence[str]) -> dict[str, Any]:
     return {"status": "not_observed", **{name: None for name in fields}}
 
 
+# The CLI name each admitted backend's runtime is known by, from the
+# backend's own admitted identity: run copies the Codex executable as
+# "codex-cli" and admits the OpenCode binary by digest under the name
+# "opencode". This is independent of the configuration's declared
+# cli_name, so a declaration-only name change cannot confirm itself.
+BACKEND_CLI_NAMES = {"codex": "codex-cli", "opencode-go": "opencode"}
+
+
+def split_runtime_version(value: str, backend: str) -> dict[str, Any]:
+    """Split one reported version line into the harness CLI name and version."""
+
+    name, separator, version = value.rpartition(" ")
+    if separator and name and version:
+        return {"cli_name": name, "cli_version": version}
+    # A bare version (the OpenCode runtime probe) carries no name, so the
+    # name comes from the admitted backend identity above, never from the
+    # declared runtime. An unknown backend leaves the name unrecorded
+    # rather than treating the declaration as an observation.
+    cli_name = BACKEND_CLI_NAMES.get(backend)
+    if cli_name is None:
+        return {"cli_version": value}
+    return {"cli_name": cli_name, "cli_version": value}
+
+
 def build_observation(
     *,
     protocol: dict[str, Any],
@@ -1333,12 +1357,23 @@ def build_observation(
             else not_observed(("identity", "resolved_snapshot"))
         ),
         "observed_reasoning_settings": not_observed(("supported", "effort")),
-        # Run launches only the Codex CLI, so its reported version is the whole
-        # observed runtime and no other tool version is observed.
+        # The reported version line is the whole observed runtime and no
+        # other tool version is observed. Its leading name is the harness
+        # CLI name when the line carries one (the Codex CLI reports
+        # "codex-cli <version>"); a bare version (the OpenCode runtime
+        # probe) takes the name of the admitted backend that ran it,
+        # never the name the configuration declares.
         "observed_runtime": (
-            {"status": "observed", "cli_version": runtime["value"], "tool_versions": {}}
+            {
+                "status": "observed",
+                **split_runtime_version(
+                    runtime["value"],
+                    protocol["configurations"][run["configuration_id"]]["dimensions"]["harness"]["backend"],
+                ),
+                "tool_versions": {},
+            }
             if runtime.get("status") == "observed"
-            else not_observed(("cli_version", "tool_versions"))
+            else not_observed(("cli_name", "cli_version", "tool_versions"))
         ),
         "instruction_loading": {
             "status": "not_observed",

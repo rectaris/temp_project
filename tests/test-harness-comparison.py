@@ -240,11 +240,21 @@ def observation(
         "observed_runtime": (
             {
                 "status": "observed",
+                **(
+                    {"cli_name": (runtime or RUNTIME)["cli_name"]}
+                    if "cli_name" in (runtime or RUNTIME)
+                    else {}
+                ),
                 "cli_version": (runtime or RUNTIME)["cli_version"],
                 "tool_versions": (runtime or RUNTIME)["tool_versions"],
             }
             if runtime_observed
-            else {"status": "not_observed", "cli_version": None, "tool_versions": None}
+            else {
+                "status": "not_observed",
+                **({"cli_name": None} if "cli_name" in (runtime or RUNTIME) else {}),
+                "cli_version": None,
+                "tool_versions": None,
+            }
         ),
         "instruction_loading": (
             {
@@ -391,6 +401,7 @@ SINGLE_AXIS_CHANGES = {
         }
     },
     "harness": {"harness": {"backend": "opencode-go", "runtime": ALTERNATE_RUNTIME}},
+    "provider": {"provider": "opencode-go"},
     "context_policy": {"context_policy": "compacted-session"},
     "tool_policy": {"tool_policy": "read-only"},
     "subagent_topology": {"subagent_topology": "parent-with-reviewer"},
@@ -1492,6 +1503,7 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
             "model": "declared_model",
             "instructions": "instructions",
             "harness": "harness",
+            "provider": "provider",
             "context_policy": "context_policy",
             "tool_policy": "tool_policy",
             "subagent_topology": "subagent_topology",
@@ -1507,9 +1519,53 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
             self.assertEqual(entry["axis"], axis)
             self.assertEqual(entry["differing_dimensions"], [dimension], axis)
             self.assertTrue(entry["axis_isolation"]["isolated"], axis)
-            self.assertEqual(entry["evidence_blockers"], [], axis)
             self.assertEqual(entry["quality_pass_rate"]["delta"], 0.25, axis)
-            self.assertEqual(entry["recommendation"], "adopt_candidate", axis)
+            if axis == "provider":
+                # No observation records the provider that actually served
+                # a run, so a declared provider change is never confirmed
+                # and cannot become adoption evidence.
+                self.assertEqual(entry["evidence_blockers"], ["provider_not_confirmed"], axis)
+                self.assertEqual(entry["recommendation"], "insufficient_evidence", axis)
+            else:
+                self.assertEqual(entry["evidence_blockers"], [], axis)
+                self.assertEqual(entry["recommendation"], "adopt_candidate", axis)
+
+    def test_a_provider_change_to_an_unrelated_provider_is_not_adoptable(self) -> None:
+        baseline = named_configuration("baseline", provider="openai")
+        candidate = named_configuration("candidate", provider="unrelated-provider")
+        payload = named_protocol([baseline, candidate], [("provider-change", "baseline", "candidate")])
+        records = named_roster([baseline, candidate], {"baseline": {("small-fix", 1)}})
+        entry = self.comparison(
+            self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION]),
+            "provider-change",
+        )
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "provider")
+        self.assertEqual(entry["evidence_blockers"], ["provider_not_confirmed"])
+        self.assertEqual(entry["recommendation"], "insufficient_evidence")
+
+    def test_a_split_runtime_name_and_version_confirm_and_classify(self) -> None:
+        split = {"cli_name": "codex-cli", "cli_version": "1.4.5", "tool_versions": {"git": "2.43.0", "python": "3.12.3"}}
+        baseline = named_configuration(
+            "baseline", harness={"backend": "codex", "runtime": split}, provider="openai"
+        )
+        candidate = named_configuration(
+            "candidate",
+            harness={
+                "backend": "codex",
+                "runtime": {"cli_name": "opencode", "cli_version": "1.4.5", "tool_versions": split["tool_versions"]},
+            },
+            provider="openai",
+        )
+        payload = named_protocol([baseline, candidate], [("harness-change", "baseline", "candidate")])
+        records = named_roster([baseline, candidate], {"baseline": {("small-fix", 1)}})
+        entry = self.comparison(
+            self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION]), "harness-change"
+        )
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "harness")
+        self.assertEqual(entry["evidence_blockers"], [])
+        self.assertEqual(entry["recommendation"], "adopt_candidate")
 
     def test_instruction_axis_keeps_the_instruction_loading_checks(self) -> None:
         payload, records = single_axis_pair("instructions")
