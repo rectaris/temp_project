@@ -476,7 +476,17 @@ def named_observation(configuration: dict, case_id: str, repetition: int, **kwar
 
     dimensions = configuration["dimensions"]
     kwargs.setdefault("model_identity", dimensions["declared_model"])
-    kwargs.setdefault("runtime", dimensions["harness"]["runtime"])
+    # An observation reports its runtime in the historical shape, so a
+    # declared CLI name is confirmed by carrying that name in the combined
+    # ``cli_version`` string. A bare version alone does not confirm a name.
+    declared_runtime = dimensions["harness"]["runtime"]
+    if declared_runtime.get("cli_name") is not None:
+        kwargs.setdefault("runtime", {
+            "cli_version": f"{declared_runtime['cli_name']} {declared_runtime['cli_version']}",
+            "tool_versions": declared_runtime["tool_versions"],
+        })
+    else:
+        kwargs.setdefault("runtime", declared_runtime)
     kwargs.setdefault("reasoning_effort", dimensions["reasoning_settings"]["effort"])
     record = observation("old_model_current_instructions", case_id, repetition, **kwargs)
     del record["slot"]
@@ -1578,6 +1588,41 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
         self.assertEqual(entry["axis"], "model")
         self.assertEqual(entry["differing_dimensions"], ["declared_model"])
 
+    def test_historical_report_preserves_declared_dimensions_and_reads_back_as_baseline(self) -> None:
+        # A report built from historical dimensions must serialize those
+        # dimensions in their original shape, so its configuration_digest
+        # still recomputes over them and the saved report can serve as a
+        # canonical baseline.
+        configurations = [
+            historical_named_configuration("baseline"),
+            historical_named_configuration("candidate", declared_model="model-b"),
+        ]
+        payload = named_protocol(configurations, [("model-change", "baseline", "candidate")])
+        records = named_roster(configurations, {"baseline": {("small-fix", 1)}})
+        produced = self.run_comparison(payload, records, ordering_evidence=[ORDERING_ATTESTATION])
+        self.assertEqual(produced.returncode, 0, produced.stderr)
+        report = json.loads(produced.stdout)
+        emitted = {entry["configuration_id"]: entry for entry in report["protocol"]["configurations"]}
+        for configuration in configurations:
+            self.assertEqual(
+                emitted[configuration["configuration_id"]]["dimensions"],
+                configuration["dimensions"],
+            )
+            self.assertEqual(
+                emitted[configuration["configuration_id"]]["configuration_digest"],
+                configuration["configuration_digest"],
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            reference_path = Path(tmp) / "reference.json"
+            raw = produced.stdout.encode("utf-8")
+            reference_path.write_bytes(raw)
+            result = self.report(
+                payload, records,
+                ordering_evidence=[ORDERING_ATTESTATION],
+                references={"canonical": (reference_path, "baseline", digest_bytes(raw))},
+            )
+        self.assertIn("canonical", result["baseline_relative_indices"])
+
     def test_cli_name_only_change_is_a_harness_difference(self) -> None:
         candidate_runtime = copy.deepcopy(NAMED_RUNTIME)
         candidate_runtime["cli_name"] = "other-cli"
@@ -1595,6 +1640,30 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
         self.assertEqual(entry["classification"], "single_axis_effect")
         self.assertEqual(entry["axis"], "harness")
         self.assertEqual(entry["differing_dimensions"], ["harness"])
+
+    def test_bare_version_does_not_confirm_a_declared_cli_name(self) -> None:
+        # The candidate declares a different CLI name, but every candidate
+        # observation reports only the bare version shared with the baseline.
+        # No observation establishes that the CLI actually changed, so the
+        # runtime stays unconfirmed.
+        candidate_runtime = copy.deepcopy(NAMED_RUNTIME)
+        candidate_runtime["cli_name"] = "other-cli"
+        configurations = [
+            named_configuration("baseline"),
+            named_configuration(
+                "candidate",
+                harness={"backend": "codex", "runtime": candidate_runtime},
+            ),
+        ]
+        payload = named_protocol(configurations, [("cli-name", "baseline", "candidate")])
+        records = named_roster(configurations, {"baseline": {("small-fix", 1)}})
+        for record in records:
+            if record["configuration_id"] == "candidate":
+                record["observed_runtime"]["cli_version"] = NAMED_RUNTIME["cli_version"]
+        report = self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION])
+        entry = self.comparison(report, "cli-name")
+        self.assertIn("runtime_not_confirmed", entry["evidence_blockers"])
+        self.assertEqual(entry["recommendation"], "insufficient_evidence")
 
     def test_instruction_axis_keeps_the_instruction_loading_checks(self) -> None:
         payload, records = single_axis_pair("instructions")

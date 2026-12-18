@@ -21,6 +21,7 @@ then this command reports who attested what rather than authenticating it.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -441,18 +442,16 @@ def observed_runtime_matches_declared(
 
     An observed runtime keeps the historical shape, so its ``cli_version``
     may still combine the CLI name and the version. The version part must
-    equal the declared version, and a name present in the observed string
-    must equal the declared ``cli_name`` when one is declared.
+    equal the declared version. When a ``cli_name`` is declared, the observed
+    string must carry that same name: a bare version does not confirm a
+    declared name. When no name is declared, a version-only observation
+    still confirms the version.
     """
 
     observed_name, observed_version = split_cli_version(observed["cli_version"])
     if observed_version != declared["cli_version"]:
         return False
-    if (
-        observed_name is not None
-        and declared.get("cli_name") is not None
-        and observed_name != declared["cli_name"]
-    ):
+    if declared.get("cli_name") is not None and observed_name != declared["cli_name"]:
         return False
     return observed["tool_versions"] == declared["tool_versions"]
 
@@ -772,6 +771,13 @@ def parse_named_configuration(value: Any, index: int) -> dict[str, Any]:
     return {
         "configuration_id": configuration_id,
         "dimensions": dimensions,
+        # The dimensions exactly as declared, before normalization. A saved
+        # report must serialize these, not the normalized shape above, so
+        # that the report's configuration_digest still recomputes over the
+        # dimensions it is saved with and the report can be read back as a
+        # baseline. Normalization stays available through "dimensions" for
+        # classification and confirmation only.
+        "declared_dimensions": copy.deepcopy(payload["dimensions"]),
         "configuration_digest": declared,
     }
 
@@ -2059,8 +2065,15 @@ def build_report(
         configuration_summaries = [slot_summaries[slot] for slot in protocol["configuration_order"]]
         protocol_section: dict[str, Any] = {
             "configurations": [
-                protocol["configurations"][configuration_id]
-                for configuration_id in protocol["configuration_order"]
+                {
+                    "configuration_id": config["configuration_id"],
+                    "dimensions": config.get("declared_dimensions", config["dimensions"]),
+                    "configuration_digest": config["configuration_digest"],
+                }
+                for config in (
+                    protocol["configurations"][configuration_id]
+                    for configuration_id in protocol["configuration_order"]
+                )
             ],
             "comparisons": [
                 {
