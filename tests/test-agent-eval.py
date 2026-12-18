@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +144,10 @@ definitions = load_module(
     "test_agent_eval_definitions", ROOT / "scripts/project_workflow/agent_eval_definitions.py"
 )
 comparison = load_module("test_agent_eval_comparison", COMPARISON)
+sys.path.insert(0, str(ROOT / "scripts"))
+execution = load_module(
+    "project_workflow.agent_eval_execution", ROOT / "scripts/project_workflow/agent_eval_execution.py"
+)
 
 
 def sha(data: bytes) -> str:
@@ -1565,6 +1570,12 @@ class RunFixture(ResolverFixture):
         self, fake: Path, experiment: str = EXPERIMENT, drop: tuple[str, ...] = (), **environment: str
     ) -> subprocess.CompletedProcess:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CODEX_HOME=str(self.codex_home), **environment)
+        # Proxy settings are host state the runner forwards only when a test
+        # sets them explicitly, so the variable roster stays deterministic
+        # on hosts that happen to define them.
+        for key in execution.PROXY_ENVIRONMENT_NAMES + execution.NO_PROXY_ENVIRONMENT_NAMES:
+            if key not in environment:
+                env.pop(key, None)
         for key in drop:
             env.pop(key, None)
         return subprocess.run(
@@ -1929,6 +1940,60 @@ class RunIsolationTest(RunFixture):
         for run in self.matrix():
             self.assertEqual(self.execution(run["run_id"])["environment"]["network"], "none")
             self.assertEqual(self.report(run["run_id"])["interfaces"], ["lo"])
+
+    def test_proxy_names_reach_a_shared_network_run_but_never_a_network_none_run(self) -> None:
+        proxy = {
+            "https_proxy": "http://proxy-user:proxy-secret@proxy.example:3128",
+            "HTTPS_PROXY": "http://proxy-user:proxy-secret@proxy.example:3128",
+        }
+        resolved = self.resolve()
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        result = self.run_command(self.fake(mode="complete"), **proxy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for run in self.matrix():
+            variables = set(self.execution(run["run_id"])["environment"]["variables"])
+            self.assertTrue(set(proxy) <= variables)
+            self.assertEqual(set(self.report(run["run_id"])["variables"]) - SANDBOX_SET_VARIABLES,
+                             EXPECTED_VARIABLES | set(proxy))
+
+    def test_proxy_names_stay_out_when_the_network_is_none(self) -> None:
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(network="none"))
+        resolved = self.resolve()
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        result = self.run_command(
+            self.fake(mode="complete"), https_proxy="http://proxy-user:proxy-secret@proxy.example:3128"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for run in self.matrix():
+            variables = set(self.execution(run["run_id"])["environment"]["variables"])
+            self.assertNotIn("https_proxy", variables)
+
+
+class ProxyEnvironmentTest(unittest.TestCase):
+    def test_userinfo_is_removed_and_the_route_is_kept(self) -> None:
+        self.assertEqual(
+            execution.sanitized_proxy_value("http://proxy-user:proxy-secret@proxy.example:3128"),
+            "http://proxy.example:3128",
+        )
+        self.assertEqual(
+            execution.sanitized_proxy_value("https://proxy.example"), "https://proxy.example"
+        )
+
+    def test_unreadable_or_non_http_settings_are_dropped(self) -> None:
+        for raw in ("", "not a url", "socks5://proxy.example:1080", "http://", "http://proxy.example:notaport"):
+            with self.subTest(raw=raw):
+                self.assertIsNone(execution.sanitized_proxy_value(raw))
+
+    def test_the_environment_forwards_no_credential(self) -> None:
+        with unittest.mock.patch.dict(
+            os.environ,
+            {"https_proxy": "http://proxy-user:proxy-secret@proxy.example:3128", "no_proxy": "localhost"},
+            clear=False,
+        ):
+            forwarded = execution.provider_proxy_environment()
+        self.assertEqual(forwarded["https_proxy"], "http://proxy.example:3128")
+        self.assertEqual(forwarded["no_proxy"], "localhost")
+        self.assertNotIn("proxy-secret", json.dumps(forwarded))
 
 
 class RunEvidenceTest(RunFixture):
