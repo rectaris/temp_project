@@ -123,6 +123,12 @@ RUN_VARIABLES = [
     "CODEX_HOME", "HOME", "LANG", "LC_ALL", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR",
     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 ]
+# A run that shares the host network also receives whichever of the parent's
+# proxy settings were present, userinfo removed (see execution's
+# provider_proxy_environment), so its roster is the frozen list plus any
+# subset of these names. Which subset a given run received is host state the
+# verifier cannot rederive, so only the names are admitted, never values.
+PROXY_VARIABLES = frozenset(execution.PROXY_ENVIRONMENT_NAMES + execution.NO_PROXY_ENVIRONMENT_NAMES)
 RUN_CREDENTIAL = "staged auth.json copy in scratch CODEX_HOME"
 TELEMETRY_KEYS = {
     "elapsed_seconds", "tokens", "agent_message_count", "command_count", "event_count", "malformed_event_lines",
@@ -213,7 +219,6 @@ def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, 
         **({key: environment[key] for key in ("resource_limits", "io_control", "resource_controller_digest")}
            if "resource_limits" in environment else {"cpu_limit": environment["cpu_limit"], "memory_limit": environment["memory_limit"]}),
         "mounts": (["fixture_clone_read_only", *RUN_MOUNTS[1:]] if read_only_case else RUN_MOUNTS),
-        "variables": RUN_VARIABLES,
         "credential": RUN_CREDENTIAL,
     }
     keys = ENVIRONMENT_KEYS
@@ -227,6 +232,18 @@ def require_frozen_environment(recorded: dict[str, Any], environment: dict[str, 
     for key, value in expected.items():
         if not same(recorded[key], value):
             raise VerificationError(f"{label} environment {key} differs from the frozen environment")
+    variables = recorded["variables"]
+    if expected["network"] == "shared":
+        if (
+            not isinstance(variables, list)
+            or variables != sorted(variables)
+            or len(set(variables)) != len(variables)
+            or not set(RUN_VARIABLES) <= set(variables)
+            or not set(variables) <= set(RUN_VARIABLES) | PROXY_VARIABLES
+        ):
+            raise VerificationError(f"{label} environment variables differ from the frozen environment")
+    elif not same(variables, RUN_VARIABLES):
+        raise VerificationError(f"{label} environment variables differ from the frozen environment")
     roots = recorded["runtime_roots"]
     if not isinstance(roots, list) or not all(isinstance(item, str) and item.startswith("/") for item in roots):
         raise VerificationError(f"{label} environment runtime_roots is malformed")

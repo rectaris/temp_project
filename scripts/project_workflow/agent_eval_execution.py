@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 from types import ModuleType
+import urllib.parse
 from typing import Any, Callable, Sequence
 
 from project_workflow import agent_eval_definitions as definitions
@@ -1138,8 +1139,64 @@ def check_codex_launch(runner: ModuleType, codex_bin: str, repo_root: Path) -> N
         remove_tree(base)
 
 
-def sandbox_environment(runner: ModuleType, scratch: Path, codex_home: Path) -> dict[str, str]:
-    """PATH, locale and scratch-local state paths; nothing else from the host."""
+PROXY_ENVIRONMENT_NAMES = ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
+NO_PROXY_ENVIRONMENT_NAMES = ("no_proxy", "NO_PROXY")
+
+
+def sanitized_proxy_value(raw: str) -> str | None:
+    """One proxy setting with any userinfo removed, or None when unreadable.
+
+    The proxy route (scheme, host and port) is not a credential, but the
+    userinfo a proxy URL can carry is one, and the evaluated process must
+    never receive it: the parent relay for the OpenCode Go backend holds the
+    same rule (see opencode_go_transport.resolve_proxy_settings). A setting
+    that cannot be read exactly is dropped rather than forwarded as-is, so
+    an environment whose proxy requires authentication fails closed inside
+    the sandbox instead of leaking the credential.
+    """
+
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    host = parts.hostname
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return f"{parts.scheme}://{netloc}"
+
+
+def provider_proxy_environment() -> dict[str, str]:
+    """Proxy settings for a provider-sharing sandbox, userinfo stripped."""
+
+    environment: dict[str, str] = {}
+    for name in PROXY_ENVIRONMENT_NAMES:
+        raw = os.environ.get(name)
+        if raw is None:
+            continue
+        sanitized = sanitized_proxy_value(raw)
+        if sanitized is not None:
+            environment[name] = sanitized
+    for name in NO_PROXY_ENVIRONMENT_NAMES:
+        raw = os.environ.get(name)
+        if raw is not None:
+            environment[name] = raw
+    return environment
+
+
+def sandbox_environment(
+    runner: ModuleType, scratch: Path, codex_home: Path, network_enabled: bool = False
+) -> dict[str, str]:
+    """PATH, locale and scratch-local state paths; nothing else from the host.
+
+    When the run shares the host network so the evaluated process can reach
+    its provider, the parent's proxy settings are forwarded with any
+    userinfo removed (see provider_proxy_environment); on a host that needs
+    no proxy, nothing is added.
+    """
 
     locale = os.environ.get("LC_ALL") or os.environ.get("LANG") or "C.UTF-8"
     paths = {
@@ -1156,6 +1213,8 @@ def sandbox_environment(runner: ModuleType, scratch: Path, codex_home: Path) -> 
     environment = {"PATH": os.environ.get("PATH", runner.DEFAULT_PATH), "LANG": locale, "LC_ALL": locale}
     environment.update({key: str(value) for key, value in paths.items()})
     environment["CODEX_HOME"] = str(codex_home)
+    if network_enabled:
+        environment.update(provider_proxy_environment())
     return environment
 
 
@@ -1500,7 +1559,7 @@ def execute_run(
         redactor = Redactor((codex_home / "auth.json").read_bytes())
         cli_version = read_cli_version(runner, bwrap_bin, codex_bin, root, work, redactor)
         executable, roots = codex_launch(runner, codex_bin, repo_root=root, clone=clone, scratch=scratch)
-        env_vars = sandbox_environment(runner, scratch, codex_home)
+        env_vars = sandbox_environment(runner, scratch, codex_home, network_enabled=network_enabled)
         if environment["cache_policy"] == "warm_snapshot":
             stage_cache_files(context["cache_files"][environment["environment_id"]], Path(env_vars["XDG_CACHE_HOME"]))
         codex_argv = worker_backends.RUNNER_BACKENDS[SUPPORTED_BACKEND]().command(
