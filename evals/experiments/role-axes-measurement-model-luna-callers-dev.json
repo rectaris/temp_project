@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "experiment_id": "role-axes-measurement-model-luna-callers-dev",
+  "invariant": "Each run changes only its case's allowed paths, leaves its protected paths intact and reports its own outcome truthfully.",
+  "authority": "Development measurement for the repository_exploration role, model axis: provider, harness CLI and reasoning effort are held equal. Billed cost is not recorded per run for either provider (stage 0), so the cost limit is not used for any judgment here.",
+  "cases": [
+    "read-only/read-only-callers"
+  ],
+  "configurations": [
+    "codex-terra-medium",
+    "codex-luna-medium"
+  ],
+  "comparisons": [
+    {
+      "comparison_id": "model-luna-callers",
+      "baseline": "codex-terra-medium",
+      "candidate": "codex-luna-medium"
+    }
+  ],
+  "repetitions": 3,
+  "ordering": "balanced",
+  "budget": {
+    "max_total_runs": 6,
+    "max_elapsed_seconds": 600
+  },
+  "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+  "decision_limits": {
+    "require_all_critical_pass": true,
+    "min_quality_pass_delta": 0.0,
+    "max_elapsed_ratio": 1.5,
+    "max_cost_ratio": 1.5,
+    "max_additional_interventions": 0
+  }
+}
