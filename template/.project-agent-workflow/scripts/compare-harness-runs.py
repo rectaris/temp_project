@@ -83,6 +83,7 @@ COST_BOUNDARY = "directly_recorded_billed_amount"
 # it is the only dimension that differs. Reasoning settings name no axis: a pair
 # that differs in them is always a configuration comparison, as in schema 1.
 DIMENSIONS = (
+    ("provider", "provider"),
     ("declared_model", "model"),
     ("instructions", "instructions"),
     ("harness", "harness"),
@@ -382,6 +383,80 @@ def parse_runtime(value: Any, label: str) -> dict[str, Any]:
     }
 
 
+def split_cli_version(value: str) -> tuple[str | None, str]:
+    """Split a historical combined name-and-version string.
+
+    The historical shape wrote the CLI name and its version in one string,
+    separated by whitespace. The first part is the name and the rest is the
+    version. A string without whitespace carries no name.
+    """
+
+    parts = value.split(None, 1)
+    if len(parts) == 2:
+        return parts[0], parts[1].strip()
+    return None, value
+
+
+def parse_harness_runtime(value: Any, label: str) -> dict[str, Any]:
+    """Parse a schema-2 harness runtime, accepting the historical shape.
+
+    The current shape is ``{cli_name, cli_version, tool_versions}`` with the
+    version holding numbers only. The historical shape is
+    ``{cli_version, tool_versions}`` whose ``cli_version`` may combine the
+    CLI name and the version in one string; it is normalized by splitting
+    that string. This normalization is for comparison only: a configuration
+    digest is still recomputed over the declared original shape.
+    """
+
+    if not isinstance(value, dict):
+        raise ComparisonError(f"{label} has an invalid exact field shape")
+    if set(value) == {"cli_name", "cli_version", "tool_versions"}:
+        cli_name = value["cli_name"]
+        return {
+            "cli_name": (
+                None if cli_name is None else require_text(cli_name, f"{label} cli_name")
+            ),
+            "cli_version": require_text(value["cli_version"], f"{label} cli_version"),
+            "tool_versions": require_version_map(
+                value["tool_versions"], f"{label} tool_versions"
+            ),
+        }
+    if set(value) == {"cli_version", "tool_versions"}:
+        combined = require_text(value["cli_version"], f"{label} cli_version")
+        cli_name, cli_version = split_cli_version(combined)
+        return {
+            "cli_name": cli_name,
+            "cli_version": cli_version,
+            "tool_versions": require_version_map(
+                value["tool_versions"], f"{label} tool_versions"
+            ),
+        }
+    raise ComparisonError(f"{label} has an invalid exact field shape")
+
+
+def observed_runtime_matches_declared(
+    observed: dict[str, Any], declared: dict[str, Any]
+) -> bool:
+    """Confirm a schema-2 observed runtime against its declared runtime.
+
+    An observed runtime keeps the historical shape, so its ``cli_version``
+    may still combine the CLI name and the version. The version part must
+    equal the declared version, and a name present in the observed string
+    must equal the declared ``cli_name`` when one is declared.
+    """
+
+    observed_name, observed_version = split_cli_version(observed["cli_version"])
+    if observed_version != declared["cli_version"]:
+        return False
+    if (
+        observed_name is not None
+        and declared.get("cli_name") is not None
+        and observed_name != declared["cli_name"]
+    ):
+        return False
+    return observed["tool_versions"] == declared["tool_versions"]
+
+
 def parse_configuration(value: Any, slot: str) -> dict[str, Any]:
     label = f"configuration {slot}"
     payload = require_exact_keys(value, CONFIGURATION_KEYS, label)
@@ -595,7 +670,19 @@ def canonical_digest(value: Any) -> str:
 def parse_dimensions(value: Any, label: str) -> dict[str, Any]:
     """Parse the declared dimensions that make up one named configuration."""
 
-    payload = require_exact_keys(value, DIMENSION_KEYS, label)
+    if not isinstance(value, dict):
+        raise ComparisonError(f"{label} must be a JSON object")
+    supplied = set(value)
+    # Historical dimensions have no provider key. They stay readable, with
+    # the provider treated as undeclared on both sides, so their
+    # classification does not change.
+    if supplied not in (DIMENSION_KEYS, DIMENSION_KEYS - {"provider"}):
+        missing = sorted(DIMENSION_KEYS - supplied)
+        unknown = sorted(supplied - DIMENSION_KEYS)
+        raise ComparisonError(
+            f"{label} has an invalid exact field shape: missing={missing}, unknown={unknown}"
+        )
+    payload = value
     harness = require_exact_keys(payload["harness"], HARNESS_KEYS, f"{label} harness")
     instructions = require_exact_keys(
         payload["instructions"], INSTRUCTIONS_KEYS, f"{label} instructions"
@@ -611,11 +698,16 @@ def parse_dimensions(value: Any, label: str) -> dict[str, Any]:
         f"{label} instructions instruction_asset_order",
     )
     return {
+        "provider": (
+            None
+            if payload.get("provider") is None
+            else require_text(payload["provider"], f"{label} provider")
+        ),
         # Backend and runtime form one dimension: changing the backend always
         # changes the runtime that executes it.
         "harness": {
             "backend": require_text(harness["backend"], f"{label} harness backend"),
-            "runtime": parse_runtime(harness["runtime"], f"{label} harness runtime"),
+            "runtime": parse_harness_runtime(harness["runtime"], f"{label} harness runtime"),
         },
         "declared_model": require_text(payload["declared_model"], f"{label} declared_model"),
         "reasoning_settings": parse_reasoning_settings(
@@ -666,8 +758,13 @@ def parse_named_configuration(value: Any, index: int) -> dict[str, Any]:
     dimensions = parse_dimensions(payload["dimensions"], f"{label} dimensions")
     declared = require_digest(payload["configuration_digest"], f"{label} configuration_digest")
     # The digest is recomputed rather than trusted, so a declared digest can
-    # never disagree with the dimensions it claims to identify.
-    if declared != canonical_digest(dimensions):
+    # never disagree with the dimensions it claims to identify. It is
+    # recomputed over the declared dimensions in their original shape, not
+    # over the normalized shape above: a historical declaration (no provider,
+    # a combined name-and-version runtime string) was digested over that
+    # original shape, and recomputing over the normalized shape would make
+    # every historical digest disagree.
+    if declared != canonical_digest(payload["dimensions"]):
         raise ComparisonError(
             f"{label} declares a configuration_digest that differs from the canonical "
             "digest of its dimensions"
@@ -686,6 +783,7 @@ def declared_view(configuration: dict[str, Any]) -> dict[str, Any]:
         return configuration
     dimensions = configuration["dimensions"]
     return {
+        "provider": dimensions.get("provider"),
         "declared_model": dimensions["declared_model"],
         "reasoning_settings": dimensions["reasoning_settings"],
         "instruction_asset_digests": dimensions["instructions"]["instruction_asset_digests"],
@@ -1511,8 +1609,15 @@ def summarize_slot(
             1
             for r in records
             if r["observed_runtime"]["status"] == "observed"
-            and r["observed_runtime"]["cli_version"] == declared_runtime["cli_version"]
-            and r["observed_runtime"]["tool_versions"] == declared_runtime["tool_versions"]
+            and (
+                observed_runtime_matches_declared(r["observed_runtime"], declared_runtime)
+                if match_declared_model
+                else (
+                    r["observed_runtime"]["cli_version"] == declared_runtime["cli_version"]
+                    and r["observed_runtime"]["tool_versions"]
+                    == declared_runtime["tool_versions"]
+                )
+            )
         ),
         "declared_reasoning_confirmed": sum(
             1
@@ -1595,7 +1700,8 @@ def require_named_controlled_observations(
         and left_runtime["status"] == "observed"
         and right_runtime["status"] == "observed"
         and (
-            left_runtime["cli_version"] != right_runtime["cli_version"]
+            split_cli_version(left_runtime["cli_version"])
+            != split_cli_version(right_runtime["cli_version"])
             or left_runtime["tool_versions"] != right_runtime["tool_versions"]
         )
     ):
@@ -2199,9 +2305,14 @@ def _baseline_snapshot(report: dict[str, Any]) -> dict[str, Any]:
             "model_confirmed": observed_model["status"] == "observed" and (
                 not named or observed_model["identity"] == declared["declared_model"]
             ),
-            "runtime_confirmed": runtime["status"] == "observed" and {
-                name: runtime[name] for name in ("cli_version", "tool_versions")
-            } == declared["runtime"],
+            "runtime_confirmed": runtime["status"] == "observed" and (
+                observed_runtime_matches_declared(runtime, declared["runtime"])
+                if named
+                else {
+                    name: runtime[name] for name in ("cli_version", "tool_versions")
+                }
+                == declared["runtime"]
+            ),
             "loading_observed": loading["status"] == "observed",
             "host_unknown": loading["host_instructions"] == "unknown",
             "elapsed": parse_status_value(row["elapsed_seconds"], "report elapsed", {"value": require_bounded_elapsed}),

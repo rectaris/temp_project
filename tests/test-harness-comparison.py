@@ -30,6 +30,19 @@ GENERATED_RELATIVE = ".project-agent-workflow/scripts/compare-harness-runs.py"
 
 RUNTIME = {"cli_version": "1.4.5", "tool_versions": {"git": "2.43.0", "python": "3.12.3"}}
 ALTERNATE_RUNTIME = {"cli_version": "1.4.6", "tool_versions": {"git": "2.43.0", "python": "3.12.3"}}
+# Schema-2 dimensions declare the harness runtime in the split shape: the CLI
+# name and the version numbers are separate fields. Schema 1 above keeps the
+# historical shape unchanged.
+NAMED_RUNTIME = {
+    "cli_name": "codex-cli",
+    "cli_version": "1.4.5",
+    "tool_versions": {"git": "2.43.0", "python": "3.12.3"},
+}
+NAMED_ALTERNATE_RUNTIME = {
+    "cli_name": "opencode",
+    "cli_version": "1.4.6",
+    "tool_versions": {"git": "2.43.0", "python": "3.12.3"},
+}
 INTERVENTION_RULE = "One intervention is one human message that changes the task after it starts."
 ORDERING_ATTESTATION = b"reviewed by an independent reviewer before any run outcome existed\n"
 
@@ -365,7 +378,8 @@ def comparison_file_inputs(directory: Path) -> tuple[list[str], dict[str, list[s
 # Schema-2 fixtures. A named configuration declares every dimension, and its
 # configuration_digest is the canonical digest of those dimensions.
 BASE_DIMENSIONS = {
-    "harness": {"backend": "codex", "runtime": RUNTIME},
+    "provider": "openai",
+    "harness": {"backend": "codex", "runtime": NAMED_RUNTIME},
     "declared_model": "model-a",
     "reasoning_settings": {"supported": True, "effort": "medium"},
     "instructions": {
@@ -382,6 +396,7 @@ BASE_DIMENSIONS = {
 
 # One changed value per dimension, keyed by the axis a single change names.
 SINGLE_AXIS_CHANGES = {
+    "provider": {"provider": "opencode-go"},
     "model": {"declared_model": "model-b"},
     "instructions": {
         "instructions": {
@@ -390,7 +405,7 @@ SINGLE_AXIS_CHANGES = {
             "harness_profile_selection_digest": sha("harness-profile:candidate"),
         }
     },
-    "harness": {"harness": {"backend": "opencode-go", "runtime": ALTERNATE_RUNTIME}},
+    "harness": {"harness": {"backend": "opencode-go", "runtime": NAMED_ALTERNATE_RUNTIME}},
     "context_policy": {"context_policy": "compacted-session"},
     "tool_policy": {"tool_policy": "read-only"},
     "subagent_topology": {"subagent_topology": "parent-with-reviewer"},
@@ -405,6 +420,31 @@ def dimension_digest(dimensions: dict) -> str:
 
 def named_configuration(configuration_id: str, **changes) -> dict:
     dimensions = copy.deepcopy(BASE_DIMENSIONS)
+    dimensions.update(copy.deepcopy(changes))
+    return {
+        "configuration_id": configuration_id,
+        "dimensions": dimensions,
+        "configuration_digest": dimension_digest(dimensions),
+    }
+
+
+def historical_named_configuration(configuration_id: str, **changes) -> dict:
+    """A configuration in the historical dimensions shape.
+
+    It has no ``provider`` and its harness runtime combines the CLI name and
+    the version in one ``cli_version`` string. Its digest is computed over
+    that historical shape, exactly as the historical program computed it.
+    """
+
+    dimensions = copy.deepcopy(BASE_DIMENSIONS)
+    del dimensions["provider"]
+    dimensions["harness"] = {
+        "backend": "codex",
+        "runtime": {
+            "cli_version": "codex-cli 1.4.5",
+            "tool_versions": {"git": "2.43.0", "python": "3.12.3"},
+        },
+    }
     dimensions.update(copy.deepcopy(changes))
     return {
         "configuration_id": configuration_id,
@@ -1489,6 +1529,7 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
 
     def test_each_single_dimension_change_is_its_own_axis(self) -> None:
         dimension_by_axis = {
+            "provider": "provider",
             "model": "declared_model",
             "instructions": "instructions",
             "harness": "harness",
@@ -1510,6 +1551,50 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
             self.assertEqual(entry["evidence_blockers"], [], axis)
             self.assertEqual(entry["quality_pass_rate"]["delta"], 0.25, axis)
             self.assertEqual(entry["recommendation"], "adopt_candidate", axis)
+
+    def test_provider_only_change_is_a_provider_axis_effect(self) -> None:
+        payload, records = single_axis_pair("provider")
+        report = self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION])
+        entry = self.comparison(report, "provider-change")
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "provider")
+        self.assertEqual(entry["differing_dimensions"], ["provider"])
+        self.assertTrue(entry["axis_isolation"]["isolated"])
+        self.assertEqual(entry["recommendation"], "adopt_candidate")
+
+    def test_historical_dimensions_keep_their_classification(self) -> None:
+        # A report declared in the historical shape (no provider, a combined
+        # name-and-version runtime string) is still read, and a model-only
+        # change in it is still classified as a model axis effect.
+        configurations = [
+            historical_named_configuration("baseline"),
+            historical_named_configuration("candidate", declared_model="model-b"),
+        ]
+        payload = named_protocol(configurations, [("model-change", "baseline", "candidate")])
+        records = named_roster(configurations, {"baseline": {("small-fix", 1)}})
+        report = self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION])
+        entry = self.comparison(report, "model-change")
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "model")
+        self.assertEqual(entry["differing_dimensions"], ["declared_model"])
+
+    def test_cli_name_only_change_is_a_harness_difference(self) -> None:
+        candidate_runtime = copy.deepcopy(NAMED_RUNTIME)
+        candidate_runtime["cli_name"] = "other-cli"
+        configurations = [
+            named_configuration("baseline"),
+            named_configuration(
+                "candidate",
+                harness={"backend": "codex", "runtime": candidate_runtime},
+            ),
+        ]
+        payload = named_protocol(configurations, [("cli-name", "baseline", "candidate")])
+        records = named_roster(configurations, {"baseline": {("small-fix", 1)}})
+        report = self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION])
+        entry = self.comparison(report, "cli-name")
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "harness")
+        self.assertEqual(entry["differing_dimensions"], ["harness"])
 
     def test_instruction_axis_keeps_the_instruction_loading_checks(self) -> None:
         payload, records = single_axis_pair("instructions")
