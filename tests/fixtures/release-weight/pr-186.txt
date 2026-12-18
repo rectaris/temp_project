@@ -1,0 +1,14 @@
+A	docs/work-log/2026-12/183-role-axes-stage0.md
+A	evals/experiments/role-axes-measurement-combination-opencode-callers-dev.json
+A	evals/experiments/role-axes-measurement-combination-opencode-guarantees-dev.json
+A	evals/experiments/role-axes-measurement-deep-review-dev.json
+A	evals/experiments/role-axes-measurement-model-luna-callers-dev.json
+A	evals/experiments/role-axes-measurement-model-luna-guarantees-dev.json
+A	evals/experiments/role-axes-measurement-model-sol-callers-dev.json
+A	evals/experiments/role-axes-measurement-model-sol-guarantees-dev.json
+A	evals/experiments/role-axes-measurement-reasoning-luna-low-callers-dev.json
+A	evals/experiments/role-axes-measurement-reasoning-luna-low-guarantees-dev.json
+A	evals/experiments/role-axes-measurement-reasoning-terra-high-callers-dev.json
+A	evals/experiments/role-axes-measurement-reasoning-terra-high-guarantees-dev.json
+A	evals/experiments/role-axes-measurement-reasoning-terra-low-callers-dev.json
+A	evals/experiments/role-axes-measurement-reasoning-terra-low-guarantees-dev.json

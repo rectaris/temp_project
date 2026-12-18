@@ -82,6 +82,8 @@ policy_python=$(command -v python3)
 python3 "$root/scripts/check-root-agent-policy.py" --self-test
 python3 "$root/scripts/import-codex-transcript.py" --self-test
 python3 "$root/scripts/check-agent-log-manifest.py" --self-test
+python3 "$root/scripts/release-weight.py" --self-test
+python3 "$root/scripts/release-weight.py" check
 if [ "$static_only" -eq 0 ]; then
 python3 "$root/tests/test-hooks.py"
 python3 "$root/tests/test-human-report.py"
@@ -96,6 +98,7 @@ python3 "$root/tests/test-agent-eval.py"
 python3 "$root/tests/test-template-feedback.py"
 python3 "$root/tests/test-template-feedback-collection.py"
 python3 "$root/tests/test-development-direction.py"
+python3 "$root/tests/test-release-weight.py"
 python3 "$root/tests/test-text-hygiene.py"
 python3 "$root/tests/test-stale-record-retirement.py"
 REQUIRE_COPIER=1 python3 "$root/tests/test-template-feedback-pipeline.py"

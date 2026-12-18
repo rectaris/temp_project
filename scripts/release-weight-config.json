@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "light_template_patterns": [
+    "README.md.jinja"
+  ],
+  "generation_extra_heavy": [
+    "scripts/project_workflow/process_runtime.py"
+  ],
+  "special_paths": {},
+  "thresholds": {
+    "light_pr_count": 8,
+    "light_age_days": 28
+  }
+}
