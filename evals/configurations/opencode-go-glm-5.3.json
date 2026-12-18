@@ -1,8 +1,10 @@
 {
   "schema_version": 1,
   "configuration_id": "opencode-go-glm-5.3",
+  "provider": "opencode-go",
   "backend": "opencode-go",
   "runtime": {
+    "cli_name": "opencode",
     "cli_version": "2.0.0",
     "tool_versions": {}
   },

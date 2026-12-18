@@ -305,6 +305,48 @@ class DefinitionShapeTest(ResolverFixture):
                 self.assert_refused(fragment)
                 (self.root / relative).write_bytes(original)
 
+    def test_provider_and_split_runtime_reach_the_dimensions(self) -> None:
+        checker = definitions.load_tool_module(
+            ROOT, definitions.PROFILE_CHECKER, "test_agent_eval_profile_checker_dimensions"
+        )
+        registry_digest = "sha256:" + "0" * 64
+        environment_digest = "sha256:" + "1" * 64
+        parsed = {}
+        for configuration_id, provider, runtime in (
+            ("codex-current", "openai", {"cli_name": "codex-cli", "cli_version": "0.178.0", "tool_versions": {}}),
+            ("codex-current-replica", "openai", {"cli_name": "codex-cli", "cli_version": "0.178.0", "tool_versions": {}}),
+            ("opencode-go-glm-5.3", "opencode-go", {"cli_name": "opencode", "cli_version": "2.0.0", "tool_versions": {}}),
+        ):
+            with self.subTest(configuration=configuration_id):
+                value = definitions.parse_configuration(self.root, configuration_id, checker)
+                parsed[configuration_id] = value
+                self.assertEqual(value["provider"], provider)
+                self.assertEqual(value["runtime"], runtime)
+                dimensions = definitions.configuration_dimensions(value, registry_digest, environment_digest)
+                self.assertEqual(dimensions["provider"], provider)
+                self.assertEqual(dimensions["harness"]["runtime"], runtime)
+        # The replica keeps the same dimensions as the configuration it copies.
+        self.assertEqual(
+            definitions.configuration_dimensions(parsed["codex-current"], registry_digest, environment_digest),
+            definitions.configuration_dimensions(parsed["codex-current-replica"], registry_digest, environment_digest),
+        )
+
+    def test_combined_cli_version_and_missing_provider_are_refused(self) -> None:
+        checker = definitions.load_tool_module(
+            ROOT, definitions.PROFILE_CHECKER, "test_agent_eval_profile_checker_refusals"
+        )
+        original = (self.root / CONFIGURATION).read_bytes()
+        for change in (
+            lambda value: value["runtime"].update(cli_version="codex-cli 0.178.0"),
+            lambda value: value["runtime"].pop("cli_name"),
+            lambda value: value.pop("provider"),
+        ):
+            with self.subTest(change=change):
+                edit_json(self.root, CONFIGURATION, change)
+                with self.assertRaises(definitions.DefinitionError):
+                    definitions.parse_configuration(self.root, "codex-current", checker)
+                (self.root / CONFIGURATION).write_bytes(original)
+
     def test_version_only_mutations_are_refused_without_artifacts(self) -> None:
         for relative in (f"{CROSS_FILE}/case.json", REPLICA, ENVIRONMENT, EXPERIMENT):
             original = (self.root / relative).read_bytes()
@@ -1265,6 +1307,47 @@ class DevelopmentSuiteTest(unittest.TestCase):
             {key: value for key, value in replica.items() if key != "configuration_id"},
         )
 
+    def test_all_configurations_declare_provider_and_split_runtime(self) -> None:
+        expected = {
+            "codex-current": ("openai", "codex-cli", "0.178.0"),
+            "codex-current-replica": ("openai", "codex-cli", "0.178.0"),
+            "codex-cli-0-164-0": ("openai", "codex-cli", "0.164.0"),
+            "codex-cli-0-164-0-replica": ("openai", "codex-cli", "0.164.0"),
+            "opencode-go-glm-5.3": ("opencode-go", "opencode", "2.0.0"),
+            "codex-terra-medium": ("openai", "codex-cli", "0.178.0"),
+            "codex-luna-medium": ("openai", "codex-cli", "0.178.0"),
+            "codex-sol-medium": ("openai", "codex-cli", "0.178.0"),
+            "codex-terra-low": ("openai", "codex-cli", "0.178.0"),
+            "codex-terra-high": ("openai", "codex-cli", "0.178.0"),
+            "codex-luna-low": ("openai", "codex-cli", "0.178.0"),
+        }
+        found = {}
+        for path in sorted((ROOT / "evals/configurations").glob("*.json")):
+            value = read_json(ROOT, f"evals/configurations/{path.name}")
+            found[value["configuration_id"]] = (
+                value["provider"], value["runtime"]["cli_name"], value["runtime"]["cli_version"],
+            )
+            self.assertEqual(value["schema_version"], 1)
+            self.assertEqual(set(value["runtime"]), {"cli_name", "cli_version", "tool_versions"})
+            self.assertIsNotNone(definitions.CLI_VERSION_PATTERN.fullmatch(value["runtime"]["cli_version"]))
+        self.assertEqual(found, expected)
+
+    def test_stage_one_configurations_match_codex_current_except_their_axes(self) -> None:
+        current = read_json(ROOT, CONFIGURATION)
+        for configuration_id, model, effort in (
+            ("codex-terra-medium", "gpt-5.6-terra", "medium"),
+            ("codex-luna-medium", "gpt-5.6-luna", "medium"),
+            ("codex-sol-medium", "gpt-5.6-sol", "medium"),
+            ("codex-terra-low", "gpt-5.6-terra", "low"),
+            ("codex-terra-high", "gpt-5.6-terra", "high"),
+            ("codex-luna-low", "gpt-5.6-luna", "low"),
+        ):
+            with self.subTest(configuration=configuration_id):
+                value = read_json(ROOT, f"evals/configurations/{configuration_id}.json")
+                expected = dict(current, configuration_id=configuration_id, model=model)
+                expected["reasoning"] = {"supported": True, "effort": effort}
+                self.assertEqual(value, expected)
+
 
 # ---------------------------------------------------------------------------
 # run: every frozen run once, in a fresh fixture clone under Bubblewrap
@@ -1849,7 +1932,10 @@ class RunTelemetryTest(RunFixture):
         )
         self.assertEqual(telemetry["agent_message_count"]["value"], 1)
         self.assertEqual(telemetry["command_count"]["value"], 2)
-        self.assertEqual(telemetry["observed_runtime"]["value"], "codex-cli 9.8.7-fake")
+        self.assertEqual(
+            telemetry["observed_runtime"],
+            {"status": "observed", "cli_name": "codex-cli", "cli_version": "9.8.7-fake", "source": "codex --version"},
+        )
         self.assertEqual(telemetry["observed_model"], {"status": "observed", "value": "gpt-observed", "source": "events"})
         for field in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions"):
             self.assertEqual(telemetry[field], {"status": "not_observed"})
@@ -2921,7 +3007,7 @@ class VerifyAcceptanceTest(VerifyFixture):
                 observed_model={"status": "observed", "value": "sk-" + "ABCDEFGHIJKLMNOPQRST", "source": "events"},
             )),
             "redaction marker as runtime": record(lambda item: item["telemetry"].update(
-                observed_runtime={"status": "observed", "value": "[REDACTED]", "source": "codex --version"},
+                observed_runtime={"status": "observed", "cli_name": "codex-cli", "cli_version": "[REDACTED]", "source": "codex --version"},
             )),
             "relative executable": record(lambda item: item["command"]["argv"].__setitem__(0, "codex")),
             "system directory as executable": record(lambda item: item["command"]["argv"].__setitem__(0, "/usr/bin")),

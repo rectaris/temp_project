@@ -325,14 +325,12 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
         or not is_duration(value)
     ):
         raise VerificationError(f"{label} has no observed elapsed seconds")
-    for key, source in (("observed_model", "events"), ("observed_runtime", "codex --version")):
-        item = telemetry[key]
-        if item == execution.NOT_OBSERVED:
-            continue
+    item = telemetry["observed_model"]
+    if item != execution.NOT_OBSERVED:
         if (
             set(item) != {"status", "value", "source"}
             or item["status"] != "observed"
-            or item["source"] != source
+            or item["source"] != "events"
             or not isinstance(item["value"], str)
             or not execution.OBSERVED_TEXT.fullmatch(item["value"])
             # Run never records a value holding its redaction marker or a
@@ -340,7 +338,22 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
             or execution.REDACTION_MARKER in item["value"].encode("utf-8")
             or any(pattern.search(item["value"].encode("utf-8")) for _, pattern in execution.CREDENTIAL_PATTERNS)
         ):
-            raise VerificationError(f"{label} telemetry {key} is not a value run records")
+            raise VerificationError(f"{label} telemetry observed_model is not a value run records")
+    runtime_item = telemetry["observed_runtime"]
+    if runtime_item != execution.NOT_OBSERVED:
+        if (
+            set(runtime_item) != {"status", "cli_name", "cli_version", "source"}
+            or runtime_item["status"] != "observed"
+            or runtime_item["source"] != "codex --version"
+            or any(
+                not isinstance(runtime_item[field], str)
+                or not execution.OBSERVED_TEXT.fullmatch(runtime_item[field])
+                or execution.REDACTION_MARKER in runtime_item[field].encode("utf-8")
+                or any(pattern.search(runtime_item[field].encode("utf-8")) for _, pattern in execution.CREDENTIAL_PATTERNS)
+                for field in ("cli_name", "cli_version")
+            )
+        ):
+            raise VerificationError(f"{label} telemetry observed_runtime is not a value run records")
     for key in NEVER_OBSERVED_BY_RUN:
         if telemetry[key] != execution.NOT_OBSERVED:
             raise VerificationError(f"{label} telemetry {key} claims a value run never observes")
@@ -1316,12 +1329,12 @@ def build_observation(
             else not_observed(("identity", "resolved_snapshot"))
         ),
         "observed_reasoning_settings": not_observed(("supported", "effort")),
-        # Run launches only the Codex CLI, so its reported version is the whole
-        # observed runtime and no other tool version is observed.
+        # Run launches only the Codex CLI, so its reported name and version
+        # are the whole observed runtime and no other tool version is observed.
         "observed_runtime": (
-            {"status": "observed", "cli_version": runtime["value"], "tool_versions": {}}
+            {"status": "observed", "cli_name": runtime["cli_name"], "cli_version": runtime["cli_version"], "tool_versions": {}}
             if runtime.get("status") == "observed"
-            else not_observed(("cli_version", "tool_versions"))
+            else not_observed(("cli_name", "cli_version", "tool_versions"))
         ),
         "instruction_loading": {
             "status": "not_observed",

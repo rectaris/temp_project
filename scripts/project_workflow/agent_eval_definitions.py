@@ -94,6 +94,7 @@ CASE_KEYS = {
 CONFIGURATION_KEYS = {
     "schema_version",
     "configuration_id",
+    "provider",
     "backend",
     "runtime",
     "model",
@@ -129,7 +130,8 @@ EXPERIMENT_KEYS = {
     "human_intervention_rule",
     "decision_limits",
 }
-RUNTIME_KEYS = {"cli_version", "tool_versions"}
+RUNTIME_KEYS = {"cli_name", "cli_version", "tool_versions"}
+CLI_VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 REASONING_KEYS = {"supported", "effort"}
 SELECTION_REFERENCE_KEYS = {"path"}
 COMPARISON_KEYS = {"comparison_id", "baseline", "candidate"}
@@ -351,6 +353,15 @@ def require_scalar_text(value: Any, label: str) -> str:
     if len(value.encode("utf-8")) > MAX_SCALAR_BYTES:
         raise DefinitionError(f"{label} exceeds {MAX_SCALAR_BYTES} bytes")
     return value
+
+
+def require_cli_version(value: Any, label: str) -> str:
+    """Require a version made only of dot-separated numbers, with no name."""
+
+    text = require_scalar_text(value, label)
+    if CLI_VERSION_PATTERN.fullmatch(text) is None:
+        raise DefinitionError(f"{label} must be dot-separated numbers only: {text!r}")
+    return text
 
 
 def require_integer(value: Any, label: str, *, minimum: int, maximum: int) -> int:
@@ -966,9 +977,11 @@ def parse_configuration(
     return {
         "configuration_id": configuration_id,
         "definition": {"path": definition_path, "digest": digest_bytes(data)},
+        "provider": require_id(payload["provider"], f"{label} provider"),
         "backend": require_id(payload["backend"], f"{label} backend"),
         "runtime": {
-            "cli_version": require_scalar_text(runtime["cli_version"], f"{label} runtime cli_version"),
+            "cli_name": require_id(runtime["cli_name"], f"{label} runtime cli_name"),
+            "cli_version": require_cli_version(runtime["cli_version"], f"{label} runtime cli_version"),
             "tool_versions": parsed_tools,
         },
         "model": require_scalar_text(payload["model"], f"{label} model"),
@@ -1246,6 +1259,7 @@ def configuration_dimensions(
         )
         asset_order.extend(item["asset_path"] for item in selection["selected_revisions"])
     return {
+        "provider": configuration["provider"],
         "harness": {"backend": configuration["backend"], "runtime": configuration["runtime"]},
         "declared_model": configuration["model"],
         "reasoning_settings": configuration["reasoning_settings"],

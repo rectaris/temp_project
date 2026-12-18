@@ -535,11 +535,28 @@ def observed_text(value: Any, redactor: Redactor) -> str | None:
     return value
 
 
+def split_cli_version_output(value: str | None) -> dict[str, str] | None:
+    """Split a `--version` line into its CLI name and its version.
+
+    The first word is the name and the rest is the version, matching the
+    declared runtime shape. A line that cannot be split this way returns
+    None, so the runtime stays not observed instead of being recorded in
+    the old combined form.
+    """
+
+    if value is None:
+        return None
+    parts = value.split(None, 1)
+    if len(parts) != 2:
+        return None
+    return {"cli_name": parts[0], "cli_version": parts[1]}
+
+
 def telemetry(
     result: dict[str, Any],
     events: list[dict[str, Any]],
     malformed: int,
-    cli_version: str | None,
+    cli_version: dict[str, str] | None,
     redactor: Redactor,
 ) -> dict[str, Any]:
     """Keep only values the run observed; everything else is not_observed."""
@@ -599,7 +616,7 @@ def telemetry(
         "malformed_event_lines": malformed,
         "observed_model": observed_model,
         "observed_runtime": (
-            {"status": "observed", "value": cli_version, "source": "codex --version"}
+            {"status": "observed", **cli_version, "source": "codex --version"}
             if cli_version is not None
             else dict(NOT_OBSERVED)
         ),
@@ -1171,8 +1188,12 @@ def stage_cache_files(files: tuple[tuple[str, bytes], ...], target: Path) -> Non
 
 def read_cli_version(
     runner: ModuleType, bwrap_bin: str, codex_bin: str, repo_root: Path, base: Path, redactor: Redactor
-) -> str | None:
-    """Run `codex --version` in its own network-less sandbox before the run."""
+) -> dict[str, str] | None:
+    """Run `codex --version` in its own network-less sandbox before the run.
+
+    Returns the split cli_name and cli_version, or None when the output is
+    not one line that splits into a name and a remaining version.
+    """
 
     clone = base / "version-clone"
     scratch = base / "version-scratch"
@@ -1197,7 +1218,7 @@ def read_cli_version(
     if result["returncode"] != 0 or result["timed_out"] or result["stdout_truncated"]:
         return None
     lines = result["stdout"].decode("utf-8", "replace").strip().splitlines()
-    return observed_text(lines[0].strip(), redactor) if len(lines) == 1 else None
+    return split_cli_version_output(observed_text(lines[0].strip(), redactor)) if len(lines) == 1 else None
 
 
 TEARDOWN_BATCH = 1024
@@ -1708,7 +1729,7 @@ def opencode_outcome(evidence: dict[str, Any]) -> tuple[str, str]:
 
 
 def opencode_telemetry(elapsed: float, runtime: str) -> dict[str, Any]:
-    return {"elapsed_seconds": {"status": "observed", "value": elapsed, "boundary": "backend_call_start_to_return"}, "tokens": {key: NOT_OBSERVED for key in TOKEN_FIELDS}, "agent_message_count": NOT_OBSERVED, "command_count": NOT_OBSERVED, "event_count": 1, "malformed_event_lines": 0, "observed_model": NOT_OBSERVED, "observed_runtime": {"status": "observed", "value": runtime, "source": "approved runtime probe"}, **{key: NOT_OBSERVED for key in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions")}}
+    return {"elapsed_seconds": {"status": "observed", "value": elapsed, "boundary": "backend_call_start_to_return"}, "tokens": {key: NOT_OBSERVED for key in TOKEN_FIELDS}, "agent_message_count": NOT_OBSERVED, "command_count": NOT_OBSERVED, "event_count": 1, "malformed_event_lines": 0, "observed_model": NOT_OBSERVED, "observed_runtime": {"status": "observed", "cli_name": "opencode", "cli_version": runtime, "source": "approved runtime probe"}, **{key: NOT_OBSERVED for key in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions")}}
 
 
 def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner: ModuleType, root: Path, backend: Any, run_directory: Path, redactor: Redactor) -> dict[str, Any]:
