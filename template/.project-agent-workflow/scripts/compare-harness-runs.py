@@ -1805,6 +1805,13 @@ def build_comparison(
             evidence_blockers.append("cost_coverage_incomplete")
         if summary["human_interventions"]["observation_count"] < summary["runs_total"]:
             evidence_blockers.append("intervention_coverage_incomplete")
+    if axis == "provider":
+        # No observation records which provider actually served a run, and
+        # the runner executes whatever its backend configuration selects
+        # regardless of the declared provider. A declared provider change
+        # is therefore never confirmed, so it can never become adoption
+        # evidence until a provider observation exists.
+        evidence_blockers.append("provider_not_confirmed")
     if axis == "instructions":
         for summary in (baseline, candidate):
             if summary["instruction_loading_observed"] < summary["runs_total"]:

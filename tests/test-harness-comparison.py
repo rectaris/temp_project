@@ -1519,9 +1519,30 @@ class NamedDimensionClassificationTest(HarnessComparisonBase):
             self.assertEqual(entry["axis"], axis)
             self.assertEqual(entry["differing_dimensions"], [dimension], axis)
             self.assertTrue(entry["axis_isolation"]["isolated"], axis)
-            self.assertEqual(entry["evidence_blockers"], [], axis)
             self.assertEqual(entry["quality_pass_rate"]["delta"], 0.25, axis)
-            self.assertEqual(entry["recommendation"], "adopt_candidate", axis)
+            if axis == "provider":
+                # No observation records the provider that actually served
+                # a run, so a declared provider change is never confirmed
+                # and cannot become adoption evidence.
+                self.assertEqual(entry["evidence_blockers"], ["provider_not_confirmed"], axis)
+                self.assertEqual(entry["recommendation"], "insufficient_evidence", axis)
+            else:
+                self.assertEqual(entry["evidence_blockers"], [], axis)
+                self.assertEqual(entry["recommendation"], "adopt_candidate", axis)
+
+    def test_a_provider_change_to_an_unrelated_provider_is_not_adoptable(self) -> None:
+        baseline = named_configuration("baseline", provider="openai")
+        candidate = named_configuration("candidate", provider="unrelated-provider")
+        payload = named_protocol([baseline, candidate], [("provider-change", "baseline", "candidate")])
+        records = named_roster([baseline, candidate], {"baseline": {("small-fix", 1)}})
+        entry = self.comparison(
+            self.report(payload, records, ordering_evidence=[ORDERING_ATTESTATION]),
+            "provider-change",
+        )
+        self.assertEqual(entry["classification"], "single_axis_effect")
+        self.assertEqual(entry["axis"], "provider")
+        self.assertEqual(entry["evidence_blockers"], ["provider_not_confirmed"])
+        self.assertEqual(entry["recommendation"], "insufficient_evidence")
 
     def test_a_split_runtime_name_and_version_confirm_and_classify(self) -> None:
         split = {"cli_name": "codex-cli", "cli_version": "1.4.5", "tool_versions": {"git": "2.43.0", "python": "3.12.3"}}

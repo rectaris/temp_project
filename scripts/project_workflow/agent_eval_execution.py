@@ -778,10 +778,27 @@ def declare_tuning_use(
         raise ExecutionError(str(exc)) from exc
 
 
+# The provider each admitted backend actually executes through: the Codex
+# backend runs through OpenAI, and the OpenCode Go backend through the
+# OpenCode Go provider. Execution follows the backend, never the declared
+# provider, so a provider the selected backend cannot implement would be
+# silently ignored if it were admitted.
+BACKEND_PROVIDERS = {
+    worker_backends.CODEX_BACKEND_ID: "openai",
+    worker_backends.OPENCODE_GO_BACKEND_ID: "opencode-go",
+}
+
+
 def require_supported(configuration: dict[str, Any]) -> None:
     """Refuse a configuration whose declared policy this runner does not implement."""
 
     label = f"run configuration {configuration['configuration_id']}"
+    expected_provider = BACKEND_PROVIDERS.get(configuration["backend"])
+    if expected_provider is not None and configuration["provider"] != expected_provider:
+        raise ExecutionError(
+            f"{label} provider {configuration['provider']!r} is not supported by run; "
+            f"backend {configuration['backend']!r} executes through {expected_provider!r}"
+        )
     if configuration["backend"] == "opencode-go":
         if configuration["context_policy"] != SUPPORTED_CONTEXT_POLICY or configuration["tool_policy"] != "opencode_read_only" or configuration["subagent_topology"] != SUPPORTED_SUBAGENT_TOPOLOGY or configuration["reasoning_settings"]["supported"] or configuration["environment"]["network"] != "none":
             raise ExecutionError("unsupported OpenCode evaluation configuration")

@@ -1714,6 +1714,17 @@ class RunExecutionTest(RunFixture):
                 self.assertIn("agent-eval run failed:", result.stderr)
                 self.assertFalse((self.output / "runs").exists())
 
+    def test_a_provider_the_backend_cannot_implement_is_refused_before_any_run(self) -> None:
+        # The Codex backend executes through OpenAI whatever the declared
+        # provider says, so a different declared provider is refused rather
+        # than recorded as though the run had used it.
+        edit_json(self.root, REPLICA, lambda item: item.update(provider="unrelated-provider"))
+        self.assertEqual(self.resolve().returncode, 0)
+        result = self.run_command(self.fake(mode="complete"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("provider 'unrelated-provider' is not supported by run", result.stderr)
+        self.assertFalse((self.output / "runs").exists())
+
     def test_unsupported_policies_and_a_missing_credential_are_refused_before_any_run(self) -> None:
         edit_json(self.root, REPLICA, lambda item: item.update(tool_policy="codex_exec_read_only"))
         self.assertEqual(self.resolve().returncode, 0)

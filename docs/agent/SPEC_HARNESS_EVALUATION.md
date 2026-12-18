@@ -78,6 +78,7 @@ A run observation is one evidence-linked outcome for one slot or named configura
 - A metric is comparable only when every run on both compared sides measured it. Partial elapsed, cost, or intervention coverage is still reported with its own denominator, but it withholds the recommendation instead of standing in for the runs that recorded nothing.
 - Declared runtime and reasoning settings count as confirmed only when a run observed them and the observation matches the frozen declaration. An unobserved field is never read as agreement.
 - A schema-1 declared model counts as confirmed when a run observed a model identity. A schema-2 declared model counts as confirmed only when the observed identity equals it, and any unconfirmed run on either compared side withholds the recommendation with `model_identity_not_confirmed`.
+- No observation records the provider that actually served a run, and the runner executes through the provider its backend implements regardless of the declared provider. The runner therefore refuses a declared provider its backend cannot implement (the Codex backend executes through `openai`; the OpenCode Go backend through `opencode-go`), and a provider-axis comparison always withholds the recommendation with `provider_not_confirmed` until a provider observation exists.
 
 ## Optional Paired Elapsed Descriptions
 
