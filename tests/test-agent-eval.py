@@ -1995,6 +1995,54 @@ class ProxyEnvironmentTest(unittest.TestCase):
         self.assertEqual(forwarded["no_proxy"], "localhost")
         self.assertNotIn("proxy-secret", json.dumps(forwarded))
 
+    def frozen_environment(self, network: str):
+        verification = load_verification()
+        environment = {
+            "environment_id": "bwrap-default",
+            "definition": {"digest": sha(b"environment definition")},
+            "network": network,
+            "cache_policy": "cold",
+            "cpu_limit": "uncontrolled",
+            "memory_limit": "uncontrolled",
+        }
+        recorded = {
+            "environment_id": "bwrap-default",
+            "environment_configuration_digest": verification.definitions.environment_configuration_digest(environment),
+            "sandbox": "bubblewrap",
+            "network": "shared" if network == "shared_for_provider" else "none",
+            "cache_policy": "cold",
+            "cpu_limit": "uncontrolled",
+            "memory_limit": "uncontrolled",
+            "mounts": list(verification.RUN_MOUNTS),
+            "runtime_roots": ["/usr"],
+            "variables": list(verification.RUN_VARIABLES),
+            "credential": verification.RUN_CREDENTIAL,
+        }
+        return verification, environment, recorded
+
+    def test_verification_admits_proxy_names_only_on_a_shared_network(self) -> None:
+        verification, environment, recorded = self.frozen_environment("shared_for_provider")
+        recorded["variables"] = sorted([*verification.RUN_VARIABLES, "https_proxy", "no_proxy"])
+        verification.require_frozen_environment(recorded, environment, "run-001")
+        for variables in (
+            sorted([*verification.RUN_VARIABLES, "UNRECORDED_SETTING"]),
+            ["https_proxy", *verification.RUN_VARIABLES],
+            [name for name in verification.RUN_VARIABLES if name != "PATH"],
+        ):
+            with self.subTest(variables=variables):
+                with self.assertRaises(verification.VerificationError):
+                    verification.require_frozen_environment(
+                        {**recorded, "variables": variables}, environment, "run-001"
+                    )
+        verification, environment, recorded = self.frozen_environment("none")
+        verification.require_frozen_environment(recorded, environment, "run-001")
+        with self.assertRaises(verification.VerificationError):
+            verification.require_frozen_environment(
+                {**recorded, "variables": sorted([*verification.RUN_VARIABLES, "https_proxy"])},
+                environment,
+                "run-001",
+            )
+
 
 class RunEvidenceTest(RunFixture):
     def all_retained_bytes(self) -> bytes:
@@ -2674,6 +2722,33 @@ class VerifyFixture(RunFixture):
 
 
 class VerifyAcceptanceTest(VerifyFixture):
+    def test_a_shared_network_run_with_forwarded_proxy_settings_verifies(self) -> None:
+        resolved = self.resolve()
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        result = self.run_command(
+            self.fake(mode="complete", fixes=ALL_FIXES),
+            https_proxy="http://proxy-user:proxy-secret@proxy.example:3128",
+            no_proxy="localhost",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for run in self.matrix():
+            variables = self.execution(run["run_id"])["environment"]["variables"]
+            self.assertIn("https_proxy", variables)
+            self.assertIn("no_proxy", variables)
+        verified = self.agent_eval("verify")
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        # A variable name run never writes is refused even on a shared network.
+        directory = self.run_directory("run-001")
+        edit_json(
+            directory,
+            "execution.json",
+            lambda item: item["environment"].update(
+                variables=sorted([*item["environment"]["variables"], "UNRECORDED_SETTING"])
+            ),
+        )
+        refused = self.agent_eval("verify")
+        self.assertEqual(refused.returncode, 1)
+
     def test_checkpoint_failure_repair_and_protected_edits_have_independent_outcomes(self) -> None:
         definition = read_json(self.root, CHECKPOINT_EXPERIMENT)
         reference = REFERENCE_FIXES["checkpoint-recovery"]
