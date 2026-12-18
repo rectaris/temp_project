@@ -249,6 +249,11 @@ def parse_change_list(text):
 
     Returns a list of (status, path, old_path) entries. Rename and
     copy entries carry both paths; a plain path line is a modification.
+
+    A rename or copy record must carry exactly three fields (status,
+    old path, new path). Any other field count means the change list
+    is incomplete, so ValueError is raised instead of guessing: the
+    caller reports the whole list as needing review.
     """
     entries = []
     for line in text.splitlines():
@@ -257,7 +262,12 @@ def parse_change_list(text):
         fields = line.rstrip("\n").split("\t")
         if len(fields) >= 2 and re.fullmatch(r"[A-Z]\d*", fields[0]):
             status = fields[0][0]
-            if status in ("R", "C") and len(fields) >= 3:
+            if status in ("R", "C"):
+                if len(fields) != 3:
+                    raise ValueError(
+                        "rename/copy record must have exactly 3 fields: "
+                        f"{line!r}"
+                    )
                 entries.append((status, fields[2], fields[1]))
             else:
                 entries.append((status, fields[1], None))
@@ -420,7 +430,7 @@ def _synthetic_classifier():
     config = {
         "version": 1,
         "light_template_patterns": ["README.md.jinja"],
-        "generation_extra_heavy": [],
+        "generation_extra_heavy": ["scripts/project_workflow/process_runtime.py"],
         "special_paths": {},
         "thresholds": {"light_pr_count": 8, "light_age_days": 28},
     }
@@ -455,6 +465,11 @@ def self_test():
     expect_path("copier.yml", HEAVY)
     expect_path("migrations/v1.0.0.md", HEAVY)
     expect_path("scripts/update_agent_model_profiles.py", HEAVY)
+    # A file loaded at runtime by a generation entry point is heavy
+    # through generation_extra_heavy even though it sits under the
+    # repository-internal scripts/ tree (validate-copier-update.py
+    # loads project_workflow/process_runtime.py).
+    expect_path("scripts/project_workflow/process_runtime.py", HEAVY)
     # Template content is heavy by default, including instructions
     # and configuration values; only the listed explanatory file is
     # light, and Markdown is never light by extension alone.
@@ -511,6 +526,24 @@ def self_test():
     expect_entries([("M", "docs/guide.md", None)], NEEDS_REVIEW, truncated=True)
     expect_entries([("M", "brand-new-top-level/file.txt", None)], NEEDS_REVIEW)
     expect_entries([("M", "template/README.md.jinja", None)], LIGHT)
+
+    # A rename/copy record without exactly three fields is a
+    # malformed change list: it is rejected so the caller asks for
+    # review instead of classifying a guessed single path.
+    for bad in ("R100\tdocs/guide.md", "C075\tdocs/guide.md", "R100\ta\tb\tc"):
+        try:
+            parse_change_list(bad)
+        except ValueError:
+            print(f"ok   malformed record rejected: {bad!r}")
+        else:
+            failures += 1
+            print(f"FAIL malformed record accepted: {bad!r}")
+    parsed = parse_change_list("R100\told.md\tnew.md")
+    if parsed != [("R", "new.md", "old.md")]:
+        failures += 1
+        print(f"FAIL rename record parse: {parsed}")
+    else:
+        print("ok   rename record parses with both paths")
 
     # Dual-placement warnings need the tracked set.
     tracked = {
@@ -593,7 +626,7 @@ def main(argv=None):
         try:
             with open(args.files, encoding="utf-8") as handle:
                 entries = parse_change_list(handle.read())
-        except OSError:
+        except (OSError, ValueError):
             print("classification=needs_review")
             return 1
         summary = summarize(classifier, entries, truncated=args.truncated)

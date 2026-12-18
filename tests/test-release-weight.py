@@ -127,5 +127,29 @@ class ConfigurationCheckTests(unittest.TestCase):
         )
 
 
+class ReviewFindingRegressionTests(unittest.TestCase):
+    """The two findings from the PR #190 review stay fixed."""
+
+    def test_process_runtime_change_is_heavy(self):
+        # validate-copier-update.py loads
+        # scripts/project_workflow/process_runtime.py at runtime, so
+        # a change to that file alone reaches the generation flow and
+        # is heavy through generation_extra_heavy.
+        classifier, _config = real_classifier()
+        entries = rw.parse_change_list(
+            "M\tscripts/project_workflow/process_runtime.py"
+        )
+        summary = rw.summarize(classifier, entries)
+        self.assertEqual(rw.HEAVY, summary["classification"])
+
+    def test_malformed_rename_record_is_rejected(self):
+        # A rename record with fewer than three fields is an
+        # incomplete change list, not a single-path change.
+        with self.assertRaises(ValueError):
+            rw.parse_change_list("R100\tdocs/guide.md")
+        with self.assertRaises(ValueError):
+            rw.parse_change_list("C075\tdocs/guide.md")
+
+
 if __name__ == "__main__":
     unittest.main()
