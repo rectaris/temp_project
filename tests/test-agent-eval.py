@@ -2106,6 +2106,18 @@ class RolloutHarvestTest(unittest.TestCase):
         os.symlink(outside, sessions)
         self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
 
+    def test_missing_effort_field_yields_none(self) -> None:
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [{"type": "turn_context", "payload": {"model": "gpt-x"}}],
+        )
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+    def test_excessively_nested_line_yields_none(self) -> None:
+        path = self.sessions / "rollout-a.jsonl"
+        path.write_text("[" * 10000 + "]" * 10000 + "\n", encoding="utf-8")
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
     def test_malformed_line_after_a_valid_context_yields_none(self) -> None:
         path = self.sessions / "rollout-a.jsonl"
         path.write_text(

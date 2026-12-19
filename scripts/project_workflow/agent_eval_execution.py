@@ -659,18 +659,23 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
         for line in blob.splitlines():
             try:
                 record = json.loads(line)
-            except ValueError:
-                # A malformed or truncated record may carry settings the
-                # readable ones do not, so the harvest as a whole is
-                # incomplete evidence and confirms nothing.
+            except (ValueError, RecursionError):
+                # A malformed, truncated or excessively nested record may
+                # carry settings the readable ones do not, so the harvest
+                # as a whole is incomplete evidence and confirms nothing.
                 return None
             if not isinstance(record, dict) or record.get("type") != "turn_context":
                 continue
             payload = record.get("payload")
             if not isinstance(payload, dict):
                 return None
-            model = payload.get("model")
-            effort = payload.get("effort")
+            # Both fields must be present: an absent effort is a changed
+            # record shape, not a recorded null, and reading it as null
+            # would claim the CLI reported reasoning as unsupported.
+            if "model" not in payload or "effort" not in payload:
+                return None
+            model = payload["model"]
+            effort = payload["effort"]
             if model is not None and not isinstance(model, str):
                 return None
             if effort is not None and not isinstance(effort, str):
