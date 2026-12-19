@@ -2127,6 +2127,35 @@ class RolloutHarvestTest(unittest.TestCase):
         )
         self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
 
+    def test_rollout_file_limit_stops_discovery(self) -> None:
+        for name in ("rollout-a.jsonl", "rollout-b.jsonl", "rollout-c.jsonl"):
+            self.write_rollout(
+                name,
+                [{"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}}],
+            )
+        with unittest.mock.patch.object(self.execution, "MAX_ROLLOUT_FILES", 2):
+            self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+    def test_rollout_entry_limit_counts_nonmatching_entries(self) -> None:
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [{"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}}],
+        )
+        for index in range(5):
+            (self.sessions / f"note-{index}.txt").write_text("x", encoding="utf-8")
+        with unittest.mock.patch.object(self.execution, "MAX_ROLLOUT_ENTRIES", 4):
+            self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+    def test_rollout_depth_limit_stops_discovery(self) -> None:
+        nested = self.sessions / "deep" / "deeper"
+        nested.mkdir(parents=True)
+        (nested / "rollout-a.jsonl").write_text(
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}}) + "\n",
+            encoding="utf-8",
+        )
+        with unittest.mock.patch.object(self.execution, "MAX_ROLLOUT_DEPTH", 1):
+            self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
 
 class ProxyEnvironmentTest(unittest.TestCase):
     def test_userinfo_is_removed_and_the_route_is_kept(self) -> None:
