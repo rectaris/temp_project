@@ -1429,6 +1429,16 @@ if BEHAVIOR.get("deep_locked"):
     open("locked/kept.txt", "w").write("kept")
     os.chmod("locked", 0)
     os.chdir(here)
+if BEHAVIOR.get("rollout"):
+    rollout = BEHAVIOR["rollout"]
+    sessions = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "12", "19")
+    os.makedirs(sessions, exist_ok=True)
+    lines = rollout.get("lines")
+    if lines is None:
+        lines = [json.dumps({"type": "turn_context", "payload": {"turn_id": "fake-turn", "model": rollout.get("model"), "effort": rollout.get("effort")}})]
+    with open(os.path.join(sessions, "rollout-fake.jsonl"), "w") as handle:
+        for line in lines:
+            handle.write(line + "\n")
 if BEHAVIOR.get("auth_rewrite"):
     auth_path = os.path.join(os.environ["CODEX_HOME"], "auth.json")
     with open(auth_path, "w") as handle:
@@ -1880,6 +1890,43 @@ class RunTelemetryTest(RunFixture):
         for field in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions"):
             self.assertEqual(telemetry[field], {"status": "not_observed"})
 
+    def test_rollout_turn_context_supplies_model_and_reasoning(self) -> None:
+        self.assert_runs(self.fake(mode="complete", rollout={"model": "gpt-rollout", "effort": "high"}))
+        record = self.execution("run-001")
+        telemetry = record["telemetry"]
+        self.assertEqual(
+            telemetry["observed_model"],
+            {"status": "observed", "value": "gpt-rollout", "source": "codex rollout turn_context (CLI-resolved settings)"},
+        )
+        self.assertEqual(
+            telemetry["observed_reasoning_settings"],
+            {
+                "status": "observed",
+                "supported": True,
+                "effort": "high",
+                "source": "codex rollout turn_context (CLI-resolved settings)",
+            },
+        )
+        # The launch leaves a session so the rollout exists to harvest.
+        self.assertNotIn("--ephemeral", record["command"]["argv"])
+
+    def test_conflicting_rollout_stays_not_observed(self) -> None:
+        lines = [
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-one", "effort": "low"}}),
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-two", "effort": "low"}}),
+        ]
+        self.assert_runs(self.fake(mode="complete", rollout={"lines": lines}))
+        telemetry = self.execution("run-001")["telemetry"]
+        self.assertEqual(telemetry["observed_model"], {"status": "not_observed"})
+        self.assertEqual(telemetry["observed_reasoning_settings"], {"status": "not_observed"})
+
+    def test_misshapen_rollout_stays_not_observed(self) -> None:
+        lines = [json.dumps({"type": "turn_context", "payload": "not-an-object"})]
+        self.assert_runs(self.fake(mode="complete", rollout={"lines": lines}))
+        telemetry = self.execution("run-001")["telemetry"]
+        self.assertEqual(telemetry["observed_model"], {"status": "not_observed"})
+        self.assertEqual(telemetry["observed_reasoning_settings"], {"status": "not_observed"})
+
     def test_missing_usage_and_model_stay_not_observed(self) -> None:
         self.assert_runs(self.fake(mode="no_usage"))
         telemetry = self.execution("run-001")["telemetry"]
@@ -1982,6 +2029,70 @@ class RunIsolationTest(RunFixture):
         for run in self.matrix():
             variables = set(self.execution(run["run_id"])["environment"]["variables"])
             self.assertNotIn("https_proxy", variables)
+
+
+class RolloutHarvestTest(unittest.TestCase):
+    """The rollout harvest reads only the staged CODEX_HOME of one run."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from project_workflow import agent_eval_execution as execution
+
+        self.execution = execution
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.scratch = Path(self.temporary.name) / "scratch"
+        sessions = self.scratch / "codex-home" / "sessions" / "2026" / "12" / "19"
+        sessions.mkdir(parents=True)
+        self.sessions = sessions
+        auth = json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fake-access-token"}}).encode()
+        self.redactor = execution.Redactor(auth)
+
+    def write_rollout(self, name: str, lines: list) -> None:
+        path = self.sessions / name
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+    def test_single_turn_context_is_harvested(self) -> None:
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [
+                {"type": "session_meta", "payload": {"id": "s"}},
+                {"type": "turn_context", "payload": {"turn_id": "t", "model": "gpt-x", "effort": "low"}},
+            ],
+        )
+        self.assertEqual(
+            self.execution.harvest_rollout_settings(self.scratch, self.redactor),
+            {"model": "gpt-x", "effort": "low"},
+        )
+
+    def test_no_rollout_and_conflicts_yield_none(self) -> None:
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [{"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}}],
+        )
+        self.write_rollout(
+            "rollout-b.jsonl",
+            [{"type": "turn_context", "payload": {"model": "gpt-y", "effort": "low"}}],
+        )
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+    def test_changed_turn_context_shape_yields_none(self) -> None:
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [{"type": "turn_context", "payload": {"model": 7, "effort": "low"}}],
+        )
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+    def test_symlinked_rollout_is_not_followed(self) -> None:
+        outside = Path(self.temporary.name) / "outside.jsonl"
+        outside.write_text(
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}}) + "\n",
+            encoding="utf-8",
+        )
+        os.symlink(outside, self.sessions / "rollout-link.jsonl")
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
 
 
 class ProxyEnvironmentTest(unittest.TestCase):
@@ -2737,6 +2848,18 @@ class VerifyFixture(RunFixture):
 
 
 class VerifyAcceptanceTest(VerifyFixture):
+    def test_observation_carries_rollout_model_and_reasoning(self) -> None:
+        self.run_and_verify(
+            self.fake(mode="complete", fixes=ALL_FIXES, rollout={"model": "gpt-5.6-terra", "effort": "medium"})
+        )
+        observation = self.observation("run-001")
+        self.assertEqual(observation["observed_model"]["status"], "observed")
+        self.assertEqual(observation["observed_model"]["identity"], "gpt-5.6-terra")
+        self.assertEqual(
+            observation["observed_reasoning_settings"],
+            {"status": "observed", "supported": True, "effort": "medium"},
+        )
+
     def test_a_shared_network_run_with_forwarded_proxy_settings_verifies(self) -> None:
         resolved = self.resolve()
         self.assertEqual(resolved.returncode, 0, resolved.stderr)
@@ -4594,6 +4717,7 @@ def build_suite() -> unittest.TestSuite:
         ReviewerTraceRuntimeTest,
         OpenCodeEvaluationTest,
         ProxyEnvironmentTest,
+        RolloutHarvestTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
