@@ -94,9 +94,13 @@ NOT_OBSERVED = {"status": "not_observed"}
 ROLLOUT_SOURCE = "codex rollout turn_context (CLI-resolved settings)"
 # Bounds on harvesting the rollout before the scratch is removed. One run
 # writes one session, but a hostile or malfunctioning CLI could write many
-# files or very large ones, so the harvest is capped like every other read.
+# files or very large ones, so the harvest is capped like every other read:
+# discovery stops at the file bound, and the walk itself is bounded in
+# entries and depth.
 MAX_ROLLOUT_FILES = 64
 MAX_ROLLOUT_BYTES = 32 * 1024 * 1024
+MAX_ROLLOUT_ENTRIES = 4096
+MAX_ROLLOUT_DEPTH = 8
 
 # Credential shapes redacted from events and stderr in addition to the staged
 # auth.json values. They recognize known shapes, not every secret.
@@ -553,63 +557,113 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
     """Return the one CLI-resolved model and effort the run's rollouts record.
 
     The rollout files under the staged CODEX_HOME are read before the
-    scratch is removed, without following links. Every turn_context entry
-    must carry the same model and effort; no rollout, an unreadable or
-    malformed record, a turn_context whose shape has changed, or entries
-    that disagree yield None, which telemetry records as not_observed.
-    Values pass the same reporting screen as event values, so a value
-    holding a staged credential or a known credential shape is never
-    reported; the rollout itself is never retained.
+    scratch is removed. The directory chain is opened relative to verified
+    descriptors with O_NOFOLLOW, as read_staged_auth does, so a link the
+    evaluated process planted in any component cannot redirect the read
+    outside the scratch. Every turn_context entry must carry the same
+    model and effort; no rollout, an unreadable or malformed record, a
+    turn_context whose shape has changed, or entries that disagree yield
+    None, which telemetry records as not_observed. Values pass the same
+    reporting screen as event values, so a value holding a staged
+    credential or a known credential shape is never reported; the rollout
+    itself is never retained.
     """
 
-    sessions = scratch / "codex-home" / "sessions"
-    files: list[Path] = []
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
     try:
-        pending = [sessions]
-        while pending:
-            directory = pending.pop()
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(Path(entry.path))
-                    elif (
-                        entry.is_file(follow_symlinks=False)
-                        and entry.name.startswith("rollout-")
-                        and entry.name.endswith(".jsonl")
-                    ):
-                        files.append(Path(entry.path))
+        scratch_fd = os.open(scratch, directory_flags)
+        try:
+            codex_home_fd = os.open("codex-home", directory_flags, dir_fd=scratch_fd)
+        finally:
+            os.close(scratch_fd)
+        try:
+            sessions_fd = os.open("sessions", directory_flags, dir_fd=codex_home_fd)
+        finally:
+            os.close(codex_home_fd)
     except OSError:
         return None
-    if not files or len(files) > MAX_ROLLOUT_FILES:
+    blobs: list[bytes] = []
+    state = {"entries": 0, "bytes": 0, "overflow": False}
+
+    def visit(directory_fd: int, depth: int) -> None:
+        if state["overflow"]:
+            return
+        try:
+            names = os.listdir(directory_fd)
+        except OSError:
+            state["overflow"] = True
+            return
+        for name in names:
+            if state["overflow"]:
+                return
+            state["entries"] += 1
+            if state["entries"] > MAX_ROLLOUT_ENTRIES:
+                state["overflow"] = True
+                return
+            try:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except OSError:
+                state["overflow"] = True
+                return
+            if stat.S_ISDIR(info.st_mode):
+                if depth >= MAX_ROLLOUT_DEPTH:
+                    state["overflow"] = True
+                    return
+                try:
+                    child_fd = os.open(name, directory_flags, dir_fd=directory_fd)
+                except OSError:
+                    state["overflow"] = True
+                    return
+                try:
+                    visit(child_fd, depth + 1)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(info.st_mode) and name.startswith("rollout-") and name.endswith(".jsonl"):
+                if len(blobs) >= MAX_ROLLOUT_FILES:
+                    state["overflow"] = True
+                    return
+                try:
+                    file_fd = os.open(name, file_flags, dir_fd=directory_fd)
+                except OSError:
+                    state["overflow"] = True
+                    return
+                try:
+                    if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                        state["overflow"] = True
+                        return
+                    chunks = []
+                    while True:
+                        chunk = os.read(file_fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        state["bytes"] += len(chunk)
+                        if state["bytes"] > MAX_ROLLOUT_BYTES:
+                            state["overflow"] = True
+                            return
+                        chunks.append(chunk)
+                finally:
+                    os.close(file_fd)
+                blobs.append(b"".join(chunks))
+            # Links, special files and non-rollout files are not evidence
+            # and are never followed or read.
+
+    try:
+        visit(sessions_fd, 0)
+    finally:
+        os.close(sessions_fd)
+    if state["overflow"] or not blobs:
         return None
     pairs: set[tuple[str | None, str | None]] = set()
-    total = 0
-    for path in files:
-        try:
-            descriptor = os.open(
-                path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
-            )
-        except OSError:
-            return None
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                return None
-            chunks = []
-            while True:
-                chunk = os.read(descriptor, 1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_ROLLOUT_BYTES:
-                    return None
-                chunks.append(chunk)
-        finally:
-            os.close(descriptor)
-        for line in b"".join(chunks).splitlines():
+    for blob in blobs:
+        for line in blob.splitlines():
             try:
                 record = json.loads(line)
             except ValueError:
-                continue
+                # A malformed or truncated record may carry settings the
+                # readable ones do not, so the harvest as a whole is
+                # incomplete evidence and confirms nothing.
+                return None
             if not isinstance(record, dict) or record.get("type") != "turn_context":
                 continue
             payload = record.get("payload")

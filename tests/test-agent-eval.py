@@ -2094,6 +2094,27 @@ class RolloutHarvestTest(unittest.TestCase):
         os.symlink(outside, self.sessions / "rollout-link.jsonl")
         self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
 
+    def test_symlinked_sessions_directory_is_not_followed(self) -> None:
+        outside = Path(self.temporary.name) / "outside-sessions"
+        outside.mkdir()
+        (outside / "rollout-a.jsonl").write_text(
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}}) + "\n",
+            encoding="utf-8",
+        )
+        sessions = self.scratch / "codex-home" / "sessions"
+        shutil.rmtree(sessions)
+        os.symlink(outside, sessions)
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+    def test_malformed_line_after_a_valid_context_yields_none(self) -> None:
+        path = self.sessions / "rollout-a.jsonl"
+        path.write_text(
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}})
+            + "\n{\"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-y\"",
+            encoding="utf-8",
+        )
+        self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
 
 class ProxyEnvironmentTest(unittest.TestCase):
     def test_userinfo_is_removed_and_the_route_is_kept(self) -> None:
