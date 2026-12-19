@@ -1,5 +1,10 @@
 # role-axes-measurement stage 0: eval environment repair and measurement preparation
 
+- Issue: [#183](https://github.com/rectaris/temp_project/issues/183)
+- プルリクエスト: [#184](https://github.com/rectaris/temp_project/pull/184), [#185](https://github.com/rectaris/temp_project/pull/185), [#186](https://github.com/rectaris/temp_project/pull/186)
+- 完了日: 2026-12-18
+- 結果: 完了
+
 Stage: role-axes-measurement stage 0
 Dates: 2026-12-18 .. 2026-12-18
 Pull requests: #184, #185, #186
