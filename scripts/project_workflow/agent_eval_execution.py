@@ -1467,8 +1467,11 @@ def observe_reviewer_trace(
             if "item" in row or (isinstance(kind, str) and kind.startswith("item.")):
                 trace["command_event_count"] = None
             continue
-        if item.get("type") not in ("agent_message", "command_execution", "reasoning"):
-            trace["command_event_count"] = None
+        # Item types outside the known set do not invalidate the count: the
+        # count enumerates command_execution item events only, and the CLI
+        # wraps each command in tool_call items of its own. The count stays
+        # unestablishable only when the stream itself cannot be parsed (a
+        # malformed line, or an item row whose item is not an object).
         if kind == "item.completed" and item.get("type") == "agent_message":
             result = None
             text = item.get("text")

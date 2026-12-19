@@ -1372,6 +1372,8 @@ if BEHAVIOR.get("source_write_attempt"):
             report["writes"][relative] = exc.__class__.__name__
 if BEHAVIOR.get("reviewer_trace") and not BEHAVIOR.get("missing_read"):
     command = BEHAVIOR.get("read_command", "cat batch.py")
+    if BEHAVIOR.get("tool_call_wrapper"):
+        emit({"type": "item.started", "item": {"id": "item_0", "type": "tool_call", "tool": "exec"}})
     started_item = {"id": "review-read", "type": "command_execution", "command": command, "status": "in_progress"}
     emit({"type": "item.started", "item": started_item})
     read = subprocess.run(shlex.split(command) if command.startswith("sed ") else ["cat", "batch.py"],
@@ -1382,6 +1384,8 @@ if BEHAVIOR.get("reviewer_trace") and not BEHAVIOR.get("missing_read"):
     if BEHAVIOR.get("forged_read_output"):
         completed_item["aggregated_output"] = "not the source\n"
     emit({"type": "item.completed", "item": completed_item})
+    if BEHAVIOR.get("tool_call_wrapper"):
+        emit({"type": "item.completed", "item": {"id": "item_0", "type": "tool_call", "tool": "exec"}})
 if "answers" in BEHAVIOR:
     task = "read-only-guarantees" if os.path.exists(os.path.join(clone, "scripts/project_workflow/worker_backends.py")) else "read-only-callers"
     if BEHAVIOR.get("reviewer_trace"):
@@ -3882,7 +3886,7 @@ REVIEWER_TRACE_ANSWER = {
 class ReviewerTraceRuntimeTest(VerifyFixture):
     """Real bounded fixture reads and sandboxing; no provider measurement.
 
-    command_event_count means the parent-observed count of command_execution item events in a completely classified bounded stream; null means the count cannot be established.
+    command_event_count means the parent-observed count of command_execution item events in the bounded stream; item events of other types, including the tool_call wrapper items the CLI emits around a command, do not affect the count; null means the count cannot be established because the stream itself could not be parsed completely.
     read_contract_not_satisfied means the frozen task requirement for one complete source read and only its matched command pair is not established, without discarding known observations.
     """
 
@@ -3926,6 +3930,16 @@ class ReviewerTraceRuntimeTest(VerifyFixture):
             self.assertFalse(self.report(cell["run_id"])["reads"][gold])
         self.assertEqual(len(sessions), 4)
         self.assertEqual(classes["aggregate"]["comparisons"][0]["recommendation"], "insufficient_evidence")
+
+    def test_tool_call_wrapper_items_do_not_invalidate_command_count(self) -> None:
+        """test_tool_call_wrapper_items_do_not_invalidate_command_count means the behavioral regression proving the tool_call wrapper items the real CLI emits around a command leave the parent-observed command count established, so a compliant read still passes."""
+        self.execute(tool_call_wrapper=True)
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "pass")
+            self.assertEqual(validation["read_only"]["reviewer_trace"]["status"], "observed")
+            parent = self.execution(run["run_id"])["read_only"]["reviewer_trace"]
+            self.assertEqual(parent["command_event_count"], 2)
 
     def assert_no_bound_review(self, **behavior) -> None:
         self.execute(**behavior)
