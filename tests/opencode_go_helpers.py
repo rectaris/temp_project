@@ -499,13 +499,17 @@ class API(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return
-        if self.path == "/api/info":
-            self.send({"version": "2.0.15"})
+        if self.path == "/api/health":
+            if BEHAVIOR == "missing_health_route":
+                self.send(status=404)
+            else:
+                self.send({"healthy": True, "version": "2.0.15", "pid": 4242})
         elif self.path == "/api/event":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             self.wfile.write(b'data: {"id":"evt_connected","type":"server.connected","data":{}}\n\n')
+            self.wfile.write(b'data: {"id":"evt_catalog","type":"catalog.updated","data":{}}\n\n')
             self.wfile.flush()
             while True:
                 raw = EVENTS.get()
@@ -534,7 +538,10 @@ class API(http.server.BaseHTTPRequestHandler):
             self.send({"data": {"id": item["id"], "sessionID": SESSION, "type": "user",
                                 "delivery": "steer", "payload": {"text": item["text"]}}})
             threading.Thread(target=generate, args=(item,), daemon=True).start()
-        elif self.path == "/api/experimental/session/" + SESSION + "/wait":
+        elif self.path == "/api/session/" + SESSION + "/wait":
+            if BEHAVIOR == "missing_wait_route":
+                self.send(status=404)
+                return
             DONE.wait(60)
             self.send(status=204)
         else:
@@ -1077,6 +1084,48 @@ class OpenCodeGoConfigurationTests(unittest.TestCase):
             ("XDG_CONFIG_HOME", f"{OGB.SANDBOX_HOME}/.config"),
         ):
             self.assertIn(value, argv[argv.index(name) + 1 : argv.index(name) + 2])
+
+
+    def test_the_fake_cli_serves_the_installed_servers_route_shape(self) -> None:
+        # Pin the fake server to the routes the installed OpenCode 2 server
+        # actually serves, so the sandbox cases cannot pass against routes
+        # only the fake has: health lives at /api/health, and neither
+        # /api/info nor /api/experimental/session/<id>/wait exists there.
+        import base64
+        import http.client
+        import urllib.parse
+
+        with tempfile.TemporaryDirectory() as temporary:
+            cli = write_fake_cli(Path(temporary) / "opencode", "answer")
+            environment = {**os.environ, "OPENCODE_PASSWORD": "fixture-password"}
+            process = subprocess.Popen(
+                [sys.executable, str(cli), "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"],
+                env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                url = json.loads(process.stdout.readline())["url"]
+                port = urllib.parse.urlsplit(url).port
+                authorization = "Basic " + base64.b64encode(b"opencode:fixture-password").decode()
+
+                def probe(method: str, path: str) -> tuple[int, bytes]:
+                    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    try:
+                        connection.request(method, path, headers={"Authorization": authorization})
+                        response = connection.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        connection.close()
+
+                status, raw = probe("GET", "/api/health")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw), {"healthy": True, "version": "2.0.15", "pid": 4242})
+                self.assertEqual(probe("GET", "/api/info")[0], 404)
+                self.assertEqual(probe("POST", "/api/experimental/session/ses_fixture/wait")[0], 404)
+            finally:
+                process.stdin.close()
+                process.wait(timeout=10)
+                process.stdout.close()
+                process.stderr.close()
 
 
 class OpenCodeGoSandboxTests(RepositoryFixture):
@@ -1646,6 +1695,20 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         evidence = self.run_backend("error_then_wait", deadline=10)
         self.assertEqual(evidence["failure"]["code"], "error_event")
         self.assertEqual(self.upstream.count, 1)
+
+    def test_a_server_missing_a_native_route_the_driver_needs_fails_as_an_error_event(self) -> None:
+        # The fake server mirrors the installed server's routes: health is
+        # served at /api/health and the wait at /api/session/<id>/wait. A
+        # server that lacks either route must stop the run with one bounded
+        # refusal, never a hang or a fallback. The ordinary "answer" case
+        # above proves the driver completes against this same route shape.
+        for behavior in ("missing_health_route", "missing_wait_route"):
+            with self.subTest(behavior=behavior):
+                self.upstream.requests.clear()
+                evidence = self.run_backend(behavior, deadline=30)
+                self.assertEqual(evidence["status"], "failed")
+                self.assertEqual(evidence["failure"]["code"], "error_event", evidence["failure"])
+                self.assertEqual(evidence["findings"], [])
 
     def test_a_published_feed_failure_stops_supervision_before_the_deadline(self) -> None:
         backend = self.backend("answer")
