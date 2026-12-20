@@ -136,7 +136,7 @@ TELEMETRY_KEYS = {
     "human_interventions",
 }
 # Run observes none of these, so a record claiming one contradicts run.
-NEVER_OBSERVED_BY_RUN = ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions")
+NEVER_OBSERVED_BY_RUN = ("instruction_loading", "billed_cost", "human_interventions")
 # The reasons classify_outcome gives each outcome.
 OUTCOME_REASONS = {
     "completed": {"turn_completed"},
@@ -342,14 +342,14 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
         or not is_duration(value)
     ):
         raise VerificationError(f"{label} has no observed elapsed seconds")
-    for key, source in (("observed_model", "events"), ("observed_runtime", "codex --version")):
+    for key, sources in (("observed_model", ("events", execution.ROLLOUT_SOURCE)), ("observed_runtime", ("codex --version",))):
         item = telemetry[key]
         if item == execution.NOT_OBSERVED:
             continue
         if (
             set(item) != {"status", "value", "source"}
             or item["status"] != "observed"
-            or item["source"] != source
+            or item["source"] not in sources
             or not isinstance(item["value"], str)
             or not execution.OBSERVED_TEXT.fullmatch(item["value"])
             # Run never records a value holding its redaction marker or a
@@ -358,6 +358,26 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
             or any(pattern.search(item["value"].encode("utf-8")) for _, pattern in execution.CREDENTIAL_PATTERNS)
         ):
             raise VerificationError(f"{label} telemetry {key} is not a value run records")
+    reasoning = telemetry["observed_reasoning_settings"]
+    if reasoning != execution.NOT_OBSERVED:
+        effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
+        if (
+            not isinstance(reasoning, dict)
+            or set(reasoning) != {"status", "supported", "effort", "source"}
+            or reasoning["status"] != "observed"
+            or reasoning["source"] != execution.ROLLOUT_SOURCE
+            or type(reasoning["supported"]) is not bool
+            # A supported effort is a reportable identifier screened like
+            # every other observed value; an unsupported one is null.
+            or (reasoning["supported"] and not (
+                isinstance(effort, str)
+                and execution.OBSERVED_TEXT.fullmatch(effort)
+                and execution.REDACTION_MARKER not in effort.encode("utf-8")
+                and not any(pattern.search(effort.encode("utf-8")) for _, pattern in execution.CREDENTIAL_PATTERNS)
+            ))
+            or (not reasoning["supported"] and effort is not None)
+        ):
+            raise VerificationError(f"{label} telemetry observed_reasoning_settings is not a value run records")
     for key in NEVER_OBSERVED_BY_RUN:
         if telemetry[key] != execution.NOT_OBSERVED:
             raise VerificationError(f"{label} telemetry {key} claims a value run never observes")
@@ -392,7 +412,11 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
     counted = [telemetry[key]["value"] for key in ("agent_message_count", "command_count") if telemetry[key] != execution.NOT_OBSERVED]
     if sum(counted) > event_count:
         raise VerificationError(f"{label} telemetry counts more messages and commands than events")
-    if telemetry["observed_model"] != execution.NOT_OBSERVED and event_count == 0:
+    if (
+        telemetry["observed_model"] != execution.NOT_OBSERVED
+        and telemetry["observed_model"].get("source") == "events"
+        and event_count == 0
+    ):
         raise VerificationError(f"{label} telemetry names a model without any event")
 
 
@@ -1337,6 +1361,7 @@ def build_observation(
         evidence = evidence | {"answer": record["artifacts"]["answer"]["digest"]}
     telemetry = record["telemetry"]
     model = telemetry.get("observed_model", {})
+    reasoning = telemetry.get("observed_reasoning_settings", {})
     runtime = telemetry.get("observed_runtime", {})
     observation = {
         "schema_version": OBSERVATION_SCHEMA_VERSION,
@@ -1356,7 +1381,11 @@ def build_observation(
             if model.get("status") == "observed"
             else not_observed(("identity", "resolved_snapshot"))
         ),
-        "observed_reasoning_settings": not_observed(("supported", "effort")),
+        "observed_reasoning_settings": (
+            {"status": "observed", "supported": reasoning["supported"], "effort": reasoning["effort"]}
+            if reasoning.get("status") == "observed"
+            else not_observed(("supported", "effort"))
+        ),
         # The reported version line is the whole observed runtime and no
         # other tool version is observed. Its leading name is the harness
         # CLI name when the line carries one (the Codex CLI reports

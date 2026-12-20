@@ -85,6 +85,23 @@ OUTCOMES = ("completed", "failed", "timed_out", "model_unavailable")
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 NOT_OBSERVED = {"status": "not_observed"}
 
+# The session rollout is the one place the current Codex CLI reports the
+# model and reasoning effort of a run: its turn_context entries are written
+# by the CLI itself at the start of a turn and carry the settings the CLI
+# resolved for that turn. Whether the provider actually applied those
+# values cannot be told from client-side records, so the source names
+# exactly what the values are and nothing more.
+ROLLOUT_SOURCE = "codex rollout turn_context (CLI-resolved settings)"
+# Bounds on harvesting the rollout before the scratch is removed. One run
+# writes one session, but a hostile or malfunctioning CLI could write many
+# files or very large ones, so the harvest is capped like every other read:
+# discovery stops at the file bound, and the walk itself is bounded in
+# entries and depth.
+MAX_ROLLOUT_FILES = 64
+MAX_ROLLOUT_BYTES = 32 * 1024 * 1024
+MAX_ROLLOUT_ENTRIES = 4096
+MAX_ROLLOUT_DEPTH = 8
+
 # Credential shapes redacted from events and stderr in addition to the staged
 # auth.json values. They recognize known shapes, not every secret.
 # Each token shape starts at a word boundary, so ordinary hyphenated words
@@ -536,12 +553,153 @@ def observed_text(value: Any, redactor: Redactor) -> str | None:
     return value
 
 
+def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any] | None:
+    """Return the one CLI-resolved model and effort the run's rollouts record.
+
+    The rollout files under the staged CODEX_HOME are read before the
+    scratch is removed. The directory chain is opened relative to verified
+    descriptors with O_NOFOLLOW, as read_staged_auth does, so a link the
+    evaluated process planted in any component cannot redirect the read
+    outside the scratch. Every turn_context entry must carry the same
+    model and effort; no rollout, an unreadable or malformed record, a
+    turn_context whose shape has changed, or entries that disagree yield
+    None, which telemetry records as not_observed. Values pass the same
+    reporting screen as event values, so a value holding a staged
+    credential or a known credential shape is never reported; the rollout
+    itself is never retained.
+    """
+
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        scratch_fd = os.open(scratch, directory_flags)
+        try:
+            codex_home_fd = os.open("codex-home", directory_flags, dir_fd=scratch_fd)
+        finally:
+            os.close(scratch_fd)
+        try:
+            sessions_fd = os.open("sessions", directory_flags, dir_fd=codex_home_fd)
+        finally:
+            os.close(codex_home_fd)
+    except OSError:
+        return None
+    blobs: list[bytes] = []
+    state = {"entries": 0, "bytes": 0, "overflow": False}
+
+    def visit(directory_fd: int, depth: int) -> None:
+        if state["overflow"]:
+            return
+        try:
+            names = os.listdir(directory_fd)
+        except OSError:
+            state["overflow"] = True
+            return
+        for name in names:
+            if state["overflow"]:
+                return
+            state["entries"] += 1
+            if state["entries"] > MAX_ROLLOUT_ENTRIES:
+                state["overflow"] = True
+                return
+            try:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except OSError:
+                state["overflow"] = True
+                return
+            if stat.S_ISDIR(info.st_mode):
+                if depth >= MAX_ROLLOUT_DEPTH:
+                    state["overflow"] = True
+                    return
+                try:
+                    child_fd = os.open(name, directory_flags, dir_fd=directory_fd)
+                except OSError:
+                    state["overflow"] = True
+                    return
+                try:
+                    visit(child_fd, depth + 1)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(info.st_mode) and name.startswith("rollout-") and name.endswith(".jsonl"):
+                if len(blobs) >= MAX_ROLLOUT_FILES:
+                    state["overflow"] = True
+                    return
+                try:
+                    file_fd = os.open(name, file_flags, dir_fd=directory_fd)
+                except OSError:
+                    state["overflow"] = True
+                    return
+                try:
+                    if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                        state["overflow"] = True
+                        return
+                    chunks = []
+                    while True:
+                        chunk = os.read(file_fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        state["bytes"] += len(chunk)
+                        if state["bytes"] > MAX_ROLLOUT_BYTES:
+                            state["overflow"] = True
+                            return
+                        chunks.append(chunk)
+                finally:
+                    os.close(file_fd)
+                blobs.append(b"".join(chunks))
+            # Links, special files and non-rollout files are not evidence
+            # and are never followed or read.
+
+    try:
+        visit(sessions_fd, 0)
+    finally:
+        os.close(sessions_fd)
+    if state["overflow"] or not blobs:
+        return None
+    pairs: set[tuple[str | None, str | None]] = set()
+    for blob in blobs:
+        for line in blob.splitlines():
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                # A malformed, truncated or excessively nested record may
+                # carry settings the readable ones do not, so the harvest
+                # as a whole is incomplete evidence and confirms nothing.
+                return None
+            if not isinstance(record, dict) or record.get("type") != "turn_context":
+                continue
+            payload = record.get("payload")
+            if not isinstance(payload, dict):
+                return None
+            # Both fields must be present: an absent effort is a changed
+            # record shape, not a recorded null, and reading it as null
+            # would claim the CLI reported reasoning as unsupported.
+            if "model" not in payload or "effort" not in payload:
+                return None
+            model = payload["model"]
+            effort = payload["effort"]
+            if model is not None and not isinstance(model, str):
+                return None
+            if effort is not None and not isinstance(effort, str):
+                return None
+            pairs.add((model, effort))
+    if len(pairs) != 1:
+        return None
+    model, effort = next(iter(pairs))
+    if model is None:
+        return None
+    screened_model = observed_text(model, redactor)
+    screened_effort = observed_text(effort, redactor) if effort is not None else None
+    if screened_model is None or (effort is not None and screened_effort is None):
+        return None
+    return {"model": screened_model, "effort": screened_effort}
+
+
 def telemetry(
     result: dict[str, Any],
     events: list[dict[str, Any]],
     malformed: int,
     cli_version: str | None,
     redactor: Redactor,
+    rollout: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Keep only values the run observed; everything else is not_observed."""
 
@@ -582,9 +740,26 @@ def telemetry(
         model = event.get("model")
         if model is not None:
             models.add(observed_text(model, redactor))
+    # The rollout is the primary source: it is the CLI's own record of the
+    # settings it resolved. Event values remain a fallback for a CLI whose
+    # events carry a model, which the current CLI's events do not.
     observed_model = (
-        {"status": "observed", "value": next(iter(models)), "source": "events"}
-        if len(models) == 1 and None not in models
+        {"status": "observed", "value": rollout["model"], "source": ROLLOUT_SOURCE}
+        if rollout is not None
+        else (
+            {"status": "observed", "value": next(iter(models)), "source": "events"}
+            if len(models) == 1 and None not in models
+            else dict(NOT_OBSERVED)
+        )
+    )
+    observed_reasoning_settings = (
+        {
+            "status": "observed",
+            "supported": rollout["effort"] is not None,
+            "effort": rollout["effort"],
+            "source": ROLLOUT_SOURCE,
+        }
+        if rollout is not None
         else dict(NOT_OBSERVED)
     )
     return {
@@ -604,7 +779,7 @@ def telemetry(
             if cli_version is not None
             else dict(NOT_OBSERVED)
         ),
-        "observed_reasoning_settings": dict(NOT_OBSERVED),
+        "observed_reasoning_settings": observed_reasoning_settings,
         "instruction_loading": dict(NOT_OBSERVED),
         "billed_cost": dict(NOT_OBSERVED),
         "human_interventions": dict(NOT_OBSERVED),
@@ -1605,6 +1780,9 @@ def execute_run(
         if resource_scope is not None:
             resource_observation = resource_scope.finish()
         credential_changed = redactor.add_refreshed(scratch)
+        # The rollout lives in the scratch Codex is about to lose, so the
+        # CLI-resolved model and effort are harvested now, before teardown.
+        rollout = harvest_rollout_settings(scratch, redactor)
         # Every event ends with a newline, so an unterminated tail is a cut
         # line that could hold the prefix of a secret. Outcome and telemetry
         # read exactly the events that are retained.
@@ -1616,7 +1794,7 @@ def execute_run(
             detail = result["stderr"].split(b"\n", 1)[0][:200].decode("utf-8", "replace")
             raise ExecutionError(f"{run['run_id']} sandbox setup failed before Codex started: {detail}")
         outcome, reason = classify_outcome(result, events)
-        observed = telemetry(result, events, malformed, cli_version, redactor)
+        observed = telemetry(result, events, malformed, cli_version, redactor, rollout)
         patch, patch_reason, patch_redaction = collect_candidate_patch(clone, bare, work, case["files"], redactor)
         if patch is None:
             patch = not_collected_patch(str(patch_reason))
