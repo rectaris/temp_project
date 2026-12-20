@@ -240,9 +240,12 @@ def _audit_v2_history(
 ) -> str:
     """Bind a fresh input to settled tools, final text and its durable terminal.
 
-    In native V2, wait discards execution failures. The unfiltered timeline's
-    typed idle record is projected transactionally from the terminal event;
-    neither HTTP 204 nor an assistant-only query establishes completion.
+    In native V2, wait discards execution failures, and neither HTTP 204 nor
+    an assistant-only query establishes completion. Completion rests on the
+    unfiltered timeline's durable terminal event alone: exactly one
+    session.execution.succeeded in an unbroken durable sequence. The
+    installed server's message list carries no record projected from that
+    event, so the audit must not require one there.
     """
     model = {"providerID": PROVIDER_ID, "id": metadata["model"], "variant": "default"}
     terminals = []
@@ -297,15 +300,11 @@ def _audit_v2_history(
     position = messages.index(users[0])
     _require_native(position == 0)
     interval = messages[position + 1:]
-    _require_native(len(interval) >= 2, "truncated_stream")
-    terminal = interval[-1]
-    _require_native(terminal.get("type") == "idle" and terminal.get("outcome") == "succeeded"
-                    and terminal.get("id") == terminals[0]["id"].replace("evt_", "msg_", 1),
-                    "truncated_stream")
-    assistant_ids = {message["id"] for message in interval[:-1]}
+    _require_native(len(interval) >= 1, "truncated_stream")
+    assistant_ids = {message["id"] for message in interval}
     _require_native(set(step_models) == assistant_ids and set(step_finishes) == assistant_ids,
                     "truncated_stream")
-    for assistant in interval[:-1]:
+    for assistant in interval:
         _require_native(assistant.get("type") == "assistant", "tool_error")
         _require_native(assistant.get("model") == model, "model_drift")
         _require_native(step_models[assistant["id"]] == model, "model_drift")
@@ -331,7 +330,7 @@ def _audit_v2_history(
                             and isinstance(state.get("content"), list) and bool(state["content"])
                             and isinstance(timing, dict)
                             and type(timing.get("completed")) in (int, float), "tool_error")
-    final = interval[-2]
+    final = interval[-1]
     _require_native(final["finish"] == "stop", "truncated_stream")
     answer = "".join(part["text"] for part in final["content"] if part["type"] == "text")
     # Evaluation observes a structurally audited completion before its semantic
