@@ -152,7 +152,7 @@ API_FAILURE_CODES = frozenset({
 })
 _V2_EVENT_TYPES = frozenset({
     "server.connected", "project.updated", "integration.updated", "provider.updated",
-    "model.updated", "agent.updated", "command.updated", "skill.updated",
+    "model.updated", "agent.updated", "command.updated", "skill.updated", "catalog.updated",
     "websearch.updated", "reference.updated", "plugin.updated",
     "session.created", "session.inbox.enqueued", "session.inbox.delivered",
     "session.execution.started", "session.execution.succeeded", "session.execution.failed",

@@ -509,6 +509,7 @@ class API(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             self.wfile.write(b'data: {"id":"evt_connected","type":"server.connected","data":{}}\n\n')
+            self.wfile.write(b'data: {"id":"evt_catalog","type":"catalog.updated","data":{}}\n\n')
             self.wfile.flush()
             while True:
                 raw = EVENTS.get()
