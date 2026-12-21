@@ -58,6 +58,10 @@ def executable_digest(path: Path) -> str:
         return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def cache_content_summary(data: bytes) -> dict[str, Any]:
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def load(path: Path, name: str):
     existing = sys.modules.get(name)
     if existing is not None and Path(existing.__file__).resolve() == path.resolve():
@@ -180,7 +184,7 @@ FLAGS
 # real binary does. It reads its behavior from constants substituted below.
 FAKE_CLI = r'''#!/usr/bin/env python3
 # Recognizes OPENCODE_CONFIG_CONTENT, OPENCODE_DISABLE_PROJECT_CONFIG and OPENCODE_DISABLE_MODELS_FETCH.
-import base64, http.client, http.server, json, os, queue, socket, subprocess, sys, threading, time, urllib.parse
+import base64, hashlib, http.client, http.server, json, os, queue, socket, subprocess, sys, threading, time, urllib.parse
 
 BEHAVIOR = __BEHAVIOR__
 SETTINGS = json.loads(__SETTINGS__)
@@ -340,7 +344,8 @@ def cache_observation():
         try:
             modes[label] = os.stat(path).st_mode & 0o777
             with open(path, "rb") as stream:
-                before[label] = stream.read().hex()
+                data = stream.read()
+            before[label] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         except FileNotFoundError:
             modes[label] = None
             before[label] = None
@@ -398,7 +403,8 @@ def generate(item):
     if BEHAVIOR == "cache_probe" or SETTINGS.get("cache_probe"):
         cache = cache_observation()
         if SETTINGS.get("cache_required") and cache["before"] != {
-                "seed": b"fixed-start\n".hex(), "compiler/object": b"\x00\x01".hex()}:
+                "seed": {"bytes": 12, "sha256": hashlib.sha256(b"fixed-start\n").hexdigest()},
+                "compiler/object": {"bytes": 2, "sha256": hashlib.sha256(b"\x00\x01").hexdigest()}}:
             event("session.step.failed", error={"type": "cache.seed", "message": "initial cache differs"})
             DONE.set()
             EVENTS.put(None)
@@ -1468,7 +1474,7 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         request = WB.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", MODEL)
         source = (self.repo / "docs/guide.md").read_bytes()
         files = (("seed", b"fixed-start\n"), ("compiler/object", b"\x00\x01"))
-        initial = {name: data.hex() for name, data in files}
+        initial = {name: cache_content_summary(data) for name, data in files}
         for expected, options in ((initial, {"cache_files": files}), (initial, {"cache_files": files}),
                                   ({"seed": None, "compiler/object": None}, {})):
             evidence = backend.run(request, snapshot, **options)
@@ -1489,7 +1495,8 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         self.assertEqual(evidence["status"], "completed", evidence["failure"])
         observed = json.loads(evidence["findings"][0]["summary"])
         self.assertEqual(observed["modes"], {"tool": 0o700, "seed": 0o600})
-        self.assertEqual(observed["before"], {"tool": b"tool-bytes".hex(), "seed": b"fixed-start\n".hex()})
+        self.assertEqual(observed["before"], {"tool": cache_content_summary(b"tool-bytes"),
+                                              "seed": cache_content_summary(b"fixed-start\n")})
         pairs = (("bin/tool", b"tool-bytes"), ("seed", b"fixed-start\n"))
         evidence = backend.run(request, snapshot, cache_files=pairs)
         self.assertEqual(evidence["status"], "completed", evidence["failure"])
@@ -1505,7 +1512,7 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         evidence = backend.run(request, snapshot, cache_files=(("seed", data),))
         self.assertEqual(evidence["status"], "completed", evidence["failure"])
         observed = json.loads(evidence["findings"][0]["summary"])
-        self.assertEqual(observed["before"], {"seed": data.hex()})
+        self.assertEqual(observed["before"], {"seed": cache_content_summary(data)})
 
     def test_cache_files_normalize_pairs_and_reject_non_boolean_flags(self) -> None:
         self.assertEqual(
@@ -1526,7 +1533,7 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         evidence = backend.run(request, snapshot, cache_files=files)
         self.assertEqual(evidence["status"], "completed", evidence["failure"])
         observed = json.loads(evidence["findings"][0]["summary"])
-        self.assertEqual(observed["before"], {label: data.hex() for label, data in contents.items()})
+        self.assertEqual(observed["before"], {label: cache_content_summary(data) for label, data in contents.items()})
         self.assertEqual(observed["after"], {name: b"changed-by-request\n".hex() for name in paths})
 
     def test_invalid_cache_inputs_never_reach_provider_transport(self) -> None:
