@@ -133,6 +133,7 @@ worker_backends.normalize_input_path(relative)
 files = definitions.read_fixture_tree(
     Path.cwd(), relative, "cache snapshot",
     max_files=worker_backends.MAX_INPUT_PATHS,
+    max_file_bytes=definitions.MAX_CACHE_SNAPSHOT_FILE_BYTES,
     path_validator=worker_backends.normalize_input_path, single_link=True,
 )
 print(json.dumps({"cache_snapshot": {
@@ -142,8 +143,10 @@ print(json.dumps({"cache_snapshot": {
 PY
 ```
 
-The tree must contain 1–64 regular files, at most 1 MiB per file and 8 MiB total,
-with at most 512 file/directory entries and 16 directory levels. Cache-relative paths
+The tree must contain 1–64 regular files, at most 8 MiB per file and 8 MiB total,
+with at most 512 file/directory entries and 16 directory levels. (Fixture trees
+keep their 1 MiB per-file limit; only the cache snapshot per-file limit is the
+total bound, so one seeded tool binary can fill the whole snapshot.) Cache-relative paths
 are limited to 400 UTF-8 bytes in both the evaluator and Go API, with existing
 private-input exclusions; unrelated read-only input path limits stay unchanged.
 Symlinks, hardlinks, special files, private credential/configuration paths and
@@ -161,9 +164,20 @@ fresh handling. Runtime probes and validation commands do not receive the seed.
 Keep the original input tree unchanged and available for run and verify; drift
 refuses before a run starts or verification writes results.
 
+A seeded file that the task must execute, such as a tool binary, is declared in
+the environment's `cache_snapshot` object as
+`executable_paths: ["opencode/bin/rg", ...]`. Each entry must name a file in the
+snapshot manifest; duplicates and paths outside the manifest are refused. The
+declaration lives in the environment definition, so the definition digest binds
+it and the frozen record carries it, while the manifest digest keeps binding
+paths and bytes only. Staged copies are mode `0o700` for declared executable
+files and `0o600` for every other file; checkout file modes play no part.
+Undeclared snapshots keep the previous record shape exactly.
+
 The frozen environment holds the full initial manifest. Each warm execution
 records only its initial `path`, `digest`, `target: XDG_CACHE_HOME`, `file_count`
-and `total_bytes`, which verification compares with that frozen environment.
+and `total_bytes` — plus `executable_paths` when the environment declares it —
+which verification compares with that frozen environment.
 These fields describe the **initial input**, not the final cache, cache hits or
 measured speed. The environment configuration keeps its existing byte-digest
 semantics, and cold frozen record bytes stay unchanged at the same freeze time.
@@ -173,7 +187,10 @@ pins to make changed data pass.
 
 The root and generated Go backend also accept optional trusted-parent
 `run(..., cache_files=((relative_path, immutable_bytes), ...))` input with these
-bounds, validated before runtime probing and credential acquisition. This API
+bounds, validated before runtime probing and credential acquisition. An entry
+may instead be a `(relative_path, immutable_bytes, executable)` triple whose
+third element is a boolean; a pair means not executable, and only a true triple
+is staged with owner execute permission. This API
 accepts bytes, never a host cache directory; `None` preserves its empty-cache
 default. No evaluator or new cache CLI is installed into generated projects.
 For seeded requests, private scratch is disposed before returning evidence,

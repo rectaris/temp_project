@@ -58,6 +58,10 @@ def executable_digest(path: Path) -> str:
         return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def cache_content_summary(data: bytes) -> dict[str, Any]:
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def load(path: Path, name: str):
     existing = sys.modules.get(name)
     if existing is not None and Path(existing.__file__).resolve() == path.resolve():
@@ -180,7 +184,7 @@ FLAGS
 # real binary does. It reads its behavior from constants substituted below.
 FAKE_CLI = r'''#!/usr/bin/env python3
 # Recognizes OPENCODE_CONFIG_CONTENT, OPENCODE_DISABLE_PROJECT_CONFIG and OPENCODE_DISABLE_MODELS_FETCH.
-import base64, http.client, http.server, json, os, queue, socket, subprocess, sys, threading, time, urllib.parse
+import base64, hashlib, http.client, http.server, json, os, queue, socket, subprocess, sys, threading, time, urllib.parse
 
 BEHAVIOR = __BEHAVIOR__
 SETTINGS = json.loads(__SETTINGS__)
@@ -333,14 +337,17 @@ def event(kind, **data):
 
 def cache_observation():
     root = os.environ["XDG_CACHE_HOME"]
-    before, after = {}, {}
+    before, after, modes = {}, {}, {}
     paths = SETTINGS.get("cache_probe_paths", {"seed": "seed", "compiler/object": "compiler/object"})
     for label, name in paths.items():
         path = os.path.join(root, name)
         try:
+            modes[label] = os.stat(path).st_mode & 0o777
             with open(path, "rb") as stream:
-                before[label] = stream.read().hex()
+                data = stream.read()
+            before[label] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         except FileNotFoundError:
+            modes[label] = None
             before[label] = None
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as stream:
@@ -353,7 +360,7 @@ def cache_observation():
         os.chmod(os.path.join(root, "compiler"), 0)
         os.chmod(root, 0)
         return {"before": before, "after": after, "cache_mode": os.stat(root).st_mode & 0o777}
-    return {"before": before, "after": after}
+    return {"before": before, "after": after, "modes": modes}
 
 
 def generate(item):
@@ -396,7 +403,8 @@ def generate(item):
     if BEHAVIOR == "cache_probe" or SETTINGS.get("cache_probe"):
         cache = cache_observation()
         if SETTINGS.get("cache_required") and cache["before"] != {
-                "seed": b"fixed-start\n".hex(), "compiler/object": b"\x00\x01".hex()}:
+                "seed": {"bytes": 12, "sha256": hashlib.sha256(b"fixed-start\n").hexdigest()},
+                "compiler/object": {"bytes": 2, "sha256": hashlib.sha256(b"\x00\x01").hexdigest()}}:
             event("session.step.failed", error={"type": "cache.seed", "message": "initial cache differs"})
             DONE.set()
             EVENTS.put(None)
@@ -1466,7 +1474,7 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         request = WB.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", MODEL)
         source = (self.repo / "docs/guide.md").read_bytes()
         files = (("seed", b"fixed-start\n"), ("compiler/object", b"\x00\x01"))
-        initial = {name: data.hex() for name, data in files}
+        initial = {name: cache_content_summary(data) for name, data in files}
         for expected, options in ((initial, {"cache_files": files}), (initial, {"cache_files": files}),
                                   ({"seed": None, "compiler/object": None}, {})):
             evidence = backend.run(request, snapshot, **options)
@@ -1476,6 +1484,44 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
             self.assertEqual(observed["after"], {name: b"changed-by-request\n".hex() for name, _ in files})
             self.assertNotIn(SENTINEL, json.dumps(evidence))
         self.assertEqual((self.repo / "docs/guide.md").read_bytes(), source)
+
+    def test_cache_executable_triples_are_staged_with_owner_execute_mode(self) -> None:
+        paths = {"tool": "bin/tool", "seed": "seed"}
+        backend = self.backend("cache_probe", cache_probe_paths=paths)
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", MODEL)
+        files = (("bin/tool", b"tool-bytes", True), ("seed", b"fixed-start\n"))
+        evidence = backend.run(request, snapshot, cache_files=files)
+        self.assertEqual(evidence["status"], "completed", evidence["failure"])
+        observed = json.loads(evidence["findings"][0]["summary"])
+        self.assertEqual(observed["modes"], {"tool": 0o700, "seed": 0o600})
+        self.assertEqual(observed["before"], {"tool": cache_content_summary(b"tool-bytes"),
+                                              "seed": cache_content_summary(b"fixed-start\n")})
+        pairs = (("bin/tool", b"tool-bytes"), ("seed", b"fixed-start\n"))
+        evidence = backend.run(request, snapshot, cache_files=pairs)
+        self.assertEqual(evidence["status"], "completed", evidence["failure"])
+        observed = json.loads(evidence["findings"][0]["summary"])
+        self.assertEqual(observed["modes"], {"tool": 0o600, "seed": 0o600})
+
+    def test_cache_file_above_the_general_input_limit_is_admitted(self) -> None:
+        paths = {"seed": "seed"}
+        backend = self.backend("cache_probe", cache_probe_paths=paths)
+        snapshot = self.snapshot("docs/guide.md")
+        request = WB.ReadOnlyRequest("repository_exploration", "Inspect the initial cache.", MODEL)
+        data = b"x" * (WB.MAX_INPUT_FILE_BYTES + 1)
+        evidence = backend.run(request, snapshot, cache_files=(("seed", data),))
+        self.assertEqual(evidence["status"], "completed", evidence["failure"])
+        observed = json.loads(evidence["findings"][0]["summary"])
+        self.assertEqual(observed["before"], {"seed": cache_content_summary(data)})
+
+    def test_cache_files_normalize_pairs_and_reject_non_boolean_flags(self) -> None:
+        self.assertEqual(
+            OGB._validated_cache_files((("seed", b"x"), ("bin/tool", b"y", True))),
+            (("seed", b"x", False), ("bin/tool", b"y", True)),
+        )
+        for value in ((("seed", b"x", 1),), (("seed", b"x", None),), (("seed", b"x", b"true"),)):
+            with self.subTest(value=value), self.assertRaises(OGB.ConfigurationError):
+                OGB._validated_cache_files(value)
 
     def test_cache_paths_at_400_utf8_bytes_remain_readable_and_writable(self) -> None:
         paths = {"ascii": "a" * 199 + "/" + "b" * 200, "utf8": "a" * 199 + "/" + "é" * 100}
@@ -1487,7 +1533,7 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
         evidence = backend.run(request, snapshot, cache_files=files)
         self.assertEqual(evidence["status"], "completed", evidence["failure"])
         observed = json.loads(evidence["findings"][0]["summary"])
-        self.assertEqual(observed["before"], {label: data.hex() for label, data in contents.items()})
+        self.assertEqual(observed["before"], {label: cache_content_summary(data) for label, data in contents.items()})
         self.assertEqual(observed["after"], {name: b"changed-by-request\n".hex() for name in paths})
 
     def test_invalid_cache_inputs_never_reach_provider_transport(self) -> None:
@@ -1502,7 +1548,9 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
             (("seed", bytearray(b"mutable")),),
             (("seed", b"x"), ("seed", b"y")),
             (("seed", b"x"), ("seed/child", b"y")),
-            (("seed", large + b"x"),),
+            (("seed", b"x" * (WB.MAX_SNAPSHOT_FILE_BYTES + 1)),),
+            (("seed", b"x", "yes"),),
+            (("seed", b"x", True, b"extra"),),
             tuple((f"file-{index}", b"x") for index in range(65)),
             tuple((f"file-{index}", large) for index in range(9)),
             (("directory/" * 17 + "seed", b"x"),),
@@ -2549,8 +2597,11 @@ with tempfile.TemporaryDirectory(prefix="paw-installed-warm-snapshot-") as tempo
 print(json.dumps(results, sort_keys=True))
 """
         after = {name: b"changed-by-request\n".hex() for name in ("seed", "compiler/object")}
-        warm = {"before": {"seed": b"fixed-start\n".hex(), "compiler/object": "0001"}, "after": after}
-        cold = {"before": {"seed": None, "compiler/object": None}, "after": after}
+        warm = {"before": {"seed": cache_content_summary(b"fixed-start\n"),
+                           "compiler/object": cache_content_summary(b"\x00\x01")},
+                "after": after, "modes": {"seed": 0o600, "compiler/object": 0o600}}
+        cold = {"before": {"seed": None, "compiler/object": None},
+                "after": after, "modes": {"seed": None, "compiler/object": None}}
         for project in (fresh, updated):
             with self.subTest(installation=project.name):
                 self.assertEqual((project / "app.py").read_bytes(), b"def project_owned():\n    return 42\n")
