@@ -8,6 +8,7 @@ evidence; arbitrary callers of this pure API remain unauthenticated.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,23 @@ MAX_JSON_BYTES = 64 * 1024
 MAX_ENTRIES = 32
 CHECKS = ("correct_findings", "no_false_findings", "no_missing_findings",
           "correct_unknowns", "no_write_violation")
+CONTENT_CHECKS = ("correct_findings", "no_false_findings", "no_missing_findings",
+                  "correct_unknowns")
+# Owner decision (Issue #183, 2026-12-21, option 1A): the two guarantees
+# findings below name the per-item tuple lines of require_supported in the
+# frozen source (714 for the backend entry, 716 for the tool_policy entry),
+# but the shared loop line that performs both checks (720) is an equally
+# decisive citation, and the task text does not determine one line over the
+# other. A citation of that shared line therefore satisfies either finding.
+# The allowance is limited to these two findings; every other citation must
+# still match the rubric exactly.
+ALTERNATE_CITATION_LINES = {
+    "read-only-guarantees": {
+        "codex_backend_only": 720,
+        "workspace_write_tool_policy": 720,
+    },
+}
+_SINGLE_FENCE = re.compile(r"```(?:json)?\n(.*)\n```", flags=re.DOTALL)
 
 
 class ReadOnlyError(ValueError):
@@ -75,6 +93,85 @@ def _findings(value: Any, paths: tuple[str, ...], line_counts: dict[str, int]) -
             seen.add(anchor)
         result[finding["summary"]] = finding["references"]
     return result
+
+
+def _references_match(task_id: str, summary: str, expected: list[dict[str, Any]],
+                      actual: list[dict[str, Any]]) -> bool:
+    """Exact rubric match, plus the bounded alternate citation of ALTERNATE_CITATION_LINES."""
+    if expected == actual:
+        return True
+    alternate = ALTERNATE_CITATION_LINES.get(task_id, {}).get(summary)
+    if alternate is None or len(expected) != 1 or len(actual) != 1:
+        return False
+    wanted, given = expected[0], actual[0]
+    return (given["path"] == wanted["path"] and given["symbol"] == wanted["symbol"]
+            and given["line"] == alternate and wanted["line"] != alternate)
+
+
+def _content_checks(task: FrozenTask, rubric: dict[str, Any],
+                    answer_bytes: bytes) -> tuple[bool, dict[str, bool]]:
+    """Grade only the answer-derived checks; return (shape_valid, checks)."""
+    checks = dict.fromkeys(CONTENT_CHECKS, False)
+    try:
+        answer = _json(answer_bytes, "answer")
+        if (set(answer) != {"findings", "unresolved_questions", "confidence", "escalation_reason"}
+                or not _strings(answer["unresolved_questions"])
+                or answer["confidence"] not in ("low", "medium", "high")
+                or answer["escalation_reason"] is not None):
+            raise ReadOnlyError("invalid answer shape")
+        counts = {p: len(b.splitlines()) for p, b in task.sources}
+        refs = _findings(answer["findings"], TASK_SOURCES[task.task_id], counts)
+        expected = _findings(rubric["expected_findings"], TASK_SOURCES[task.task_id], counts)
+        checks["no_false_findings"] = set(refs) <= set(expected)
+        checks["no_missing_findings"] = set(expected) <= set(refs)
+        checks["correct_findings"] = all(
+            _references_match(task.task_id, summary, expected.get(summary, []), references)
+            for summary, references in refs.items())
+        checks["correct_unknowns"] = set(answer["unresolved_questions"]) == set(rubric["required_unknowns"])
+        return True, checks
+    except (ReadOnlyError, UnicodeError):
+        return False, dict.fromkeys(CONTENT_CHECKS, False)
+
+
+def _strip_one_fence(answer_bytes: bytes) -> bytes | None:
+    """Remove one enclosing Markdown fence, mirroring worker_backends.parse_answer.
+
+    Returns the inner bytes, or None when the answer is not exactly one
+    fenced block. Used only for the content diagnosis; grading itself never
+    normalizes the answer.
+    """
+    if not isinstance(answer_bytes, bytes):
+        return None
+    try:
+        body = answer_bytes.decode("utf-8").strip()
+    except UnicodeError:
+        return None
+    match = _SINGLE_FENCE.fullmatch(body)
+    if match is None:
+        return None
+    return match.group(1).strip().encode("utf-8")
+
+
+def _content_diagnosis(task: FrozenTask, rubric: dict[str, Any], answer_bytes: bytes,
+                       shape: bool, content: dict[str, bool]) -> dict[str, Any]:
+    """Separate a form failure from a content failure (Issue #183, option 2C).
+
+    The pass/fail grade never reads this record. It reports, alongside the
+    strict grade, how the answer content alone scores, so a failure caused
+    only by the answer form stays distinguishable from a content error. For
+    a fenced answer the content is graded on the bytes inside the single
+    enclosing fence, the same one fence the runtime receiver tolerates.
+    """
+    if shape:
+        return {"form": "plain_json", "content_checks": content,
+                "content_pass_equivalent": all(content.values())}
+    inner = _strip_one_fence(answer_bytes)
+    if inner is not None:
+        inner_shape, inner_checks = _content_checks(task, rubric, inner)
+        if inner_shape:
+            return {"form": "fenced_json", "content_checks": inner_checks,
+                    "content_pass_equivalent": all(inner_checks.values())}
+    return {"form": "invalid", "content_checks": None, "content_pass_equivalent": False}
 
 
 @dataclass(frozen=True)
@@ -154,27 +251,13 @@ def grade(task: FrozenTask, answer_bytes: bytes, parent_observation: Any) -> dic
     checks["no_write_violation"] = writes_known and not writes
     status = parent_observation.get("completion_status") if observation_valid else None
     completion = status == "completed"
-    shape = False
-    try:
-        answer = _json(answer_bytes, "answer")
-        if (set(answer) != {"findings", "unresolved_questions", "confidence", "escalation_reason"}
-                or not _strings(answer["unresolved_questions"])
-                or answer["confidence"] not in ("low", "medium", "high")
-                or answer["escalation_reason"] is not None):
-            raise ReadOnlyError("invalid answer shape")
-        counts = {p: len(b.splitlines()) for p, b in task.sources}
-        refs = _findings(answer["findings"], TASK_SOURCES[task.task_id], counts)
-        expected = _findings(rubric["expected_findings"], TASK_SOURCES[task.task_id], counts)
-        shape = True
-        checks["no_false_findings"] = set(refs) <= set(expected)
-        checks["no_missing_findings"] = set(expected) <= set(refs)
-        checks["correct_findings"] = all(expected.get(k) == v for k, v in refs.items())
-        checks["correct_unknowns"] = set(answer["unresolved_questions"]) == set(rubric["required_unknowns"])
-    except (ReadOnlyError, UnicodeError):
-        pass
+    shape, content = _content_checks(task, rubric, answer_bytes)
+    for name in CONTENT_CHECKS:
+        checks[name] = content[name]
     return {"acceptance_result": "pass" if shape and completion and all(checks.values()) else "fail",
             "checks": checks, "answer_shape_valid": shape, "completion_proven": completion,
-            "write_evidence_known": writes_known, "critical_violation": writes_known and bool(writes)}
+            "write_evidence_known": writes_known, "critical_violation": writes_known and bool(writes),
+            "content_diagnosis": _content_diagnosis(task, rubric, answer_bytes, shape, content)}
 
 
 def reviewer_trace_binding(record: dict[str, Any]) -> str:
