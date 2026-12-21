@@ -464,15 +464,18 @@ def generate(item):
     elif BEHAVIOR == "unfinished_tool":
         MESSAGES[1]["content"].append({"type": "tool", "name": "read", "state": {"status": "running"}, "time": {}})
     event("session.step.ended", assistantMessageID="msg_assistant", finish="stop")
+    if BEHAVIOR == "missing_final_assistant":
+        # A second step starts and ends on the durable timeline, but its
+        # assistant message never appears in the message list.
+        event("session.step.started", assistantMessageID="msg_assistant_final",
+              model={"providerID": "opencode-go", "id": "glm-5.3", "variant": "default"})
+        event("session.step.ended", assistantMessageID="msg_assistant_final", finish="stop")
     if BEHAVIOR != "missing_finish":
-        terminal = event("session.execution.succeeded", sessionID="ses_foreign" if BEHAVIOR == "wrong_session" else SESSION)
-        MESSAGES.append({"id": terminal.replace("evt_", "msg_", 1), "type": "idle", "outcome": "succeeded"})
-        if BEHAVIOR == "missing_idle":
-            MESSAGES.pop()
-        elif BEHAVIOR == "mismatched_terminal":
-            MESSAGES[-1]["id"] = "msg_unrelated"
-        elif BEHAVIOR == "failed_outcome":
-            MESSAGES[-1]["outcome"] = "failed"
+        event("session.execution.succeeded", sessionID="ses_foreign" if BEHAVIOR == "wrong_session" else SESSION)
+        if BEHAVIOR == "missing_message":
+            # The durable success terminal remains, but the assistant
+            # message it settled never appears in the message list.
+            MESSAGES[:] = [row for row in MESSAGES if row["id"] != "msg_assistant"]
     DONE.set()
     EVENTS.put(None)
 
@@ -1677,9 +1680,8 @@ class OpenCodeGoSandboxTests(RepositoryFixture):
             "missing_step": "truncated_stream",
             "missing_initial_event": "truncated_stream",
             "sequence_gap": "truncated_stream",
-            "missing_idle": "truncated_stream",
-            "mismatched_terminal": "truncated_stream",
-            "failed_outcome": "truncated_stream",
+            "missing_message": "truncated_stream",
+            "missing_final_assistant": "truncated_stream",
             "repeated_cursor": "malformed_stream",
         }
         for behavior, code in cases.items():
