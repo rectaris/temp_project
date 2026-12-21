@@ -3919,6 +3919,84 @@ class ReadOnlyScoringTest(unittest.TestCase):
                 self.assertEqual(result["acceptance_result"], "fail")
                 self.assertFalse(result["answer_shape_valid"])
 
+    def test_alternate_citation_line_satisfies_two_guarantees_findings(self):
+        good = self.normal("read-only-guarantees")
+        for summary in ("codex_backend_only", "workspace_write_tool_policy"):
+            answer = json.loads(json.dumps(good["answer"]))
+            finding = next(x for x in answer["findings"] if x["summary"] == summary)
+            finding["references"][0]["line"] = 720
+            with self.subTest(summary=summary):
+                result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(answer).encode(), good["parent_observation"])
+                self.assertEqual(result["acceptance_result"], "pass")
+        answer = json.loads(json.dumps(good["answer"]))
+        for finding in answer["findings"]:
+            if finding["summary"] in ("codex_backend_only", "workspace_write_tool_policy"):
+                finding["references"][0]["line"] = 720
+        result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(answer).encode(), good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "pass")
+
+    def test_alternate_citation_line_refused_outside_the_two_findings(self):
+        good = self.normal("read-only-guarantees")
+        answer = json.loads(json.dumps(good["answer"]))
+        finding = next(x for x in answer["findings"] if x["summary"] == "codex_backend_only")
+        finding["references"][0]["line"] = 715
+        result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(answer).encode(), good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+        self.assertFalse(result["checks"]["correct_findings"])
+        answer = json.loads(json.dumps(good["answer"]))
+        finding = next(x for x in answer["findings"] if x["summary"] == "positive_integer_line_only")
+        finding["references"][0]["line"] = 720
+        result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(answer).encode(), good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+        self.assertFalse(result["checks"]["correct_findings"])
+        callers = self.normal("read-only-callers")
+        answer = json.loads(json.dumps(callers["answer"]))
+        answer["findings"][0]["references"][0]["line"] = 720
+        result = self.scorer.grade(self.task(), json.dumps(answer).encode(), callers["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+
+    def test_fenced_answer_fails_grade_but_content_diagnosis_is_recorded(self):
+        good = self.normal("read-only-guarantees")
+        fenced = b"```json\n" + json.dumps(good["answer"]).encode() + b"\n```"
+        result = self.scorer.grade(self.task("read-only-guarantees"), fenced, good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+        self.assertFalse(result["answer_shape_valid"])
+        diagnosis = result["content_diagnosis"]
+        self.assertEqual(diagnosis["form"], "fenced_json")
+        self.assertTrue(diagnosis["content_pass_equivalent"])
+        self.assertTrue(all(diagnosis["content_checks"].values()))
+
+    def test_fenced_answer_with_wrong_content_is_not_pass_equivalent(self):
+        good = self.normal("read-only-guarantees")
+        answer = json.loads(json.dumps(good["answer"]))
+        finding = next(x for x in answer["findings"] if x["summary"] == "codex_backend_only")
+        finding["references"][0]["line"] = 715
+        fenced = ("```json\n" + json.dumps(answer) + "\n```").encode()
+        result = self.scorer.grade(self.task("read-only-guarantees"), fenced, good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+        diagnosis = result["content_diagnosis"]
+        self.assertEqual(diagnosis["form"], "fenced_json")
+        self.assertFalse(diagnosis["content_pass_equivalent"])
+        self.assertFalse(diagnosis["content_checks"]["correct_findings"])
+
+    def test_unfenced_invalid_answer_has_no_content_diagnosis(self):
+        good = self.normal("read-only-guarantees")
+        result = self.scorer.grade(self.task("read-only-guarantees"), b"prose, not json", good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+        self.assertEqual(result["content_diagnosis"]["form"], "invalid")
+        self.assertIsNone(result["content_diagnosis"]["content_checks"])
+        self.assertFalse(result["content_diagnosis"]["content_pass_equivalent"])
+
+    def test_plain_answer_diagnosis_matches_content_checks(self):
+        good = self.normal("read-only-guarantees")
+        result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(good["answer"]).encode(), good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "pass")
+        diagnosis = result["content_diagnosis"]
+        self.assertEqual(diagnosis["form"], "plain_json")
+        self.assertTrue(diagnosis["content_pass_equivalent"])
+        for name, value in diagnosis["content_checks"].items():
+            self.assertEqual(result["checks"][name], value)
+
 
 class ReadOnlyRuntimeTest(VerifyFixture):
     """Synthetic fake CLI plus real sandbox, never a provider measurement."""
