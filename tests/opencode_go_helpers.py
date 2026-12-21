@@ -2597,8 +2597,11 @@ with tempfile.TemporaryDirectory(prefix="paw-installed-warm-snapshot-") as tempo
 print(json.dumps(results, sort_keys=True))
 """
         after = {name: b"changed-by-request\n".hex() for name in ("seed", "compiler/object")}
-        warm = {"before": {"seed": b"fixed-start\n".hex(), "compiler/object": "0001"}, "after": after}
-        cold = {"before": {"seed": None, "compiler/object": None}, "after": after}
+        warm = {"before": {"seed": cache_content_summary(b"fixed-start\n"),
+                           "compiler/object": cache_content_summary(b"\x00\x01")},
+                "after": after, "modes": {"seed": 0o600, "compiler/object": 0o600}}
+        cold = {"before": {"seed": None, "compiler/object": None},
+                "after": after, "modes": {"seed": None, "compiler/object": None}}
         for project in (fresh, updated):
             with self.subTest(installation=project.name):
                 self.assertEqual((project / "app.py").read_bytes(), b"def project_owned():\n    return 42\n")
