@@ -50,6 +50,9 @@ MAX_FIXTURE_FILE_BYTES = 1024 * 1024
 MAX_FIXTURE_FILES = 256
 MAX_FIXTURE_ENTRIES = 512
 MAX_FIXTURE_TOTAL_BYTES = 8 * 1024 * 1024
+# Cache snapshots keep the fixture count and total bounds, but one initial
+# file may fill the whole total: a seeded tool binary is a single large file.
+MAX_CACHE_SNAPSHOT_FILE_BYTES = MAX_FIXTURE_TOTAL_BYTES
 MAX_FIXTURE_DEPTH = 16
 MAX_SCALAR_BYTES = 400
 MAX_PATH_ENTRIES = 64
@@ -418,6 +421,7 @@ def read_fixture_tree(
     label: str,
     *,
     max_files: int = MAX_FIXTURE_FILES,
+    max_file_bytes: int = MAX_FIXTURE_FILE_BYTES,
     path_validator: Callable[[str], str] | None = None,
     single_link: bool = False,
 ) -> list[tuple[str, bytes]]:
@@ -425,6 +429,8 @@ def read_fixture_tree(
 
     if type(max_files) is not int or not 1 <= max_files <= MAX_FIXTURE_FILES:
         raise DefinitionError("fixture file bound must stay within the existing maximum")
+    if type(max_file_bytes) is not int or not 1 <= max_file_bytes <= MAX_FIXTURE_TOTAL_BYTES:
+        raise DefinitionError("fixture file size bound must stay within the existing total maximum")
 
     directory = _walk_components(root, relative, label, directory=True)
     files: list[tuple[str, bytes]] = []
@@ -467,7 +473,7 @@ def read_fixture_tree(
                 raise DefinitionError(f"{label} contains a non-regular file: {relative}/{member}")
             if len(files) >= max_files:
                 raise DefinitionError(f"{label} holds more than {max_files} files: {relative}")
-            data = read_regular(root, f"{relative}/{member}", f"{label} file", MAX_FIXTURE_FILE_BYTES, single_link=single_link)
+            data = read_regular(root, f"{relative}/{member}", f"{label} file", max_file_bytes, single_link=single_link)
             total += len(data)
             if total > MAX_FIXTURE_TOTAL_BYTES:
                 raise DefinitionError(
@@ -485,10 +491,41 @@ def fixture_tree_manifest(files: list[tuple[str, bytes]]) -> list[dict[str, str]
     return [{"path": path, "digest": digest_bytes(data)} for path, data in files]
 
 
+def parse_cache_executable_paths(value: Any, manifest_paths: set[str], backends: ModuleType) -> list[str]:
+    """Validate the declared snapshot files that may be staged executable.
+
+    The declaration lives in the environment definition, so the definition
+    digest binds it; the manifest digest keeps binding paths and bytes only.
+    """
+    label = "cache snapshot executable_paths"
+    if type(value) is not list or not value:
+        raise DefinitionError(f"{label} must be a non-empty list of snapshot file paths")
+    paths: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str):
+            raise DefinitionError(f"{label} entries must be path strings")
+        try:
+            backends.normalize_input_path(entry)
+        except backends.ReadOnlyInputError as exc:
+            raise DefinitionError(f"{label} path is inadmissible: {exc}") from exc
+        if entry not in manifest_paths:
+            raise DefinitionError(f"{label} names a file outside the snapshot: {entry}")
+        paths.append(entry)
+    return sorted(require_unique(paths, label))
+
+
 def parse_cache_snapshot(root: Path, value: Any) -> dict[str, Any]:
     """Acquire only the explicitly pinned eval-local initial cache bytes."""
     label = "cache snapshot"
-    payload = require_exact_keys(value, {"path", "digest"}, label)
+    if not isinstance(value, dict):
+        raise DefinitionError(f"{label} must be a JSON object")
+    missing = sorted({"path", "digest"} - set(value))
+    unknown = sorted(set(value) - {"path", "digest", "executable_paths"})
+    if missing or unknown:
+        raise DefinitionError(
+            f"{label} has an invalid field shape: missing={missing}, unknown={unknown}"
+        )
+    payload = value
     relative = require_evals_path(payload["path"], label)
     if not relative.startswith("evals/cache-snapshots/"):
         raise DefinitionError("cache snapshot path must be below evals/cache-snapshots/")
@@ -502,6 +539,7 @@ def parse_cache_snapshot(root: Path, value: Any) -> dict[str, Any]:
         backends.normalize_input_path(relative)
         files = read_fixture_tree(
             root, relative, label, max_files=backends.MAX_INPUT_PATHS,
+            max_file_bytes=MAX_CACHE_SNAPSHOT_FILE_BYTES,
             path_validator=backends.normalize_input_path, single_link=True,
         )
     except backends.ReadOnlyInputError as exc:
@@ -509,16 +547,24 @@ def parse_cache_snapshot(root: Path, value: Any) -> dict[str, Any]:
     manifest = fixture_tree_manifest(files)
     if canonical_digest(manifest) != expected:
         raise DefinitionError("cache snapshot digest differs from the declared initial bytes")
-    return {
+    snapshot = {
         "path": relative, "digest": expected, "target": "XDG_CACHE_HOME",
         "file_count": len(files), "total_bytes": sum(len(data) for _, data in files),
         "files": manifest, "_files": files,
     }
+    if "executable_paths" in payload:
+        snapshot["executable_paths"] = parse_cache_executable_paths(
+            payload["executable_paths"], {path for path, _ in files}, backends
+        )
+    return snapshot
 
 
 def initial_cache_record(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Keep only immutable initial-input metadata in a run record."""
-    return {key: snapshot[key] for key in ("path", "digest", "target", "file_count", "total_bytes")}
+    record = {key: snapshot[key] for key in ("path", "digest", "target", "file_count", "total_bytes")}
+    if "executable_paths" in snapshot:
+        record["executable_paths"] = list(snapshot["executable_paths"])
+    return record
 
 
 def _quote_fast_import_path(path: str) -> str:

@@ -818,6 +818,38 @@ class ResolveTest(ResolverFixture):
         selected = record["environments"][0]["cache_snapshot"]
         self.assertEqual((selected["file_count"], selected["total_bytes"]), (64, 8 * 1024 * 1024))
 
+    def test_cache_snapshot_accepts_one_file_above_the_fixture_file_limit(self) -> None:
+        files = {"bin/tool": b"x" * 5_445_512, "seed": b"fixed-start\n"}
+        cache = make_cache_snapshot(self.root, files)
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        record = self.assert_resolves()
+        selected = record["environments"][0]["cache_snapshot"]
+        self.assertEqual(selected["total_bytes"], sum(len(data) for data in files.values()))
+        self.assertNotIn("executable_paths", selected)
+
+    def test_cache_snapshot_executable_paths_are_frozen_in_the_record(self) -> None:
+        cache = make_cache_snapshot(self.root, {"bin/tool": b"tool-bytes", "seed": b"fixed-start\n"})
+        cache["executable_paths"] = ["bin/tool"]
+        edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        record = self.assert_resolves()
+        selected = record["environments"][0]["cache_snapshot"]
+        self.assertEqual(selected["executable_paths"], ["bin/tool"])
+        self.assertEqual(selected["digest"], cache["digest"])
+
+    def test_cache_snapshot_executable_paths_are_validated(self) -> None:
+        variants = (
+            ["missing"], ["seed", "seed"], ["../seed"], ["seed", 42], "seed", [], [42],
+        )
+        for value in variants:
+            with self.subTest(value=value):
+                shutil.rmtree(self.root / "evals/cache-snapshots", ignore_errors=True)
+                cache = make_cache_snapshot(self.root)
+                cache["executable_paths"] = value
+                edit_json(self.root, ENVIRONMENT, lambda item: item.update(cache_policy="warm_snapshot", cache_snapshot=cache))
+                refused = self.resolve()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertFalse(self.output.exists())
+
     def test_unsafe_or_oversized_cache_trees_never_produce_frozen_records(self) -> None:
         megabyte = b"x" * (1024 * 1024)
         cases = {
@@ -825,7 +857,7 @@ class ResolveTest(ResolverFixture):
             "symlink": {"seed": b"same", "extra": b"same"},
             "hardlink": {"seed": b"same", "extra": b"same"},
             "files": {f"file-{index}": b"x" for index in range(65)},
-            "file-bytes": {"seed": megabyte + b"x"},
+            "file-bytes": {"seed": b"x" * (8 * 1024 * 1024 + 1)},
             "total-bytes": {f"file-{index}": megabyte for index in range(9)},
             "depth": {"directory/" * 17 + "seed": b"x"},
             "entries": {f"branch-{index}/" + "directory/" * 8 + "seed": b"x" for index in range(64)},
@@ -4403,6 +4435,44 @@ class OpenCodeEvaluationTest(VerifyFixture):
         self.assert_verifies()
         for record in records:
             self.assertEqual(self.validation(record["run_id"])["acceptance_result"], "pass")
+        compared = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn('"insufficient_evidence"', compared.stdout)
+
+    def test_stage_cache_files_applies_declared_executable_modes(self):
+        target = Path(self.temporary.name) / "staged-cache"
+        target.mkdir(mode=0o700)
+        self.ex.stage_cache_files(
+            (("seed", b"a"), ("bin/tool", b"b", True), ("bin/plain", b"c", False)), target
+        )
+        modes = {
+            name: (target / name).stat().st_mode & 0o777
+            for name in ("seed", "bin/tool", "bin/plain")
+        }
+        self.assertEqual(modes, {"seed": 0o600, "bin/tool": 0o700, "bin/plain": 0o600})
+        self.assertEqual((target / "bin/tool").read_bytes(), b"b")
+
+    def test_warm_native_runs_bind_executable_paths_and_tampering_is_refused(self):
+        self.codex_home.joinpath("auth.json").unlink()
+        cache = make_cache_snapshot(self.root, {"bin/tool": b"tool-bytes", "seed": b"fixed-start\n", "compiler/object": b"\x00\x01"})
+        cache["executable_paths"] = ["bin/tool"]
+        for relative in (CONFIGURATION, REPLICA):
+            edit_json(self.root, relative, lambda item: item["environment"].update(cache_policy="warm_snapshot", cache_snapshot=cache))
+        records = self.native_run(cache_probe=True)
+        expected = cache | {"target": "XDG_CACHE_HOME", "file_count": 3, "total_bytes": len(b"tool-bytes") + len(b"fixed-start\n") + 2}
+        for record in records:
+            self.assertEqual(record["outcome"], "completed", record["outcome_reason"])
+            self.assertEqual(record["environment"]["cache_snapshot"], expected)
+        directory = self.run_directory(records[-1]["run_id"])
+        execution_path = directory / "execution.json"
+        original = execution_path.read_bytes()
+        edit_json(directory, "execution.json", lambda item: item["environment"]["cache_snapshot"].update(executable_paths=["seed"]))
+        before = snapshot(self.output)
+        refused = self.agent_eval("verify")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertEqual(snapshot(self.output), before)
+        execution_path.write_bytes(original)
+        self.assert_verifies()
         compared = self.agent_eval("compare", "--format", "json")
         self.assertEqual(compared.returncode, 0, compared.stderr)
         self.assertIn('"insufficient_evidence"', compared.stdout)

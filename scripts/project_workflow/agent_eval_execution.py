@@ -856,20 +856,27 @@ def recheck_resolved(root: Path, experiment_path: str, tool_root: Path) -> dict[
             _require_equal(f"case {frozen['reference']} fixture tree", frozen["fixture_tree"], current["fixture_tree"])
             cases[frozen["case_id"]] = {"frozen": frozen, "files": current.pop("_files")}
         environments = {item["environment_id"]: item for item in record["environments"]}
-        cache_files: dict[str, tuple[tuple[str, bytes], ...]] = {}
-        acquired: dict[tuple[str, str], tuple[dict[str, Any], tuple[tuple[str, bytes], ...]]] = {}
+        cache_files: dict[str, tuple[tuple[str, bytes, bool], ...]] = {}
+        acquired: dict[tuple[str, str], tuple[tuple[str, bytes], ...]] = {}
         for identifier, environment in environments.items():
             if environment["cache_policy"] != "warm_snapshot":
                 continue
             selected = environment["cache_snapshot"]
             identity = (selected["path"], selected["digest"])
+            payload: dict[str, Any] = {"path": identity[0], "digest": identity[1]}
+            if "executable_paths" in selected:
+                payload["executable_paths"] = selected["executable_paths"]
+            parsed = definitions.parse_cache_snapshot(root, payload)
+            files = tuple(parsed.pop("_files"))
+            _require_equal(f"environment {identifier} cache snapshot", selected, parsed)
+            # Bytes are shared per (path, digest); the executable flag is an
+            # environment-level declaration, so it is applied per environment.
             if identity not in acquired:
-                parsed = definitions.parse_cache_snapshot(root, {"path": identity[0], "digest": identity[1]})
-                files = tuple(parsed.pop("_files"))
-                acquired[identity] = (parsed, files)
-            descriptor, files = acquired[identity]
-            _require_equal(f"environment {identifier} cache snapshot", selected, descriptor)
-            cache_files[identifier] = files
+                acquired[identity] = files
+            executables = set(parsed.get("executable_paths", ()))
+            cache_files[identifier] = tuple(
+                (path, data, path in executables) for path, data in acquired[identity]
+            )
         configurations = {
             item["configuration_id"]: item | {"environment": environments[item["environment_id"]]}
             for item in record["configurations"]
@@ -1410,12 +1417,29 @@ def sandbox_environment(
     return environment
 
 
-def stage_cache_files(files: tuple[tuple[str, bytes], ...], target: Path) -> None:
-    """Populate a fresh XDG directory from already validated parent bytes."""
-    for name, data in files:
+def stage_cache_files(
+    files: tuple[tuple[str, bytes] | tuple[str, bytes, bool], ...], target: Path
+) -> None:
+    """Populate a fresh XDG directory from already validated parent bytes.
+
+    Entries are (path, bytes) pairs or (path, bytes, executable) triples; a
+    pair means not executable. Only a triple whose third element is true is
+    staged with owner execute permission, everything else stays 0o600.
+    """
+    for entry in files:
+        if len(entry) == 2:
+            name, data = entry
+            executable = False
+        elif len(entry) == 3:
+            name, data, executable = entry
+        else:
+            raise ExecutionError("cache snapshot entries must be path/bytes pairs or triples")
         destination = target / name
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        descriptor = os.open(
+            destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o700 if executable else 0o600,
+        )
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
 
