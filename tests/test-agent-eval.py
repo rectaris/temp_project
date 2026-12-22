@@ -2113,8 +2113,39 @@ class RolloutHarvestTest(unittest.TestCase):
         )
         self.assertEqual(
             self.execution.harvest_rollout_settings(self.scratch, self.redactor),
-            {"model": "gpt-x", "effort": "low"},
+            {"model": "gpt-x", "effort": "low", "timeline": None},
         )
+
+    def test_timeline_is_harvested_from_event_timestamps(self) -> None:
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [
+                {"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}},
+                {"timestamp": "2026-12-19T04:52:33.500Z", "type": "event_msg", "payload": {"type": "task_started"}},
+                {"timestamp": "2026-12-19T04:52:34.000Z", "type": "event_msg", "payload": {"type": "exec_command_begin"}},
+                {"timestamp": "2026-12-19T04:52:35.250Z", "type": "event_msg", "payload": {"type": "exec_command_end"}},
+                {"timestamp": "2026-12-19T04:52:36.000Z", "type": "event_msg", "payload": {"type": "token_count"}},
+                {"timestamp": "2026-12-19T04:52:37.000Z", "type": "event_msg", "payload": {"type": "task_complete"}},
+            ],
+        )
+        harvested = self.execution.harvest_rollout_settings(self.scratch, self.redactor)
+        self.assertEqual(harvested["model"], "gpt-x")
+        kinds = [kind for _stamp, kind in harvested["timeline"]]
+        self.assertEqual(kinds, ["turn_started", "tool_started", "tool_finished", "turn_completed"])
+        stamps = [stamp for stamp, _kind in harvested["timeline"]]
+        self.assertEqual(stamps, sorted(stamps))
+
+    def test_timeline_missing_timestamp_costs_only_the_timeline(self) -> None:
+        self.write_rollout(
+            "rollout-a.jsonl",
+            [
+                {"type": "turn_context", "payload": {"model": "gpt-x", "effort": "low"}},
+                {"type": "event_msg", "payload": {"type": "task_started"}},
+            ],
+        )
+        harvested = self.execution.harvest_rollout_settings(self.scratch, self.redactor)
+        self.assertEqual(harvested["model"], "gpt-x")
+        self.assertIsNone(harvested["timeline"])
 
     def test_no_rollout_and_conflicts_yield_none(self) -> None:
         self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
@@ -2205,6 +2236,99 @@ class RolloutHarvestTest(unittest.TestCase):
         )
         with unittest.mock.patch.object(self.execution, "MAX_ROLLOUT_DEPTH", 1):
             self.assertIsNone(self.execution.harvest_rollout_settings(self.scratch, self.redactor))
+
+
+class RequestTimelineTest(unittest.TestCase):
+    """The per-request timeline (C6, second half) in telemetry and records."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from project_workflow import agent_eval_execution as execution
+        from project_workflow import agent_eval_verification as verification
+
+        self.execution = execution
+        self.verification = verification
+        auth = json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fake-access-token"}}).encode()
+        self.redactor = execution.Redactor(auth)
+
+    def test_codex_timeline_offsets_from_the_recorded_start(self) -> None:
+        base = self.execution.rollout_timestamp("2026-12-19T04:52:30Z")
+        rollout = {
+            "model": "gpt-x",
+            "effort": "low",
+            "timeline": [(base + 1.5, "turn_started"), (base + 4.0, "turn_completed")],
+        }
+        observed = self.execution.telemetry(
+            {"elapsed_seconds": 4.2}, [], 0, "codex-cli 0.179.0", self.redactor, rollout,
+            "2026-12-19T04:52:30Z",
+        )
+        timeline = observed["request_timeline"]
+        self.assertEqual(timeline["status"], "observed")
+        self.assertEqual(timeline["boundary"], "process_start")
+        self.assertEqual(
+            timeline["entries"],
+            [
+                {"offset_seconds": 1.5, "kind": "turn_started"},
+                {"offset_seconds": 4.0, "kind": "turn_completed"},
+            ],
+        )
+        self.verification.require_timeline_shape(timeline, "test")
+
+    def test_codex_timeline_unobserved_without_a_start(self) -> None:
+        rollout = {"model": "gpt-x", "effort": "low", "timeline": [(1.0, "turn_started")]}
+        observed = self.execution.telemetry(
+            {"elapsed_seconds": 4.2}, [], 0, "codex-cli 0.179.0", self.redactor, rollout,
+        )
+        self.assertEqual(observed["request_timeline"], {"status": "not_observed"})
+
+    def test_opencode_timeline_from_relay_timings(self) -> None:
+        timeline = self.execution.opencode_request_timeline([(0.25, 1.5, 2.0), (2.5, 3.0, 3.25)])
+        self.assertEqual(timeline["boundary"], "transport_start")
+        self.assertEqual(
+            [entry["kind"] for entry in timeline["entries"]],
+            ["upstream_request_started", "upstream_response_started", "upstream_request_finished"] * 2,
+        )
+        self.verification.require_timeline_shape(timeline, "test")
+        telemetry = self.execution.opencode_telemetry(3.5, "2.0.0", timeline)
+        self.assertEqual(telemetry["request_timeline"], timeline)
+
+    def test_opencode_timeline_keeps_an_unfinished_request_as_a_lone_start(self) -> None:
+        timeline = self.execution.opencode_request_timeline([(0.5, None, None)])
+        self.assertIsNotNone(timeline)
+        self.assertEqual(
+            timeline["entries"],
+            [{"offset_seconds": 0.5, "kind": "upstream_request_started"}],
+        )
+        self.verification.require_timeline_shape(timeline, "test")
+        self.assertIsNone(self.execution.opencode_request_timeline([(0.5, None, 1.0)]))
+
+    def test_opencode_timeline_rejects_unordered_or_shapeless_timings(self) -> None:
+        self.assertIsNone(self.execution.opencode_request_timeline([(2.0, 1.0, 3.0)]))
+        self.assertIsNone(self.execution.opencode_request_timeline([(-1.0, 1.0, 3.0)]))
+        self.assertIsNone(self.execution.opencode_request_timeline([(1.0, 2.0)]))
+        self.assertIsNone(self.execution.opencode_request_timeline([]))
+        self.assertIsNone(self.execution.opencode_request_timeline(None))
+
+    def test_timeline_shape_refuses_values_run_never_writes(self) -> None:
+        with self.assertRaises(self.verification.VerificationError):
+            self.verification.require_timeline_shape(
+                {"status": "observed", "source": "elsewhere", "boundary": "process_start", "entries": []},
+                "test",
+            )
+        with self.assertRaises(self.verification.VerificationError):
+            self.verification.require_timeline_shape(
+                {
+                    "status": "observed",
+                    "source": self.execution.ROLLOUT_SOURCE,
+                    "boundary": "process_start",
+                    "entries": [
+                        {"offset_seconds": 2.0, "kind": "turn_started"},
+                        {"offset_seconds": 1.0, "kind": "turn_completed"},
+                    ],
+                },
+                "test",
+            )
 
 
 class ProxyEnvironmentTest(unittest.TestCase):
@@ -5642,6 +5766,7 @@ def build_suite() -> unittest.TestSuite:
         OpenCodeEvaluationTest,
         ProxyEnvironmentTest,
         RolloutHarvestTest,
+        RequestTimelineTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
