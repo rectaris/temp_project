@@ -1756,7 +1756,7 @@ def execute_run(
     work = base / "work"
     started_at = utc_now()
     read_only_case = "read_only" in frozen_case
-    trace_case = read_only_case and frozen_case["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK
+    trace_case = read_only_case and read_only.is_reviewer_trace_task(frozen_case["read_only"]["task_id"])
     answer = b""
     answer_status = "missing"
     source_observation = None
@@ -2080,7 +2080,7 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
             cache_policy="warm_snapshot", cache_snapshot=definitions.initial_cache_record(environment["cache_snapshot"])
         )
     record["artifacts"] = {"events": write_artifact(run_directory / EVENTS_RECORD, events) | {"truncated": False}, "stderr": write_artifact(run_directory / STDERR_RECORD, b"") | {"truncated": False}, "candidate_patch": write_artifact(run_directory / PATCH_RECORD, patch) | ({"status": "collected"} if patch_reason is None else {"status": "not_collected", "reason": patch_reason}), "redaction_report": write_artifact(run_directory / REDACTION_REPORT, record_bytes(report)), "answer": write_artifact(run_directory / "answer.json", answer)}
-    if case["frozen"]["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK:
+    if read_only.is_reviewer_trace_task(case["frozen"]["read_only"]["task_id"]):
         record["read_only"]["reviewer_trace"] = empty_reviewer_trace(record)
     write_artifact(run_directory / EXECUTION_RECORD, record_bytes(record))
     return record

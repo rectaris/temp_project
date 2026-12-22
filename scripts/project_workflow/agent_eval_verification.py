@@ -638,7 +638,7 @@ def require_read_only_execution(record: dict[str, Any], label: str, frozen: dict
     if item.get("answer_status") == "unavailable" and answer["bytes"] != 0:
         raise VerificationError(f"{label} unavailable answer must retain no bytes")
     keys = {"answer_status", "source_observation"}
-    if frozen["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK:
+    if read_only.is_reviewer_trace_task(frozen["read_only"]["task_id"]):
         keys.add("reviewer_trace")
     if not isinstance(item, dict) or set(item) != keys or item["answer_status"] not in {"collected", "unavailable", "redacted"}:
         raise VerificationError(f"{label} read-only evidence malformed")
@@ -679,7 +679,7 @@ def read_only_outcome(frozen: dict[str, Any], loaded: dict[str, Any]) -> dict[st
         score["critical_violation"] = True
         score["checks"]["no_write_violation"] = False
     trace = None
-    if item["task_id"] == read_only.REVIEWER_TRACE_TASK:
+    if read_only.is_reviewer_trace_task(item["task_id"]):
         try:
             trace = read_only.reviewer_trace_outcome(task, record, loaded["reviewer_event_bytes"], loaded["answer"])
         except (read_only.ReadOnlyError, KeyError, TypeError, UnicodeError) as exc:
@@ -705,7 +705,7 @@ def require_read_only_validation(validation: dict[str, Any], context: dict[str, 
             raise VerificationError(f"{label} {k} differs from frozen run")
     expected_verifier = read_only_verifier(
         trusted["code_digest"], trusted["runner_digest"],
-        trace_case=context["cases"][run["case_id"]]["frozen"]["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK)
+        trace_case=read_only.is_reviewer_trace_task(context["cases"][run["case_id"]]["frozen"]["read_only"]["task_id"]))
     if not same(validation["verifier"], expected_verifier):
         raise VerificationError(f"{label} verifier differs")
     require_timestamps(validation["started_at"], validation["finished_at"], label)
@@ -892,7 +892,7 @@ def load_run_record(
         raise VerificationError(str(exc)) from exc
     frozen = context["record"]
     read_only_case = "read_only" in context["cases"][run["case_id"]]["frozen"]
-    trace_case = read_only_case and context["cases"][run["case_id"]]["frozen"]["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK
+    trace_case = read_only_case and read_only.is_reviewer_trace_task(context["cases"][run["case_id"]]["frozen"]["read_only"]["task_id"])
     environment = context["configurations"][run["configuration_id"]]["environment"]
     native_go = context["configurations"][run["configuration_id"]]["backend"] == "opencode-go"
     try:
@@ -1529,7 +1529,7 @@ def verify_run(
     if "read_only" in frozen:
         validation["read_only"] = outcome["read_only"]
         validation["verifier"] = read_only_verifier(
-            code_digest, runner_digest, trace_case=frozen["read_only"]["task_id"] == read_only.REVIEWER_TRACE_TASK)
+            code_digest, runner_digest, trace_case=read_only.is_reviewer_trace_task(frozen["read_only"]["task_id"]))
     # verify holds itself to the check compare applies to every record.
     require_consistent_validation(
         validation, context, run, loaded, f"{run['run_id']} {VALIDATION_RECORD}",
@@ -1683,7 +1683,7 @@ def verify_experiment(
         require_observable(comparison, protocol, run, loaded)
         if _verification_state(run_directory) == "verified":
             frozen = context["cases"][run["case_id"]]["frozen"]
-            if frozen.get("read_only", {}).get("task_id") == read_only.REVIEWER_TRACE_TASK:
+            if read_only.is_reviewer_trace_task(frozen.get("read_only", {}).get("task_id")):
                 read_only_outcome(frozen, loaded)
             already.append(run["run_id"])
             continue
