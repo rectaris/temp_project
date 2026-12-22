@@ -31,6 +31,10 @@ class LoadItemsTest(unittest.TestCase):
     def test_boolean_amounts_are_refused(self):
         with self.assertRaises(ValueError):
             load_items([dict(ROWS[0], price=True)])
+        with self.assertRaises(ValueError):
+            load_items([dict(ROWS[0], quantity=True)])
+        with self.assertRaises(ValueError):
+            load_items([dict(ROWS[0], quantity=False)])
 
     def test_empty_name_or_category_is_refused(self):
         with self.assertRaises(ValueError):
