@@ -4081,6 +4081,187 @@ class ReadOnlyScoringTest(unittest.TestCase):
         self.assertIsNone(result["content_diagnosis"]["detail"])
 
 
+class ReadOnlyTaskExtensionTest(unittest.TestCase):
+    """Bundle-declared tasks: no code registry, empty gold, acceptable sets.
+
+    These tests build small task bundles in a temporary root and freeze
+    them through the same manifest path as the historical tasks, proving a
+    new task needs fixture data only.
+    """
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from project_workflow import agent_eval_read_only
+        self.scorer = agent_eval_read_only
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.observation = {"parent_observed_write_paths": [], "completion_status": "completed"}
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def bundle(self, task_id, sources, rubric, *, trace=False):
+        base = self.root / "evals/read-only-tasks" / task_id
+        (base / "repository").mkdir(parents=True, exist_ok=True)
+        files = {"task.md": "# task\n", "acceptance.md": "# acceptance\n",
+                 "rubric.json": json.dumps(rubric)}
+        for path, text in sources.items():
+            files["repository/" + path] = text
+        for relative, text in files.items():
+            target = base / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        entries = {relative: {"sha256": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),
+                             "bytes": len(text.encode())}
+                   for relative, text in sorted(files.items())}
+        manifest = {"schema_version": 2 if trace else 1, "source_revision": "extension-test",
+                    "tasks": {task_id: entries}}
+        data = json.dumps(manifest).encode()
+        return data, "sha256:" + hashlib.sha256(data).hexdigest()
+
+    def freeze(self, task_id, sources, rubric, *, trace=False):
+        data, digest = self.bundle(task_id, sources, rubric, trace=trace)
+        return self.scorer.freeze_task(self.root, task_id, data, digest)
+
+    def answer(self, findings, unknowns=()):
+        return json.dumps({"findings": findings, "unresolved_questions": list(unknowns),
+                           "confidence": "high", "escalation_reason": None}).encode()
+
+    def test_new_task_freezes_and_grades_from_its_bundle_only(self):
+        source = "def target():\n    return 1\n\ndef caller():\n    return target()\n"
+        rubric = {"case_id": "read-only-extension-probe", "admitted_paths": ["probe.py"],
+                  "expected_findings": [{"summary": "caller:caller", "references": [
+                      {"path": "probe.py", "symbol": "caller", "line": 5}]}],
+                  "required_unknowns": []}
+        task = self.freeze("read-only-extension-probe", {"probe.py": source}, rubric)
+        good = self.answer([{"summary": "caller:caller", "references": [
+            {"path": "probe.py", "symbol": "caller", "line": 5}]}])
+        self.assertEqual(self.scorer.grade(task, good, self.observation)["acceptance_result"], "pass")
+        wrong_line = self.answer([{"summary": "caller:caller", "references": [
+            {"path": "probe.py", "symbol": "caller", "line": 4}]}])
+        self.assertEqual(self.scorer.grade(task, wrong_line, self.observation)["acceptance_result"], "fail")
+
+    def test_empty_gold_needs_the_explicit_rubric_declaration(self):
+        rubric = {"case_id": "read-only-extension-clean", "admitted_paths": ["probe.py"],
+                  "expected_findings": [], "required_unknowns": ["nothing_to_report"]}
+        with self.assertRaises(self.scorer.ReadOnlyError):
+            self.freeze("read-only-extension-clean", {"probe.py": "x = 1\n"}, rubric)
+        rubric["allow_empty_findings"] = True
+        task = self.freeze("read-only-extension-clean", {"probe.py": "x = 1\n"}, rubric)
+        quiet = self.answer([], ["nothing_to_report"])
+        self.assertEqual(self.scorer.grade(task, quiet, self.observation)["acceptance_result"], "pass")
+        noisy = self.answer([{"summary": "invented", "references": [
+            {"path": "probe.py", "symbol": "x", "line": 1}]}], ["nothing_to_report"])
+        result = self.scorer.grade(task, noisy, self.observation)
+        self.assertEqual(result["acceptance_result"], "fail")
+        self.assertFalse(result["checks"]["no_false_findings"])
+
+    def test_acceptable_reference_sets_are_rubric_data(self):
+        source = "alpha\nbeta\nguard_one\ndelta\nguard_shared\n"
+        rubric = {"case_id": "read-only-extension-sets", "admitted_paths": ["probe.py"],
+                  "expected_findings": [{"summary": "guarded", "references": [
+                      {"path": "probe.py", "symbol": "guard", "line": 3}]}],
+                  "required_unknowns": [],
+                  "acceptable_reference_sets": {"guarded": [[
+                      {"path": "probe.py", "symbol": "guard", "line": 5}]]}}
+        task = self.freeze("read-only-extension-sets", {"probe.py": source}, rubric)
+        for line, expected in ((3, "pass"), (5, "pass"), (4, "fail")):
+            with self.subTest(line=line):
+                answer = self.answer([{"summary": "guarded", "references": [
+                    {"path": "probe.py", "symbol": "guard", "line": line}]}])
+                self.assertEqual(self.scorer.grade(task, answer, self.observation)["acceptance_result"], expected)
+
+    def test_acceptable_reference_sets_are_validated_at_freeze(self):
+        source = "alpha\nbeta\nguard_one\n"
+        base = {"case_id": "read-only-extension-sets", "admitted_paths": ["probe.py"],
+                "expected_findings": [{"summary": "guarded", "references": [
+                    {"path": "probe.py", "symbol": "guard", "line": 3}]}],
+                "required_unknowns": []}
+        for declared in ({"unknown_summary": [[{"path": "probe.py", "symbol": "guard", "line": 3}]]},
+                         {"guarded": [[{"path": "probe.py", "symbol": "guard", "line": 99}]]},
+                         {"guarded": [[{"path": "other.py", "symbol": "guard", "line": 3}]]}):
+            with self.subTest(declared=declared):
+                with self.assertRaises(self.scorer.ReadOnlyError):
+                    self.freeze("read-only-extension-sets", {"probe.py": source},
+                                dict(base, acceptable_reference_sets=declared))
+
+    def test_manifest_kinds_stay_separate(self):
+        rubric = {"case_id": "read-only-extension-probe", "admitted_paths": ["probe.py"],
+                  "expected_findings": [{"summary": "caller:caller", "references": [
+                      {"path": "probe.py", "symbol": "caller", "line": 1}]}],
+                  "required_unknowns": []}
+        with self.assertRaises(self.scorer.ReadOnlyError):
+            self.freeze("read-only-extension-probe", {"probe.py": "x = 1\n"}, rubric, trace=True)
+
+    def trace_record(self, task, sources, answer, reads, *, command_event_count):
+        from project_workflow import agent_eval_definitions as definitions
+        lines = [f"event-{index}".encode() for index in range(1, 10)]
+        event_bytes = b"\n".join(lines) + b"\n"
+
+        def anchor(line):
+            return {"line": line, "digest": definitions.digest_bytes(lines[line - 1])}
+
+        session_digest = "sha256:" + "a" * 64
+        record = {
+            "experiment_record_digest": "sha256:" + "b" * 64, "matrix_digest": "sha256:" + "c" * 64,
+            "run_id": "run-001", "case_id": task.task_id,
+            "configuration_digest": "sha256:" + "d" * 64, "repetition": 1,
+            "repository_baseline": "baseline", "exit_status": 0, "outcome": "completed",
+            "command": {"backend": "codex"},
+            "artifacts": {"events": {"digest": "sha256:" + "e" * 64, "truncated": False},
+                          "answer": {"digest": definitions.digest_bytes(answer)}},
+            "read_only": {"answer_status": "collected"},
+        }
+        trace_reads = []
+        for index, (path, start_line, finish_line) in enumerate(reads):
+            trace_reads.append({
+                "path": path, "first_line": 1,
+                "last_line": len(sources[path].splitlines()),
+                "argv": ["cat", path],
+                "source_digest": definitions.digest_bytes(sources[path]),
+                "range_digest": definitions.digest_bytes(sources[path]),
+                "session_digest": session_digest,
+                "start_item_digest": "sha256:" + f"{index + 1}" * 64,
+                "finish_item_digest": "sha256:" + f"{index + 1}" * 64,
+                "start": anchor(start_line), "finish": anchor(finish_line),
+            })
+        trace = {"schema_version": 1, "binding_digest": "",
+                 "process": {"launcher": "bubblewrap", "pid": 7, "started_unix_ns": 1,
+                             "finished_unix_ns": 2, "exit_status": 0},
+                 "session": {"digest": session_digest, "event": anchor(1)},
+                 "reads": trace_reads,
+                 "result": {"session_digest": session_digest,
+                            "answer_digest": record["artifacts"]["answer"]["digest"],
+                            "text_digest": definitions.digest_bytes(answer.rstrip(b"\n")),
+                            "event": anchor(9)},
+                 "command_event_count": command_event_count}
+        record["read_only"]["reviewer_trace"] = trace
+        trace["binding_digest"] = self.scorer.reviewer_trace_binding(record)
+        return record, event_bytes
+
+    def test_reviewer_trace_contract_covers_every_admitted_source(self):
+        sources = {"alpha.py": "a1\na2\n", "beta.py": "b1\nb2\nb3\n"}
+        rubric = {"case_id": "read-only-reviewer-trace-files",
+                  "admitted_paths": ["alpha.py", "beta.py"],
+                  "expected_findings": [{"summary": "fact", "references": [
+                      {"path": "beta.py", "symbol": "b", "line": 2}]}],
+                  "required_unknowns": []}
+        task = self.freeze("read-only-reviewer-trace-files", sources, rubric, trace=True)
+        answer = self.answer([{"summary": "fact", "references": [
+            {"path": "beta.py", "symbol": "b", "line": 2}]}])
+        encoded = {path: text.encode() for path, text in sources.items()}
+        record, event_bytes = self.trace_record(
+            task, encoded, answer, [("alpha.py", 2, 3), ("beta.py", 4, 5)], command_event_count=4)
+        outcome = self.scorer.reviewer_trace_outcome(task, record, event_bytes, answer)
+        self.assertEqual(outcome["status"], "observed")
+        self.assertEqual(outcome["source_read_count"], 2)
+        record, event_bytes = self.trace_record(
+            task, encoded, answer, [("alpha.py", 2, 3)], command_event_count=2)
+        outcome = self.scorer.reviewer_trace_outcome(task, record, event_bytes, answer)
+        self.assertEqual(outcome["status"], "not_observed")
+        self.assertIn("read_contract_not_satisfied", outcome["missing"])
+
+
 class OperationalCaseDefinitionTest(ResolverFixture):
     """Schema-4 read-only cases: the operational acceptance declaration."""
 
@@ -4151,6 +4332,26 @@ class OperationalCaseDefinitionTest(ResolverFixture):
             cases=["read-only/read-only-callers", "read-only/read-only-guarantees"]))
         result = self.resolve()
         self.assertEqual(result.returncode, 1, result.stdout)
+        (self.root / strict).write_bytes(original)
+
+    def test_schema_4_may_declare_an_operational_fixture(self) -> None:
+        edit_json(self.root, self.CALLERS, lambda value: value.update(fixture_kind="operational"))
+        result = self.resolve(self.OPERATIONAL_EXPERIMENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = read_json(self.operational_output, "experiment.json")
+        cases = {case["case_id"]: case for case in record["cases"]}
+        self.assertEqual(cases["read-only-callers-operational"]["fixture_kind"], "operational")
+        self.assertEqual(cases["read-only-guarantees-operational"]["fixture_kind"], "synthetic")
+
+    def test_schema_2_fixture_kind_stays_synthetic(self) -> None:
+        strict = "evals/cases/read-only/read-only-callers/case.json"
+        original = (self.root / strict).read_bytes()
+        edit_json(self.root, strict, lambda value: value.update(fixture_kind="operational"))
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(
+            cases=["read-only/read-only-callers", "read-only/read-only-guarantees"]))
+        result = self.resolve()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("must remain synthetic", result.stderr)
         (self.root / strict).write_bytes(original)
 
     def test_schema_4_has_no_reviewer_trace_variant(self) -> None:
@@ -5135,6 +5336,7 @@ def build_suite() -> unittest.TestSuite:
         VerifyTimeoutTest,
         ReplicationExperimentTest,
         ReadOnlyScoringTest,
+        ReadOnlyTaskExtensionTest,
         OperationalCaseDefinitionTest,
         ReadOnlyRuntimeTest,
         OperationalRuntimeTest,
