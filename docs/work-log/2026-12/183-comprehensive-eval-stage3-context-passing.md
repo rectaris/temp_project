@@ -1,6 +1,10 @@
 # 全体的な評価の第3段（3）: 文脈の渡し方を比べる仕組みと実験の定義
 
-- 関連: Issue #183、Issue #15
+- Issue: [#183](https://github.com/rectaris/temp_project/issues/183), [#15](https://github.com/rectaris/temp_project/issues/15)
+- プルリクエスト: [#216](https://github.com/rectaris/temp_project/pull/216)
+- 完了日: 2026-12-22
+- 結果: 完了
+- 記録の種別: 通常
 - 設計: ~/workspace/dev/work/role-axes-stage1/COMPREHENSIVE-EVAL-DESIGN.md の第3段（文脈の渡し方の比較）
 
 ## 変更内容
