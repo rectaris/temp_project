@@ -526,9 +526,18 @@ def reviewer_trace_outcome(
         references = _findings(answer["findings"], tuple(p for p, _ in task.sources),
                                {p: len(b.splitlines()) for p, b in task.sources})
         refs = [ref for group in references.values() for ref in group]
-        covered = bool(refs) and all(any(
+        # An empty answer has no reference to cover. It satisfies the
+        # coverage check only when the frozen rubric explicitly allows an
+        # empty gold (allow_empty_findings) and expects no findings; the
+        # full-read contract above still applies unchanged.
+        empty_allowed = False
+        if not refs:
+            rubric = _json(task.rubric_bytes, "frozen rubric")
+            empty_allowed = (rubric.get("allow_empty_findings") is True
+                             and not rubric["expected_findings"])
+        covered = empty_allowed or (bool(refs) and all(any(
             read["path"] == ref["path"] and read["first_line"] <= ref["line"] <= read["last_line"]
-            for read in reads) for ref in refs)
+            for read in reads) for ref in refs))
     except (KeyError, ReadOnlyError, TypeError, UnicodeError):
         covered = False
     if not covered:
