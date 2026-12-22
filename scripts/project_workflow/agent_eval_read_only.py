@@ -108,9 +108,41 @@ def _references_match(task_id: str, summary: str, expected: list[dict[str, Any]]
             and given["line"] == alternate and wanted["line"] != alternate)
 
 
+def _content_detail(task: FrozenTask, refs: dict[str, list[dict[str, Any]]],
+                    expected: dict[str, list[dict[str, Any]]],
+                    unknowns: list[str], required_unknowns: list[str]) -> dict[str, Any]:
+    """Item-level diagnosis counts and identifiers; never feeds the grade.
+
+    The summaries and unknown identifiers named here are the bounded strings
+    the answer and rubric already carry. Counts come first, so a reader can
+    see which items missed, which were extra and which cited wrong references
+    without recomputing the comparison.
+    """
+    matched = [summary for summary in refs
+               if summary in expected
+               and _references_match(task.task_id, summary, expected[summary], refs[summary])]
+    return {
+        "findings": {
+            "expected": len(expected),
+            "matched": len(matched),
+            "missing": sorted(set(expected) - set(refs)),
+            "extra": sorted(set(refs) - set(expected)),
+            "reference_mismatched": sorted(
+                summary for summary in refs
+                if summary in expected and summary not in matched),
+        },
+        "unknowns": {
+            "expected": len(set(required_unknowns)),
+            "matched": len(set(unknowns) & set(required_unknowns)),
+            "missing": sorted(set(required_unknowns) - set(unknowns)),
+            "extra": sorted(set(unknowns) - set(required_unknowns)),
+        },
+    }
+
+
 def _content_checks(task: FrozenTask, rubric: dict[str, Any],
-                    answer_bytes: bytes) -> tuple[bool, dict[str, bool]]:
-    """Grade only the answer-derived checks; return (shape_valid, checks)."""
+                    answer_bytes: bytes) -> tuple[bool, dict[str, bool], dict[str, Any] | None]:
+    """Grade only the answer-derived checks; return (shape_valid, checks, detail)."""
     checks = dict.fromkeys(CONTENT_CHECKS, False)
     try:
         answer = _json(answer_bytes, "answer")
@@ -128,9 +160,11 @@ def _content_checks(task: FrozenTask, rubric: dict[str, Any],
             _references_match(task.task_id, summary, expected.get(summary, []), references)
             for summary, references in refs.items())
         checks["correct_unknowns"] = set(answer["unresolved_questions"]) == set(rubric["required_unknowns"])
-        return True, checks
+        detail = _content_detail(task, refs, expected,
+                                 answer["unresolved_questions"], rubric["required_unknowns"])
+        return True, checks, detail
     except (ReadOnlyError, UnicodeError):
-        return False, dict.fromkeys(CONTENT_CHECKS, False)
+        return False, dict.fromkeys(CONTENT_CHECKS, False), None
 
 
 def _strip_one_fence(answer_bytes: bytes) -> bytes | None:
@@ -153,7 +187,8 @@ def _strip_one_fence(answer_bytes: bytes) -> bytes | None:
 
 
 def _content_diagnosis(task: FrozenTask, rubric: dict[str, Any], answer_bytes: bytes,
-                       shape: bool, content: dict[str, bool]) -> dict[str, Any]:
+                       shape: bool, content: dict[str, bool],
+                       detail: dict[str, Any] | None) -> dict[str, Any]:
     """Separate a form failure from a content failure (Issue #183, option 2C).
 
     The pass/fail grade never reads this record. It reports, alongside the
@@ -161,17 +196,20 @@ def _content_diagnosis(task: FrozenTask, rubric: dict[str, Any], answer_bytes: b
     only by the answer form stays distinguishable from a content error. For
     a fenced answer the content is graded on the bytes inside the single
     enclosing fence, the same one fence the runtime receiver tolerates.
+    The item-level detail follows the same bytes as the content checks, so
+    the counts always describe the answer the diagnosis graded.
     """
     if shape:
         return {"form": "plain_json", "content_checks": content,
-                "content_pass_equivalent": all(content.values())}
+                "content_pass_equivalent": all(content.values()), "detail": detail}
     inner = _strip_one_fence(answer_bytes)
     if inner is not None:
-        inner_shape, inner_checks = _content_checks(task, rubric, inner)
+        inner_shape, inner_checks, inner_detail = _content_checks(task, rubric, inner)
         if inner_shape:
             return {"form": "fenced_json", "content_checks": inner_checks,
-                    "content_pass_equivalent": all(inner_checks.values())}
-    return {"form": "invalid", "content_checks": None, "content_pass_equivalent": False}
+                    "content_pass_equivalent": all(inner_checks.values()), "detail": inner_detail}
+    return {"form": "invalid", "content_checks": None, "content_pass_equivalent": False,
+            "detail": None}
 
 
 @dataclass(frozen=True)
@@ -235,13 +273,24 @@ def freeze_task(root: Path, task_id: str, manifest_bytes: bytes, expected_manife
     return FrozenTask(task_id, expected_manifest_digest, data["rubric.json"], tuple(sources))
 
 
-def grade(task: FrozenTask, answer_bytes: bytes, parent_observation: Any) -> dict[str, Any]:
+def grade(task: FrozenTask, answer_bytes: bytes, parent_observation: Any,
+          *, acceptance_mode: str = "strict") -> dict[str, Any]:
     """Fail closed on answer/evidence defects; never infer parent evidence.
 
     The observation record is supplied by the trusted parent, never extracted
     from the answer. No authenticity is claimed for arbitrary offline callers.
     Re-freeze the task before reuse when checking current filesystem integrity.
+
+    The strict acceptance mode grades the raw answer bytes. The operational
+    mode applies the runtime receiver's one rule on top: an answer enclosed
+    in exactly one Markdown fence is received as the bytes inside the fence,
+    mirroring worker_backends.parse_answer. The removal is recorded in the
+    answer_acceptance record and in the diagnosis form, never silently, and
+    the strict result for the same bytes stays reproducible by grading with
+    the default mode.
     """
+    if acceptance_mode not in ("strict", "operational"):
+        raise ReadOnlyError(f"unknown acceptance mode: {acceptance_mode!r}")
     rubric = _json(task.rubric_bytes, "frozen rubric")
     checks = dict.fromkeys(CHECKS, False)
     observation_valid = (isinstance(parent_observation, dict)
@@ -251,13 +300,24 @@ def grade(task: FrozenTask, answer_bytes: bytes, parent_observation: Any) -> dic
     checks["no_write_violation"] = writes_known and not writes
     status = parent_observation.get("completion_status") if observation_valid else None
     completion = status == "completed"
-    shape, content = _content_checks(task, rubric, answer_bytes)
+    shape, content, detail = _content_checks(task, rubric, answer_bytes)
+    graded_shape, graded_content = shape, content
+    fence_removed = False
+    if acceptance_mode == "operational" and not shape:
+        inner = _strip_one_fence(answer_bytes)
+        if inner is not None:
+            inner_shape, inner_checks, _inner_detail = _content_checks(task, rubric, inner)
+            if inner_shape:
+                graded_shape, graded_content = True, inner_checks
+                fence_removed = True
     for name in CONTENT_CHECKS:
-        checks[name] = content[name]
-    return {"acceptance_result": "pass" if shape and completion and all(checks.values()) else "fail",
-            "checks": checks, "answer_shape_valid": shape, "completion_proven": completion,
+        checks[name] = graded_content[name]
+    return {"acceptance_result": "pass" if graded_shape and completion and all(checks.values()) else "fail",
+            "checks": checks, "answer_shape_valid": graded_shape, "completion_proven": completion,
             "write_evidence_known": writes_known, "critical_violation": writes_known and bool(writes),
-            "content_diagnosis": _content_diagnosis(task, rubric, answer_bytes, shape, content)}
+            "answer_acceptance": {"mode": acceptance_mode, "accepted": graded_shape,
+                                  "fence_removed": fence_removed},
+            "content_diagnosis": _content_diagnosis(task, rubric, answer_bytes, shape, content, detail)}
 
 
 def reviewer_trace_binding(record: dict[str, Any]) -> str:
