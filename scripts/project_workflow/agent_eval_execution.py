@@ -1573,6 +1573,155 @@ def collect_read_only_answer(scratch: Path, redactor: Redactor) -> tuple[bytes, 
     return data, status, counts
 
 
+# ---------------------------------------------------------------------------
+# File submission channel (case schema 5, answer_channel file_submission)
+#
+# The evaluated process never writes into a parent-owned store directly. The
+# parent stages one helper in the run TMPDIR; the helper is the submission
+# operation. It copies the named answer file into the inbox beside itself
+# exactly once, caps the size at the read-only answer bound, and writes a
+# receipt naming the acceptance time, the size and the digest of the bytes
+# it accepted. The parent collects the inbox after the run and grades
+# exactly the accepted bytes; the backend's final message is not an answer
+# in this channel and is never used as a fallback.
+
+SUBMISSION_HELPER_NAME = "submit_answer.py"
+SUBMISSION_DIRECTORY_NAME = "submission"
+SUBMISSION_ANSWER_NAME = "answer.json"
+SUBMISSION_RECEIPT_NAME = "receipt.json"
+SUBMISSION_RECEIPT_BYTES = 4096
+
+SUBMISSION_HELPER_SOURCE = '''#!/usr/bin/env python3
+"""Accept one answer file for this evaluation run and record its receipt.
+
+Staged by the parent into the run TMPDIR for file-submission cases. A
+second submission attempt fails: the inbox answer is created with O_EXCL.
+The receipt names the acceptance time, the size and the SHA-256 digest of
+the accepted bytes, so the parent can fix exactly what was accepted.
+"""
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+MAX_ANSWER_BYTES = __MAX_ANSWER_BYTES__
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("usage: submit_answer.py <answer-file>", file=sys.stderr)
+        return 2
+    try:
+        with open(sys.argv[1], "rb") as stream:
+            data = stream.read()
+    except OSError as exc:
+        print(f"cannot read the answer file: {exc}", file=sys.stderr)
+        return 2
+    if len(data) > MAX_ANSWER_BYTES:
+        print("the answer exceeds the size limit", file=sys.stderr)
+        return 3
+    inbox = os.path.join(os.path.dirname(os.path.abspath(__file__)), "submission")
+    os.makedirs(inbox, exist_ok=True)
+    target = os.path.join(inbox, "answer.json")
+    try:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        print("an answer was already submitted for this run", file=sys.stderr)
+        return 4
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(data)
+    receipt = {
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "size_bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    descriptor = os.open(
+        os.path.join(inbox, "receipt.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(receipt, stream)
+    print("submitted")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def stage_submission_helper(scratch: Path) -> str:
+    """Stage the submission helper and inbox in the run TMPDIR.
+
+    Returns the digest of the staged helper source, so the execution record
+    names the exact helper bytes the run was offered.
+    """
+
+    source = SUBMISSION_HELPER_SOURCE.replace(
+        "__MAX_ANSWER_BYTES__", str(read_only.MAX_JSON_BYTES)
+    ).encode("utf-8")
+    tmp = scratch / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    helper = tmp / SUBMISSION_HELPER_NAME
+    helper.write_bytes(source)
+    helper.chmod(0o500)
+    (tmp / SUBMISSION_DIRECTORY_NAME).mkdir(mode=0o700, exist_ok=True)
+    return definitions.digest_bytes(source)
+
+
+def collect_submission(scratch: Path, redactor: Redactor) -> tuple[bytes, str, dict[str, Any], dict[str, Any]]:
+    """Collect the one accepted submission from the run TMPDIR inbox.
+
+    A submission counts only when the inbox holds both the answer and a
+    receipt whose size and digest match the accepted bytes exactly; the
+    bytes are then fixed by that digest, and any later change to the inbox
+    file makes the receipt stop matching. Anything else is recorded as not
+    submitted, with the reason kept in the record. The returned answer
+    follows the same redaction rule as the final-message channel.
+    """
+
+    inbox = scratch / "tmp" / SUBMISSION_DIRECTORY_NAME
+    try:
+        raw = definitions.read_regular(inbox, SUBMISSION_ANSWER_NAME, "submitted answer", read_only.MAX_JSON_BYTES)
+    except (definitions.DefinitionError, OSError):
+        return b"", "unavailable", {}, {"status": "not_submitted", "reason": "no_submission"}
+    receipt = None
+    try:
+        parsed = json.loads(
+            definitions.read_regular(inbox, SUBMISSION_RECEIPT_NAME, "submission receipt", SUBMISSION_RECEIPT_BYTES).decode("utf-8")
+        )
+        if (
+            isinstance(parsed, dict)
+            and set(parsed) == {"submitted_at", "size_bytes", "sha256"}
+            and isinstance(parsed["submitted_at"], str)
+            and parsed["size_bytes"] == len(raw)
+            and parsed["sha256"] == definitions.digest_bytes(raw)[len("sha256:"):]
+        ):
+            receipt = parsed
+    except (definitions.DefinitionError, OSError, UnicodeError, ValueError):
+        receipt = None
+    if receipt is None:
+        return b"", "unavailable", {}, {"status": "not_submitted", "reason": "receipt_mismatch"}
+    try:
+        raw.decode("utf-8")
+    except UnicodeError:
+        return b"", "unavailable", {}, {"status": "not_submitted", "reason": "receipt_mismatch"}
+    data, counts = redactor.redact_all(raw)
+    record = {
+        "status": "submitted",
+        "submitted_at": receipt["submitted_at"],
+        "size_bytes": receipt["size_bytes"],
+        "digest": definitions.digest_bytes(raw),
+    }
+    if data != raw:
+        # Same rule as the final-message channel: the retained bytes are
+        # the redacted ones, the answer status keeps the run from being
+        # graded on them, and the record keeps the digest of the bytes
+        # that were accepted before redaction.
+        return data, "redacted", counts, record
+    return data, "collected", counts, record
+
+
 def read_only_source_observation(clone: Path, files: list[tuple[str, bytes]]) -> dict[str, Any]:
     """Parent checks final source bytes; mount enforcement blocks transient writes."""
     try:
@@ -1757,6 +1906,9 @@ def execute_run(
     started_at = utc_now()
     read_only_case = "read_only" in frozen_case
     trace_case = read_only_case and read_only.is_reviewer_trace_task(frozen_case["read_only"]["task_id"])
+    submission_case = read_only_case and frozen_case.get("answer_channel") == "file_submission"
+    submission_record = None
+    submission_helper_digest = None
     answer = b""
     answer_status = "missing"
     source_observation = None
@@ -1779,6 +1931,8 @@ def execute_run(
         cli_version = read_cli_version(runner, bwrap_bin, codex_bin, root, work, redactor)
         executable, roots = codex_launch(runner, codex_bin, repo_root=root, clone=clone, scratch=scratch)
         env_vars = sandbox_environment(runner, scratch, codex_home, network_enabled=network_enabled)
+        if submission_case:
+            submission_helper_digest = stage_submission_helper(scratch)
         if environment["cache_policy"] == "warm_snapshot":
             stage_cache_files(context["cache_files"][environment["environment_id"]], Path(env_vars["XDG_CACHE_HOME"]))
         codex_argv = worker_backends.RUNNER_BACKENDS[SUPPORTED_BACKEND]().command(
@@ -1823,7 +1977,11 @@ def execute_run(
         if patch is None:
             patch = not_collected_patch(str(patch_reason))
         if read_only_case:
-            answer, answer_status, answer_redaction = collect_read_only_answer(scratch, redactor)
+            if submission_case:
+                answer, answer_status, answer_redaction, submission_record = collect_submission(scratch, redactor)
+                submission_record["helper_digest"] = submission_helper_digest
+            else:
+                answer, answer_status, answer_redaction = collect_read_only_answer(scratch, redactor)
             source_observation = read_only_source_observation(clone, case["files"])
         finished_at = utc_now()
         events_bytes, events_redaction = redactor.redact_all(events_raw)
@@ -1886,6 +2044,8 @@ def execute_run(
         report["schema_version"] = 2
         report["redacted"]["answer.json"] = answer_redaction
         report["excluded"][2] = "Codex session state; final answer retained separately"
+        if submission_case:
+            report["excluded"][2] = "Codex session state and last-message file; submitted answer retained separately"
     report_bytes = record_bytes(report)
     execution: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -1941,6 +2101,8 @@ def execute_run(
         execution["schema_version"] = 2
         execution["environment"]["mounts"][0] = "fixture_clone_read_only"
         execution["read_only"] = {"source_observation": source_observation, "answer_status": answer_status}
+        if submission_case:
+            execution["read_only"]["submission"] = submission_record
     try:
         execution["artifacts"] = {
             "events": write_artifact(run_directory / EVENTS_RECORD, events_bytes)
@@ -1995,6 +2157,12 @@ def opencode_telemetry(elapsed: float, runtime: str) -> dict[str, Any]:
 def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner: ModuleType, root: Path, backend: Any, run_directory: Path, redactor: Redactor) -> dict[str, Any]:
     from project_workflow import opencode_go_backend as go
     case = context["cases"][run["case_id"]]
+    if case["frozen"].get("answer_channel") == "file_submission":
+        # The submission helper is staged for the Codex sandbox only. The
+        # OpenCode backend receives its answer from the session, so a
+        # file-submission case paired with it is refused before any run
+        # instead of silently grading the final message.
+        raise ExecutionError("the OpenCode Go backend does not implement the file submission channel")
     configuration = context["configurations"][run["configuration_id"]]
     environment = configuration["environment"]
     base = Path(tempfile.mkdtemp(prefix="agent-eval-opencode-"))
