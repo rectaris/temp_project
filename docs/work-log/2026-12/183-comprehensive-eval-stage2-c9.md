@@ -71,3 +71,10 @@
 ## PR
 
 - #212
+
+## レビュー指摘への対応（PR #212）
+
+Codex レビューの指摘（P2）: `allow_empty_findings` を宣言した reviewer-trace 課題では、空の findings の回答が `reviewer_trace_outcome` の参照カバレッジで常に不合格になり、合格へ到達できなかった。
+`reviewer_trace_outcome` を直し、参照が空の場合に限り、凍結済み rubric が `allow_empty_findings: true` かつ `expected_findings` が空のときだけカバレッジを満たす扱いにした。
+全ソース読み取りの契約（read_contract_not_satisfied の確認）は変えていない。
+回帰テスト `test_reviewer_trace_empty_findings_allowed_only_by_the_rubric` を追加した（宣言ありで observed、読み取り不足では契約違反のまま、宣言なしでは従来どおり not covered）。
