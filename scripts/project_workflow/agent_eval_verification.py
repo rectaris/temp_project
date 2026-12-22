@@ -868,6 +868,25 @@ def require_opencode_process_relay(evidence: dict[str, Any], native: dict[str, A
             for entry in timeline["entries"]
         ):
             raise VerificationError(f"{label} relay timeline names requests the relay never counted")
+        # Milestones must correspond in order: a response start belongs
+        # to a request that started, and a finish belongs to a request
+        # whose response started. A lone start is an unfinished request
+        # and is allowed; a lone finish or response start is not a value
+        # the relay records.
+        pending_started = 0
+        pending_responded = 0
+        for entry in timeline["entries"]:
+            if entry["kind"] == "upstream_request_started":
+                pending_started += 1
+            elif entry["kind"] == "upstream_response_started":
+                if pending_started < 1:
+                    raise VerificationError(f"{label} relay timeline has a response start with no matching request start")
+                pending_started -= 1
+                pending_responded += 1
+            else:
+                if pending_responded < 1:
+                    raise VerificationError(f"{label} relay timeline has a request finish with no matching request and response start")
+                pending_responded -= 1
     limit = execution.opencode_configuration(configuration["model"], run["timeout_seconds"]).limits.max_upstream_requests
     if status not in ({None, go.TRANSPORT.STATUS_OK, go.TRANSPORT.STATUS_NOT_STARTED} | go.TRANSPORT.TERMINAL_STATUSES) or count > limit:
         raise VerificationError(f"{label} relay status or request count is impossible")

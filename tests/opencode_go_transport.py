@@ -905,6 +905,12 @@ class BudgetTests(TransportTestCase):
             result = transport.result()
         self.assertEqual(result.status, TRANSPORT.STATUS_DEADLINE_EXCEEDED)
         self.assertLess(result.elapsed_seconds, 8.0)
+        # The failed request stays in the timings: its response started,
+        # so all three milestones are present even though it timed out.
+        self.assertEqual(len(result.request_timings), 1)
+        sent, responded, finished = result.request_timings[0]
+        self.assertLessEqual(sent, responded)
+        self.assertLessEqual(responded, finished)
 
     def test_limits_may_only_lower_the_shipped_ceilings(self) -> None:
         for field, value in (

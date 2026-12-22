@@ -429,7 +429,7 @@ def run_bounded_process(
         start_new_session=True,
         **({"pass_fds": resource_scope.pass_fds} if resource_scope is not None else {}),
     )
-    process_started_ns = time.time_ns() if capture_lifecycle else None
+    process_started_ns = time.time_ns()
     if resource_scope is not None:
         try:
             resource_scope.confirm_process(process, timeout_seconds)
@@ -526,6 +526,7 @@ def run_bounded_process(
         "stderr_truncated": truncated["stderr"],
         "timed_out": timed_out,
         "elapsed_seconds": elapsed,
+        "process_started_unix_ns": process_started_ns,
         "read_failures": read_failures,
         **({"process": {"launcher": "bubblewrap", "pid": process.pid,
                         "started_unix_ns": process_started_ns, "finished_unix_ns": time.time_ns(),
@@ -731,9 +732,10 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
                 # settings: a line whose shape cannot be read costs only
                 # the timeline, never the model and effort above.
                 payload = record.get("payload")
+                payload_type = payload.get("type") if isinstance(payload, dict) else None
                 kind = (
-                    TIMELINE_EVENT_KINDS.get(payload.get("type"))
-                    if isinstance(payload, dict)
+                    TIMELINE_EVENT_KINDS.get(payload_type)
+                    if isinstance(payload_type, str)
                     else None
                 )
                 if kind is not None:
@@ -782,7 +784,7 @@ def telemetry(
     cli_version: str | None,
     redactor: Redactor,
     rollout: dict[str, Any] | None = None,
-    started_at: str | None = None,
+    started_at: str | float | None = None,
 ) -> dict[str, Any]:
     """Keep only values the run observed; everything else is not_observed."""
 
@@ -847,7 +849,11 @@ def telemetry(
     )
     request_timeline: dict[str, Any] = dict(NOT_OBSERVED)
     if rollout is not None and rollout.get("timeline") and started_at is not None:
-        start = rollout_timestamp(started_at)
+        start = (
+            float(started_at)
+            if isinstance(started_at, (int, float)) and not isinstance(started_at, bool)
+            else rollout_timestamp(started_at)
+        )
         entries = timeline_entries(rollout["timeline"], start) if start is not None else None
         if entries:
             request_timeline = {
@@ -2178,7 +2184,11 @@ def execute_run(
             detail = result["stderr"].split(b"\n", 1)[0][:200].decode("utf-8", "replace")
             raise ExecutionError(f"{run['run_id']} sandbox setup failed before Codex started: {detail}")
         outcome, reason = classify_outcome(result, events)
-        observed = telemetry(result, events, malformed, cli_version, redactor, rollout, started_at)
+        process_started_ns = result.get("process_started_unix_ns")
+        observed = telemetry(
+            result, events, malformed, cli_version, redactor, rollout,
+            process_started_ns / 1e9 if isinstance(process_started_ns, int) else started_at,
+        )
         patch, patch_reason, patch_redaction = collect_candidate_patch(clone, bare, work, case["files"], redactor)
         if patch is None:
             patch = not_collected_patch(str(patch_reason))
@@ -2379,13 +2389,22 @@ def opencode_request_timeline(timings: Any) -> dict[str, Any] | None:
         if not isinstance(timing, (list, tuple)) or len(timing) != 3:
             return None
         sent, responded, finished = timing
-        if any(type(value) not in (int, float) or value < 0 for value in timing):
+        # A milestone that never happened is None: the relay records a
+        # failed request as started-but-unfinished rather than dropping
+        # it, so only the milestones that did happen become entries.
+        if type(sent) not in (int, float) or sent < 0:
             return None
-        if not sent <= responded <= finished:
+        if responded is not None and (type(responded) not in (int, float) or responded < sent):
+            return None
+        if finished is not None and (
+            responded is None or type(finished) not in (int, float) or finished < responded
+        ):
             return None
         entries.append({"offset_seconds": round(float(sent), 3), "kind": "upstream_request_started"})
-        entries.append({"offset_seconds": round(float(responded), 3), "kind": "upstream_response_started"})
-        entries.append({"offset_seconds": round(float(finished), 3), "kind": "upstream_request_finished"})
+        if responded is not None:
+            entries.append({"offset_seconds": round(float(responded), 3), "kind": "upstream_response_started"})
+        if finished is not None:
+            entries.append({"offset_seconds": round(float(finished), 3), "kind": "upstream_request_finished"})
     entries.sort(key=lambda entry: entry["offset_seconds"])
     return {
         "status": "observed",

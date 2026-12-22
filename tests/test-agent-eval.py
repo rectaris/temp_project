@@ -2293,6 +2293,16 @@ class RequestTimelineTest(unittest.TestCase):
         telemetry = self.execution.opencode_telemetry(3.5, "2.0.0", timeline)
         self.assertEqual(telemetry["request_timeline"], timeline)
 
+    def test_opencode_timeline_keeps_an_unfinished_request_as_a_lone_start(self) -> None:
+        timeline = self.execution.opencode_request_timeline([(0.5, None, None)])
+        self.assertIsNotNone(timeline)
+        self.assertEqual(
+            timeline["entries"],
+            [{"offset_seconds": 0.5, "kind": "upstream_request_started"}],
+        )
+        self.verification.require_timeline_shape(timeline, "test")
+        self.assertIsNone(self.execution.opencode_request_timeline([(0.5, None, 1.0)]))
+
     def test_opencode_timeline_rejects_unordered_or_shapeless_timings(self) -> None:
         self.assertIsNone(self.execution.opencode_request_timeline([(2.0, 1.0, 3.0)]))
         self.assertIsNone(self.execution.opencode_request_timeline([(-1.0, 1.0, 3.0)]))
@@ -5756,6 +5766,7 @@ def build_suite() -> unittest.TestSuite:
         OpenCodeEvaluationTest,
         ProxyEnvironmentTest,
         RolloutHarvestTest,
+        RequestTimelineTest,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case_class))
     return suite
