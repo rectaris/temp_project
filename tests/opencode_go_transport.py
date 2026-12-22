@@ -509,6 +509,13 @@ class OrdinaryInferencePathTests(TransportTestCase):
         self.assertEqual(result.upstream_request_count, 2)
         self.assertEqual(result.status, TRANSPORT.STATUS_OK)
         self.assertEqual([entry["model"] for entry in self.authorizations], [self.model] * 2)
+        # Each forwarded request records its (sent, responded, finished)
+        # offsets from the transport start, in order.
+        self.assertEqual(len(result.request_timings), 2)
+        for sent, responded, finished in result.request_timings:
+            self.assertLessEqual(0.0, sent)
+            self.assertLessEqual(sent, responded)
+            self.assertLessEqual(responded, finished)
 
     def test_a_chunked_upstream_answer_is_relayed_without_a_declared_length(self) -> None:
         self.upstream.set_default({"kind": "slow", "seconds": 0.2})

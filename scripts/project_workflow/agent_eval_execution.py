@@ -103,6 +103,58 @@ MAX_ROLLOUT_BYTES = 32 * 1024 * 1024
 MAX_ROLLOUT_ENTRIES = 4096
 MAX_ROLLOUT_DEPTH = 8
 
+# The per-request timeline (C6, second half) records when each step of a
+# run happened, so a timeout or a slow run can be split into its parts
+# instead of only its total. Codex entries come from the rollout's own
+# event_msg timestamps; OpenCode Go entries come from the relay's per
+# request timings. Only the kind and the offset are kept, never content.
+MAX_TIMELINE_ENTRIES = 2000
+TIMELINE_EVENT_KINDS = {
+    "task_started": "turn_started",
+    "agent_message": "agent_message",
+    "exec_command_begin": "tool_started",
+    "exec_command_end": "tool_finished",
+    "patch_apply_begin": "tool_started",
+    "patch_apply_end": "tool_finished",
+    "task_complete": "turn_completed",
+}
+TIMELINE_KINDS = frozenset(TIMELINE_EVENT_KINDS.values()) | frozenset(
+    ("upstream_request_started", "upstream_response_started", "upstream_request_finished")
+)
+TIMELINE_SOURCE_BOUNDARIES = {
+    ROLLOUT_SOURCE: "process_start",
+    "opencode relay request timings": "transport_start",
+}
+OPENCODE_TIMELINE_SOURCE = "opencode relay request timings"
+
+
+def rollout_timestamp(value: Any) -> float | None:
+    """Parse one rollout line's UTC timestamp, or None when it is not one."""
+
+    if not isinstance(value, str):
+        return None
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.timestamp()
+
+
+def timeline_entries(pairs: list[tuple[float, str]], start: float) -> list[dict[str, Any]] | None:
+    """Offset sorted timestamp/kind pairs from a start, or None when any
+    entry would fall before the start or the shape is not reportable."""
+
+    entries: list[dict[str, Any]] = []
+    for stamp, kind in sorted(pairs):
+        offset = round(stamp - start, 3)
+        if offset < 0:
+            return None
+        entries.append({"offset_seconds": offset, "kind": kind})
+    return entries or None
+
 # Credential shapes redacted from events and stderr in addition to the staged
 # auth.json values. They recognize known shapes, not every secret.
 # Each token shape starts at a word boundary, so ordinary hyphenated words
@@ -568,6 +620,11 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
     reporting screen as event values, so a value holding a staged
     credential or a known credential shape is never reported; the rollout
     itself is never retained.
+
+    The same walk also collects the per-request timeline: the timestamps
+    and kinds of the rollout's event_msg entries, as (epoch, kind) pairs
+    under "timeline". A line that cannot supply a timestamp costs only
+    the timeline (recorded as None), never the settings.
     """
 
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -656,6 +713,8 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
     if state["overflow"] or not blobs:
         return None
     pairs: set[tuple[str | None, str | None]] = set()
+    timeline: list[tuple[float, str]] = []
+    timeline_sound = True
     for blob in blobs:
         for line in blob.splitlines():
             try:
@@ -665,7 +724,25 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
                 # carry settings the readable ones do not, so the harvest
                 # as a whole is incomplete evidence and confirms nothing.
                 return None
-            if not isinstance(record, dict) or record.get("type") != "turn_context":
+            if not isinstance(record, dict):
+                continue
+            if record.get("type") == "event_msg":
+                # The timeline is a separate, weaker claim than the
+                # settings: a line whose shape cannot be read costs only
+                # the timeline, never the model and effort above.
+                payload = record.get("payload")
+                kind = (
+                    TIMELINE_EVENT_KINDS.get(payload.get("type"))
+                    if isinstance(payload, dict)
+                    else None
+                )
+                if kind is not None:
+                    stamp = rollout_timestamp(record.get("timestamp"))
+                    if stamp is None or len(timeline) >= MAX_TIMELINE_ENTRIES:
+                        timeline_sound = False
+                    else:
+                        timeline.append((stamp, kind))
+            if record.get("type") != "turn_context":
                 continue
             payload = record.get("payload")
             if not isinstance(payload, dict):
@@ -691,7 +768,11 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
     screened_effort = observed_text(effort, redactor) if effort is not None else None
     if screened_model is None or (effort is not None and screened_effort is None):
         return None
-    return {"model": screened_model, "effort": screened_effort}
+    return {
+        "model": screened_model,
+        "effort": screened_effort,
+        "timeline": sorted(timeline) if timeline_sound and timeline else None,
+    }
 
 
 def telemetry(
@@ -701,6 +782,7 @@ def telemetry(
     cli_version: str | None,
     redactor: Redactor,
     rollout: dict[str, Any] | None = None,
+    started_at: str | None = None,
 ) -> dict[str, Any]:
     """Keep only values the run observed; everything else is not_observed."""
 
@@ -763,12 +845,24 @@ def telemetry(
         if rollout is not None
         else dict(NOT_OBSERVED)
     )
+    request_timeline: dict[str, Any] = dict(NOT_OBSERVED)
+    if rollout is not None and rollout.get("timeline") and started_at is not None:
+        start = rollout_timestamp(started_at)
+        entries = timeline_entries(rollout["timeline"], start) if start is not None else None
+        if entries:
+            request_timeline = {
+                "status": "observed",
+                "source": ROLLOUT_SOURCE,
+                "boundary": TIMELINE_SOURCE_BOUNDARIES[ROLLOUT_SOURCE],
+                "entries": entries,
+            }
     return {
         "elapsed_seconds": {
             "status": "observed",
             "value": round(result["elapsed_seconds"], 3),
             "boundary": "process_start_to_exit",
         },
+        "request_timeline": request_timeline,
         "tokens": tokens,
         "agent_message_count": count("agent_message"),
         "command_count": count("command_execution"),
@@ -2084,7 +2178,7 @@ def execute_run(
             detail = result["stderr"].split(b"\n", 1)[0][:200].decode("utf-8", "replace")
             raise ExecutionError(f"{run['run_id']} sandbox setup failed before Codex started: {detail}")
         outcome, reason = classify_outcome(result, events)
-        observed = telemetry(result, events, malformed, cli_version, redactor, rollout)
+        observed = telemetry(result, events, malformed, cli_version, redactor, rollout, started_at)
         patch, patch_reason, patch_redaction = collect_candidate_patch(clone, bare, work, case["files"], redactor)
         if patch is None:
             patch = not_collected_patch(str(patch_reason))
@@ -2265,8 +2359,40 @@ def opencode_outcome(evidence: dict[str, Any]) -> tuple[str, str]:
     return "failed", code
 
 
-def opencode_telemetry(elapsed: float, runtime: str) -> dict[str, Any]:
-    return {"elapsed_seconds": {"status": "observed", "value": elapsed, "boundary": "backend_call_start_to_return"}, "tokens": {key: NOT_OBSERVED for key in TOKEN_FIELDS}, "agent_message_count": NOT_OBSERVED, "command_count": NOT_OBSERVED, "event_count": 1, "malformed_event_lines": 0, "observed_model": NOT_OBSERVED, "observed_runtime": {"status": "observed", "value": runtime, "source": "approved runtime probe"}, **{key: NOT_OBSERVED for key in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions")}}
+def opencode_telemetry(elapsed: float, runtime: str, timeline: Any = None) -> dict[str, Any]:
+    return {"elapsed_seconds": {"status": "observed", "value": elapsed, "boundary": "backend_call_start_to_return"}, "request_timeline": timeline if isinstance(timeline, dict) else dict(NOT_OBSERVED), "tokens": {key: NOT_OBSERVED for key in TOKEN_FIELDS}, "agent_message_count": NOT_OBSERVED, "command_count": NOT_OBSERVED, "event_count": 1, "malformed_event_lines": 0, "observed_model": NOT_OBSERVED, "observed_runtime": {"status": "observed", "value": runtime, "source": "approved runtime probe"}, **{key: NOT_OBSERVED for key in ("observed_reasoning_settings", "instruction_loading", "billed_cost", "human_interventions")}}
+
+
+def opencode_request_timeline(timings: Any) -> dict[str, Any] | None:
+    """Build the timeline object from the relay's per-request timings.
+
+    Each timing is the (sent, response started, finished) offsets in
+    seconds from the transport's start, recorded by the relay itself.
+    Anything that is not a bounded, ordered triple of numbers yields
+    None, which telemetry records as not_observed.
+    """
+
+    if not isinstance(timings, (list, tuple)) or not timings or len(timings) > MAX_TIMELINE_ENTRIES // 3:
+        return None
+    entries: list[dict[str, Any]] = []
+    for timing in timings:
+        if not isinstance(timing, (list, tuple)) or len(timing) != 3:
+            return None
+        sent, responded, finished = timing
+        if any(type(value) not in (int, float) or value < 0 for value in timing):
+            return None
+        if not sent <= responded <= finished:
+            return None
+        entries.append({"offset_seconds": round(float(sent), 3), "kind": "upstream_request_started"})
+        entries.append({"offset_seconds": round(float(responded), 3), "kind": "upstream_response_started"})
+        entries.append({"offset_seconds": round(float(finished), 3), "kind": "upstream_request_finished"})
+    entries.sort(key=lambda entry: entry["offset_seconds"])
+    return {
+        "status": "observed",
+        "source": OPENCODE_TIMELINE_SOURCE,
+        "boundary": TIMELINE_SOURCE_BOUNDARIES[OPENCODE_TIMELINE_SOURCE],
+        "entries": entries,
+    }
 
 
 def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner: ModuleType, root: Path, backend: Any, run_directory: Path, redactor: Redactor) -> dict[str, Any]:
@@ -2333,6 +2459,8 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
             raise ExecutionError("OpenCode evidence retains a credential")
         outcome, reason = opencode_outcome(evidence)
         native = {"runtime_sha256": backend.binary_sha256, "runtime_version": backend.probe().version, "forwarded_model": evidence["observed"]["forwarded_model"], "provider_model": "not_observed", "process_outcome": receipt["process_outcome"], "exit_status": receipt["exit_status"], "protocol": "chat_completions", "answer_limit_bytes": 65536}
+        timeline = opencode_request_timeline(receipt.get("request_timings"))
+        native["request_timeline"] = timeline if timeline is not None else dict(NOT_OBSERVED)
         if "resource_limits" in environment:
             cgroup_resources = go._load_sibling(
                 "cgroup_resources.py", "project_agent_workflow_cgroup_resources",
@@ -2354,7 +2482,7 @@ def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner
         removed = remove_tree(base)
     if not removed:
         raise ExecutionError("OpenCode evaluation scratch teardown failed")
-    record = {"schema_version": 2, "record_type": "evaluation_run_execution", "experiment_id": context["experiment_id"], "experiment_record_digest": context["record_digest"], "protocol_digest": context["record"]["protocol"]["digest"], "matrix_digest": context["record"]["matrix"]["digest"], **{key: run[key] for key in ("run_id", "order", "repetition", "case_id", "suite", "configuration_id", "configuration_digest", "repository_baseline", "timeout_seconds")}, "started_at": started_at, "finished_at": utc_now(), "outcome": outcome, "outcome_reason": reason, "exit_status": receipt["exit_status"], "timed_out": outcome == "timed_out", "retried": False, "command": {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(prompt)}, "environment": {"environment_id": environment["environment_id"], "environment_configuration_digest": definitions.environment_configuration_digest(environment), "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}, "telemetry": opencode_telemetry(elapsed, native["runtime_version"]), "credential_changed": False, "teardown": {"clone_removed": True, "scratch_removed": True}, "read_only": {"source_observation": source, "answer_status": answer_status}, "opencode_go": native}
+    record = {"schema_version": 2, "record_type": "evaluation_run_execution", "experiment_id": context["experiment_id"], "experiment_record_digest": context["record_digest"], "protocol_digest": context["record"]["protocol"]["digest"], "matrix_digest": context["record"]["matrix"]["digest"], **{key: run[key] for key in ("run_id", "order", "repetition", "case_id", "suite", "configuration_id", "configuration_digest", "repository_baseline", "timeout_seconds")}, "started_at": started_at, "finished_at": utc_now(), "outcome": outcome, "outcome_reason": reason, "exit_status": receipt["exit_status"], "timed_out": outcome == "timed_out", "retried": False, "command": {"backend": "opencode-go", "operation": "private_v2_api", "prompt_digest": definitions.digest_bytes(prompt)}, "environment": {"environment_id": environment["environment_id"], "environment_configuration_digest": definitions.environment_configuration_digest(environment), "sandbox": "bubblewrap", "network": "none", "credential": "parent_relay_only", "mounts": ["fixture_clone_read_only", "relay_socket_only", "approved_runtime_read_only"]}, "telemetry": opencode_telemetry(elapsed, native["runtime_version"], native["request_timeline"]), "credential_changed": False, "teardown": {"clone_removed": True, "scratch_removed": True}, "read_only": {"source_observation": source, "answer_status": answer_status}, "opencode_go": native}
     if "resource_limits" in environment:
         record["environment"].update({key: environment[key] for key in ("resource_limits", "io_control", "resource_controller_digest")})
         record["resources"] = receipt["resources"]

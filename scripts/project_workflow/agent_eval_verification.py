@@ -131,7 +131,7 @@ RUN_VARIABLES = [
 PROXY_VARIABLES = frozenset(execution.PROXY_ENVIRONMENT_NAMES + execution.NO_PROXY_ENVIRONMENT_NAMES)
 RUN_CREDENTIAL = "staged auth.json copy in scratch CODEX_HOME"
 TELEMETRY_KEYS = {
-    "elapsed_seconds", "tokens", "agent_message_count", "command_count", "event_count", "malformed_event_lines",
+    "elapsed_seconds", "request_timeline", "tokens", "agent_message_count", "command_count", "event_count", "malformed_event_lines",
     "observed_model", "observed_runtime", "observed_reasoning_settings", "instruction_loading", "billed_cost",
     "human_interventions",
 }
@@ -328,6 +328,34 @@ def is_duration(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
 
 
+def require_timeline_shape(timeline: Any, label: str) -> None:
+    """Refuse a request timeline that is not the shape run records.
+
+    An observed timeline names its source and the boundary its offsets
+    are measured from, and its entries are only (offset, kind) pairs in
+    non-decreasing offset order. Anything else is a value run never
+    writes, whatever the record claims.
+    """
+
+    if timeline == execution.NOT_OBSERVED:
+        return
+    if not isinstance(timeline, dict) or set(timeline) != {"status", "source", "boundary", "entries"}:
+        raise VerificationError(f"{label} request timeline is not a value run records")
+    if timeline["status"] != "observed" or execution.TIMELINE_SOURCE_BOUNDARIES.get(timeline["source"]) != timeline["boundary"]:
+        raise VerificationError(f"{label} request timeline source or boundary is not a value run records")
+    entries = timeline["entries"]
+    if not isinstance(entries, list) or not 1 <= len(entries) <= execution.MAX_TIMELINE_ENTRIES:
+        raise VerificationError(f"{label} request timeline entries are not a value run records")
+    previous = 0.0
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"offset_seconds", "kind"}:
+            raise VerificationError(f"{label} request timeline entry is not a value run records")
+        offset = entry["offset_seconds"]
+        if type(offset) not in (int, float) or offset < previous or entry["kind"] not in execution.TIMELINE_KINDS:
+            raise VerificationError(f"{label} request timeline entry is not a value run records")
+        previous = offset
+
+
 def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
     """Refuse telemetry whose used values run could not have recorded."""
 
@@ -418,6 +446,12 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
         and event_count == 0
     ):
         raise VerificationError(f"{label} telemetry names a model without any event")
+    require_timeline_shape(telemetry["request_timeline"], label)
+    if (
+        telemetry["request_timeline"] != execution.NOT_OBSERVED
+        and telemetry["request_timeline"]["source"] != execution.ROLLOUT_SOURCE
+    ):
+        raise VerificationError(f"{label} telemetry request timeline is not a value run records")
 
 
 def require_frozen_command(command: dict[str, Any], run: dict[str, Any], context: dict[str, Any], root: Path, label: str) -> None:
@@ -790,8 +824,14 @@ def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context
     if not same(record["environment"], expected_environment) or not same(record["command"], expected_command):
         raise VerificationError(f"{label} differs from the backend-native read-only launch")
     native = record["opencode_go"]
-    if not isinstance(native, dict) or set(native) != {"runtime_sha256", "runtime_version", "forwarded_model", "provider_model", "process_outcome", "exit_status", "protocol", "answer_limit_bytes"}:
+    if not isinstance(native, dict) or set(native) != {"runtime_sha256", "runtime_version", "forwarded_model", "provider_model", "process_outcome", "exit_status", "protocol", "answer_limit_bytes", "request_timeline"}:
         raise VerificationError(f"{label} native provenance malformed")
+    require_timeline_shape(native["request_timeline"], label)
+    if (
+        native["request_timeline"] != execution.NOT_OBSERVED
+        and native["request_timeline"]["source"] != execution.OPENCODE_TIMELINE_SOURCE
+    ):
+        raise VerificationError(f"{label} native request timeline is not a value run records")
     if not isinstance(native["runtime_sha256"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", native["runtime_sha256"]) or not isinstance(native["runtime_version"], str) or not re.fullmatch(r"2\.[0-9]+\.[0-9]+", native["runtime_version"]):
         raise VerificationError(f"{label} has no approved runtime digest and version")
     if native["provider_model"] != "not_observed" or native["protocol"] != "chat_completions" or not same(native["answer_limit_bytes"], 65536) or native["forwarded_model"] not in (None, configuration["model"]) or (native["process_outcome"] is not None and not isinstance(native["process_outcome"], str)) or native["process_outcome"] not in ({None, "not_started", "cancelled", "transport"} | go.API_FAILURE_CODES):
@@ -804,7 +844,7 @@ def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context
     telemetry = record["telemetry"]
     elapsed_record = telemetry.get("elapsed_seconds") if isinstance(telemetry, dict) else None
     elapsed = elapsed_record.get("value") if isinstance(elapsed_record, dict) else None
-    if not is_duration(elapsed) or not same(telemetry, execution.opencode_telemetry(elapsed, native["runtime_version"])):
+    if not is_duration(elapsed) or not same(telemetry, execution.opencode_telemetry(elapsed, native["runtime_version"], native["request_timeline"])):
         raise VerificationError(f"{label} claims telemetry OpenCode evaluation never observes")
     require_timestamps(record["started_at"], record["finished_at"], label)
     if record["retried"] is not False or record["credential_changed"] is not False or record["timed_out"] is not (record["outcome"] == "timed_out"):
@@ -817,6 +857,17 @@ def require_opencode_process_relay(evidence: dict[str, Any], native: dict[str, A
     observed = evidence["observed"]
     status = observed["transport_status"]
     count = observed["upstream_request_count"]
+    timeline = native["request_timeline"]
+    if timeline != execution.NOT_OBSERVED:
+        # The relay records a timing only for a request it forwarded and
+        # saw a response to, so the timeline can never name more started
+        # requests than the relay itself counted.
+        started = [entry for entry in timeline["entries"] if entry["kind"] == "upstream_request_started"]
+        if len(started) > count or any(
+            entry["kind"] not in ("upstream_request_started", "upstream_response_started", "upstream_request_finished")
+            for entry in timeline["entries"]
+        ):
+            raise VerificationError(f"{label} relay timeline names requests the relay never counted")
     limit = execution.opencode_configuration(configuration["model"], run["timeout_seconds"]).limits.max_upstream_requests
     if status not in ({None, go.TRANSPORT.STATUS_OK, go.TRANSPORT.STATUS_NOT_STARTED} | go.TRANSPORT.TERMINAL_STATUSES) or count > limit:
         raise VerificationError(f"{label} relay status or request count is impossible")
