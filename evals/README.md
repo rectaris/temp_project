@@ -571,9 +571,14 @@ The bundles remain outside `evals/cases/`; the two schema-2 case definitions und
 `evals/cases/read-only/` reference them using `task_kind: read_only`, their fixed
 manifest digest and fixed `task_id`.
 The metadata `case_id` must match the definition location but may differ from
-`task_id`; only the existing allowlisted historical task bundles are admitted.
-The actual `task_id` still selects the original assets, manifest, protected
-sources and required schema. An alias cannot bypass reviewer-trace evidence.
+`task_id`. A task bundle is self-describing: the manifest entries for the
+task name its source files, and the rubric's `admitted_paths` must repeat
+exactly those paths, so a new task is admitted by adding its bundle and
+manifest entries, with no code registry. The two manifests stay separate:
+the schema-1 manifest names ordinary tasks, the schema-2 trace manifest
+names only reviewer-trace tasks. The actual `task_id` still selects the
+assets, manifest, protected sources and required schema. An alias cannot
+bypass reviewer-trace evidence.
 Schema-1 writable cases still require nonempty
 allowed write paths and validation commands with their existing meaning.
 
@@ -645,6 +650,36 @@ the answer format closing the frame) instead of the write-oriented
 `role-axes-measurement-operational-foundation-dev` freezes both pairs as a
 foundation check of the operational yardstick; it is not an adoption
 measurement.
+
+### Bundle-declared rubric extensions
+
+A rubric may carry two optional keys beyond the historical four.
+
+`allow_empty_findings: true` admits a rubric whose `expected_findings` is
+empty, for tasks where reporting no finding is the correct answer (for
+example a defect-free diff in a review task). Without the declaration an
+empty gold is still refused at freeze. The answer is graded as before: any
+reported finding is then a false finding.
+
+`acceptable_reference_sets` maps a finding summary to a list of reference
+lists, any one of which counts as that finding's evidence. Each set is
+validated at freeze under the same bounds as a finding's own references,
+and the summaries must name expected findings. The allowance is part of
+the frozen rubric, never of the answer; the historical guarantees
+alternate-citation rule keeps applying to that task unchanged.
+
+Under schema 4 a read-only case may also declare `fixture_kind:
+operational` for a task derived from real work; schema 2 and 3 cases keep
+the fixed synthetic declaration. The frozen case record carries the
+declared value.
+
+### Reviewer-trace tasks with several sources
+
+The reviewer-trace read contract covers every admitted source: each file
+is read exactly once, in full, by `cat` or an equivalent full-range `sed`,
+inside the session and before the result, and each read accounts for
+exactly its matched pair of command events. A one-file task keeps the
+historical single-read contract unchanged.
 
 Every validation record now also carries a `timing` block that repeats the
 trial's four boundary timestamps in one place: the execution record's start

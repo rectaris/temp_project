@@ -797,7 +797,7 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     from project_workflow import agent_eval_read_only as read_only
 
     label = f"read-only case {reference}"
-    trace_task = payload.get("task_id") == read_only.REVIEWER_TRACE_TASK
+    trace_task = read_only.is_reviewer_trace_task(payload.get("task_id"))
     # Schema 2 and 3 are the frozen historical shapes and imply the strict
     # acceptance mode. Schema 4 adds the one answer_acceptance key, which
     # selects how verify receives the answer; the task bundle, rubric and
@@ -812,8 +812,12 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id:
         raise DefinitionError(f"{label} identity or task kind differs")
     task_id = require_id(payload["task_id"], f"{label} task_id")
-    if payload["fixture_kind"] != "synthetic":
+    if payload["schema_version"] in (2, 3) and payload["fixture_kind"] != "synthetic":
         raise DefinitionError(f"{label} fixed historical task must remain synthetic")
+    # Schema 4 is the current shape: it may declare an operational fixture
+    # (a task derived from real work) as well as a synthetic one. The frozen
+    # record below keeps the declared value either way.
+    fixture_kind = require_choice(payload["fixture_kind"], FIXTURE_KINDS, f"{label} fixture_kind")
     if payload["schema_version"] not in ((3,) if trace_task else (2, 4)):
         raise DefinitionError(f"{label} schema does not match its frozen task bundle")
     acceptance = "strict"
@@ -831,9 +835,9 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     manifest = fixture_tree_manifest(files)
     return {
         "reference": reference, "case_id": case_id, "suite": suite, "category": "read-only",
-        "fixture_kind": "synthetic", "holdout": require_choice(payload["holdout"], HOLDOUT_STATES, label),
+        "fixture_kind": fixture_kind, "holdout": require_choice(payload["holdout"], HOLDOUT_STATES, label),
         "timeout_seconds": require_integer(payload["timeout_seconds"], label, minimum=1, maximum=MAX_TIMEOUT_SECONDS),
-        "allowed_write_paths": [], "protected_paths": list(read_only.TASK_SOURCES[task_id]), "validation_commands": [],
+        "allowed_write_paths": [], "protected_paths": [path for path, _ in task.sources], "validation_commands": [],
         "validation_commands_digest": digest_bytes(task.rubric_bytes),
         "definition": {"path": f"evals/cases/{reference}/case.json", "digest": digest_bytes(data)},
         "task": {"path": base + "/task.md", "digest": digest_bytes(read_text(root, base + "/task.md", label))},
