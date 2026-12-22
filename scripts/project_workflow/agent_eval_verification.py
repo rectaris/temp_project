@@ -664,7 +664,8 @@ def read_only_outcome(frozen: dict[str, Any], loaded: dict[str, Any]) -> dict[st
     source = record["read_only"]["source_observation"]
     paths = source["changed_paths"] if source["integrity"] == "checked" else None
     answer = loaded["answer"] if record["read_only"]["answer_status"] == "collected" else b""
-    score = read_only.grade(task, answer, {"completion_status": record["outcome"], "parent_observed_write_paths": paths})
+    score = read_only.grade(task, answer, {"completion_status": record["outcome"], "parent_observed_write_paths": paths},
+                            acceptance_mode=frozen.get("answer_acceptance", "strict"))
     # Only parent-collected patches enter this path. Any nonempty collected
     # patch proves a final source mutation even if the separate tree read failed.
     # Missing collection can hide mutations, so refuse every reason instead of
@@ -708,6 +709,8 @@ def require_read_only_validation(validation: dict[str, Any], context: dict[str, 
     if not same(validation["verifier"], expected_verifier):
         raise VerificationError(f"{label} verifier differs")
     require_timestamps(validation["started_at"], validation["finished_at"], label)
+    if not same(validation["timing"], expected_timing(loaded, validation)):
+        raise VerificationError(f"{label} timing boundaries differ from their records")
     for k, v in read_only_outcome(context["cases"][run["case_id"]]["frozen"], loaded).items():
         if not same(validation[k], v):
             raise VerificationError(f"{label} {k} does not reproduce read-only grading")
@@ -1510,6 +1513,12 @@ def verify_run(
         },
         "started_at": started_at,
         "finished_at": finished_at,
+        "timing": {
+            "execution_started_at": loaded["record"]["started_at"],
+            "result_received_at": loaded["record"]["finished_at"],
+            "validation_started_at": started_at,
+            "validation_finished_at": finished_at,
+        },
         "scope": outcome["scope"],
         "patch_application": outcome["patch_application"],
         "commands": outcome["commands"],
@@ -1772,8 +1781,27 @@ VALIDATION_KEYS = {
     "configuration_id", "repetition", "repository_baseline", "execution_record_digest", "candidate_patch",
     "verifier", "rubric_digest", "acceptance_digest", "allowed_write_paths", "protected_paths", "timeout_seconds",
     "sandbox", "started_at", "finished_at", "scope", "patch_application", "commands", "critical_violation",
-    "acceptance_result", "acceptance_reason", "teardown",
+    "acceptance_result", "acceptance_reason", "teardown", "timing",
 }
+
+
+def expected_timing(loaded: dict[str, Any], validation: dict[str, Any]) -> dict[str, Any]:
+    """The trial's boundary timestamps, copied from their own records.
+
+    Execution start and the moment the parent held the result come from the
+    execution record; the verification window is the validation record's own
+    started_at and finished_at. The block only repeats those four values in
+    one place, so a trial's timeline reads without joining records by hand;
+    no duration is derived from wall-clock values.
+    """
+
+    record = loaded["record"]
+    return {
+        "execution_started_at": record["started_at"],
+        "result_received_at": record["finished_at"],
+        "validation_started_at": validation["started_at"],
+        "validation_finished_at": validation["finished_at"],
+    }
 
 
 def require_consistent_scope(scope: Any, frozen: dict[str, Any], label: str) -> bool:
@@ -1860,6 +1888,8 @@ def require_consistent_validation(
     ):
         raise VerificationError(f"{label} does not name the current verifier and sandbox runner")
     require_timestamps(validation["started_at"], validation["finished_at"], label)
+    if not same(validation["timing"], expected_timing(loaded, validation)):
+        raise VerificationError(f"{label} timing boundaries differ from their records")
     reason = validation["acceptance_reason"]
     scope = validation["scope"]
     application = validation["patch_application"]
