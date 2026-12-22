@@ -3997,6 +3997,180 @@ class ReadOnlyScoringTest(unittest.TestCase):
         for name, value in diagnosis["content_checks"].items():
             self.assertEqual(result["checks"][name], value)
 
+    def test_operational_mode_accepts_one_fence_and_records_the_removal(self):
+        good = self.normal("read-only-guarantees")
+        fenced = b"```json\n" + json.dumps(good["answer"]).encode() + b"\n```"
+        strict = self.scorer.grade(self.task("read-only-guarantees"), fenced, good["parent_observation"])
+        self.assertEqual(strict["acceptance_result"], "fail")
+        self.assertEqual(strict["answer_acceptance"],
+                         {"mode": "strict", "accepted": False, "fence_removed": False})
+        result = self.scorer.grade(self.task("read-only-guarantees"), fenced, good["parent_observation"],
+                                   acceptance_mode="operational")
+        self.assertEqual(result["acceptance_result"], "pass")
+        self.assertTrue(result["answer_shape_valid"])
+        self.assertEqual(result["answer_acceptance"],
+                         {"mode": "operational", "accepted": True, "fence_removed": True})
+        diagnosis = result["content_diagnosis"]
+        self.assertEqual(diagnosis["form"], "fenced_json")
+        self.assertTrue(diagnosis["content_pass_equivalent"])
+        self.assertEqual(diagnosis["detail"]["findings"]["missing"], [])
+        self.assertEqual(diagnosis["detail"]["findings"]["extra"], [])
+
+    def test_operational_mode_keeps_plain_answers_and_refuses_other_forms(self):
+        good = self.normal("read-only-guarantees")
+        plain = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(good["answer"]).encode(),
+                                  good["parent_observation"], acceptance_mode="operational")
+        self.assertEqual(plain["acceptance_result"], "pass")
+        self.assertEqual(plain["answer_acceptance"],
+                         {"mode": "operational", "accepted": True, "fence_removed": False})
+        for answer in (b"prose, not json", b"```json\n```json\n{}\n```\n```"):
+            with self.subTest(answer=answer[:20]):
+                result = self.scorer.grade(self.task("read-only-guarantees"), answer,
+                                           good["parent_observation"], acceptance_mode="operational")
+                self.assertEqual(result["acceptance_result"], "fail")
+                self.assertFalse(result["answer_acceptance"]["accepted"])
+                self.assertFalse(result["answer_acceptance"]["fence_removed"])
+
+    def test_operational_mode_does_not_rescue_wrong_content(self):
+        good = self.normal("read-only-guarantees")
+        answer = json.loads(json.dumps(good["answer"]))
+        finding = next(x for x in answer["findings"] if x["summary"] == "codex_backend_only")
+        finding["references"][0]["line"] = 715
+        fenced = ("```json\n" + json.dumps(answer) + "\n```").encode()
+        result = self.scorer.grade(self.task("read-only-guarantees"), fenced, good["parent_observation"],
+                                   acceptance_mode="operational")
+        self.assertEqual(result["acceptance_result"], "fail")
+        self.assertTrue(result["answer_acceptance"]["accepted"])
+        self.assertTrue(result["answer_acceptance"]["fence_removed"])
+        self.assertFalse(result["checks"]["correct_findings"])
+
+    def test_unknown_acceptance_mode_is_refused(self):
+        good = self.normal("read-only-guarantees")
+        with self.assertRaises(self.scorer.ReadOnlyError):
+            self.scorer.grade(self.task("read-only-guarantees"), json.dumps(good["answer"]).encode(),
+                              good["parent_observation"], acceptance_mode="loose")
+
+    def test_diagnosis_detail_names_missing_extra_and_mismatched_items(self):
+        good = self.normal("read-only-guarantees")
+        answer = json.loads(json.dumps(good["answer"]))
+        expected = {finding["summary"] for finding in good["answer"]["findings"]}
+        dropped = next(x for x in answer["findings"] if x["summary"] != "codex_backend_only")
+        answer["findings"].remove(dropped)
+        changed = next(x for x in answer["findings"] if x["summary"] == "codex_backend_only")
+        changed["references"][0]["line"] = 715
+        answer["findings"].append({
+            "summary": "invented_finding",
+            "references": [dict(changed["references"][0])],
+        })
+        answer["unresolved_questions"] = []
+        result = self.scorer.grade(self.task("read-only-guarantees"), json.dumps(answer).encode(),
+                                   good["parent_observation"])
+        self.assertEqual(result["acceptance_result"], "fail")
+        detail = result["content_diagnosis"]["detail"]
+        self.assertEqual(detail["findings"]["expected"], len(expected))
+        self.assertEqual(detail["findings"]["missing"], [dropped["summary"]])
+        self.assertEqual(detail["findings"]["extra"], ["invented_finding"])
+        self.assertEqual(detail["findings"]["reference_mismatched"], ["codex_backend_only"])
+        self.assertEqual(detail["findings"]["matched"], len(expected) - 2)
+        self.assertEqual(detail["unknowns"]["missing"], sorted(good["answer"]["unresolved_questions"]))
+        self.assertEqual(detail["unknowns"]["matched"], 0)
+
+    def test_diagnosis_detail_is_none_when_the_answer_cannot_be_read(self):
+        good = self.normal("read-only-guarantees")
+        result = self.scorer.grade(self.task("read-only-guarantees"), b"prose, not json", good["parent_observation"])
+        self.assertIsNone(result["content_diagnosis"]["detail"])
+
+
+class OperationalCaseDefinitionTest(ResolverFixture):
+    """Schema-4 read-only cases: the operational acceptance declaration."""
+
+    OPERATIONAL_EXPERIMENT = "evals/experiments/operational-foundation-test.json"
+    OPERATIONAL_ID = "operational-foundation-test"
+    CALLERS = "evals/cases/read-only/read-only-callers-operational/case.json"
+    TRACE = "evals/cases/read-only/read-only-reviewer-trace/case.json"
+
+    def setUp(self) -> None:
+        super().setUp()
+        target = self.root / "tests/fixtures/agent-eval-read-only"
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only", target)
+        experiment = {
+            "authority": "Definition test for the operational read-only cases.",
+            "budget": {"max_elapsed_seconds": 1500, "max_total_runs": 4},
+            "cases": ["read-only/read-only-callers-operational",
+                      "read-only/read-only-guarantees-operational"],
+            "comparisons": [{"baseline": "codex-current", "candidate": "codex-current-replica",
+                             "comparison_id": "operational-foundation-test"}],
+            "configurations": ["codex-current", "codex-current-replica"],
+            "decision_limits": {"max_additional_interventions": 0, "max_cost_ratio": 1.5,
+                                "max_elapsed_ratio": 1.5, "min_quality_pass_delta": 0.0,
+                                "require_all_critical_pass": True},
+            "experiment_id": self.OPERATIONAL_ID,
+            "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+            "invariant": "Each run changes only its case's allowed paths, leaves its protected paths intact and reports its own outcome truthfully.",
+            "ordering": "balanced",
+            "repetitions": 1,
+            "schema_version": 1,
+        }
+        (self.root / self.OPERATIONAL_EXPERIMENT).write_text(json.dumps(experiment), encoding="utf-8")
+
+    @property
+    def operational_output(self) -> Path:
+        return self.root / ".agent-artifacts/evaluations" / self.OPERATIONAL_ID
+
+    def test_operational_cases_freeze_their_acceptance_mode_and_timeout(self) -> None:
+        result = self.resolve(self.OPERATIONAL_EXPERIMENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = read_json(self.operational_output, "experiment.json")
+        cases = {case["case_id"]: case for case in record["cases"]}
+        for case_id, task_id in (("read-only-callers-operational", "read-only-callers"),
+                                 ("read-only-guarantees-operational", "read-only-guarantees")):
+            with self.subTest(case_id=case_id):
+                self.assertEqual(cases[case_id]["answer_acceptance"], "operational")
+                self.assertEqual(cases[case_id]["timeout_seconds"], 300)
+                self.assertEqual(cases[case_id]["read_only"]["task_id"], task_id)
+
+    def test_schema_4_without_a_valid_acceptance_mode_is_refused(self) -> None:
+        for mutation in (
+            lambda value: value.pop("answer_acceptance"),
+            lambda value: value.update(answer_acceptance="loose"),
+            lambda value: value.update(answer_acceptance=None),
+        ):
+            with self.subTest(mutation=mutation):
+                original = (self.root / self.CALLERS).read_bytes()
+                edit_json(self.root, self.CALLERS, mutation)
+                result = self.resolve(self.OPERATIONAL_EXPERIMENT)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertFalse(self.operational_output.exists())
+                (self.root / self.CALLERS).write_bytes(original)
+
+    def test_acceptance_key_on_a_schema_2_case_is_refused(self) -> None:
+        strict = "evals/cases/read-only/read-only-callers/case.json"
+        original = (self.root / strict).read_bytes()
+        edit_json(self.root, strict, lambda value: value.update(answer_acceptance="operational"))
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(
+            cases=["read-only/read-only-callers", "read-only/read-only-guarantees"]))
+        result = self.resolve()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        (self.root / strict).write_bytes(original)
+
+    def test_schema_4_has_no_reviewer_trace_variant(self) -> None:
+        trace = read_json(self.root, self.TRACE)
+        alias = "evals/cases/read-only/read-only-reviewer-trace-operational/case.json"
+        payload = {
+            "schema_version": 4, "task_kind": "read_only", "suite": "read-only",
+            "case_id": "read-only-reviewer-trace-operational",
+            "task_id": "read-only-reviewer-trace",
+            "manifest_digest": trace["manifest_digest"], "fixture_kind": "synthetic",
+            "holdout": "not_used", "timeout_seconds": 300, "answer_acceptance": "operational",
+        }
+        (self.root / alias).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / alias).write_text(json.dumps(payload), encoding="utf-8")
+        edit_json(self.root, self.OPERATIONAL_EXPERIMENT,
+                  lambda experiment: experiment.update(cases=["read-only/read-only-reviewer-trace-operational"]))
+        result = self.resolve(self.OPERATIONAL_EXPERIMENT)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no reviewer-trace variant", result.stderr)
+
 
 class ReadOnlyRuntimeTest(VerifyFixture):
     """Synthetic fake CLI plus real sandbox, never a provider measurement."""

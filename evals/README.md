@@ -610,6 +610,50 @@ Existing comparison/adoption rules and shared answer validation remain unchanged
 The combined structure/path guarantee requires two distinct decisive anchors.
 The regression suite pins the historical source revision and manifest digest independently of the manifest it checks.
 
+### Operational acceptance for read-only cases (schema 4)
+
+A read-only case may instead declare `schema_version: 4`, which adds one
+required key, `answer_acceptance`, with the value `strict` or `operational`.
+Schema 2 and 3 keep their exact historical shape and imply `strict`; the
+reviewer-trace task has no schema-4 variant. The frozen case record always
+carries the resulting `answer_acceptance`, so a changed declaration needs a
+new experiment id like any other changed definition.
+
+Under `operational`, verify receives the answer the way the runtime receiver
+does: an answer enclosed in exactly one Markdown fence is graded as the bytes
+inside the fence, mirroring `worker_backends.parse_answer`. The removal is
+recorded, never silent: the score's `answer_acceptance` record carries the
+mode, whether the answer was accepted, and whether a fence was removed, and
+the diagnosis keeps the raw form (`plain_json`, `fenced_json` or `invalid`).
+Every other shape rule is unchanged, and grading the same bytes under
+`strict` reproduces the historical result.
+
+The score's `content_diagnosis` also carries an item-level `detail`: for
+findings and unknowns it records how many were expected and matched, and the
+identifiers that were missing, extra or cited with mismatched references.
+The detail is diagnosis only; the pass/fail grade never reads it.
+
+The two operational cases `read-only-callers-operational` and
+`read-only-guarantees-operational` reuse the frozen task bundles above with a
+300 second timeout. Their configurations
+(`codex-terra-medium-operational`, `opencode-go-glm-5.3-warm-operational`)
+differ from their strict counterparts only in the instruction asset: the
+read-only frame `evals/prompts/task-frame-read-only-v1.md`, which mirrors
+the operational prompt assembly (role statement, read-only tool limits and
+the answer format closing the frame) instead of the write-oriented
+`task-frame-v1.md`. The experiment
+`role-axes-measurement-operational-foundation-dev` freezes both pairs as a
+foundation check of the operational yardstick; it is not an adoption
+measurement.
+
+Every validation record now also carries a `timing` block that repeats the
+trial's four boundary timestamps in one place: the execution record's start
+(`execution_started_at`), the moment the parent held the result
+(`result_received_at`, the execution record's finish), and the validation
+record's own start and finish (`validation_started_at`,
+`validation_finished_at`). The block only copies values from their own
+records; no duration is derived from wall-clock timestamps.
+
 
 ## Same-run reviewer trace and evaluation classes
 

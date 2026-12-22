@@ -1,0 +1,40 @@
+{
+  "backend": "opencode-go",
+  "configuration_id": "opencode-go-glm-5.3-warm-operational",
+  "context_policy": "task_frame_then_case_task",
+  "environment": {
+    "cache_policy": "warm_snapshot",
+    "cache_snapshot": {
+      "digest": "sha256:c03aaf46416543b42b996a9290200f697cf579193bb9ab9871b056196b5d81cd",
+      "executable_paths": [
+        "opencode/bin/rg"
+      ],
+      "path": "evals/cache-snapshots/opencode-rg-15.1.0"
+    },
+    "cpu_limit": "uncontrolled",
+    "environment_id": "opencode-private-evaluation-warm-rg",
+    "memory_limit": "uncontrolled",
+    "network": "none",
+    "sandbox": "bubblewrap",
+    "schema_version": 1
+  },
+  "environment_id": "opencode-private-evaluation-warm-rg",
+  "harness_profile_selection": null,
+  "instruction_assets": [
+    "evals/prompts/task-frame-read-only-v1.md"
+  ],
+  "model": "glm-5.3",
+  "provider": "opencode-go",
+  "reasoning": {
+    "effort": null,
+    "supported": false
+  },
+  "runtime": {
+    "cli_name": "opencode",
+    "cli_version": "2.0.0",
+    "tool_versions": {}
+  },
+  "schema_version": 1,
+  "subagent_topology": "single_agent",
+  "tool_policy": "opencode_read_only"
+}
