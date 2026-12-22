@@ -1,0 +1,12 @@
+{
+  "admitted_paths": [
+    "change.diff",
+    "orders.py"
+  ],
+  "allow_empty_findings": true,
+  "case_id": "read-only-review-clean",
+  "expected_findings": [],
+  "required_unknowns": [
+    "runtime_callers"
+  ]
+}

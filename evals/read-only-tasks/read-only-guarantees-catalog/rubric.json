@@ -1,0 +1,53 @@
+{
+  "acceptable_reference_sets": {
+    "item_shape_checked": [
+      [
+        {
+          "line": 16,
+          "path": "policy.py",
+          "symbol": "check"
+        }
+      ]
+    ]
+  },
+  "admitted_paths": [
+    "policy.py"
+  ],
+  "case_id": "read-only-guarantees-catalog",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 8,
+          "path": "policy.py",
+          "symbol": "admit"
+        }
+      ],
+      "summary": "kind_allowlist_enforced"
+    },
+    {
+      "references": [
+        {
+          "line": 10,
+          "path": "policy.py",
+          "symbol": "admit"
+        }
+      ],
+      "summary": "item_count_capped"
+    },
+    {
+      "references": [
+        {
+          "line": 12,
+          "path": "policy.py",
+          "symbol": "admit"
+        }
+      ],
+      "summary": "item_shape_checked"
+    }
+  ],
+  "required_unknowns": [
+    "runtime_callers",
+    "observed_latency"
+  ]
+}

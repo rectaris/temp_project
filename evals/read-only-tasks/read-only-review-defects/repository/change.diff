@@ -1,0 +1,8 @@
+--- a/orders.py
++++ b/orders.py
+@@ -6,4 +6,4 @@
+ def apply_discount(total, percent):
+-    if total > LIMIT:
++    if total >= LIMIT:
+         return total - percent
+     return total

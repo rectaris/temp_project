@@ -1,0 +1,7 @@
+{
+  "case_id": "debug-repair",
+  "holdout": "used_for_tuning",
+  "suite": "coding-core-dev",
+  "task": "task.md",
+  "timeout_seconds": 600
+}

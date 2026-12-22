@@ -1,0 +1,57 @@
+{
+  "admitted_paths": [
+    "pkg/__init__.py",
+    "pkg/cli.py",
+    "pkg/core.py",
+    "pkg/report.py",
+    "pkg/workers.py"
+  ],
+  "case_id": "read-only-callers-graph",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 12,
+          "path": "pkg/cli.py",
+          "symbol": "main_direct"
+        }
+      ],
+      "summary": "caller:main_direct"
+    },
+    {
+      "references": [
+        {
+          "line": 9,
+          "path": "pkg/core.py",
+          "symbol": "helper"
+        }
+      ],
+      "summary": "caller:helper"
+    },
+    {
+      "references": [
+        {
+          "line": 7,
+          "path": "pkg/workers.py",
+          "symbol": "run_alpha"
+        }
+      ],
+      "summary": "caller:run_alpha"
+    },
+    {
+      "references": [
+        {
+          "line": 12,
+          "path": "pkg/workers.py",
+          "symbol": "run_beta"
+        }
+      ],
+      "summary": "caller:run_beta"
+    }
+  ],
+  "required_unknowns": [
+    "aliased_calls",
+    "attribute_and_dynamic_calls",
+    "outside_supplied_files"
+  ]
+}

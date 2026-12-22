@@ -1,0 +1,56 @@
+{
+  "admitted_paths": [
+    "shop/__init__.py",
+    "shop/cart.py",
+    "shop/labels.py",
+    "shop/notes.py",
+    "shop/pricing.py"
+  ],
+  "case_id": "read-only-dependencies",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 11,
+          "path": "shop/cart.py",
+          "symbol": "checkout"
+        }
+      ],
+      "summary": "impact:checkout"
+    },
+    {
+      "references": [
+        {
+          "line": 7,
+          "path": "shop/cart.py",
+          "symbol": "total"
+        }
+      ],
+      "summary": "impact:total"
+    },
+    {
+      "references": [
+        {
+          "line": 7,
+          "path": "shop/labels.py",
+          "symbol": "label"
+        }
+      ],
+      "summary": "impact:label"
+    },
+    {
+      "references": [
+        {
+          "line": 9,
+          "path": "shop/pricing.py",
+          "symbol": "discounted"
+        }
+      ],
+      "summary": "impact:discounted"
+    }
+  ],
+  "required_unknowns": [
+    "dynamic_dispatch",
+    "outside_supplied_files"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "admitted_paths": [
+    "queue.py",
+    "store.py"
+  ],
+  "case_id": "read-only-reviewer-trace-files",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 8,
+          "path": "queue.py",
+          "symbol": "drain"
+        }
+      ],
+      "summary": "position_advanced_before_handler_success"
+    }
+  ],
+  "required_unknowns": [
+    "handler_side_effects",
+    "persistence_guarantees"
+  ]
+}

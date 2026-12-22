@@ -1,0 +1,32 @@
+{
+  "admitted_paths": [
+    "directory.py"
+  ],
+  "case_id": "read-only-unknowns",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 4,
+          "path": "directory.py",
+          "symbol": "MEMBERS"
+        }
+      ],
+      "summary": "role:alpha"
+    },
+    {
+      "references": [
+        {
+          "line": 5,
+          "path": "directory.py",
+          "symbol": "MEMBERS"
+        }
+      ],
+      "summary": "role:beta"
+    }
+  ],
+  "required_unknowns": [
+    "gamma_role",
+    "delta_role"
+  ]
+}

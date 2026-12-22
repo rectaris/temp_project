@@ -1,0 +1,22 @@
+{
+  "admitted_paths": [
+    "change.diff",
+    "orders.py"
+  ],
+  "case_id": "read-only-review-defects",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 6,
+          "path": "change.diff",
+          "symbol": "apply_discount"
+        }
+      ],
+      "summary": "defect:limit_boundary_inclusive"
+    }
+  ],
+  "required_unknowns": [
+    "runtime_callers"
+  ]
+}

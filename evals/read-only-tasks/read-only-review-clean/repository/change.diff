@@ -1,0 +1,8 @@
+--- a/orders.py
++++ b/orders.py
+@@ -9,1 +9,5 @@
+     return total
++
++
++def receipt(total):
++    return f"total: {total}"
