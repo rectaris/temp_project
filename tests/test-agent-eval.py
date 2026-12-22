@@ -4261,6 +4261,43 @@ class ReadOnlyTaskExtensionTest(unittest.TestCase):
         self.assertEqual(outcome["status"], "not_observed")
         self.assertIn("read_contract_not_satisfied", outcome["missing"])
 
+    def test_reviewer_trace_empty_findings_allowed_only_by_the_rubric(self):
+        sources = {"alpha.py": "a1\na2\n", "beta.py": "b1\nb2\nb3\n"}
+        rubric = {"case_id": "read-only-reviewer-trace-files",
+                  "admitted_paths": ["alpha.py", "beta.py"],
+                  "expected_findings": [],
+                  "required_unknowns": [],
+                  "allow_empty_findings": True}
+        task = self.freeze("read-only-reviewer-trace-files", sources, rubric, trace=True)
+        answer = self.answer([])
+        encoded = {path: text.encode() for path, text in sources.items()}
+        record, event_bytes = self.trace_record(
+            task, encoded, answer, [("alpha.py", 2, 3), ("beta.py", 4, 5)], command_event_count=4)
+        outcome = self.scorer.reviewer_trace_outcome(task, record, event_bytes, answer)
+        self.assertEqual(outcome["status"], "observed")
+        self.assertEqual(outcome["missing"], [])
+        # The full-read contract still applies to an empty answer.
+        record, event_bytes = self.trace_record(
+            task, encoded, answer, [("alpha.py", 2, 3)], command_event_count=2)
+        outcome = self.scorer.reviewer_trace_outcome(task, record, event_bytes, answer)
+        self.assertEqual(outcome["status"], "not_observed")
+        self.assertIn("read_contract_not_satisfied", outcome["missing"])
+        self.assertNotIn("answer_source_references_not_covered", outcome["missing"])
+        # Without the rubric declaration the same empty answer is not covered.
+        strict_rubric = {"case_id": "read-only-reviewer-trace-files",
+                         "admitted_paths": ["alpha.py", "beta.py"],
+                         "expected_findings": [{"summary": "fact", "references": [
+                             {"path": "beta.py", "symbol": "b", "line": 2}]}],
+                         "required_unknowns": []}
+        strict_task = self.freeze(
+            "read-only-reviewer-trace-files", sources, strict_rubric, trace=True)
+        record, event_bytes = self.trace_record(
+            strict_task, encoded, answer, [("alpha.py", 2, 3), ("beta.py", 4, 5)],
+            command_event_count=4)
+        outcome = self.scorer.reviewer_trace_outcome(strict_task, record, event_bytes, answer)
+        self.assertEqual(outcome["status"], "not_observed")
+        self.assertIn("answer_source_references_not_covered", outcome["missing"])
+
 
 class OperationalCaseDefinitionTest(ResolverFixture):
     """Schema-4 read-only cases: the operational acceptance declaration."""
