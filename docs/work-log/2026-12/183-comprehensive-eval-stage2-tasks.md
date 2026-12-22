@@ -1,6 +1,7 @@
 # 全体的な評価の第2段: 優先3役割の調整用課題と系統の管理（C8）
 
 - 関連: Issue #183、Issue #15
+- PR: #213
 - 設計: ~/workspace/dev/work/role-axes-stage1/COMPREHENSIVE-EVAL-DESIGN.md の第2段
 - 前段: PR #211（第1段の土台）、PR #212（C9、採点器と定義側が課題を受け入れる範囲の拡張）
 
