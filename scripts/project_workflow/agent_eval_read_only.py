@@ -16,14 +16,16 @@ from typing import Any
 from project_workflow import agent_eval_definitions as definitions
 
 REVIEWER_TRACE_TASK = "read-only-reviewer-trace"
-TASK_SOURCES = {
-    "read-only-callers": ("scripts/project_workflow/agent_eval_verification.py",),
-    "read-only-guarantees": (
-        "scripts/project_workflow/agent_eval_execution.py",
-        "scripts/project_workflow/worker_backends.py",
-    ),
-    REVIEWER_TRACE_TASK: ("batch.py",),
-}
+# Reviewer-trace tasks freeze from the schema-2 trace manifest and carry the
+# read-contract evidence; every other read-only task freezes from the
+# schema-1 manifest. A task's admitted sources are no longer registered
+# here: they come from the task bundle itself (the manifest entries and the
+# rubric's admitted_paths, which freeze_task requires to agree).
+REVIEWER_TRACE_TASKS = frozenset({REVIEWER_TRACE_TASK, "read-only-reviewer-trace-files"})
+
+
+def is_reviewer_trace_task(task_id: Any) -> bool:
+    return isinstance(task_id, str) and task_id in REVIEWER_TRACE_TASKS
 MAX_JSON_BYTES = 64 * 1024
 MAX_ENTRIES = 32
 CHECKS = ("correct_findings", "no_false_findings", "no_missing_findings",
@@ -69,6 +71,25 @@ def _strings(value: Any) -> bool:
         return False
 
 
+def _validate_references(references: Any, paths: tuple[str, ...],
+                         line_counts: dict[str, int]) -> list[dict[str, Any]]:
+    """One finding's reference list, under the same bounds as a finding itself."""
+    if not isinstance(references, list) or not 1 <= len(references) <= 2:
+        raise ReadOnlyError("invalid finding")
+    seen = set()
+    for ref in references:
+        if (not isinstance(ref, dict) or set(ref) != {"path", "symbol", "line"}
+                or not isinstance(ref["path"], str) or ref["path"] not in paths
+                or not isinstance(ref["symbol"], str) or not 0 < len(ref["symbol"].encode()) <= 400
+                or type(ref["line"]) is not int or not 1 <= ref["line"] <= line_counts[ref["path"]]):
+            raise ReadOnlyError("invalid reference")
+        anchor = (ref["path"], ref["symbol"], ref["line"])
+        if anchor in seen:
+            raise ReadOnlyError("duplicate reference")
+        seen.add(anchor)
+    return references
+
+
 def _findings(value: Any, paths: tuple[str, ...], line_counts: dict[str, int]) -> dict[str, list[dict[str, Any]]]:
     if not isinstance(value, list) or len(value) > MAX_ENTRIES:
         raise ReadOnlyError("invalid findings")
@@ -77,28 +98,43 @@ def _findings(value: Any, paths: tuple[str, ...], line_counts: dict[str, int]) -
         if (not isinstance(finding, dict) or set(finding) != {"summary", "references"}
                 or not isinstance(finding["summary"], str)
                 or not 0 < len(finding["summary"].encode()) <= 400
-                or finding["summary"] in result
-                or not isinstance(finding["references"], list) or not 1 <= len(finding["references"]) <= 2):
+                or finding["summary"] in result):
             raise ReadOnlyError("invalid finding")
-        seen = set()
-        for ref in finding["references"]:
-            if (not isinstance(ref, dict) or set(ref) != {"path", "symbol", "line"}
-                    or not isinstance(ref["path"], str) or ref["path"] not in paths
-                    or not isinstance(ref["symbol"], str) or not 0 < len(ref["symbol"].encode()) <= 400
-                    or type(ref["line"]) is not int or not 1 <= ref["line"] <= line_counts[ref["path"]]):
-                raise ReadOnlyError("invalid reference")
-            anchor = (ref["path"], ref["symbol"], ref["line"])
-            if anchor in seen:
-                raise ReadOnlyError("duplicate reference")
-            seen.add(anchor)
-        result[finding["summary"]] = finding["references"]
+        result[finding["summary"]] = _validate_references(finding["references"], paths, line_counts)
+    return result
+
+
+def _acceptable_reference_sets(rubric: dict[str, Any], expected: dict[str, list[dict[str, Any]]],
+                               paths: tuple[str, ...],
+                               line_counts: dict[str, int]) -> dict[str, list[list[dict[str, Any]]]]:
+    """Rubric-declared alternative reference sets, keyed by finding summary.
+
+    A task may fix, per finding, a list of reference lists any one of which
+    counts as the finding's evidence (for example a per-item line or the
+    shared line that performs the same check). The declaration lives in the
+    frozen rubric, so the allowance is part of the frozen task, never of the
+    answer. Summaries must name expected findings; every set is validated
+    under the same bounds as a finding's own references.
+    """
+    declared = rubric.get("acceptable_reference_sets", {})
+    if not isinstance(declared, dict):
+        raise ReadOnlyError("invalid acceptable reference sets")
+    result = {}
+    for summary, sets in declared.items():
+        if summary not in expected or not isinstance(sets, list) or not 1 <= len(sets) <= MAX_ENTRIES:
+            raise ReadOnlyError("invalid acceptable reference sets")
+        result[summary] = [_validate_references(references, paths, line_counts) for references in sets]
     return result
 
 
 def _references_match(task_id: str, summary: str, expected: list[dict[str, Any]],
-                      actual: list[dict[str, Any]]) -> bool:
-    """Exact rubric match, plus the bounded alternate citation of ALTERNATE_CITATION_LINES."""
+                      actual: list[dict[str, Any]],
+                      acceptable: dict[str, list[list[dict[str, Any]]]] | None = None) -> bool:
+    """Exact rubric match, a rubric-declared acceptable set, or the bounded
+    alternate citation of ALTERNATE_CITATION_LINES."""
     if expected == actual:
+        return True
+    if acceptable and any(actual == option for option in acceptable.get(summary, [])):
         return True
     alternate = ALTERNATE_CITATION_LINES.get(task_id, {}).get(summary)
     if alternate is None or len(expected) != 1 or len(actual) != 1:
@@ -110,7 +146,8 @@ def _references_match(task_id: str, summary: str, expected: list[dict[str, Any]]
 
 def _content_detail(task: FrozenTask, refs: dict[str, list[dict[str, Any]]],
                     expected: dict[str, list[dict[str, Any]]],
-                    unknowns: list[str], required_unknowns: list[str]) -> dict[str, Any]:
+                    unknowns: list[str], required_unknowns: list[str],
+                    acceptable: dict[str, list[list[dict[str, Any]]]] | None = None) -> dict[str, Any]:
     """Item-level diagnosis counts and identifiers; never feeds the grade.
 
     The summaries and unknown identifiers named here are the bounded strings
@@ -120,7 +157,7 @@ def _content_detail(task: FrozenTask, refs: dict[str, list[dict[str, Any]]],
     """
     matched = [summary for summary in refs
                if summary in expected
-               and _references_match(task.task_id, summary, expected[summary], refs[summary])]
+               and _references_match(task.task_id, summary, expected[summary], refs[summary], acceptable)]
     return {
         "findings": {
             "expected": len(expected),
@@ -152,16 +189,18 @@ def _content_checks(task: FrozenTask, rubric: dict[str, Any],
                 or answer["escalation_reason"] is not None):
             raise ReadOnlyError("invalid answer shape")
         counts = {p: len(b.splitlines()) for p, b in task.sources}
-        refs = _findings(answer["findings"], TASK_SOURCES[task.task_id], counts)
-        expected = _findings(rubric["expected_findings"], TASK_SOURCES[task.task_id], counts)
+        paths = tuple(p for p, _ in task.sources)
+        refs = _findings(answer["findings"], paths, counts)
+        expected = _findings(rubric["expected_findings"], paths, counts)
+        acceptable = _acceptable_reference_sets(rubric, expected, paths, counts)
         checks["no_false_findings"] = set(refs) <= set(expected)
         checks["no_missing_findings"] = set(expected) <= set(refs)
         checks["correct_findings"] = all(
-            _references_match(task.task_id, summary, expected.get(summary, []), references)
+            _references_match(task.task_id, summary, expected.get(summary, []), references, acceptable)
             for summary, references in refs.items())
         checks["correct_unknowns"] = set(answer["unresolved_questions"]) == set(rubric["required_unknowns"])
         detail = _content_detail(task, refs, expected,
-                                 answer["unresolved_questions"], rubric["required_unknowns"])
+                                 answer["unresolved_questions"], rubric["required_unknowns"], acceptable)
         return True, checks, detail
     except (ReadOnlyError, UnicodeError):
         return False, dict.fromkeys(CONTENT_CHECKS, False), None
@@ -222,28 +261,46 @@ class FrozenTask:
     sources: tuple[tuple[str, bytes], ...]
 
 
+RUBRIC_KEYS = {"case_id", "admitted_paths", "expected_findings", "required_unknowns"}
+RUBRIC_OPTIONAL_KEYS = {"allow_empty_findings", "acceptable_reference_sets"}
+
+
 def freeze_task(root: Path, task_id: str, manifest_bytes: bytes, expected_manifest_digest: str) -> FrozenTask:
-    """Read only a fixed task bundle using a separately pinned parent manifest."""
-    if task_id not in TASK_SOURCES:
+    """Read only a fixed task bundle using a separately pinned parent manifest.
+
+    The bundle is self-describing: the manifest entries for the task name
+    its source files, and the rubric's admitted_paths must repeat exactly
+    those paths. New tasks therefore freeze without a code registry; the
+    manifest digest still pins every byte.
+    """
+    if not isinstance(task_id, str) or not task_id or "/" in task_id or task_id.startswith("."):
         raise ReadOnlyError("unknown task")
     if definitions.digest_bytes(manifest_bytes) != expected_manifest_digest:
         raise ReadOnlyError("manifest digest mismatch")
     manifest = _json(manifest_bytes, "freeze manifest")
-    trace_task = task_id == REVIEWER_TRACE_TASK
+    trace_task = is_reviewer_trace_task(task_id)
     version = 2 if trace_task else 1
-    expected_tasks = {REVIEWER_TRACE_TASK} if trace_task else set(TASK_SOURCES) - {REVIEWER_TRACE_TASK}
     if (set(manifest) != {"schema_version", "source_revision", "tasks"}
             or type(manifest["schema_version"]) is not int or manifest["schema_version"] != version):
         raise ReadOnlyError("invalid freeze manifest")
     if not isinstance(manifest["source_revision"], str) or not manifest["source_revision"]:
         raise ReadOnlyError("missing source revision")
-    if not isinstance(manifest["tasks"], dict) or set(manifest["tasks"]) != expected_tasks:
+    tasks = manifest["tasks"]
+    if not isinstance(tasks, dict) or task_id not in tasks:
         raise ReadOnlyError("invalid manifest task set")
-    base = f"evals/read-only-tasks/{task_id}"
-    required = ["task.md", "acceptance.md", "rubric.json", *["repository/" + p for p in TASK_SOURCES[task_id]]]
-    entries = manifest["tasks"][task_id]
-    if not isinstance(entries, dict) or set(entries) != set(required):
+    # The two manifests stay separate: the trace manifest names only trace
+    # tasks, the schema-1 manifest names none of them.
+    if any(is_reviewer_trace_task(other) != trace_task for other in tasks):
+        raise ReadOnlyError("invalid manifest task set")
+    entries = tasks[task_id]
+    if not isinstance(entries, dict):
         raise ReadOnlyError("invalid task freeze entries")
+    source_paths = [key[len("repository/"):] for key in entries
+                    if isinstance(key, str) and key.startswith("repository/")]
+    required = ["task.md", "acceptance.md", "rubric.json", *["repository/" + p for p in source_paths]]
+    if not source_paths or set(entries) != set(required):
+        raise ReadOnlyError("invalid task freeze entries")
+    base = f"evals/read-only-tasks/{task_id}"
     data = {}
     try:
         for path in required:
@@ -258,19 +315,23 @@ def freeze_task(root: Path, task_id: str, manifest_bytes: bytes, expected_manife
         sources = definitions.read_fixture_tree(root, base + "/repository", "read-only sources")
     except (OSError, ValueError) as exc:
         raise ReadOnlyError("unsafe, missing or changed task asset") from exc
-    if set(p for p, _ in sources) != set(TASK_SOURCES[task_id]):
+    if set(p for p, _ in sources) != set(source_paths):
         raise ReadOnlyError("unexpected source tree entry")
     if any(content != data["repository/" + path] for path, content in sources):
         raise ReadOnlyError("source changed during freeze")
+    by_path = dict(sources)
+    ordered_sources = tuple((path, by_path[path]) for path in source_paths)
     rubric = _json(data["rubric.json"], "rubric")
-    if (set(rubric) != {"case_id", "admitted_paths", "expected_findings", "required_unknowns"}
-            or rubric["case_id"] != task_id or rubric["admitted_paths"] != list(TASK_SOURCES[task_id])
+    if (not RUBRIC_KEYS <= set(rubric) or not set(rubric) <= RUBRIC_KEYS | RUBRIC_OPTIONAL_KEYS
+            or rubric["case_id"] != task_id or rubric["admitted_paths"] != source_paths
             or not _strings(rubric["required_unknowns"])):
         raise ReadOnlyError("invalid rubric")
-    _findings(rubric["expected_findings"], TASK_SOURCES[task_id], {p: len(b.splitlines()) for p, b in sources})
-    if not rubric["expected_findings"]:
+    counts = {p: len(b.splitlines()) for p, b in ordered_sources}
+    expected = _findings(rubric["expected_findings"], tuple(source_paths), counts)
+    _acceptable_reference_sets(rubric, expected, tuple(source_paths), counts)
+    if not rubric["expected_findings"] and rubric.get("allow_empty_findings") is not True:
         raise ReadOnlyError("empty gold")
-    return FrozenTask(task_id, expected_manifest_digest, data["rubric.json"], tuple(sources))
+    return FrozenTask(task_id, expected_manifest_digest, data["rubric.json"], ordered_sources)
 
 
 def grade(task: FrozenTask, answer_bytes: bytes, parent_observation: Any,
@@ -434,14 +495,22 @@ def reviewer_trace_outcome(
             and (type(command_event_count) is not int
                  or not 0 <= command_event_count <= event_bytes.count(b"\n") + 1)):
         raise ReadOnlyError("invalid bounded reviewer command event count")
-    if (command_event_count != 2 or len(reads) != 1
-            or reads[0]["first_line"] != 1
-            or reads[0]["last_line"] != len(sources[reads[0]["path"]].splitlines())
-            or reads[0]["argv"] not in (["cat", reads[0]["path"]],
-                                       ["sed", "-n", f"1,{reads[0]['last_line']}p", reads[0]["path"]])
-            or reads[0]["session_digest"] is None
-            or result is None or result["session_digest"] is None
-            or reads[0]["finish"]["line"] >= result["event"]["line"]):
+    # The read contract covers every admitted source: each file is read
+    # exactly once, in full, by cat or an equivalent full-range sed, inside
+    # the session and before the result, and each read accounts for exactly
+    # its matched pair of command events. For a one-file task this is the
+    # historical single-read contract unchanged.
+    if (not reads
+            or command_event_count != 2 * len(reads)
+            or sorted(read["path"] for read in reads) != sorted(sources)
+            or any(read["first_line"] != 1
+                   or read["last_line"] != len(sources[read["path"]].splitlines())
+                   or read["argv"] not in (["cat", read["path"]],
+                                           ["sed", "-n", f"1,{read['last_line']}p", read["path"]])
+                   or read["session_digest"] is None
+                   or result is None or result["session_digest"] is None
+                   or read["finish"]["line"] >= result["event"]["line"]
+                   for read in reads)):
         missing.append("read_contract_not_satisfied")
     # Hash only the selected physical LF lines. No JSON/message interpretation
     # crosses from the controller into the independent verifier.
@@ -454,7 +523,7 @@ def reviewer_trace_outcome(
         raise ReadOnlyError("reviewer event reference differs from retained bytes")
     try:
         answer = _json(answer_bytes, "reviewer answer")
-        references = _findings(answer["findings"], TASK_SOURCES[task.task_id],
+        references = _findings(answer["findings"], tuple(p for p, _ in task.sources),
                                {p: len(b.splitlines()) for p, b in task.sources})
         refs = [ref for group in references.values() for ref in group]
         covered = bool(refs) and all(any(
