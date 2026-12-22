@@ -695,7 +695,7 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
     definition_path = f"{directory}/case.json"
     payload, data = read_definition(root, definition_path, "benchmark case")
     label = f"benchmark case {reference}"
-    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] in (2, 3):
+    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] in (2, 3, 4):
         return parse_read_only_case(root, reference, payload, data)
     require_exact_keys(payload, CASE_KEYS, label)
     require_schema_version(payload, label)
@@ -797,16 +797,28 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     from project_workflow import agent_eval_read_only as read_only
 
     label = f"read-only case {reference}"
-    require_exact_keys(payload, {"schema_version", "task_kind", "case_id", "suite", "task_id", "manifest_digest", "fixture_kind", "holdout", "timeout_seconds"}, label)
+    trace_task = payload.get("task_id") == read_only.REVIEWER_TRACE_TASK
+    # Schema 2 and 3 are the frozen historical shapes and imply the strict
+    # acceptance mode. Schema 4 adds the one answer_acceptance key, which
+    # selects how verify receives the answer; the task bundle, rubric and
+    # timeout keep their existing meaning under every schema.
+    keys = {"schema_version", "task_kind", "case_id", "suite", "task_id", "manifest_digest", "fixture_kind", "holdout", "timeout_seconds"}
+    if payload.get("schema_version") == 4:
+        if trace_task:
+            raise DefinitionError(f"{label} schema 4 has no reviewer-trace variant")
+        keys.add("answer_acceptance")
+    require_exact_keys(payload, keys, label)
     suite, case_id = reference.split("/")
     if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id:
         raise DefinitionError(f"{label} identity or task kind differs")
     task_id = require_id(payload["task_id"], f"{label} task_id")
     if payload["fixture_kind"] != "synthetic":
         raise DefinitionError(f"{label} fixed historical task must remain synthetic")
-    trace_task = task_id == read_only.REVIEWER_TRACE_TASK
-    if payload["schema_version"] != (3 if trace_task else 2):
+    if payload["schema_version"] not in ((3,) if trace_task else (2, 4)):
         raise DefinitionError(f"{label} schema does not match its frozen task bundle")
+    acceptance = "strict"
+    if payload["schema_version"] == 4:
+        acceptance = require_choice(payload["answer_acceptance"], ("strict", "operational"), f"{label} answer_acceptance")
     manifest_path = "tests/fixtures/agent-eval-read-only/source-manifest.json"
     if trace_task:
         manifest_path = "tests/fixtures/agent-eval-read-only/reviewer-trace-source-manifest.json"
@@ -828,6 +840,7 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
         "acceptance": {"path": base + "/acceptance.md", "digest": digest_bytes(read_text(root, base + "/acceptance.md", label))},
         "fixture_tree": {"path": base + "/repository", "digest": canonical_digest(manifest), "file_count": len(manifest), "files": manifest},
         "read_only": {"task_id": task_id, "manifest_path": manifest_path, "manifest_digest": task.manifest_digest},
+        "answer_acceptance": acceptance,
         "_files": files,
     }
 
