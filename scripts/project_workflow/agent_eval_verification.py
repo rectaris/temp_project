@@ -359,7 +359,10 @@ def require_timeline_shape(timeline: Any, label: str) -> None:
 def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
     """Refuse telemetry whose used values run could not have recorded."""
 
-    if set(telemetry) != TELEMETRY_KEYS:
+    # Records written before request timelines existed have every field
+    # except request_timeline; accept that legacy shape and treat the
+    # timeline as unobserved, so already-collected runs stay verifiable.
+    if set(telemetry) not in (TELEMETRY_KEYS, TELEMETRY_KEYS - {"request_timeline"}):
         raise VerificationError(f"{label} telemetry does not have exactly the fields run writes")
     elapsed = telemetry["elapsed_seconds"]
     value = elapsed.get("value")
@@ -446,10 +449,11 @@ def require_run_telemetry(telemetry: dict[str, Any], label: str) -> None:
         and event_count == 0
     ):
         raise VerificationError(f"{label} telemetry names a model without any event")
-    require_timeline_shape(telemetry["request_timeline"], label)
+    timeline = telemetry.get("request_timeline", execution.NOT_OBSERVED)
+    require_timeline_shape(timeline, label)
     if (
-        telemetry["request_timeline"] != execution.NOT_OBSERVED
-        and telemetry["request_timeline"]["source"] != execution.ROLLOUT_SOURCE
+        timeline != execution.NOT_OBSERVED
+        and timeline["source"] != execution.ROLLOUT_SOURCE
     ):
         raise VerificationError(f"{label} telemetry request timeline is not a value run records")
 
@@ -824,12 +828,14 @@ def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context
     if not same(record["environment"], expected_environment) or not same(record["command"], expected_command):
         raise VerificationError(f"{label} differs from the backend-native read-only launch")
     native = record["opencode_go"]
-    if not isinstance(native, dict) or set(native) != {"runtime_sha256", "runtime_version", "forwarded_model", "provider_model", "process_outcome", "exit_status", "protocol", "answer_limit_bytes", "request_timeline"}:
+    native_keys = {"runtime_sha256", "runtime_version", "forwarded_model", "provider_model", "process_outcome", "exit_status", "protocol", "answer_limit_bytes", "request_timeline"}
+    if not isinstance(native, dict) or set(native) not in (native_keys, native_keys - {"request_timeline"}):
         raise VerificationError(f"{label} native provenance malformed")
-    require_timeline_shape(native["request_timeline"], label)
+    timeline = native.get("request_timeline", execution.NOT_OBSERVED)
+    require_timeline_shape(timeline, label)
     if (
-        native["request_timeline"] != execution.NOT_OBSERVED
-        and native["request_timeline"]["source"] != execution.OPENCODE_TIMELINE_SOURCE
+        timeline != execution.NOT_OBSERVED
+        and timeline["source"] != execution.OPENCODE_TIMELINE_SOURCE
     ):
         raise VerificationError(f"{label} native request timeline is not a value run records")
     if not isinstance(native["runtime_sha256"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", native["runtime_sha256"]) or not isinstance(native["runtime_version"], str) or not re.fullmatch(r"2\.[0-9]+\.[0-9]+", native["runtime_version"]):
@@ -844,7 +850,11 @@ def require_opencode_record(record: dict[str, Any], run: dict[str, Any], context
     telemetry = record["telemetry"]
     elapsed_record = telemetry.get("elapsed_seconds") if isinstance(telemetry, dict) else None
     elapsed = elapsed_record.get("value") if isinstance(elapsed_record, dict) else None
-    if not is_duration(elapsed) or not same(telemetry, execution.opencode_telemetry(elapsed, native["runtime_version"], native["request_timeline"])):
+    expected_telemetry = execution.opencode_telemetry(elapsed, native["runtime_version"], timeline)
+    if isinstance(telemetry, dict) and "request_timeline" not in telemetry:
+        # A legacy record's telemetry has no timeline field either.
+        expected_telemetry = {key: value for key, value in expected_telemetry.items() if key != "request_timeline"}
+    if not is_duration(elapsed) or not same(telemetry, expected_telemetry):
         raise VerificationError(f"{label} claims telemetry OpenCode evaluation never observes")
     require_timestamps(record["started_at"], record["finished_at"], label)
     if record["retried"] is not False or record["credential_changed"] is not False or record["timed_out"] is not (record["outcome"] == "timed_out"):
@@ -857,7 +867,7 @@ def require_opencode_process_relay(evidence: dict[str, Any], native: dict[str, A
     observed = evidence["observed"]
     status = observed["transport_status"]
     count = observed["upstream_request_count"]
-    timeline = native["request_timeline"]
+    timeline = native.get("request_timeline", execution.NOT_OBSERVED)
     if timeline != execution.NOT_OBSERVED:
         # The relay records a timing only for a request it forwarded and
         # saw a response to, so the timeline can never name more started

@@ -148,7 +148,11 @@ def timeline_entries(pairs: list[tuple[float, str]], start: float) -> list[dict[
     entry would fall before the start or the shape is not reportable."""
 
     entries: list[dict[str, Any]] = []
-    for stamp, kind in sorted(pairs):
+    # Sort by timestamp alone: Python's sort is stable, so events that
+    # share a timestamp keep the rollout's own order instead of being
+    # reordered alphabetically by kind (which would place a finish
+    # before its start).
+    for stamp, kind in sorted(pairs, key=lambda pair: pair[0]):
         offset = round(stamp - start, 3)
         if offset < 0:
             return None
@@ -773,7 +777,7 @@ def harvest_rollout_settings(scratch: Path, redactor: Redactor) -> dict[str, Any
     return {
         "model": screened_model,
         "effort": screened_effort,
-        "timeline": sorted(timeline) if timeline_sound and timeline else None,
+        "timeline": sorted(timeline, key=lambda entry: entry[0]) if timeline_sound and timeline else None,
     }
 
 
