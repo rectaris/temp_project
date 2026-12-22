@@ -689,6 +689,63 @@ record's own start and finish (`validation_started_at`,
 `validation_finished_at`). The block only copies values from their own
 records; no duration is derived from wall-clock timestamps.
 
+### Tuning tasks for exploration, review and debugging
+
+Stage 2 of the comprehensive evaluation adds one tuning task per priority
+role capability. Every task below is a tuning task (`used_for_tuning`);
+none of them is a holdout task, and no adoption decision may rest on them.
+Holdout tasks are authored separately, immediately before the measurement
+that uses them.
+
+| Task | Role capability | What it measures | What it does not measure |
+| --- | --- | --- | --- |
+| `read-only-callers-graph` | exploration: caller search | Finding every direct call site of a target across all supplied files, without preselected candidates | Alias, attribute or dynamic call resolution (declared unknown instead) |
+| `read-only-guarantees-catalog` | exploration: specification cross-check | Selecting the statements a small policy module actually enforces, with decisive anchors (one statement accepts either of two declared anchors) | Runtime behavior or callers outside the supplied file |
+| `read-only-dependencies` | exploration: dependency tracing | The transitive caller impact of changing one function, following the stated call-chain rule | Dynamic dispatch or files outside the supplied set |
+| `read-only-unknowns` | exploration: stating the unknown | Reporting only the roles the source establishes and naming the rest as unknown identifiers, without inventing plausible values | Any fact outside the supplied directory snapshot |
+| `read-only-reviewer-trace-files` | review: evidence-backed review | The reviewer-trace contract over two source files: full single reads of both, then exact finding and unknown sets | Review quality beyond the fixed source facts |
+| `read-only-review-defects` | review: defect detection | Detecting the one catalog defect a diff introduces against a stated requirement | Defects that predate the change |
+| `read-only-review-clean` | review: defect detection | Reporting no defect for a defect-free diff; the gold is empty and the rubric declares `allow_empty_findings` | Any defect outside the stated catalog |
+| `read-only-spec-diff` | review: specification-to-diff cross-check | Selecting the statements that hold across a before/after pair, citing the decisive anchor in either state | Behavior beyond the two supplied states |
+| `read-only-debug-cause` | debugging: cause identification | Naming the single catalog cause that explains a recorded failing check, with the responsible line | Other improvements the code might allow |
+| `read-only-debug-bisect` | debugging: regression isolation | Naming the single listed change that caused a stated regression, with the line where it took effect | Changes outside the supplied list (declared unknown instead) |
+| `debug-repair` (coding case) | debugging: reproduce and fix | Reproducing a failing suite, fixing the cause, and keeping the other tests green; the test file is unchanged and the change stays in one file | Fixes that need test changes or multi-file edits |
+
+The read-only tasks freeze from the same two manifests as the original
+tasks; adding their entries changed both manifest digests, and the cases
+that pin a digest were updated in the same change.
+
+### Task lineage and holdout state
+
+Each task belongs to exactly one lineage. A task derived from an existing
+task (a variant, a re-snapshot, a translated or re-anchored copy) belongs
+to the original task's lineage, never to a new one. A lineage that has
+been used for tuning is tuning-exposed as a whole: no member of it may
+serve as a holdout task afterwards, whatever its own `holdout` field says.
+
+Usage state lives in two places, and both are consulted before an
+adoption review:
+
+- the case record's `holdout` field (`not_used` or `used_for_tuning`),
+  which states the case's own declared state;
+- the tuning-use declarations under `evals/tuning-use/`, written by
+  `agent-eval declare-tuning-use` when a result is actually used for
+  tuning.
+
+A task authored directly as a tuning task (the stage-2 tasks above)
+carries `used_for_tuning` from creation; that declaration is its lineage
+state, and no separate declaration file is written until a run's result
+is used for tuning. Before any adoption review, check the latest
+declarations for every lineage involved: a lineage with a declaration, or
+with `used_for_tuning` on any member, is tuning-exposed.
+
+A task is retired from holdout use when its fixture, rubric or gold has
+been exposed outside the evaluation (for example quoted in a prompt or a
+public record), or when its fixture no longer matches the capability it
+was written for. Retirement is recorded by the same two mechanisms: the
+case's `holdout` field is set to `used_for_tuning` if it was not already,
+and the exposure is noted in the work log of the change that caused it.
+
 
 ## Same-run reviewer trace and evaluation classes
 
