@@ -488,6 +488,12 @@ def require_redaction_report(data: bytes, run: dict[str, Any], record: dict[str,
             and all(key in names and is_counter(value) and value > 0 for key, value in item["credential_patterns"].items())
         )
 
+    read_only_excluded = "Codex session state; final answer retained separately"
+    if isinstance(record.get("read_only"), dict) and "submission" in record["read_only"]:
+        # A file-submission run writes the other statement: its answer is
+        # the accepted submission, and the last-message file is excluded
+        # with the session state instead of retained as the answer.
+        read_only_excluded = "Codex session state and last-message file; submitted answer retained separately"
     try:
         valid = (
             execution.record_bytes(report) == data
@@ -503,7 +509,7 @@ def require_redaction_report(data: bytes, run: dict[str, Any], record: dict[str,
             and all(counts_ok(item) for item in report["redacted"].values())
             and same(
                 [report["redacted_values"], report["note"], report["excluded"]],
-                [REDACTION_REDACTED_VALUES, REDACTION_NOTE, ([*REDACTION_EXCLUDED[:2], "Codex session state; final answer retained separately", REDACTION_EXCLUDED[3]] if "read_only" in record else REDACTION_EXCLUDED)],
+                [REDACTION_REDACTED_VALUES, REDACTION_NOTE, ([*REDACTION_EXCLUDED[:2], read_only_excluded, REDACTION_EXCLUDED[3]] if "read_only" in record else REDACTION_EXCLUDED)],
             )
             and all(
                 (item["staged_credential_values"] == 0 or report["staged_credential_value_count"] > 0)

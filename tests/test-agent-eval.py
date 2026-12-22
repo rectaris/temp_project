@@ -1436,14 +1436,14 @@ if "submit_answers" in BEHAVIOR:
     with open(draft, "w") as handle:
         handle.write(BEHAVIOR["submit_answers"][task])
     submitted = subprocess.run(
-        [sys.executable, os.path.join(os.environ["TMPDIR"], "submit_answer.py"), draft],
+        [sys.executable, os.path.join(os.environ["TMPDIR"], "submission-relay", "submit_answer.py"), draft],
         capture_output=True, text=True)
     report["submission"] = {"returncode": submitted.returncode, "stderr": submitted.stderr.strip()}
     if "submit_twice" in BEHAVIOR:
         with open(draft, "w") as handle:
             handle.write(BEHAVIOR["submit_twice"])
         second = subprocess.run(
-            [sys.executable, os.path.join(os.environ["TMPDIR"], "submit_answer.py"), draft],
+            [sys.executable, os.path.join(os.environ["TMPDIR"], "submission-relay", "submit_answer.py"), draft],
             capture_output=True, text=True)
         report["submission"]["second_returncode"] = second.returncode
 message("REPORT " + json.dumps(report))
@@ -4817,6 +4817,75 @@ class SubmissionRuntimeTest(VerifyFixture):
         self.assert_verifies()
 
 
+class SubmissionReceiverTest(unittest.TestCase):
+    """The parent submission receiver on its own; no sandbox is involved.
+
+    The receiver is the one-shot contract: it alone accepts, and what it
+    accepted rests in the parent's memory, so a submission can neither be
+    deleted and redone nor replaced after acceptance.
+    """
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.relay = Path(self.temporary.name) / "submission-relay"
+        execution.stage_submission_relay(self.relay)
+        self.receiver = execution.SubmissionReceiver(self.relay, timeout_seconds=30.0)
+        self.receiver.start()
+        self.addCleanup(self.receiver.stop)
+        self.helper = self.relay / "submit_answer.py"
+
+    def run_helper(self, data: bytes) -> subprocess.CompletedProcess:
+        draft = Path(self.temporary.name) / "draft.json"
+        draft.write_bytes(data)
+        return subprocess.run(
+            [sys.executable, str(self.helper), str(draft)],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_the_first_submission_is_accepted_with_a_parent_receipt(self) -> None:
+        answer = b'{"findings": []}'
+        result = self.run_helper(answer)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        accepted = self.receiver.accepted
+        self.assertIsNotNone(accepted)
+        data, receipt = accepted
+        self.assertEqual(data, answer)
+        self.assertEqual(receipt["size_bytes"], len(answer))
+        self.assertEqual(receipt["sha256"], hashlib.sha256(answer).hexdigest())
+
+    def test_a_second_submission_is_refused_and_the_first_answer_stands(self) -> None:
+        first = self.run_helper(b'{"findings": []}')
+        second = self.run_helper(b'{"findings": [{"summary": "later"}]}')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotEqual(second.returncode, 0)
+        accepted = self.receiver.accepted
+        self.assertIsNotNone(accepted)
+        self.assertEqual(accepted[0], b'{"findings": []}')
+
+    def test_an_oversized_answer_is_refused_without_consuming_the_submission(self) -> None:
+        oversized = self.run_helper(b"x" * (execution.read_only.MAX_JSON_BYTES + 1))
+        self.assertNotEqual(oversized.returncode, 0)
+        self.assertIsNone(self.receiver.accepted)
+        accepted = self.run_helper(b'{"findings": []}')
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_an_oversized_stream_is_refused_by_the_receiver_itself(self) -> None:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(str(self.receiver.socket_path))
+            connection.sendall((execution.read_only.MAX_JSON_BYTES + 1).to_bytes(8, "big"))
+            self.assertEqual(connection.recv(64), b"too_large")
+        self.assertIsNone(self.receiver.accepted)
+
+    def test_an_incomplete_submission_does_not_consume_the_submission(self) -> None:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(str(self.receiver.socket_path))
+            connection.sendall((16).to_bytes(8, "big") + b"short")
+            connection.shutdown(socket.SHUT_WR)
+        result = self.run_helper(b'{"findings": []}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ReviewerTraceRuntimeTest(VerifyFixture):
     """Real bounded fixture reads and sandboxing; no provider measurement.
 
@@ -5568,6 +5637,7 @@ def build_suite() -> unittest.TestSuite:
         ReadOnlyRuntimeTest,
         OperationalRuntimeTest,
         SubmissionRuntimeTest,
+        SubmissionReceiverTest,
         ReviewerTraceRuntimeTest,
         OpenCodeEvaluationTest,
         ProxyEnvironmentTest,

@@ -22,7 +22,7 @@ answer as one JSON file, submitted exactly once:
 1. Write exactly one JSON object, and nothing else, to a file under
    "$TMPDIR" (for example "$TMPDIR/answer.json").
 2. Submit it with this command, exactly once:
-   python3 "$TMPDIR/submit_answer.py" "$TMPDIR/answer.json"
+   python3 "$TMPDIR/submission-relay/submit_answer.py" "$TMPDIR/answer.json"
    A second submission is refused, and there is no other way to deliver
    or replace the answer.
 

@@ -662,20 +662,25 @@ fixed contract of the experiment, recorded in the frozen case record; it
 is not one of the compared dimensions.
 
 Under `file_submission` the evaluated side never writes the answer into a
-repository or output path. The parent stages a one-shot submission helper
-at `$TMPDIR/submit_answer.py` before the run starts and creates an empty
-inbox at `$TMPDIR/submission/`. The evaluated side writes its answer JSON
+repository or output path. The parent keeps a relay directory outside the
+sandbox-writable scratch, holding a one-shot submission helper and the
+parent's own listening Unix socket, and shows that directory to the
+sandbox only through a read-only bind at `$TMPDIR/submission-relay/`, so
+the evaluated side can neither replace the helper or the socket nor reach
+anything the parent accepted. The evaluated side writes its answer JSON
 to a draft file and submits it exactly once with
-`python3 "$TMPDIR/submit_answer.py" <draft>`; the helper enforces the
-answer size limit at acceptance and records a receipt (acceptance time,
-size and SHA-256 digest) beside the accepted bytes, both created
-exclusively, so a second submission is refused and the accepted bytes
-cannot be replaced. The parent collects the inbox after the run: the
-submission counts only when the retained bytes still match the receipt,
-and a final message is never used as a substitute. The execution record's
-`read_only.submission` entry names the outcome (`submitted` with the
-receipt values and the staged helper's digest, or `not_submitted` with
-the reason), and verify binds a collected answer to its receipt. The
+`python3 "$TMPDIR/submission-relay/submit_answer.py" <draft>`; the helper
+reads at most the answer size limit plus one byte and sends the bytes to
+the socket with a fixed-length header. The parent accepts the first
+complete submission inside the run deadline, issues the receipt itself
+(acceptance time, size and SHA-256 digest), and keeps the accepted bytes
+and the receipt in memory until it writes the run artifacts, so a second
+submission is refused, an oversized or incomplete request does not
+consume the one submission, and accepted bytes cannot be deleted or
+replaced. A final message is never used as a substitute. The execution
+record's `read_only.submission` entry names the outcome (`submitted` with
+the receipt values and the staged helper's digest, or `not_submitted`
+with the reason), and verify binds a collected answer to its receipt. The
 submission frame `evals/prompts/task-frame-read-only-submit-v1.md` states
 this contract to the evaluated side.
 
