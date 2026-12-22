@@ -4,7 +4,7 @@
   "suite": "read-only",
   "case_id": "read-only-callers-operational",
   "task_id": "read-only-callers",
-  "manifest_digest": "sha256:c328813e4dcd3948804bb565f3d674453a5c0f745918d9da96bccadab864c084",
+  "manifest_digest": "sha256:fe0d0b223c61aceadd1e3615d32353eeef4a3bef6efff4d3a47f6624fee8503b",
   "fixture_kind": "synthetic",
   "holdout": "not_used",
   "timeout_seconds": 300,

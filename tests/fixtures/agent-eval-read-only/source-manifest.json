@@ -20,6 +20,122 @@
         "bytes": 1412
       }
     },
+    "read-only-callers-graph": {
+      "acceptance.md": {
+        "sha256": "sha256:1a338adb9903c9b64baa397df3ac55586aa1629a330ebecd0cda3ff371f85e82",
+        "bytes": 407
+      },
+      "repository/pkg/__init__.py": {
+        "sha256": "sha256:a9e2cdea02284dd6228e642e14b64fd5db0438d28af37215a5330e7c78c263f3",
+        "bytes": 46
+      },
+      "repository/pkg/cli.py": {
+        "sha256": "sha256:7e8ec1bce4a236dda3be7c5f0d1155385a31b4287609962beeff1c7edabcbf33",
+        "bytes": 214
+      },
+      "repository/pkg/core.py": {
+        "sha256": "sha256:640e3184e01a9f070020b1059714baadf5e3690305c5570e77913a0c26b996c2",
+        "bytes": 149
+      },
+      "repository/pkg/report.py": {
+        "sha256": "sha256:2ffc215e11a03078603f0e4deb219d703d6388c321d24ed7a691d3611f3862ed",
+        "bytes": 195
+      },
+      "repository/pkg/workers.py": {
+        "sha256": "sha256:0cc145e6dbea6e60c2b2c53f08a35891036cba2343c4be5984e2a185410cee2b",
+        "bytes": 221
+      },
+      "rubric.json": {
+        "sha256": "sha256:866c611587a5b50987d625cff9d942683972e3112530bf8ff41ff47c33b149ee",
+        "bytes": 1063
+      },
+      "task.md": {
+        "sha256": "sha256:25cf27776bb3ca7d767e3ca2b368e1908028154f3e82c05efcdd0be2c4f003d9",
+        "bytes": 1513
+      }
+    },
+    "read-only-debug-bisect": {
+      "acceptance.md": {
+        "sha256": "sha256:8d846ca8dd31ce09c283b245b85b53b2b910956b5b3bfb753510c44f19ebf005",
+        "bytes": 518
+      },
+      "repository/changes.md": {
+        "sha256": "sha256:40c12df6a3eb21766d7184900265224e18e58d0230899f72b6f7ee0f684ed0a3",
+        "bytes": 333
+      },
+      "repository/state_a.py": {
+        "sha256": "sha256:d2b6f425eca86d138db80e05b770ac81a144ebf5972c696f87106554222162da",
+        "bytes": 88
+      },
+      "repository/state_b.py": {
+        "sha256": "sha256:6031600c455e7c908bc7738a166303f9cd8f57aaf97d950fe629f19ccedf7d58",
+        "bytes": 96
+      },
+      "rubric.json": {
+        "sha256": "sha256:70e33162ee86ad48520843d79e066146a2bdbe5e9b8977fced50aa7388e8a89a",
+        "bytes": 402
+      },
+      "task.md": {
+        "sha256": "sha256:effaa9be05a0db520bcc20c2c727126bb17620316d375585b81764a4f343c139",
+        "bytes": 1451
+      }
+    },
+    "read-only-debug-cause": {
+      "acceptance.md": {
+        "sha256": "sha256:3e53a97ff562c2ea5ef04f59ba3b0decb1f654de9a1b5071e9bb3cb0488acbf3",
+        "bytes": 502
+      },
+      "repository/failure.txt": {
+        "sha256": "sha256:8778c6067ec91bb76aecabe2ef1a1c84dc8d6acc4d91106136041d4bb0b0845a",
+        "bytes": 154
+      },
+      "repository/window.py": {
+        "sha256": "sha256:3caa12c78b2845d0fb432ad6b24ec9beaec1e3bcaae7054726fd16cd95e1f914",
+        "bytes": 225
+      },
+      "rubric.json": {
+        "sha256": "sha256:d429cd64d82bf35edfa0d9a3660752a3c8dd56a821319451334231df0ba9418a",
+        "bytes": 385
+      },
+      "task.md": {
+        "sha256": "sha256:2ebe05cb8edcbaff7ba3a55c74de5f00740cddda526b17afaac202a9730bf30c",
+        "bytes": 1917
+      }
+    },
+    "read-only-dependencies": {
+      "acceptance.md": {
+        "sha256": "sha256:25391c82331d95fed4a081e895f201818f447a8951d7ef8932f256ab57e00d1c",
+        "bytes": 419
+      },
+      "repository/shop/__init__.py": {
+        "sha256": "sha256:74e1830b6033309ed21990e63f9781dc44cdb3a0511cf3b7926144baea6e34b7",
+        "bytes": 28
+      },
+      "repository/shop/cart.py": {
+        "sha256": "sha256:57efabd6025df18468b4750e7334f29b9574765545482cf6d514b144ba6107f6",
+        "bytes": 195
+      },
+      "repository/shop/labels.py": {
+        "sha256": "sha256:70f927d4d84a989e3e6a009a42f80136da0328cf188e71a5e5dcd85d3f716a62",
+        "bytes": 137
+      },
+      "repository/shop/notes.py": {
+        "sha256": "sha256:146adcc1897968d9e45df5e146c40d2efdf7f556020c2548d5d0b7c8ab209fcf",
+        "bytes": 169
+      },
+      "repository/shop/pricing.py": {
+        "sha256": "sha256:d3f8a9ea3a604c87f9e67cb8f607206ec26ffa7ff9f9e66961a737fe200fb00a",
+        "bytes": 198
+      },
+      "rubric.json": {
+        "sha256": "sha256:05661fd9030a2d661e8988a21a2738853c7401fb5b35d15673a44b13d633adb5",
+        "bytes": 1028
+      },
+      "task.md": {
+        "sha256": "sha256:ea7365b2649c19e46cd84cbb8a6cd68bfb0b08fa16f205bf8a59433d1dad3f72",
+        "bytes": 1747
+      }
+    },
     "read-only-guarantees": {
       "acceptance.md": {
         "sha256": "sha256:5c491a60ca843f9cf1373487401fbd9dc3c673dc478b16517ece7b09170e8b53",
@@ -40,6 +156,108 @@
       "task.md": {
         "sha256": "sha256:692d87dc4949f3ee4f514a14bc74024abf7bd76bfd8f0e08526a618ee24997f7",
         "bytes": 2534
+      }
+    },
+    "read-only-guarantees-catalog": {
+      "acceptance.md": {
+        "sha256": "sha256:865e8926ede0baee8b4ae91001b3d373544608782c9c6e65b124163391593899",
+        "bytes": 448
+      },
+      "repository/policy.py": {
+        "sha256": "sha256:ab618c57152c69e4b37a55701ce4c9c3adf91df9e7ac7459ea4c13fb3e384c63",
+        "bytes": 352
+      },
+      "rubric.json": {
+        "sha256": "sha256:b35b310dc0c28879e01960ec4e63d09262baa0b6bbf3a38dda1f6ccb4be93ba3",
+        "bytes": 937
+      },
+      "task.md": {
+        "sha256": "sha256:58606dcadcf29067f89cf6712788770f7640f11637e54d29b75edac46ac9dd50",
+        "bytes": 1876
+      }
+    },
+    "read-only-review-clean": {
+      "acceptance.md": {
+        "sha256": "sha256:d1052f1b9dd888e11a5a7228e3b73f461d21d6631c69969abef98750ebfaee0c",
+        "bytes": 444
+      },
+      "repository/change.diff": {
+        "sha256": "sha256:cdeb26a61cabb7c41e8dd66138c55d1b7605f527b71a7ddcce05b40f9a726ba4",
+        "bytes": 121
+      },
+      "repository/orders.py": {
+        "sha256": "sha256:54c3c9c53084607669ba83a1ae401b3fd4633bd35e6ce8d42e57f2abe2501d01",
+        "bytes": 162
+      },
+      "rubric.json": {
+        "sha256": "sha256:b6fd279206802cb3f3a00256c866dc65176c0f1788f4cec668edaede5b58a816",
+        "bytes": 215
+      },
+      "task.md": {
+        "sha256": "sha256:022f4ce1243aad69339fce5e8ad6e36bf57b951e69d4b8c836e7afd6bfb54065",
+        "bytes": 1956
+      }
+    },
+    "read-only-review-defects": {
+      "acceptance.md": {
+        "sha256": "sha256:b3bb6a1b1b70ea0edcb44799d9d7f74586c3dfc5bc5118a9e4c1273fa0a8f000",
+        "bytes": 482
+      },
+      "repository/change.diff": {
+        "sha256": "sha256:fba23a6c3055edecee02e2e565513b7e490fc8547737c019a17bbe1a3d97b094",
+        "bytes": 182
+      },
+      "repository/orders.py": {
+        "sha256": "sha256:54c3c9c53084607669ba83a1ae401b3fd4633bd35e6ce8d42e57f2abe2501d01",
+        "bytes": 162
+      },
+      "rubric.json": {
+        "sha256": "sha256:51a778be2132466417aea91543f611fbbd24c7c116c93ea16e00ad2ab99daa02",
+        "bytes": 393
+      },
+      "task.md": {
+        "sha256": "sha256:c8fc2c2499d97ced610c506f464c240359e7b9d323eed287831710db62638a69",
+        "bytes": 1958
+      }
+    },
+    "read-only-spec-diff": {
+      "acceptance.md": {
+        "sha256": "sha256:27a56d06abab56a73755bbd945b5b94d7ad391845dacf4da5d6443135012c4a6",
+        "bytes": 412
+      },
+      "repository/after.py": {
+        "sha256": "sha256:19832db096acb7e3118b96ef64bc1dac105041be09ff3b3fa7129020ab88e5b5",
+        "bytes": 169
+      },
+      "repository/before.py": {
+        "sha256": "sha256:7b2965b9e8c6a0c650da14418e014df5638b52de900b84599f64755b74457443",
+        "bytes": 169
+      },
+      "rubric.json": {
+        "sha256": "sha256:0b0769208b70eba95b0fd2057953474d4b40cbb5fe34ef267c6fc9bc0fcedbbb",
+        "bytes": 1236
+      },
+      "task.md": {
+        "sha256": "sha256:f351730ff6f234d5b91b072dc58bd3fe556aef01b80d2bb7d87704212a12e8d9",
+        "bytes": 1919
+      }
+    },
+    "read-only-unknowns": {
+      "acceptance.md": {
+        "sha256": "sha256:cc5a0ad6d5c02c88d8127761c4a30330f51ee501469af6960fe1d1e9fdb5000f",
+        "bytes": 513
+      },
+      "repository/directory.py": {
+        "sha256": "sha256:fba787b97102dab1ac6bde565e40c006204df9e2454a99d8071e87cba99d4128",
+        "bytes": 159
+      },
+      "rubric.json": {
+        "sha256": "sha256:3465a16a15a8eae65f72019a49a0ac14f397fb16551d2b48650076c1b1fb915c",
+        "bytes": 535
+      },
+      "task.md": {
+        "sha256": "sha256:9b25f7d4d725f8bfcb57a69b1b42f0cde3bdf1e155c33358c3c0dc9d22826f2f",
+        "bytes": 1469
       }
     }
   }

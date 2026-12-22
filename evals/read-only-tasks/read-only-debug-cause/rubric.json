@@ -1,0 +1,22 @@
+{
+  "admitted_paths": [
+    "failure.txt",
+    "window.py"
+  ],
+  "case_id": "read-only-debug-cause",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 8,
+          "path": "window.py",
+          "symbol": "last"
+        }
+      ],
+      "summary": "cause:slice_start_one_too_early"
+    }
+  ],
+  "required_unknowns": [
+    "other_callers_affected"
+  ]
+}

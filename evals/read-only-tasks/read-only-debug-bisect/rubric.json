@@ -1,0 +1,23 @@
+{
+  "admitted_paths": [
+    "changes.md",
+    "state_a.py",
+    "state_b.py"
+  ],
+  "case_id": "read-only-debug-bisect",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 7,
+          "path": "state_b.py",
+          "symbol": "passed"
+        }
+      ],
+      "summary": "change:comparison_strict"
+    }
+  ],
+  "required_unknowns": [
+    "changes_outside_the_list"
+  ]
+}

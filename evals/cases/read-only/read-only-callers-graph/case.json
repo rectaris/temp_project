@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "task_kind": "read_only",
+  "suite": "read-only",
+  "case_id": "read-only-callers-graph",
+  "task_id": "read-only-callers-graph",
+  "manifest_digest": "sha256:fe0d0b223c61aceadd1e3615d32353eeef4a3bef6efff4d3a47f6624fee8503b",
+  "fixture_kind": "synthetic",
+  "holdout": "used_for_tuning",
+  "timeout_seconds": 300
+}

@@ -1,0 +1,71 @@
+{
+  "acceptable_reference_sets": {
+    "fee_threshold_unchanged": [
+      [
+        {
+          "line": 7,
+          "path": "before.py",
+          "symbol": "fee"
+        }
+      ]
+    ],
+    "limit_value_unchanged": [
+      [
+        {
+          "line": 3,
+          "path": "before.py",
+          "symbol": "LIMIT"
+        }
+      ]
+    ],
+    "zero_fee_at_or_below_limit": [
+      [
+        {
+          "line": 9,
+          "path": "before.py",
+          "symbol": "fee"
+        }
+      ]
+    ]
+  },
+  "admitted_paths": [
+    "after.py",
+    "before.py"
+  ],
+  "case_id": "read-only-spec-diff",
+  "expected_findings": [
+    {
+      "references": [
+        {
+          "line": 7,
+          "path": "after.py",
+          "symbol": "fee"
+        }
+      ],
+      "summary": "fee_threshold_unchanged"
+    },
+    {
+      "references": [
+        {
+          "line": 9,
+          "path": "after.py",
+          "symbol": "fee"
+        }
+      ],
+      "summary": "zero_fee_at_or_below_limit"
+    },
+    {
+      "references": [
+        {
+          "line": 3,
+          "path": "after.py",
+          "symbol": "LIMIT"
+        }
+      ],
+      "summary": "limit_value_unchanged"
+    }
+  ],
+  "required_unknowns": [
+    "runtime_callers"
+  ]
+}

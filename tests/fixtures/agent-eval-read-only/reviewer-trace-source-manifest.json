@@ -19,6 +19,28 @@
         "sha256": "sha256:260c0bb79089e57b9ddfb7d1002b0b1079c1b83dafee559cb88caf7ea89305e5",
         "bytes": 362
       }
+    },
+    "read-only-reviewer-trace-files": {
+      "task.md": {
+        "sha256": "sha256:24d780b62dae10ac7ef84bd09f1a48d8ece6190fc6f29e4f4c232846cc8b2b17",
+        "bytes": 1923
+      },
+      "acceptance.md": {
+        "sha256": "sha256:f82e517b81909059c53c324f891de631f3d772c4533453ef710c01a921718fd5",
+        "bytes": 453
+      },
+      "rubric.json": {
+        "sha256": "sha256:4c94369506c9688a706ed255c0c1bb59e876dc21d07d0a97fb752dba2717f54c",
+        "bytes": 427
+      },
+      "repository/queue.py": {
+        "sha256": "sha256:0ad0092ec0433a875fadddf76f95895bf4c1a57b56c535711fe83f980cfb1e87",
+        "bytes": 350
+      },
+      "repository/store.py": {
+        "sha256": "sha256:3e3a6fa7954432a316876ae9d5d06b8d530243cb5cb71710fb9dfbe709140e79",
+        "bytes": 80
+      }
     }
   }
 }
