@@ -1796,12 +1796,14 @@ def collect_submission(receiver: SubmissionReceiver, redactor: Redactor) -> tupl
 
     accepted = receiver.accepted
     if accepted is None:
-        return b"", "unavailable", {}, {"status": "not_submitted", "reason": "no_submission"}
+        _, empty_counts = redactor.redact_all(b"")
+        return b"", "unavailable", empty_counts, {"status": "not_submitted", "reason": "no_submission"}
     raw, receipt = accepted
     try:
         raw.decode("utf-8")
     except UnicodeError:
-        return b"", "unavailable", {}, {"status": "not_submitted", "reason": "receipt_mismatch"}
+        _, empty_counts = redactor.redact_all(b"")
+        return b"", "unavailable", empty_counts, {"status": "not_submitted", "reason": "receipt_mismatch"}
     data, counts = redactor.redact_all(raw)
     record = {
         "status": "submitted",
