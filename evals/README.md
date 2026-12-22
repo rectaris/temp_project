@@ -651,6 +651,45 @@ the answer format closing the frame) instead of the write-oriented
 foundation check of the operational yardstick; it is not an adoption
 measurement.
 
+### File submission for read-only cases (schema 5)
+
+A read-only case may instead declare `schema_version: 5`, which keeps the
+schema-4 `answer_acceptance` key and adds one required key,
+`answer_channel`, with the value `final_message` or `file_submission`.
+Schema 2, 3 and 4 records freeze `answer_channel: final_message`; the
+reviewer-trace task has no schema-4 or schema-5 variant. The channel is a
+fixed contract of the experiment, recorded in the frozen case record; it
+is not one of the compared dimensions.
+
+Under `file_submission` the evaluated side never writes the answer into a
+repository or output path. The parent stages a one-shot submission helper
+at `$TMPDIR/submit_answer.py` before the run starts and creates an empty
+inbox at `$TMPDIR/submission/`. The evaluated side writes its answer JSON
+to a draft file and submits it exactly once with
+`python3 "$TMPDIR/submit_answer.py" <draft>`; the helper enforces the
+answer size limit at acceptance and records a receipt (acceptance time,
+size and SHA-256 digest) beside the accepted bytes, both created
+exclusively, so a second submission is refused and the accepted bytes
+cannot be replaced. The parent collects the inbox after the run: the
+submission counts only when the retained bytes still match the receipt,
+and a final message is never used as a substitute. The execution record's
+`read_only.submission` entry names the outcome (`submitted` with the
+receipt values and the staged helper's digest, or `not_submitted` with
+the reason), and verify binds a collected answer to its receipt. The
+submission frame `evals/prompts/task-frame-read-only-submit-v1.md` states
+this contract to the evaluated side.
+
+The channel starts with exploration read-only cases. The OpenCode Go
+backend does not implement it yet: pairing a `file_submission` case with
+that backend is refused at run start, before any session is opened.
+
+The case `read-only-callers-submit` reuses the frozen callers task bundle
+with operational acceptance and a 300 second timeout. Its configurations
+(`codex-terra-medium-submit`, `codex-terra-medium-submit-replica`) use the
+submission frame, and the experiment
+`role-axes-measurement-file-submission-dev` freezes the pair as a
+mechanism check of the channel; it is not an adoption measurement.
+
 ### Bundle-declared rubric extensions
 
 A rubric may carry two optional keys beyond the historical four.
