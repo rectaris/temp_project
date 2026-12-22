@@ -4352,6 +4352,44 @@ REVIEWER_TRACE_ANSWER = {
 }
 
 
+class OperationalRuntimeTest(VerifyFixture):
+    """Operational acceptance end to end with the fake CLI; never a provider measurement."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        target = self.root / "tests/fixtures/agent-eval-read-only"
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only", target)
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(
+            cases=["read-only/read-only-callers-operational",
+                   "read-only/read-only-guarantees-operational"]))
+        examples = read_json(target, "examples.json")["tasks"]
+        self.answers = {
+            task: "```json\n" + json.dumps(cases[0]["answer"]) + "\n```"
+            for task, cases in examples.items()
+        }
+
+    def test_fenced_answers_pass_and_the_records_show_why(self) -> None:
+        self.assert_runs(self.fake(answers=self.answers))
+        self.assert_verifies()
+        for run in self.matrix():
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "pass")
+            score = validation["read_only"]["score"]
+            self.assertEqual(score["answer_acceptance"],
+                             {"mode": "operational", "accepted": True, "fence_removed": True})
+            self.assertEqual(score["content_diagnosis"]["form"], "fenced_json")
+            self.assertIsNotNone(score["content_diagnosis"]["detail"])
+            execution = self.execution(run["run_id"])
+            self.assertEqual(validation["timing"], {
+                "execution_started_at": execution["started_at"],
+                "result_received_at": execution["finished_at"],
+                "validation_started_at": validation["started_at"],
+                "validation_finished_at": validation["finished_at"],
+            })
+        compared = self.agent_eval("compare", "--format", "json")
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+
+
 class ReviewerTraceRuntimeTest(VerifyFixture):
     """Real bounded fixture reads and sandboxing; no provider measurement.
 
