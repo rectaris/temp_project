@@ -259,6 +259,52 @@
         "sha256": "sha256:9b25f7d4d725f8bfcb57a69b1b42f0cde3bdf1e155c33358c3c0dc9d22826f2f",
         "bytes": 1469
       }
+    },
+    "read-only-wide-exploration": {
+      "acceptance.md": {
+        "sha256": "sha256:f795971b70c9fd8b0a026a75efec3260bdf5a8f1e312a646ae51f8bb8bae1e9f",
+        "bytes": 407
+      },
+      "repository/guide/__init__.py": {
+        "sha256": "sha256:579b1cc449ca7e0aa91589c917291f391126f5eb5b29f8db1b3079315ea15bf2",
+        "bytes": 29
+      },
+      "repository/guide/admin.py": {
+        "sha256": "sha256:ed6bb1691c27855b40f4576f153f415969b687de085011fad1cf80a59f4dc590",
+        "bytes": 165
+      },
+      "repository/guide/export.py": {
+        "sha256": "sha256:1b1c59479556bb442e4a37c28485de8719f1ffc586fd7d39e102bb8c8a4397d4",
+        "bytes": 193
+      },
+      "repository/guide/legacy.py": {
+        "sha256": "sha256:fff5bb3a3afbd1b6a485fea2c732ac56e9cb3e91910e001d6e7f0d9a7bc6c48f",
+        "bytes": 141
+      },
+      "repository/guide/notes.py": {
+        "sha256": "sha256:efaef2495dbebc9bffea0b0ac8db09378824159d6a54fb380a618bff151d8c4c",
+        "bytes": 172
+      },
+      "repository/guide/pages.py": {
+        "sha256": "sha256:1b9a61a46c500274e8a8e8e44f170dda2ce7a94d6dfba9c62930977d7cc0ff1f",
+        "bytes": 186
+      },
+      "repository/guide/preview.py": {
+        "sha256": "sha256:3388f8aa3fc5bd3998ec7ccdb6366cbe4e21dba6ce7a0a52d3f52fd0c03d7996",
+        "bytes": 200
+      },
+      "repository/guide/site.py": {
+        "sha256": "sha256:4b26a144264de9db5a62b0c1cded6bff804bc2181250927fa499faf5d69e208f",
+        "bytes": 225
+      },
+      "rubric.json": {
+        "sha256": "sha256:9a70708dae0e1b51a8229c85d057c2d87960eb3f266ae8bc3dc51a44b3a28c83",
+        "bytes": 697
+      },
+      "task.md": {
+        "sha256": "sha256:ac7a79114f528fbf5db4197a53149e7fcc2712a0e6948b3d352caaa05106da41",
+        "bytes": 1594
+      }
     }
   }
 }

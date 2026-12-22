@@ -760,6 +760,33 @@ The read-only tasks freeze from the same two manifests as the original
 tasks; adding their entries changed both manifest digests, and the cases
 that pin a digest were updated in the same change.
 
+### Tuning tasks and framework notes added in stage 3
+
+Stage 3 of the comprehensive evaluation covers the remaining roles. Two
+tuning tasks are added; both are `used_for_tuning` from creation, and no
+holdout task is authored here.
+
+| Task | Role capability | What it measures | What it does not measure |
+| --- | --- | --- | --- |
+| `large-change` (coding case) | implementation at a larger scale | One feature carried consistently across four modules (validation, aggregation, rendering, export) against a protected test suite, where each module's change depends on the others | Design choices the task text leaves open; the contract is fully stated |
+| `read-only-wide-exploration` | exploration over a larger context | Finding every direct call site of one target across eight supplied files, separating real calls from an aliased call, a name-containing function and string mentions | Call resolution beyond the supplied files (declared unknown instead) |
+
+Failure recovery keeps the existing `checkpoint-recovery` case as its
+tuning task. A variant that moves the interruption point or the resume
+condition is a new case with its own repository and tests, authored when
+a measurement needs that specific variant; the framework (progress only
+after success, no duplicate processing of the completed prefix, original
+state preserved) is already what the existing case pins.
+
+Delegation is not a case. The orchestrator's choice of assignee is
+measured by comparing shadow-run records, not by running a fixture: for
+each delegated task, the parent records the task kind, the assignee the
+routing table selects, the reason recorded for the choice, and the
+outcome of the run. Comparing those records across routing-table
+revisions shows whether the routing improved, without changing real
+delegation while it is measured. No delegation case is admitted to the
+suites, and no adoption decision rests on shadow records alone.
+
 ### Task lineage and holdout state
 
 Each task belongs to exactly one lineage. A task derived from an existing

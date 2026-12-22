@@ -1,0 +1,1 @@
+{"case_id":"read-only-wide-exploration","fixture_kind":"synthetic","holdout":"used_for_tuning","manifest_digest":"sha256:44859bcbe7cbb97e528dc7d1f35089da7a8023b0fd815685dcef02584e937f0d","schema_version":2,"suite":"read-only","task_id":"read-only-wide-exploration","task_kind":"read_only","timeout_seconds":300}

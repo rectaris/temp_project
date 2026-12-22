@@ -4,7 +4,7 @@
   "suite": "read-only",
   "case_id": "read-only-guarantees-operational",
   "task_id": "read-only-guarantees",
-  "manifest_digest": "sha256:fe0d0b223c61aceadd1e3615d32353eeef4a3bef6efff4d3a47f6624fee8503b",
+  "manifest_digest": "sha256:44859bcbe7cbb97e528dc7d1f35089da7a8023b0fd815685dcef02584e937f0d",
   "fixture_kind": "synthetic",
   "holdout": "not_used",
   "timeout_seconds": 300,
