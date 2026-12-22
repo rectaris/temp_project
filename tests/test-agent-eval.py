@@ -3879,7 +3879,7 @@ class ReplicationExperimentTest(VerifyFixture):
 
 
 FIXED_READ_ONLY_REVISION = "4a29647126722d1bbb6146617d861acb635d81cc"
-FIXED_READ_ONLY_MANIFEST_DIGEST = "sha256:fe0d0b223c61aceadd1e3615d32353eeef4a3bef6efff4d3a47f6624fee8503b"
+FIXED_READ_ONLY_MANIFEST_DIGEST = "sha256:44859bcbe7cbb97e528dc7d1f35089da7a8023b0fd815685dcef02584e937f0d"
 
 
 class ReadOnlyScoringTest(unittest.TestCase):
