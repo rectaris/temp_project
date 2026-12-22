@@ -488,6 +488,12 @@ def require_redaction_report(data: bytes, run: dict[str, Any], record: dict[str,
             and all(key in names and is_counter(value) and value > 0 for key, value in item["credential_patterns"].items())
         )
 
+    read_only_excluded = "Codex session state; final answer retained separately"
+    if isinstance(record.get("read_only"), dict) and "submission" in record["read_only"]:
+        # A file-submission run writes the other statement: its answer is
+        # the accepted submission, and the last-message file is excluded
+        # with the session state instead of retained as the answer.
+        read_only_excluded = "Codex session state and last-message file; submitted answer retained separately"
     try:
         valid = (
             execution.record_bytes(report) == data
@@ -503,7 +509,7 @@ def require_redaction_report(data: bytes, run: dict[str, Any], record: dict[str,
             and all(counts_ok(item) for item in report["redacted"].values())
             and same(
                 [report["redacted_values"], report["note"], report["excluded"]],
-                [REDACTION_REDACTED_VALUES, REDACTION_NOTE, ([*REDACTION_EXCLUDED[:2], "Codex session state; final answer retained separately", REDACTION_EXCLUDED[3]] if "read_only" in record else REDACTION_EXCLUDED)],
+                [REDACTION_REDACTED_VALUES, REDACTION_NOTE, ([*REDACTION_EXCLUDED[:2], read_only_excluded, REDACTION_EXCLUDED[3]] if "read_only" in record else REDACTION_EXCLUDED)],
             )
             and all(
                 (item["staged_credential_values"] == 0 or report["staged_credential_value_count"] > 0)
@@ -632,6 +638,54 @@ def read_only_verifier(code_digest: str, runner_digest: str, *, trace_case: bool
     return result
 
 
+def require_submission_record(record: dict[str, Any], item: dict[str, Any], label: str) -> None:
+    """Bind a file-submission record to the retained answer artifact.
+
+    A submitted record names the acceptance time, size and digest the
+    helper receipt fixed. When the answer was collected unchanged, the
+    retained artifact must match that size and digest exactly; a redacted
+    answer keeps the pre-redaction digest, so only its shape is checked.
+    A not-submitted record must pair with an unavailable, empty answer.
+    """
+
+    submission = item["submission"]
+    answer = record["artifacts"]["answer"]
+    if not isinstance(submission, dict) or not isinstance(submission.get("helper_digest"), str) \
+            or not submission["helper_digest"].startswith("sha256:"):
+        raise VerificationError(f"{label} submission evidence malformed")
+    if submission.get("status") == "submitted":
+        if set(submission) != {"status", "submitted_at", "size_bytes", "digest", "helper_digest"}:
+            raise VerificationError(f"{label} submission evidence malformed")
+        if not isinstance(submission["submitted_at"], str) or not isinstance(submission["digest"], str) \
+                or not submission["digest"].startswith("sha256:") \
+                or type(submission["size_bytes"]) is not int or submission["size_bytes"] < 0:
+            raise VerificationError(f"{label} submission evidence malformed")
+        try:
+            submitted_at = datetime.datetime.fromisoformat(submission["submitted_at"])
+        except (TypeError, ValueError):
+            raise VerificationError(f"{label} submission time malformed") from None
+        # The receipt time is recorded evidence, not a verified bound: the
+        # wall clock may step, so its order against the run window is never
+        # checked (the same rule require_timestamps states). The deadline
+        # binds through the process itself, which the parent kills at the
+        # timeout; nothing can submit after that.
+        if submitted_at.tzinfo is None:
+            raise VerificationError(f"{label} submission time malformed")
+        if item["answer_status"] == "collected":
+            if answer["bytes"] != submission["size_bytes"] or answer["digest"] != submission["digest"]:
+                raise VerificationError(f"{label} submitted answer differs from its receipt")
+        elif item["answer_status"] != "redacted":
+            raise VerificationError(f"{label} submitted answer was not retained")
+    elif submission.get("status") == "not_submitted":
+        if set(submission) != {"status", "reason", "helper_digest"} \
+                or submission["reason"] not in {"no_submission", "receipt_mismatch"}:
+            raise VerificationError(f"{label} submission evidence malformed")
+        if item["answer_status"] != "unavailable" or answer["bytes"] != 0:
+            raise VerificationError(f"{label} unsubmitted run must retain no answer")
+    else:
+        raise VerificationError(f"{label} submission evidence malformed")
+
+
 def require_read_only_execution(record: dict[str, Any], label: str, frozen: dict[str, Any]) -> None:
     item = record["read_only"]
     answer = record["artifacts"]["answer"]
@@ -640,8 +694,12 @@ def require_read_only_execution(record: dict[str, Any], label: str, frozen: dict
     keys = {"answer_status", "source_observation"}
     if read_only.is_reviewer_trace_task(frozen["read_only"]["task_id"]):
         keys.add("reviewer_trace")
+    if frozen.get("answer_channel") == "file_submission":
+        keys.add("submission")
     if not isinstance(item, dict) or set(item) != keys or item["answer_status"] not in {"collected", "unavailable", "redacted"}:
         raise VerificationError(f"{label} read-only evidence malformed")
+    if "submission" in keys:
+        require_submission_record(record, item, label)
     source = item["source_observation"]
     if not isinstance(source, dict) or set(source) != {"enforcement", "integrity", "changed_paths"} or source["enforcement"] != "fixture_clone_read_only_no_shadows":
         raise VerificationError(f"{label} missing source enforcement evidence")

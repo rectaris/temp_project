@@ -695,7 +695,7 @@ def parse_case(root: Path, reference: Any, index: int) -> dict[str, Any]:
     definition_path = f"{directory}/case.json"
     payload, data = read_definition(root, definition_path, "benchmark case")
     label = f"benchmark case {reference}"
-    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] in (2, 3, 4):
+    if payload.get("task_kind") == "read_only" and type(payload.get("schema_version")) is int and payload["schema_version"] in (2, 3, 4, 5):
         return parse_read_only_case(root, reference, payload, data)
     require_exact_keys(payload, CASE_KEYS, label)
     require_schema_version(payload, label)
@@ -801,12 +801,17 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     # Schema 2 and 3 are the frozen historical shapes and imply the strict
     # acceptance mode. Schema 4 adds the one answer_acceptance key, which
     # selects how verify receives the answer; the task bundle, rubric and
-    # timeout keep their existing meaning under every schema.
+    # timeout keep their existing meaning under every schema. Schema 5 adds
+    # the one answer_channel key, which selects where the answer comes from:
+    # the backend's final message, or the one file submission the parent
+    # helper accepts per run. Schemas 2 to 4 imply the final-message channel.
     keys = {"schema_version", "task_kind", "case_id", "suite", "task_id", "manifest_digest", "fixture_kind", "holdout", "timeout_seconds"}
-    if payload.get("schema_version") == 4:
+    if payload.get("schema_version") in (4, 5):
         if trace_task:
-            raise DefinitionError(f"{label} schema 4 has no reviewer-trace variant")
+            raise DefinitionError(f"{label} schema 4 and 5 have no reviewer-trace variant")
         keys.add("answer_acceptance")
+    if payload.get("schema_version") == 5:
+        keys.add("answer_channel")
     require_exact_keys(payload, keys, label)
     suite, case_id = reference.split("/")
     if payload["task_kind"] != "read_only" or payload["suite"] != suite or payload["case_id"] != case_id:
@@ -818,11 +823,14 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
     # (a task derived from real work) as well as a synthetic one. The frozen
     # record below keeps the declared value either way.
     fixture_kind = require_choice(payload["fixture_kind"], FIXTURE_KINDS, f"{label} fixture_kind")
-    if payload["schema_version"] not in ((3,) if trace_task else (2, 4)):
+    if payload["schema_version"] not in ((3,) if trace_task else (2, 4, 5)):
         raise DefinitionError(f"{label} schema does not match its frozen task bundle")
     acceptance = "strict"
-    if payload["schema_version"] == 4:
+    if payload["schema_version"] in (4, 5):
         acceptance = require_choice(payload["answer_acceptance"], ("strict", "operational"), f"{label} answer_acceptance")
+    channel = "final_message"
+    if payload["schema_version"] == 5:
+        channel = require_choice(payload["answer_channel"], ("final_message", "file_submission"), f"{label} answer_channel")
     manifest_path = "tests/fixtures/agent-eval-read-only/source-manifest.json"
     if trace_task:
         manifest_path = "tests/fixtures/agent-eval-read-only/reviewer-trace-source-manifest.json"
@@ -845,6 +853,7 @@ def parse_read_only_case(root: Path, reference: str, payload: dict[str, Any], da
         "fixture_tree": {"path": base + "/repository", "digest": canonical_digest(manifest), "file_count": len(manifest), "files": manifest},
         "read_only": {"task_id": task_id, "manifest_path": manifest_path, "manifest_digest": task.manifest_digest},
         "answer_acceptance": acceptance,
+        "answer_channel": channel,
         "_files": files,
     }
 

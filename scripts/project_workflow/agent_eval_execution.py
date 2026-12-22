@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import shlex
 import stat
 import subprocess
@@ -1573,6 +1574,252 @@ def collect_read_only_answer(scratch: Path, redactor: Redactor) -> tuple[bytes, 
     return data, status, counts
 
 
+# ---------------------------------------------------------------------------
+# File submission channel (case schema 5, answer_channel file_submission)
+#
+# The evaluated process never writes into a parent-owned store. The parent
+# keeps one relay directory outside the sandbox-writable scratch: it holds
+# the submission helper and the parent's listening Unix socket, and the
+# sandbox sees that directory only through a read-only bind, so the
+# evaluated process can neither replace the helper or the socket nor reach
+# anything the parent accepted. The helper sends the named answer file to
+# the socket with a fixed-length header; the parent accepts the first
+# complete submission inside the run deadline, fixes the accepted bytes
+# with a receipt it issues itself (acceptance time, size, digest), and
+# keeps both in memory until it writes the run artifacts. A second
+# submission is refused and the first answer stands. The backend's final
+# message is not an answer in this channel and is never used as a fallback.
+
+SUBMISSION_RELAY_NAME = "submission-relay"
+SUBMISSION_HELPER_NAME = "submit_answer.py"
+SUBMISSION_SOCKET_NAME = "submit.sock"
+SUBMISSION_HEADER_BYTES = 8
+SUBMISSION_ACCEPT_POLL_SECONDS = 0.1
+SUBMISSION_CONNECTION_TIMEOUT_SECONDS = 5.0
+
+SUBMISSION_HELPER_SOURCE = '''#!/usr/bin/env python3
+"""Submit one answer file for this evaluation run to the parent receiver.
+
+Staged by the parent into the read-only submission relay for
+file-submission cases. The answer file is read up to the size limit plus
+one byte, so an oversized file is refused here without being read whole.
+The bytes go to the parent's socket with a fixed-length header; the
+parent accepts the first complete submission of the run and answers
+"accepted" only after it has fixed the bytes and its own receipt, so a
+zero exit code always means the parent holds this exact answer.
+"""
+import os
+import socket
+import sys
+
+MAX_ANSWER_BYTES = __MAX_ANSWER_BYTES__
+HEADER_BYTES = 8
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("usage: submit_answer.py <answer-file>", file=sys.stderr)
+        return 2
+    try:
+        with open(sys.argv[1], "rb") as stream:
+            data = stream.read(MAX_ANSWER_BYTES + 1)
+    except OSError as exc:
+        print(f"cannot read the answer file: {exc}", file=sys.stderr)
+        return 2
+    if len(data) > MAX_ANSWER_BYTES:
+        print("the answer exceeds the size limit", file=sys.stderr)
+        return 3
+    socket_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "submit.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(socket_path)
+            connection.sendall(len(data).to_bytes(HEADER_BYTES, "big") + data)
+            connection.shutdown(socket.SHUT_WR)
+            response = connection.recv(64)
+    except OSError as exc:
+        print(f"cannot reach the submission receiver: {exc}", file=sys.stderr)
+        return 4
+    if response == b"accepted":
+        print("submitted")
+        return 0
+    if response == b"already_submitted":
+        print("an answer was already submitted for this run", file=sys.stderr)
+        return 4
+    if response == b"too_large":
+        print("the answer exceeds the size limit", file=sys.stderr)
+        return 3
+    print("the submission was not accepted", file=sys.stderr)
+    return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def stage_submission_relay(relay: Path) -> str:
+    """Stage the submission helper in the parent-owned relay directory.
+
+    Returns the digest of the staged helper source, so the execution record
+    names the exact helper bytes the run was offered.
+    """
+
+    source = SUBMISSION_HELPER_SOURCE.replace(
+        "__MAX_ANSWER_BYTES__", str(read_only.MAX_JSON_BYTES)
+    ).encode("utf-8")
+    relay.mkdir(mode=0o700)
+    helper = relay / SUBMISSION_HELPER_NAME
+    helper.write_bytes(source)
+    helper.chmod(0o500)
+    return definitions.digest_bytes(source)
+
+
+class SubmissionReceiver:
+    """Parent-owned one-shot receiver for the file submission channel.
+
+    Listens on a Unix socket inside the relay directory for the length of
+    one run. The first complete submission inside the deadline is accepted
+    exactly once: its bytes and the receipt issued here are kept in memory,
+    outside every store the evaluated process can write, so accepted bytes
+    can neither be deleted nor replaced and the receipt cannot be forged.
+    Oversized or incomplete requests are refused without consuming the one
+    submission, and later complete requests are told the run is already
+    submitted.
+    """
+
+    def __init__(self, relay: Path, timeout_seconds: float) -> None:
+        self.socket_path = relay / SUBMISSION_SOCKET_NAME
+        self._timeout_seconds = timeout_seconds
+        self._server: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stopped = threading.Event()
+        self._deadline: float | None = None
+        self._accepted: tuple[bytes, dict[str, Any]] | None = None
+
+    def start(self) -> None:
+        if len(os.fsencode(self.socket_path)) > 107:
+            raise ExecutionError("the submission socket path exceeds the Unix socket limit")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            server.bind(str(self.socket_path))
+            server.listen(16)
+        except OSError:
+            server.close()
+            raise
+        server.settimeout(SUBMISSION_ACCEPT_POLL_SECONDS)
+        self._server = server
+        self._deadline = time.monotonic() + self._timeout_seconds
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        server = self._server
+        assert server is not None and self._deadline is not None
+        while not self._stopped.is_set() and time.monotonic() < self._deadline:
+            try:
+                connection, _ = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                self._handle(connection)
+            except OSError:
+                pass
+            finally:
+                connection.close()
+
+    def _receive_exactly(self, connection: socket.socket, count: int) -> bytes | None:
+        chunks = bytearray()
+        while len(chunks) < count:
+            chunk = connection.recv(count - len(chunks))
+            if not chunk:
+                return None
+            chunks += chunk
+        return bytes(chunks)
+
+    def _handle(self, connection: socket.socket) -> None:
+        assert self._deadline is not None
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        connection.settimeout(min(SUBMISSION_CONNECTION_TIMEOUT_SECONDS, remaining))
+        header = self._receive_exactly(connection, SUBMISSION_HEADER_BYTES)
+        if header is None:
+            return
+        declared = int.from_bytes(header, "big")
+        if declared > read_only.MAX_JSON_BYTES:
+            connection.sendall(b"too_large")
+            return
+        data = self._receive_exactly(connection, declared)
+        if data is None:
+            return
+        if time.monotonic() > self._deadline:
+            connection.sendall(b"late")
+            return
+        if self._accepted is not None:
+            connection.sendall(b"already_submitted")
+            return
+        receipt = {
+            "submitted_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "size_bytes": len(data),
+            "sha256": definitions.digest_bytes(data)[len("sha256:"):],
+        }
+        self._accepted = (data, receipt)
+        connection.sendall(b"accepted")
+
+    def stop(self) -> None:
+        """Close acceptance and wait for the receiver thread to finish."""
+
+        self._stopped.set()
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=SUBMISSION_CONNECTION_TIMEOUT_SECONDS + 1.0)
+
+    @property
+    def accepted(self) -> tuple[bytes, dict[str, Any]] | None:
+        return self._accepted
+
+
+def collect_submission(receiver: SubmissionReceiver, redactor: Redactor) -> tuple[bytes, str, dict[str, Any], dict[str, Any]]:
+    """Collect the one accepted submission from the parent receiver.
+
+    The receiver holds the accepted bytes and its own receipt, so what is
+    collected here is exactly what was accepted during the run. Anything
+    else is recorded as not submitted. The returned answer follows the same
+    redaction rule as the final-message channel.
+    """
+
+    accepted = receiver.accepted
+    if accepted is None:
+        _, empty_counts = redactor.redact_all(b"")
+        return b"", "unavailable", empty_counts, {"status": "not_submitted", "reason": "no_submission"}
+    raw, receipt = accepted
+    try:
+        raw.decode("utf-8")
+    except UnicodeError:
+        _, empty_counts = redactor.redact_all(b"")
+        return b"", "unavailable", empty_counts, {"status": "not_submitted", "reason": "receipt_mismatch"}
+    data, counts = redactor.redact_all(raw)
+    record = {
+        "status": "submitted",
+        "submitted_at": receipt["submitted_at"],
+        "size_bytes": receipt["size_bytes"],
+        "digest": definitions.digest_bytes(raw),
+    }
+    if data != raw:
+        # Same rule as the final-message channel: the retained bytes are
+        # the redacted ones, the answer status keeps the run from being
+        # graded on them, and the record keeps the digest of the bytes
+        # that were accepted before redaction.
+        return data, "redacted", counts, record
+    return data, "collected", counts, record
+
+
 def read_only_source_observation(clone: Path, files: list[tuple[str, bytes]]) -> dict[str, Any]:
     """Parent checks final source bytes; mount enforcement blocks transient writes."""
     try:
@@ -1757,6 +2004,10 @@ def execute_run(
     started_at = utc_now()
     read_only_case = "read_only" in frozen_case
     trace_case = read_only_case and read_only.is_reviewer_trace_task(frozen_case["read_only"]["task_id"])
+    submission_case = read_only_case and frozen_case.get("answer_channel") == "file_submission"
+    submission_record = None
+    submission_helper_digest = None
+    submission_receiver: SubmissionReceiver | None = None
     answer = b""
     answer_status = "missing"
     source_observation = None
@@ -1779,6 +2030,13 @@ def execute_run(
         cli_version = read_cli_version(runner, bwrap_bin, codex_bin, root, work, redactor)
         executable, roots = codex_launch(runner, codex_bin, repo_root=root, clone=clone, scratch=scratch)
         env_vars = sandbox_environment(runner, scratch, codex_home, network_enabled=network_enabled)
+        submission_shadows: list[tuple[Path, Path]] = []
+        if submission_case:
+            relay = base / SUBMISSION_RELAY_NAME
+            submission_helper_digest = stage_submission_relay(relay)
+            submission_receiver = SubmissionReceiver(relay, frozen_case["timeout_seconds"])
+            submission_receiver.start()
+            submission_shadows = [(relay, scratch / "tmp" / SUBMISSION_RELAY_NAME)]
         if environment["cache_policy"] == "warm_snapshot":
             stage_cache_files(context["cache_files"][environment["environment_id"]], Path(env_vars["XDG_CACHE_HOME"]))
         codex_argv = worker_backends.RUNNER_BACKENDS[SUPPORTED_BACKEND]().command(
@@ -1793,14 +2051,22 @@ def execute_run(
         bwrap_argv = runner.build_bwrap_command(
             bwrap_bin=bwrap_bin, clone_dir=clone, scratch_dir=scratch, command=codex_argv,
             env_vars=env_vars, writable_clone=not read_only_case, network_enabled=network_enabled, runtime_roots=roots,
+            read_only_shadows=submission_shadows,
         )
-        result = run_bounded_process(
-            bwrap_argv, env={"PATH": os.environ.get("PATH", runner.DEFAULT_PATH)}, stdin=prompt,
-            timeout_seconds=frozen_case["timeout_seconds"], stdout_limit=EVENTS_CAPTURE_BYTES,
-            stderr_limit=STDERR_CAPTURE_BYTES,
-            capture_lifecycle=trace_case,
-            resource_scope=resource_scope,
-        )
+        try:
+            result = run_bounded_process(
+                bwrap_argv, env={"PATH": os.environ.get("PATH", runner.DEFAULT_PATH)}, stdin=prompt,
+                timeout_seconds=frozen_case["timeout_seconds"], stdout_limit=EVENTS_CAPTURE_BYTES,
+                stderr_limit=STDERR_CAPTURE_BYTES,
+                capture_lifecycle=trace_case,
+                resource_scope=resource_scope,
+            )
+        finally:
+            if submission_receiver is not None:
+                # Acceptance closes with the evaluated process on every
+                # exit path, and the receiver thread has finished before
+                # the run record is built from what it accepted.
+                submission_receiver.stop()
         if resource_scope is not None:
             resource_observation = resource_scope.finish()
         credential_changed = redactor.add_refreshed(scratch)
@@ -1823,7 +2089,12 @@ def execute_run(
         if patch is None:
             patch = not_collected_patch(str(patch_reason))
         if read_only_case:
-            answer, answer_status, answer_redaction = collect_read_only_answer(scratch, redactor)
+            if submission_case:
+                assert submission_receiver is not None
+                answer, answer_status, answer_redaction, submission_record = collect_submission(submission_receiver, redactor)
+                submission_record["helper_digest"] = submission_helper_digest
+            else:
+                answer, answer_status, answer_redaction = collect_read_only_answer(scratch, redactor)
             source_observation = read_only_source_observation(clone, case["files"])
         finished_at = utc_now()
         events_bytes, events_redaction = redactor.redact_all(events_raw)
@@ -1848,6 +2119,8 @@ def execute_run(
                 except resources.ResourceError as exc:
                     raise ExecutionError("complete owned resource teardown could not be proved") from exc
         finally:
+            if submission_receiver is not None:
+                submission_receiver.stop()
             # Remove staged credentials and the clone even after confinement fails.
             clone_removed = remove_tree(clone)
             scratch_removed = remove_tree(scratch)
@@ -1886,6 +2159,8 @@ def execute_run(
         report["schema_version"] = 2
         report["redacted"]["answer.json"] = answer_redaction
         report["excluded"][2] = "Codex session state; final answer retained separately"
+        if submission_case:
+            report["excluded"][2] = "Codex session state and last-message file; submitted answer retained separately"
     report_bytes = record_bytes(report)
     execution: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -1941,6 +2216,8 @@ def execute_run(
         execution["schema_version"] = 2
         execution["environment"]["mounts"][0] = "fixture_clone_read_only"
         execution["read_only"] = {"source_observation": source_observation, "answer_status": answer_status}
+        if submission_case:
+            execution["read_only"]["submission"] = submission_record
     try:
         execution["artifacts"] = {
             "events": write_artifact(run_directory / EVENTS_RECORD, events_bytes)
@@ -1995,6 +2272,12 @@ def opencode_telemetry(elapsed: float, runtime: str) -> dict[str, Any]:
 def execute_opencode_run(*, context: dict[str, Any], run: dict[str, Any], runner: ModuleType, root: Path, backend: Any, run_directory: Path, redactor: Redactor) -> dict[str, Any]:
     from project_workflow import opencode_go_backend as go
     case = context["cases"][run["case_id"]]
+    if case["frozen"].get("answer_channel") == "file_submission":
+        # The submission helper is staged for the Codex sandbox only. The
+        # OpenCode backend receives its answer from the session, so a
+        # file-submission case paired with it is refused before any run
+        # instead of silently grading the final message.
+        raise ExecutionError("the OpenCode Go backend does not implement the file submission channel")
     configuration = context["configurations"][run["configuration_id"]]
     environment = configuration["environment"]
     base = Path(tempfile.mkdtemp(prefix="agent-eval-opencode-"))

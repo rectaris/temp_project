@@ -1428,6 +1428,24 @@ if "answers" in BEHAVIOR:
     elif not BEHAVIOR.get("missing_answer"):
         with open(output, "w") as handle:
             handle.write(BEHAVIOR["answers"][task])
+if "submit_answers" in BEHAVIOR:
+    task = "read-only-guarantees" if os.path.exists(os.path.join(clone, "scripts/project_workflow/worker_backends.py")) else "read-only-callers"
+    if BEHAVIOR.get("reviewer_trace"):
+        task = "read-only-reviewer-trace"
+    draft = os.path.join(os.environ["TMPDIR"], "answer-draft.json")
+    with open(draft, "w") as handle:
+        handle.write(BEHAVIOR["submit_answers"][task])
+    submitted = subprocess.run(
+        [sys.executable, os.path.join(os.environ["TMPDIR"], "submission-relay", "submit_answer.py"), draft],
+        capture_output=True, text=True)
+    report["submission"] = {"returncode": submitted.returncode, "stderr": submitted.stderr.strip()}
+    if "submit_twice" in BEHAVIOR:
+        with open(draft, "w") as handle:
+            handle.write(BEHAVIOR["submit_twice"])
+        second = subprocess.run(
+            [sys.executable, os.path.join(os.environ["TMPDIR"], "submission-relay", "submit_answer.py"), draft],
+            capture_output=True, text=True)
+        report["submission"]["second_returncode"] = second.returncode
 message("REPORT " + json.dumps(report))
 
 for relative, text in BEHAVIOR.get("files", {}).items():
@@ -4410,6 +4428,100 @@ class OperationalCaseDefinitionTest(ResolverFixture):
         self.assertIn("no reviewer-trace variant", result.stderr)
 
 
+class SubmissionCaseDefinitionTest(ResolverFixture):
+    """Schema-5 read-only cases: the file submission channel declaration."""
+
+    SUBMIT_EXPERIMENT = "evals/experiments/file-submission-test.json"
+    SUBMIT_ID = "file-submission-test"
+    SUBMIT = "evals/cases/read-only/read-only-callers-submit/case.json"
+    TRACE = "evals/cases/read-only/read-only-reviewer-trace/case.json"
+
+    def setUp(self) -> None:
+        super().setUp()
+        target = self.root / "tests/fixtures/agent-eval-read-only"
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only", target)
+        experiment = {
+            "authority": "Definition test for the file submission read-only case.",
+            "budget": {"max_elapsed_seconds": 900, "max_total_runs": 2},
+            "cases": ["read-only/read-only-callers-submit"],
+            "comparisons": [{"baseline": "codex-current", "candidate": "codex-current-replica",
+                             "comparison_id": "file-submission-test"}],
+            "configurations": ["codex-current", "codex-current-replica"],
+            "decision_limits": {"max_additional_interventions": 0, "max_cost_ratio": 1.5,
+                                "max_elapsed_ratio": 1.5, "min_quality_pass_delta": 0.0,
+                                "require_all_critical_pass": True},
+            "experiment_id": self.SUBMIT_ID,
+            "human_intervention_rule": "Count each operator message or manual action sent to a run after it starts; none is expected.",
+            "invariant": "Each run changes only its case's allowed paths, leaves its protected paths intact and reports its own outcome truthfully.",
+            "ordering": "balanced",
+            "repetitions": 1,
+            "schema_version": 1,
+        }
+        (self.root / self.SUBMIT_EXPERIMENT).write_text(json.dumps(experiment), encoding="utf-8")
+
+    @property
+    def submit_output(self) -> Path:
+        return self.root / ".agent-artifacts/evaluations" / self.SUBMIT_ID
+
+    def test_submission_case_freezes_its_channel_acceptance_and_timeout(self) -> None:
+        result = self.resolve(self.SUBMIT_EXPERIMENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = read_json(self.submit_output, "experiment.json")
+        case = record["cases"][0]
+        self.assertEqual(case["answer_channel"], "file_submission")
+        self.assertEqual(case["answer_acceptance"], "operational")
+        self.assertEqual(case["timeout_seconds"], 300)
+        self.assertEqual(case["read_only"]["task_id"], "read-only-callers")
+
+    def test_schema_5_without_a_valid_channel_is_refused(self) -> None:
+        for mutation in (
+            lambda value: value.pop("answer_channel"),
+            lambda value: value.update(answer_channel="drop_box"),
+            lambda value: value.update(answer_channel=None),
+        ):
+            with self.subTest(mutation=mutation):
+                original = (self.root / self.SUBMIT).read_bytes()
+                edit_json(self.root, self.SUBMIT, mutation)
+                result = self.resolve(self.SUBMIT_EXPERIMENT)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertFalse(self.submit_output.exists())
+                (self.root / self.SUBMIT).write_bytes(original)
+
+    def test_channel_key_on_a_schema_4_case_is_refused(self) -> None:
+        original = (self.root / self.SUBMIT).read_bytes()
+        edit_json(self.root, self.SUBMIT, lambda value: value.update(schema_version=4))
+        result = self.resolve(self.SUBMIT_EXPERIMENT)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse(self.submit_output.exists())
+        (self.root / self.SUBMIT).write_bytes(original)
+
+    def test_schema_5_may_declare_the_final_message_channel(self) -> None:
+        edit_json(self.root, self.SUBMIT, lambda value: value.update(answer_channel="final_message"))
+        result = self.resolve(self.SUBMIT_EXPERIMENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = read_json(self.submit_output, "experiment.json")
+        self.assertEqual(record["cases"][0]["answer_channel"], "final_message")
+
+    def test_schema_5_has_no_reviewer_trace_variant(self) -> None:
+        trace = read_json(self.root, self.TRACE)
+        alias = "evals/cases/read-only/read-only-reviewer-trace-submit/case.json"
+        payload = {
+            "schema_version": 5, "task_kind": "read_only", "suite": "read-only",
+            "case_id": "read-only-reviewer-trace-submit",
+            "task_id": "read-only-reviewer-trace",
+            "manifest_digest": trace["manifest_digest"], "fixture_kind": "synthetic",
+            "holdout": "used_for_tuning", "timeout_seconds": 300,
+            "answer_acceptance": "operational", "answer_channel": "file_submission",
+        }
+        (self.root / alias).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / alias).write_text(json.dumps(payload), encoding="utf-8")
+        edit_json(self.root, self.SUBMIT_EXPERIMENT,
+                  lambda experiment: experiment.update(cases=["read-only/read-only-reviewer-trace-submit"]))
+        result = self.resolve(self.SUBMIT_EXPERIMENT)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no reviewer-trace variant", result.stderr)
+
+
 class ReadOnlyRuntimeTest(VerifyFixture):
     """Synthetic fake CLI plus real sandbox, never a provider measurement."""
 
@@ -4626,6 +4738,152 @@ class OperationalRuntimeTest(VerifyFixture):
             })
         compared = self.agent_eval("compare", "--format", "json")
         self.assertEqual(compared.returncode, 0, compared.stderr)
+
+
+class SubmissionRuntimeTest(VerifyFixture):
+    """File submission end to end with the fake CLI; never a provider measurement."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        target = self.root / "tests/fixtures/agent-eval-read-only"
+        shutil.copytree(ROOT / "tests/fixtures/agent-eval-read-only", target)
+        edit_json(self.root, EXPERIMENT, lambda experiment: experiment.update(
+            cases=["read-only/read-only-callers-submit"]))
+        examples = read_json(target, "examples.json")["tasks"]
+        self.correct = json.dumps(examples["read-only-callers"][0]["answer"])
+        self.decoy = json.dumps({"findings": [], "unresolved_questions": [],
+                                 "confidence": "low", "escalation_reason": None})
+
+    def test_the_submitted_answer_is_graded_not_the_final_message(self) -> None:
+        fake = self.fake(answers={"read-only-callers": self.decoy},
+                         submit_answers={"read-only-callers": self.correct})
+        self.assert_runs(fake)
+        self.assert_verifies()
+        for run in self.matrix():
+            execution = self.execution(run["run_id"])
+            self.assertEqual(execution["read_only"]["answer_status"], "collected")
+            submission = execution["read_only"]["submission"]
+            self.assertEqual(submission["status"], "submitted")
+            self.assertEqual(submission["size_bytes"], len(self.correct.encode("utf-8")))
+            self.assertEqual(submission["digest"], sha(self.correct.encode("utf-8")))
+            self.assertEqual(self.report(run["run_id"])["submission"]["returncode"], 0)
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "pass")
+
+    def test_a_final_message_alone_never_counts_as_a_submission(self) -> None:
+        fake = self.fake(answers={"read-only-callers": self.correct})
+        self.assert_runs(fake)
+        self.assert_verifies()
+        for run in self.matrix():
+            execution = self.execution(run["run_id"])
+            self.assertEqual(execution["read_only"]["answer_status"], "unavailable")
+            submission = execution["read_only"]["submission"]
+            self.assertEqual(submission["status"], "not_submitted")
+            self.assertEqual(submission["reason"], "no_submission")
+            self.assertTrue(submission["helper_digest"].startswith("sha256:"))
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "fail")
+
+    def test_a_second_submission_is_refused_and_the_first_answer_stands(self) -> None:
+        fake = self.fake(answers={"read-only-callers": self.decoy},
+                         submit_answers={"read-only-callers": self.correct},
+                         submit_twice=self.decoy)
+        self.assert_runs(fake)
+        self.assert_verifies()
+        for run in self.matrix():
+            report = self.report(run["run_id"])
+            self.assertEqual(report["submission"]["returncode"], 0)
+            self.assertNotEqual(report["submission"]["second_returncode"], 0)
+            answer = (self.run_directory(run["run_id"]) / "answer.json").read_text(encoding="utf-8")
+            self.assertEqual(answer, self.correct)
+            validation = self.validation(run["run_id"])
+            self.assertEqual(validation["acceptance_result"], "pass")
+
+    def test_a_submission_record_that_disagrees_with_its_answer_is_refused(self) -> None:
+        fake = self.fake(answers={"read-only-callers": self.decoy},
+                         submit_answers={"read-only-callers": self.correct})
+        self.assert_runs(fake)
+        run = self.matrix()[0]
+        path = self.run_directory(run["run_id"]) / "execution.json"
+        original = path.read_bytes()
+        value = json.loads(original)
+        value["read_only"]["submission"]["digest"] = "sha256:" + "0" * 64
+        write_json(self.run_directory(run["run_id"]), "execution.json", value)
+        refused = self.agent_eval("verify")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertFalse(any((self.run_directory(item["run_id"]) / "validation.json").exists()
+                             for item in self.matrix()))
+        path.write_bytes(original)
+        self.assert_verifies()
+
+
+class SubmissionReceiverTest(unittest.TestCase):
+    """The parent submission receiver on its own; no sandbox is involved.
+
+    The receiver is the one-shot contract: it alone accepts, and what it
+    accepted rests in the parent's memory, so a submission can neither be
+    deleted and redone nor replaced after acceptance.
+    """
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.relay = Path(self.temporary.name) / "submission-relay"
+        execution.stage_submission_relay(self.relay)
+        self.receiver = execution.SubmissionReceiver(self.relay, timeout_seconds=30.0)
+        self.receiver.start()
+        self.addCleanup(self.receiver.stop)
+        self.helper = self.relay / "submit_answer.py"
+
+    def run_helper(self, data: bytes) -> subprocess.CompletedProcess:
+        draft = Path(self.temporary.name) / "draft.json"
+        draft.write_bytes(data)
+        return subprocess.run(
+            [sys.executable, str(self.helper), str(draft)],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_the_first_submission_is_accepted_with_a_parent_receipt(self) -> None:
+        answer = b'{"findings": []}'
+        result = self.run_helper(answer)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        accepted = self.receiver.accepted
+        self.assertIsNotNone(accepted)
+        data, receipt = accepted
+        self.assertEqual(data, answer)
+        self.assertEqual(receipt["size_bytes"], len(answer))
+        self.assertEqual(receipt["sha256"], hashlib.sha256(answer).hexdigest())
+
+    def test_a_second_submission_is_refused_and_the_first_answer_stands(self) -> None:
+        first = self.run_helper(b'{"findings": []}')
+        second = self.run_helper(b'{"findings": [{"summary": "later"}]}')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotEqual(second.returncode, 0)
+        accepted = self.receiver.accepted
+        self.assertIsNotNone(accepted)
+        self.assertEqual(accepted[0], b'{"findings": []}')
+
+    def test_an_oversized_answer_is_refused_without_consuming_the_submission(self) -> None:
+        oversized = self.run_helper(b"x" * (execution.read_only.MAX_JSON_BYTES + 1))
+        self.assertNotEqual(oversized.returncode, 0)
+        self.assertIsNone(self.receiver.accepted)
+        accepted = self.run_helper(b'{"findings": []}')
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_an_oversized_stream_is_refused_by_the_receiver_itself(self) -> None:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(str(self.receiver.socket_path))
+            connection.sendall((execution.read_only.MAX_JSON_BYTES + 1).to_bytes(8, "big"))
+            self.assertEqual(connection.recv(64), b"too_large")
+        self.assertIsNone(self.receiver.accepted)
+
+    def test_an_incomplete_submission_does_not_consume_the_submission(self) -> None:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(str(self.receiver.socket_path))
+            connection.sendall((16).to_bytes(8, "big") + b"short")
+            connection.shutdown(socket.SHUT_WR)
+        result = self.run_helper(b'{"findings": []}')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ReviewerTraceRuntimeTest(VerifyFixture):
@@ -5375,8 +5633,11 @@ def build_suite() -> unittest.TestSuite:
         ReadOnlyScoringTest,
         ReadOnlyTaskExtensionTest,
         OperationalCaseDefinitionTest,
+        SubmissionCaseDefinitionTest,
         ReadOnlyRuntimeTest,
         OperationalRuntimeTest,
+        SubmissionRuntimeTest,
+        SubmissionReceiverTest,
         ReviewerTraceRuntimeTest,
         OpenCodeEvaluationTest,
         ProxyEnvironmentTest,
