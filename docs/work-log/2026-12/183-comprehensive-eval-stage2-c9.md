@@ -1,5 +1,9 @@
 # 全体的な評価の第2段の土台: 採点器と定義側が課題を受け入れる範囲の拡張（C9）
 
+- Issue: [#183](https://github.com/rectaris/temp_project/issues/183)
+- プルリクエスト: [#212](https://github.com/rectaris/temp_project/pull/212)
+- 完了日: 2026-12-22
+- 結果: 完了
 ## 変更内容
 
 全体的な評価の設計（作業記録 `COMPREHENSIVE-EVAL-DESIGN.md`、2026-12-22 に方針と判断点 J1〜J5 が確定）の第2段として、先に C9 を入れた。

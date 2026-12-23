@@ -1,5 +1,9 @@
 # 全体的な評価の第2段: 優先3役割の調整用課題と系統の管理（C8）
 
+- Issue: [#183](https://github.com/rectaris/temp_project/issues/183)
+- プルリクエスト: [#213](https://github.com/rectaris/temp_project/pull/213)
+- 完了日: 2026-12-22
+- 結果: 完了
 - 関連: Issue #183、Issue #15
 - PR: #213
 - 設計: ~/workspace/dev/work/role-axes-stage1/COMPREHENSIVE-EVAL-DESIGN.md の第2段
