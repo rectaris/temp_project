@@ -1,5 +1,9 @@
 # 全体的な評価の第3段（1）: JSON ファイル提出の受け取り方
 
+- Issue: [#183](https://github.com/rectaris/temp_project/issues/183)
+- プルリクエスト: [#214](https://github.com/rectaris/temp_project/pull/214)
+- 完了日: 2026-12-22
+- 結果: 完了
 ## 変更内容
 
 全体的な評価の設計（作業記録 `COMPREHENSIVE-EVAL-DESIGN.md`、2026-12-22 に方針と判断点 J1〜J5 が確定）の第3段のうち、C3（JSON ファイル出力の対応）を入れた。設計どおり、出力先のフォルダへ直接書かせる形ではなく、提出の操作を1回だけ受けて、受け取る側が保存する形にした。開始範囲は探索の読み取り（判断点 J4 の確定事項）。

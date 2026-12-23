@@ -1,5 +1,9 @@
 # 全体的な評価の第3段（2）: リクエストごとの時刻の記録（C6 の後半）
 
+- Issue: [#183](https://github.com/rectaris/temp_project/issues/183)
+- プルリクエスト: [#215](https://github.com/rectaris/temp_project/pull/215)
+- 完了日: 2026-12-22
+- 結果: 完了
 - 関連: Issue #183、Issue #15
 - 設計: ~/workspace/dev/work/role-axes-stage1/COMPREHENSIVE-EVAL-DESIGN.md の第3段（C6 の後半）
 - 前段: PR #211（第1段、C6 の前半として受理と検証の境界の時刻）、PR #214（第3段の C3）
