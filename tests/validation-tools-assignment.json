@@ -874,6 +874,7 @@
     {"id": "validation_tools.worktrees.TaskPublicationTest.test_non_trial_publication_lock_rechecks_registry_under_lock", "seconds": 1.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_registry_path_is_scoped_to_the_repository", "seconds": 0.61, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_and_record_through_cli", "seconds": 39.597, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_diagnosis_through_cli_requires_fresh_independent_review", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_authority_floor_and_classifier", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_candidate_refuses_authority_path_beyond_declared_scope", "seconds": 3.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_refuses_write_scope_touching_authority", "seconds": 3.5, "shard": "shard-2"},

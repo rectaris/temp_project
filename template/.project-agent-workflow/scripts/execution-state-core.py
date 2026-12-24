@@ -7046,6 +7046,17 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         if evidence["handoff_digest"] != work["validation_handoff"]["event_digest"]:
             raise StateError("trial diagnosis does not bind the recorded failing handoff")
         require_digest(evidence["receipt_digest"], "trial diagnosis review receipt")
+        # The diagnosis must come from a fresh independent review run
+        # after the failure: reusing the pre-failure parent review's
+        # receipt, or an earlier diagnosis's receipt, releases nothing,
+        # mirroring the retained-diagnosis receipt freshness rule of
+        # the schema 8 cloud fold.
+        if (work["review"] is not None
+                and evidence["receipt_digest"] == work["review"]["evidence"]["receipt_digest"]):
+            raise StateError("trial diagnosis reuses the pre-failure parent review receipt")
+        if (work["diagnosis"] is not None
+                and evidence["receipt_digest"] == work["diagnosis"]["evidence"]["receipt_digest"]):
+            raise StateError("trial diagnosis reuses an earlier diagnosis receipt")
         require_digest(evidence["reproduction_digest"], "trial diagnosis reproduction")
         if evidence["diagnosis_result"] not in {"confirmed", "inconclusive", "disputed"}:
             raise StateError("trial diagnosis result is unsupported")
@@ -7580,6 +7591,38 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                     or evidence.get("finding_severities") != findings):
                 raise StateError("trial review evidence disagrees with the actual receipt, "
                                  "manifest or verdict")
+        if args.event_type == "failure_diagnosis":
+            # The parent records a diagnosis only from the actual
+            # artifacts of a fresh independent review run after the
+            # content failure, exactly as for a parent review: the
+            # receipt and the resource manifest are read from
+            # parent-held files outside the repository, the receipt
+            # must bind this trial and the failed candidate, the
+            # manifest's turn-zero observation must carry the
+            # receipt's packet, and the receipt digest the event
+            # evidence claims must be the receipt document's own
+            # canonical digest. A digest-shaped string alone, or the
+            # pre-failure parent review's own receipt, releases
+            # nothing: the fold also refuses a receipt digest equal
+            # to the recorded parent review's or an earlier
+            # diagnosis's.
+            receipt_file = getattr(args, "review_receipt", None)
+            manifest_file = getattr(args, "review_resource_manifest", None)
+            if not receipt_file or not manifest_file:
+                raise StateError("trial failure diagnosis requires the actual independent "
+                                 "review receipt and resource manifest")
+            receipt = validate_trial_review_receipt(
+                read_bounded_json(Path(receipt_file), "trial diagnosis review receipt",
+                                  outside_repository=True), state)
+            manifest = Path(manifest_file)
+            manifest_digest = review_route_manifest_digest(manifest)
+            review_turn_zero_from_manifest(manifest, receipt["reviewer_session_digest"],
+                                           receipt["packet_digest"],
+                                           receipt["inheritance_evidence_digest"])
+            if (review_route_manifest_digest(manifest) != manifest_digest
+                    or evidence.get("receipt_digest") != canonical_digest(receipt)):
+                raise StateError("trial diagnosis evidence disagrees with the actual "
+                                 "independent review receipt or manifest")
         if args.event_type == "implementation_accepted":
             # The parent independently verifies the accepted commit
             # against the reviewed candidate instead of trusting the

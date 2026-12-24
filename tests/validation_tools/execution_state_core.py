@@ -5273,6 +5273,16 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                        "diagnosis_result": "confirmed",
                        "classification": "repair_required",
                        "invariant_affected": True}, "diagnosis-wrong-handoff")
+        # The pre-failure parent review's own receipt is not a fresh
+        # independent diagnosis either.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      {"handoff_digest": failing["event_digest"],
+                       "receipt_digest": digest("receipt"),
+                       "reproduction_digest": digest("reproduction"),
+                       "diagnosis_result": "confirmed",
+                       "classification": "repair_required",
+                       "invariant_affected": True}, "diagnosis-parent-receipt")
         self.fold(state, "failure_diagnosis",
                   {"handoff_digest": failing["event_digest"],
                    "receipt_digest": digest("diagnosis-receipt"),
@@ -5287,6 +5297,16 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         # candidate itself still cannot be revalidated: the correction
         # request and reservation follow, and the new candidate clears
         # the diagnosis state.
+        # A later diagnosis must be a fresh review too: reusing the
+        # earlier diagnosis's receipt releases nothing.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      {"handoff_digest": failing["event_digest"],
+                       "receipt_digest": digest("diagnosis-receipt"),
+                       "reproduction_digest": digest("reproduction-2"),
+                       "diagnosis_result": "confirmed",
+                       "classification": "repair_required",
+                       "invariant_affected": True}, "diagnosis-reused-receipt")
         self.fold(state, "failure_diagnosis",
                   {"handoff_digest": failing["event_digest"],
                    "receipt_digest": digest("diagnosis-receipt-2"),
@@ -5524,7 +5544,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         return str(path)
 
     def trial_review_artifacts(self, run_id, approval_id, attempt_id, candidate_digest,
-                               findings=None, session="trial-review-session"):
+                               findings=None, session="trial-review-session", label=None):
         """Build the actual review receipt and resource manifest a
         trial parent review is recorded from, mirroring the schema 8
         review fixtures: the manifest binds the reviewer session, the
@@ -5536,7 +5556,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                   "reviewer_session_digest": digest(session)}
         packet_digest = canonical_digest(packet)
         manifest = helper.resource_manifest(
-            run_id, session=session, review_packet_digest=packet_digest,
+            label or run_id, session=session, review_packet_digest=packet_digest,
             final_message=verdict_message(findings))
         resources = json.loads(manifest.read_text())["resource_observations"]
         receipt = {"schema_version": 1, **packet, "packet_digest": packet_digest,
@@ -5751,6 +5771,107 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with self.assertRaises(STATE_MODULE.StateError) as caught:
             STATE_MODULE.trial_operation(foreign_args, root=foreign)
         self.assertIn("different repository", str(caught.exception))
+
+    def test_trial_diagnosis_through_cli_requires_fresh_independent_review(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        record = self.trial_record(source_head=policy_commit)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        state_path = str(self.base / "trial.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", head, "--source-head", head)
+        serial = 0
+
+        def record_event(kind, evidence, *extra, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", kind,
+                            "--evidence-file", self.evidence_file(f"evidence-{serial}", evidence),
+                            *extra, check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1", "completion_digest": digest("completion")})
+        product_file = self.repo / "product/example.py"
+        product_file.parent.mkdir(parents=True)
+        product_file.write_text("VALUE = 2\n")
+        accepted_commit = self.commit_all("candidate change")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", head, accepted_commit,
+             "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest, "result_state_digest": digest("result")})
+        receipt_path, manifest_path, review_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        record_event("parent_review", review_evidence,
+                     "--review-receipt", receipt_path,
+                     "--review-resource-manifest", manifest_path)
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest, "base_head": head,
+                            "preflight_passed": True,
+                            "commands": [{"command": "focused-check", "exit_code": 0,
+                                          "output_digest": digest("focused-check")},
+                                         {"command": "authoritative-check", "exit_code": 1,
+                                          "output_digest": digest("authoritative-check")}],
+                            "failure_classification": "content",
+                            "attestation_digest": digest("attestation")}
+        attestation_path = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", handoff_evidence)
+        record_event("validation_handoff_recorded", handoff_evidence,
+                     "--handoff-attestation", attestation_path)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertTrue(stored["current_work"]["diagnosis_hold"])
+        diagnosis = {"handoff_digest": stored["current_work"]["validation_handoff"]["event_digest"],
+                     "receipt_digest": digest("declared-diagnosis"),
+                     "reproduction_digest": digest("reproduction"),
+                     "diagnosis_result": "confirmed", "classification": "repair_required",
+                     "invariant_affected": True}
+        # Declared digests alone no longer record a diagnosis: without
+        # the actual receipt and manifest of a fresh independent
+        # review the operation is refused.
+        missing = record_event("failure_diagnosis", diagnosis, check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        # The pre-failure parent review's own receipt is not a fresh
+        # independent diagnosis.
+        reused = record_event(
+            "failure_diagnosis",
+            dict(diagnosis, receipt_digest=review_evidence["receipt_digest"]),
+            "--review-receipt", receipt_path,
+            "--review-resource-manifest", manifest_path, check=False)
+        self.assertNotEqual(reused.returncode, 0)
+        # A fresh review whose receipt digest the evidence does not
+        # reproduce is refused as well.
+        diag_receipt, diag_manifest, diag_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest,
+            session="trial-diagnosis-session", label="trial-run-1-diagnosis")
+        forged = record_event("failure_diagnosis", diagnosis,
+                              "--review-receipt", diag_receipt,
+                              "--review-resource-manifest", diag_manifest, check=False)
+        self.assertNotEqual(forged.returncode, 0)
+        # The fresh independent review's actual artifacts, with the
+        # evidence carrying the receipt's own canonical digest,
+        # release the hold into the correction path.
+        record_event("failure_diagnosis",
+                     dict(diagnosis, receipt_digest=diag_evidence["receipt_digest"]),
+                     "--review-receipt", diag_receipt,
+                     "--review-resource-manifest", diag_manifest)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertFalse(stored["current_work"]["diagnosis_hold"])
+        self.assertEqual(stored["current_work"]["diagnosis_outcome"], "repair_required")
 
     def test_trial_acceptance_refuses_rename_from_outside_candidate_paths(self):
         self.install_control()
