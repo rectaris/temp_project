@@ -6554,7 +6554,7 @@ TRIAL_STATE_KEYS = {
 }
 TRIAL_WORK_KEYS = {
     "reservations", "open_attempt", "candidate", "review",
-    "validation_handoff", "ready_to_apply", "closed", "accepted_commit",
+    "validation_handoff", "environment_retries", "ready_to_apply", "closed", "accepted_commit",
 }
 TRIAL_EVENT_TYPES = {
     "delegated_attempt_reserved", "delegated_attempt_started",
@@ -6788,6 +6788,7 @@ def validate_trial_acceptance(value: Any) -> dict[str, Any]:
 def trial_initial_work() -> dict[str, Any]:
     return {"reservations": {"initial": 0, "correction": 0}, "open_attempt": None,
             "candidate": None, "review": None, "validation_handoff": None,
+            "environment_retries": 0,
             "ready_to_apply": False, "closed": None, "accepted_commit": None}
 
 
@@ -6842,6 +6843,8 @@ def trial_projection(value: Any) -> dict[str, Any]:
     for key in ("initial", "correction"):
         if type(work["reservations"][key]) is not int or work["reservations"][key] not in (0, 1):
             raise StateError("trial reservations are bounded single slots")
+    if type(work["environment_retries"]) is not int or work["environment_retries"] < 0:
+        raise StateError("trial environment retry count must be a nonnegative integer")
     if type(work["ready_to_apply"]) is not bool:
         raise StateError("trial ready flag must be boolean")
     if work["accepted_commit"] is not None and not re.fullmatch(r"[0-9a-f]{40}", work["accepted_commit"]):
@@ -6934,6 +6937,7 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         work["open_attempt"] = None
         work["review"] = None
         work["validation_handoff"] = None
+        work["environment_retries"] = 0
         work["ready_to_apply"] = False
     elif kind == "parent_review":
         cloud_exact(evidence, {"receipt_digest", "manifest_digest", "finding_severities"},
@@ -6984,6 +6988,16 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         if evidence["failure_classification"] == "none" and (
                 actual != admitted or any(item["exit_code"] != 0 for item in commands)):
             raise StateError("trial handoff records no failure but its commands did not all pass")
+        # An environment failure permits exactly one retry from the
+        # preflight for the same candidate: the first environment
+        # failure and its single retry may each be recorded, and once
+        # both are spent no further handoff is recorded for this
+        # candidate, so validation cannot continue past the allowance
+        # by replacing the latest handoff.
+        if work["environment_retries"] >= 2:
+            raise StateError("trial environment validation retry allowance is exhausted")
+        if evidence["failure_classification"] == "environment":
+            work["environment_retries"] += 1
         work["validation_handoff"] = reference
         # A newly recorded handoff supersedes the one the ready
         # decision was based on: the candidate is not applicable
@@ -7444,9 +7458,13 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             if git_output(root, "cat-file", "-t", commit).strip() != b"commit":
                 raise StateError("trial acceptance commit does not exist")
             require_predecessor_ancestry(state["source_head"], commit, root=root)
+            # Enumerate without rename coalescing: a rename reports
+            # both its source deletion and its destination addition,
+            # so a source outside the candidate paths cannot escape
+            # the scope comparison by being renamed into one.
             changed = [
                 item for item in git_output(
-                    root, "diff", "--name-only", "-z", state["source_head"], commit,
+                    root, "diff", "--no-renames", "--name-only", "-z", state["source_head"], commit,
                 ).decode("utf-8").split("\0") if item
             ]
             if sorted(changed) != sorted(candidate["paths"]):
