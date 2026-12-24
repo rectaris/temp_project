@@ -6985,6 +6985,14 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         candidate = work["candidate"]
         if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
             raise StateError("trial handoff does not bind the current candidate")
+        if work["closed"] is not None:
+            # A closure ends handoff recording for this candidate: a
+            # failure arriving after the applied closure cannot latch
+            # the diagnosis hold behind the closure's back, and no
+            # handoff replaces the one an application was based on.
+            # A correction candidate reopens recording only after its
+            # reservation clears the previous closure.
+            raise StateError("trial handoff requires an unclosed trial")
         if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
             raise StateError("trial is stopped for diagnosis; a content-failed candidate "
                              "cannot be revalidated or replaced by a later handoff")
@@ -7121,6 +7129,22 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
             raise StateError("trial acceptance must bind one exact commit")
         if work["closed"] is None or work["closed"]["evidence"]["outcome"] != "applied":
             raise StateError("trial acceptance requires the applied closure")
+        # Acceptance rechecks the gates as they stand now, not only
+        # as they stood at the applied closure: a diagnosis hold
+        # latched, a diagnosis outcome recorded, a ready decision
+        # superseded or a non-passing latest handoff each refuse
+        # acceptance, so an authoritative failure recorded after
+        # application cannot be followed by successful completion.
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("trial acceptance is stopped while a content failure "
+                             "awaits or follows diagnosis")
+        if not work["ready_to_apply"]:
+            raise StateError("trial acceptance requires the standing ready decision")
+        handoff = work["validation_handoff"]
+        if (handoff is None or handoff["evidence"]["failure_classification"] != "none"
+                or not handoff["evidence"]["preflight_passed"]
+                or any(item["exit_code"] != 0 for item in handoff["evidence"]["commands"])):
+            raise StateError("trial acceptance requires a passing recorded validation handoff")
         work["accepted_commit"] = evidence["commit"]
         state["state"] = "accepted"
     state["journal"]["event_count"] += 1
