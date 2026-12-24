@@ -3324,6 +3324,38 @@ class TaskPublicationTest(unittest.TestCase):
             with module._non_trial_publication_lock(self.repository, commit) as legacy:
                 self.assertFalse(legacy)
 
+    def test_non_trial_publication_lock_rechecks_registry_under_lock(self) -> None:
+        # A trial admitted between the registry check and the shared
+        # lock acquisition must not slip through on the stale result:
+        # applicability is re-read under the lock, and the lock is
+        # held through the publication.
+        module = WORKTREE_MODULE
+        commit = "a" * 40
+        real = module._trial_applies_to_publication
+        calls = []
+
+        def racing(path, accepted_commit):
+            calls.append(1)
+            if len(calls) == 1:
+                # The first read observes no trial; a reservation is
+                # recorded before the shared lock is taken.
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({
+                    "schema_version": 1,
+                    "reservations": {"approval-1": {
+                        "run_id": "run-1", "state_path": str(self.base / "trial.state"),
+                        "genesis_digest": "sha256:" + "0" * 64, "closed": False}},
+                }), encoding="utf-8")
+                return False
+            return real(path, accepted_commit)
+
+        with mock.patch("pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(self.home))):
+            with mock.patch.object(module, "_trial_applies_to_publication", racing):
+                with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                    self.assertFalse(legacy)
+        self.assertGreaterEqual(len(calls), 2)
+
 
 class PlanIdentifierReservationTest(unittest.TestCase):
     """Disposable-repository tests for cross-worktree plan-identifier allocation."""

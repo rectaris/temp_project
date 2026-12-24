@@ -5217,6 +5217,121 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             self.fold(state, "candidate_ready_to_apply",
                       {"diff_digest": digest("diff-attempt-1")}, "ready-after-failure")
 
+    def content_failure_handoff(self, state, handoff_id="handoff-1"):
+        return {"handoff_id": handoff_id, "runner": "vps-fixture",
+                "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                "preflight_passed": True,
+                "commands": [{"command": "focused-check", "exit_code": 0,
+                              "output_digest": digest("focused-check")},
+                             {"command": "authoritative-check", "exit_code": 1,
+                              "output_digest": digest("authoritative-check")}],
+                "failure_classification": "content",
+                "attestation_digest": digest("attestation")}
+
+    def passing_handoff(self, handoff_id="handoff-2"):
+        return {"handoff_id": handoff_id, "runner": "vps-fixture",
+                "diff_digest": digest("diff-attempt-1"), "base_head": None,
+                "preflight_passed": True,
+                "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                             for name in ("focused-check", "authoritative-check")],
+                "failure_classification": "none",
+                "attestation_digest": digest("attestation")}
+
+    def test_trial_fold_content_failure_diagnosis_latch(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        failing = self.fold(state, "validation_handoff_recorded",
+                            self.content_failure_handoff(state), "handoff-content-failure")
+        self.assertTrue(state["current_work"]["diagnosis_hold"])
+        passing = self.passing_handoff()
+        passing["base_head"] = state["source_head"]
+        # A later passing handoff for the unchanged candidate cannot
+        # replace the failure, and no ready decision, correction
+        # request or application follows while the hold is latched.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-replacement")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_ready_to_apply",
+                      {"diff_digest": digest("diff-attempt-1")}, "ready-under-hold")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "correction_requested"}, "correction-under-hold")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "applied"}, "applied-under-hold")
+        # A diagnosis that does not bind the failing handoff is
+        # refused, and an unconfirmed diagnosis keeps the hold latched.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      {"handoff_digest": digest("other-handoff"),
+                       "receipt_digest": digest("diagnosis-receipt"),
+                       "reproduction_digest": digest("reproduction"),
+                       "diagnosis_result": "confirmed",
+                       "classification": "repair_required",
+                       "invariant_affected": True}, "diagnosis-wrong-handoff")
+        self.fold(state, "failure_diagnosis",
+                  {"handoff_digest": failing["event_digest"],
+                   "receipt_digest": digest("diagnosis-receipt"),
+                   "reproduction_digest": digest("reproduction"),
+                   "diagnosis_result": "inconclusive", "classification": "none",
+                   "invariant_affected": False}, "diagnosis-inconclusive")
+        self.assertTrue(state["current_work"]["diagnosis_hold"])
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-still-held")
+        # A confirmed diagnosis classifying the failure as repairable
+        # releases the hold into the correction path. The failed
+        # candidate itself still cannot be revalidated: the correction
+        # request and reservation follow, and the new candidate clears
+        # the diagnosis state.
+        self.fold(state, "failure_diagnosis",
+                  {"handoff_digest": failing["event_digest"],
+                   "receipt_digest": digest("diagnosis-receipt-2"),
+                   "reproduction_digest": digest("reproduction-2"),
+                   "diagnosis_result": "confirmed",
+                   "classification": "repair_required",
+                   "invariant_affected": True}, "diagnosis-confirmed")
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+        self.assertEqual(state["current_work"]["diagnosis_outcome"], "repair_required")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-after-diagnosis")
+        closed = self.fold(state, "delegated_attempt_closed",
+                           {"outcome": "correction_requested"}, "close-correction")
+        self.basis = closed["event_digest"]
+        self.run_attempt(state, "correction", "attempt-2")
+        self.assertIsNone(state["current_work"]["diagnosis_outcome"])
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+
+    def test_trial_fold_content_failure_replan_classification_stops_trial(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        failing = self.fold(state, "validation_handoff_recorded",
+                            self.content_failure_handoff(state), "handoff-content-failure")
+        self.fold(state, "failure_diagnosis",
+                  {"handoff_digest": failing["event_digest"],
+                   "receipt_digest": digest("diagnosis-receipt"),
+                   "reproduction_digest": digest("reproduction"),
+                   "diagnosis_result": "confirmed",
+                   "classification": "replan_required",
+                   "invariant_affected": True}, "diagnosis-replan")
+        self.assertEqual(state["current_work"]["diagnosis_outcome"], "replan_required")
+        # Nothing continues the trial after a replan classification:
+        # no correction request, no new handoff; only the rejected
+        # closure remains.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "correction_requested"}, "correction-after-replan")
+        passing = self.passing_handoff()
+        passing["base_head"] = state["source_head"]
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-after-replan")
+        self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"}, "close-rejected")
+        self.assertIsNotNone(state["current_work"]["closed"])
+
     def test_trial_fold_preflight_failure_handoff(self):
         state = self.make_trial_state()
         self.basis = ""
@@ -5432,6 +5547,23 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                     "finding_severities": list(findings or [])}
         return self.evidence_file("trial-review-receipt", receipt), str(manifest), evidence
 
+    def trial_handoff_attestation(self, run_id, approval_id, evidence):
+        """Build the actual approved-route attestation a trial
+        validation handoff is recorded from: the document binds the
+        trial and the candidate and carries the reported runner and
+        command results; the event evidence records its canonical
+        digest. Mutates the evidence's attestation digest to match."""
+        attestation = {"schema_version": 1, "run_id": run_id, "approval_id": approval_id,
+                       "handoff_id": evidence["handoff_id"], "runner": evidence["runner"],
+                       "candidate_diff_digest": evidence["diff_digest"],
+                       "base_head": evidence["base_head"],
+                       "preflight_passed": evidence["preflight_passed"],
+                       "commands": evidence["commands"],
+                       "failure_classification": evidence["failure_classification"]}
+        evidence["attestation_digest"] = canonical_digest(attestation)
+        return self.evidence_file(
+            f"trial-handoff-attestation-{evidence['handoff_id']}", attestation)
+
     def test_trial_init_and_record_through_cli(self):
         self.install_control()
         control = self.commit_all("control")
@@ -5483,12 +5615,13 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         serial = 0
 
-        def record_event(kind, evidence):
+        def record_event(kind, evidence, *extra):
             nonlocal serial
             serial += 1
             return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
                             "--event-id", f"event-{serial}", "--event-type", kind,
-                            "--evidence-file", self.evidence_file(f"evidence-{serial}", evidence))
+                            "--evidence-file", self.evidence_file(f"evidence-{serial}", evidence),
+                            *extra)
 
         record_event("delegated_attempt_reserved",
                      {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
@@ -5538,14 +5671,40 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                  "--evidence-file", self.evidence_file(f"evidence-{serial}", review_evidence),
                  "--review-receipt", receipt_path,
                  "--review-resource-manifest", manifest_path)
-        record_event("validation_handoff_recorded",
-                     {"handoff_id": "handoff-1", "runner": "vps-fixture",
-                      "diff_digest": candidate_digest, "base_head": second_head,
-                      "preflight_passed": True,
-                      "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
-                                   for name in ("focused-check", "authoritative-check")],
-                      "failure_classification": "none",
-                      "attestation_digest": digest("attestation")})
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest, "base_head": second_head,
+                            "preflight_passed": True,
+                            "commands": [{"command": name, "exit_code": 0,
+                                          "output_digest": digest(name)}
+                                         for name in ("focused-check", "authoritative-check")],
+                            "failure_classification": "none",
+                            "attestation_digest": digest("attestation")}
+        attestation_path = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", handoff_evidence)
+        # Declared evidence alone records no handoff: without the
+        # actual attestation the operation is refused, and evidence
+        # whose runner is not the attested runner, or whose digest is
+        # not the attestation's own digest, is refused as well.
+        missing = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                           "--event-id", "event-handoff-missing",
+                           "--event-type", "validation_handoff_recorded",
+                           "--evidence-file", self.evidence_file(
+                               "evidence-handoff-missing", handoff_evidence),
+                           check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        forged_evidence = dict(handoff_evidence,
+                               runner="local-never-used-approved-vps",
+                               attestation_digest="0" * 64)
+        forged = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                          "--event-id", "event-handoff-forged",
+                          "--event-type", "validation_handoff_recorded",
+                          "--evidence-file", self.evidence_file(
+                              "evidence-handoff-forged", forged_evidence),
+                          "--handoff-attestation", attestation_path,
+                          check=False)
+        self.assertNotEqual(forged.returncode, 0)
+        record_event("validation_handoff_recorded", handoff_evidence,
+                     "--handoff-attestation", attestation_path)
         record_event("candidate_ready_to_apply", {"diff_digest": candidate_digest})
         record_event("delegated_attempt_closed", {"outcome": "applied"})
         record_event("implementation_accepted", {"commit": accepted_commit})
@@ -5615,7 +5774,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                  "--acceptance-publication-commit", head, "--source-head", head)
         serial = 0
 
-        def record_event(kind, evidence, **extra):
+        def record_event(kind, evidence, *extra):
             nonlocal serial
             serial += 1
             return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
@@ -5661,15 +5820,19 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                             "--review-receipt", receipt_path,
                             "--review-resource-manifest", manifest_path, check=False)
         self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        rename_handoff = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                          "diff_digest": candidate_digest, "base_head": head,
+                          "preflight_passed": True,
+                          "commands": [{"command": name, "exit_code": 0,
+                                        "output_digest": digest(name)}
+                                       for name in ("focused-check", "authoritative-check")],
+                          "failure_classification": "none",
+                          "attestation_digest": digest("attestation")}
+        rename_attestation = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", rename_handoff)
         self.assertEqual(record_event(
-            "validation_handoff_recorded",
-            {"handoff_id": "handoff-1", "runner": "vps-fixture",
-             "diff_digest": candidate_digest, "base_head": head,
-             "preflight_passed": True,
-             "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
-                          for name in ("focused-check", "authoritative-check")],
-             "failure_classification": "none",
-             "attestation_digest": digest("attestation")}).returncode, 0)
+            "validation_handoff_recorded", rename_handoff,
+            "--handoff-attestation", rename_attestation).returncode, 0)
         self.assertEqual(record_event(
             "candidate_ready_to_apply", {"diff_digest": candidate_digest}).returncode, 0)
         self.assertEqual(record_event(
