@@ -5156,7 +5156,45 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.run_attempt(state, "correction", "attempt-2")
         self.assertEqual(state["current_work"]["candidate"]["attempt_id"], "attempt-2")
         self.assertEqual(state["current_work"]["reservations"], {"initial": 1, "correction": 1})
+        # Evidence recorded for the first candidate cannot be replayed for
+        # its correction: the handoff binds the candidate diff digest.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-replay", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                       "preflight_passed": True,
+                       "commands": [{"command": name, "exit_code": 0,
+                                     "output_digest": digest(name)}
+                                    for name in ("focused-check", "authoritative-check")],
+                       "failure_classification": "none",
+                       "attestation_digest": digest("attestation")}, "handoff-replay")
 
+    def test_repair_accepts_necessity2_policy_only_for_parent_direct_state(self):
+        self.write_policy(self.policy_v2())
+        self.commit_all("policy v2")
+        raw_bytes = self.policy_file.read_bytes()
+        spec = importlib.util.spec_from_file_location(
+            "delegated_write_repair_fixture", ROOT / "scripts/project_workflow/pr_review_repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = repair
+        spec.loader.exec_module(repair)
+        support = repair._support(ROOT / "scripts", tool_root=ROOT,
+                                  manifest_path=self.base / "unused-parent-pin.json",
+                                  manifest_digest=digest("fixture pin"))
+
+        def state_with(value, schema=8, mode="parent_direct"):
+            return {"schema_version": schema, "implementation_mode": mode,
+                    "execution_policy": {"path": "docs/agent/delegation-policy.json",
+                                         "digest": digest(raw_bytes), "value": value}}
+
+        repair._accept_policy(support, self.repo, state_with(json.loads(raw_bytes)))
+        future = self.policy_v2()
+        future["policy_version"] = "necessity-3"
+        with self.assertRaises(repair.RepairError):
+            repair._accept_policy(support, self.repo, state_with(future))
+        with self.assertRaises(repair.RepairError):
+            repair._accept_policy(support, self.repo,
+                                  state_with(json.loads(raw_bytes), schema=9, mode="candidate"))
     def test_trial_fold_partial_and_preflight_handoffs(self):
         state = self.make_trial_state()
         self.basis = ""
@@ -5259,6 +5297,30 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             self.fold(state, "delegated_attempt_closed", {"outcome": "applied"},
                       "apply-during-correction")
 
+    def test_trial_registry_path_is_scoped_to_the_repository(self):
+        # Two repositories that both carry an origin share the
+        # user-level current-executions directory; the trial registry
+        # must still resolve per repository, or one project's active
+        # trial would gate an unrelated project's publication.
+        other = self.base / "other-repo"
+        other.mkdir()
+        for repo in (self.repo, other):
+            for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                              ["config", "user.name", "Trial Fixture"],
+                              ["config", "commit.gpgsign", "false"]):
+                subprocess.run(["git", *arguments], cwd=repo, check=True)
+            subprocess.run(["git", "config", "remote.origin.url",
+                            "https://example.invalid/" + repo.name + ".git"],
+                           cwd=repo, check=True)
+        own = STATE_MODULE.trial_registry_path(self.repo)
+        foreign = STATE_MODULE.trial_registry_path(other)
+        self.assertNotEqual(own, foreign)
+        self.assertEqual(own.parent, foreign.parent)
+        for repo, path in ((self.repo, own), (other, foreign)):
+            index = STATE_MODULE.necessity_index(repo)
+            self.assertEqual(path, index.with_name(index.stem + ".trial-reservations.json"))
+            self.assertNotEqual(path.name, "delegated-write-trial-reservations.json")
+
     def install_control(self):
         for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
             destination = self.repo / relative
@@ -5289,21 +5351,45 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         record_path.parent.mkdir(parents=True)
         record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         head = self.commit_all("acceptance record")
+        # The second acceptance record is committed before the first
+        # trial starts, so it cannot enter the first trial's history
+        # between its source head and its accepted commit; otherwise
+        # the accepted commit's changed paths would include
+        # 1000-fixture.json and differ from the candidate paths.
+        second = self.trial_record(source_head=head)
+        second["trial_approval_id"] = "trial-approval-2"
+        second["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
+                                    "issue_url": "https://example.invalid/issues/1000"}
+        second_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
+        second_path.write_text(json.dumps(second, indent=2, sort_keys=True) + "\n")
+        second_head = self.commit_all("second acceptance record")
         state_path = str(self.base / "trial.state")
         self.cli("trial-init", state_path, "--run-id", "trial-run-1",
                  "--execution-policy", "docs/agent/delegation-policy.json",
-                 "--execution-policy-commit", head,
+                 "--execution-policy-commit", second_head,
                  "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
-                 "--acceptance-publication-commit", head, "--source-head", head)
+                 "--acceptance-publication-commit", second_head, "--source-head", second_head)
         duplicate = self.cli("trial-init", str(self.base / "trial-again.state"),
                              "--run-id", "trial-run-2",
                              "--execution-policy", "docs/agent/delegation-policy.json",
-                             "--execution-policy-commit", head,
+                             "--execution-policy-commit", second_head,
                              "--acceptance-record",
                              "docs/agent/delegated-write-trials/999-fixture.json",
-                             "--acceptance-publication-commit", head, "--source-head", head,
+                             "--acceptance-publication-commit", second_head, "--source-head", second_head,
                              check=False)
         self.assertNotEqual(duplicate.returncode, 0)
+        # A different approval identity is refused as well while the first
+        # trial is unclosed: simultaneously running executions stay at one
+        # across both execution forms.
+        refused = self.cli("trial-init", str(self.base / "trial-second.state"),
+                           "--run-id", "trial-run-3",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", second_head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", second_head,
+                           "--source-head", second_head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
         serial = 0
 
         def record_event(kind, evidence):
@@ -5326,7 +5412,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         product_file.write_text("VALUE = 2\n")
         accepted_commit = self.commit_all("candidate change")
         candidate_diff = subprocess.run(
-            ["git", "diff", "--binary", "--full-index", head, accepted_commit,
+            ["git", "diff", "--binary", "--full-index", second_head, accepted_commit,
              "--", "product/example.py"],
             cwd=self.repo, check=True, capture_output=True).stdout
         candidate_digest = digest(candidate_diff)
@@ -5347,7 +5433,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                       "finding_severities": []})
         record_event("validation_handoff_recorded",
                      {"handoff_id": "handoff-1", "runner": "vps-fixture",
-                      "diff_digest": candidate_digest, "base_head": head,
+                      "diff_digest": candidate_digest, "base_head": second_head,
                       "preflight_passed": True,
                       "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
                                    for name in ("focused-check", "authoritative-check")],
