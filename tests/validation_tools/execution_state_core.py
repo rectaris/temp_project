@@ -5157,6 +5157,33 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(state["current_work"]["candidate"]["attempt_id"], "attempt-2")
         self.assertEqual(state["current_work"]["reservations"], {"initial": 1, "correction": 1})
 
+    def test_repair_accepts_necessity2_policy_only_for_parent_direct_state(self):
+        self.write_policy(self.policy_v2())
+        self.commit_all("policy v2")
+        raw_bytes = self.policy_file.read_bytes()
+        spec = importlib.util.spec_from_file_location(
+            "delegated_write_repair_fixture", ROOT / "scripts/project_workflow/pr_review_repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = repair
+        spec.loader.exec_module(repair)
+        support = repair._support(ROOT / "scripts", tool_root=ROOT,
+                                  manifest_path=self.base / "unused-parent-pin.json",
+                                  manifest_digest=digest("fixture pin"))
+
+        def state_with(value, schema=8, mode="parent_direct"):
+            return {"schema_version": schema, "implementation_mode": mode,
+                    "execution_policy": {"path": "docs/agent/delegation-policy.json",
+                                         "digest": digest(raw_bytes), "value": value}}
+
+        repair._accept_policy(support, self.repo, state_with(json.loads(raw_bytes)))
+        future = self.policy_v2()
+        future["policy_version"] = "necessity-3"
+        with self.assertRaises(repair.RepairError):
+            repair._accept_policy(support, self.repo, state_with(future))
+        with self.assertRaises(repair.RepairError):
+            repair._accept_policy(support, self.repo,
+                                  state_with(json.loads(raw_bytes), schema=9, mode="candidate"))
+
     def install_control(self):
         for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
             destination = self.repo / relative

@@ -1921,9 +1921,13 @@ def canonical_serial_publication(
     source_tip: str, accepted_commit: str,
 ):
     """Keep adopted serial acceptance current through the source-ref advance."""
-    if record["task"]["kind"] != PLAN_TASK:
-        yield
-        return
+    # Plan tasks bind publication to their schema 8 execution below. A
+    # non-plan task used to pass unchecked; it still does when no
+    # delegated-write trial machinery is in force, but once trial
+    # reservations exist the publication must be the trial's own accepted
+    # commit, bound-checked against the trial's schema 9 state where the
+    # plan branch performs its own checks.
+    trial_bound = record["task"]["kind"] != PLAN_TASK
     policy_path = "docs/agent/delegation-policy.json"
     entries = git(checkout, "ls-tree", "-z", source_tip, "--", policy_path).stdout
     if not entries:
@@ -1998,6 +2002,37 @@ def canonical_serial_publication(
                 published = controller.necessity_policy(policy_path, source_tip, adopted=True)
                 controller.necessity_verify_control(published)
             with ExitStack() as locks:
+                if trial_bound:
+                    if not hasattr(controller, "trial_read_registry"):
+                        # The adopted controller predates the trial
+                        # machinery; no trial can be in force under it.
+                        yield
+                        return
+                    with chdir(target):
+                        registry = controller.trial_read_registry(target)
+                    reservations = registry["reservations"]
+                    if not reservations:
+                        yield
+                        return
+                    if any(not entry["closed"] for entry in reservations.values()):
+                        raise WorktreeError(
+                            "publication is refused while a delegated-write trial is active")
+                    accepted = []
+                    for entry in reservations.values():
+                        state_file = Path(entry["state_path"])
+                        trial_state, _evidence = controller.trial_read_state(
+                            state_file,
+                            controller.cloud_json(controller.necessity_private_read(state_file)))
+                        if trial_state["current_work"]["accepted_commit"] == accepted_commit:
+                            accepted.append(trial_state)
+                    if len(accepted) != 1:
+                        raise WorktreeError(
+                            "publication commit is not the accepted delegated-write trial commit")
+                    if accepted[0]["execution_policy"]["digest"] != published["digest"]:
+                        raise WorktreeError(
+                            "publication policy differs from the delegated-write trial")
+                    yield
+                    return
                 with chdir(target):
                     index_lock = locks.enter_context(
                         controller.necessity_read_lock(controller.necessity_index(target))
