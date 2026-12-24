@@ -1775,7 +1775,9 @@ def require_plan_admission_alignment() -> None:
     if ledger != prospective_core:
         fail("execution state core root/template scripts differ")
     for marker in ("NECESSITY_SCHEMA_VERSION = 8", "def necessity_dispatch", "def necessity_read_state",
-                   "def necessity_current_work", "def necessity_require_completion"):
+                   "def necessity_current_work", "def necessity_require_completion",
+                   "TRIAL_SCHEMA_VERSION = 9", "def trial_init", "def trial_fold",
+                   "def validate_write_delegation"):
         if marker not in ledger:
             fail(f"prospective execution controller missing marker: {marker}")
     seed_path = "template/docs/agent/delegation-policy.json.jinja"
@@ -1786,6 +1788,10 @@ def require_plan_admission_alignment() -> None:
     for key in ("schema_version", "policy_version", "repeat_policy", "execution_mode", "safety"):
         if seed[key] != actual[key]:
             fail(f"root/generated execution policy semantics differ: {key}")
+    if ("write_delegation" in seed) != ("write_delegation" in actual):
+        fail("root/generated execution policy delegated-write permission presence differs")
+    if "write_delegation" in seed and seed["write_delegation"] != actual["write_delegation"]:
+        fail("root/generated execution policy delegated-write permission differs")
     if (seed["owner_instruction"] is not None or seed["owner_source"] is not None
             or seed["controller_adoption_commit"] is not None or seed["historical_references"] != []):
         fail("generated execution policy must carry no foreign owner authorization or history")

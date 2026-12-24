@@ -300,7 +300,15 @@ def current_inputs(*, state_path: str, run_id: str, lifecycle_state: str | None,
             if pointer["genesis_digest"] != state["genesis_digest"] or Path(pointer["state_path"]) != path:
                 raise PreparationError("retained history is not the current review owner")
             if state["execution_policy"]["value"] != policy["value"]:
-                raise PreparationError("current execution policy does not match operational adoption")
+                # The bound policy may predate the current one by exactly
+                # the admitted necessity-2 step (schema 8 history split);
+                # anything else is a policy change the review must not
+                # silently absorb.
+                try:
+                    controller.published_policy(state["execution_policy"], policy)
+                except controller.StateError as exc:
+                    raise PreparationError(
+                        "current execution policy does not match operational adoption") from exc
             work = state["current_work"]
             if state["state"] not in {"active", "diagnosis_required"} or work["hold"] or work["open_correction"]:
                 raise PreparationError("current phase, actual hold or open correction cannot prepare a new review")

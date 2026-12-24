@@ -1915,15 +1915,129 @@ def retire_worktree(
         raise WorktreeError("temporary task branch remains after deletion")
 
 
+def _trial_registry_path(target: Path) -> Path:
+    """Mirror the adopted controller's trial registry placement.
+
+    The registry sits beside the current-execution index and carries
+    the index's repository-scoped name (the controller's
+    necessity_index and trial_registry_path). The publication gate
+    reads it directly, without executing controller bytes, so a
+    non-plan task can learn whether any trial is in force before the
+    controller pin is consulted.
+    """
+    import hashlib
+    import pwd
+
+    common = git_text(target, "rev-parse", "--git-common-dir")
+    common_path = (target / common).resolve()
+    origin = subprocess.run(
+        ["git", "config", "--get", "remote.origin.url"],
+        cwd=target, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if origin.returncode != 0:
+        index = common_path / "project-agent-workflow-current-execution.json"
+    else:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        identity = hashlib.sha256(str(common_path).encode()).hexdigest()
+        index = (home / ".local/state/project-agent-workflow/current-executions"
+                 / f"{identity}.json")
+    return index.with_name(index.stem + ".trial-reservations.json")
+
+
+def _trial_applies_to_publication(registry_path: Path, accepted_commit: str) -> bool | None:
+    """Whether trial enforcement can apply to this publication.
+
+    Returns False only when the registry plainly holds no reservation
+    that can bind it: no reservations at all, or every reservation
+    closed and none of them the trial that accepted this commit.
+    Returns None when the registry or a closed trial's recorded state
+    cannot be read plainly, leaving the decision to the controller
+    path, which re-reads both under its own locks.
+    """
+    if not registry_path.exists():
+        return False
+    try:
+        registry = json.loads(registry_path.read_bytes())
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if not isinstance(registry, dict) or not isinstance(registry.get("reservations"), dict):
+        return None
+    for entry in registry["reservations"].values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("closed"), bool):
+            return None
+        if not entry["closed"]:
+            return True
+        state_path = entry.get("state_path")
+        if not isinstance(state_path, str):
+            return None
+        try:
+            stored = json.loads(Path(state_path).read_bytes())
+            accepted = stored["current_work"]["accepted_commit"]
+        except (OSError, ValueError, UnicodeError, KeyError, TypeError):
+            return None
+        if accepted == accepted_commit:
+            return True
+    return False
+
+
+@contextmanager
+def _non_trial_publication_lock(target: Path, accepted_commit: str):
+    """Yield True, holding the trial registry's shared lock, when no
+    delegated-write trial is in force for this publication.
+
+    The shared lock is held through the yield so a trial admitted
+    concurrently (its admission takes the same lock exclusively)
+    cannot slip between this check and the source advance, on the
+    empty and missing registry paths as well. Yield False when a
+    trial may apply or the registry cannot be read plainly; the
+    controller path then decides.
+    """
+    try:
+        registry_path = _trial_registry_path(target)
+        applies = _trial_applies_to_publication(registry_path, accepted_commit)
+    except (OSError, ValueError, WorktreeError):
+        applies = None
+    if applies is not False:
+        yield False
+        return
+    lock_path = registry_path.with_name(registry_path.name + ".lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    except OSError:
+        yield False
+        return
+    with os.fdopen(descriptor, "wb") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_SH)
+        # The registry read above ran before this lock was taken, so a
+        # trial admitted in between (its admission takes the same lock
+        # exclusively) would leave this publication acting on a stale
+        # no-trial result. Re-read applicability under the shared lock
+        # and yield that fresh result, still holding the lock through
+        # the publication.
+        try:
+            applies = _trial_applies_to_publication(registry_path, accepted_commit)
+        except (OSError, ValueError, WorktreeError):
+            applies = None
+        yield applies is False
+
+
 @contextmanager
 def canonical_serial_publication(
     record: dict[str, Any], target: Path, checkout: Path,
     source_tip: str, accepted_commit: str,
 ):
     """Keep adopted serial acceptance current through the source-ref advance."""
-    if record["task"]["kind"] != PLAN_TASK:
-        yield
-        return
+    # Plan tasks bind publication to their schema 8 execution below. A
+    # non-plan task passes unchecked unless a delegated-write trial is
+    # in force for it: while a trial is active every non-plan
+    # publication is refused, and a publication whose commit is a
+    # closed trial's accepted commit is bound-checked against that
+    # trial's schema 9 state. Unrelated non-plan tasks are never
+    # gated by a closed trial, and the non-plan path never invokes
+    # controller verification, which the adopted controller of a
+    # legacy installation may be unable to serve.
+    trial_bound = record["task"]["kind"] != PLAN_TASK
     policy_path = "docs/agent/delegation-policy.json"
     entries = git(checkout, "ls-tree", "-z", source_tip, "--", policy_path).stdout
     if not entries:
@@ -1953,6 +2067,17 @@ def canonical_serial_publication(
         char not in "0123456789abcdef" for char in control
     ):
         raise WorktreeError("published controller adoption is not an exact commit")
+    if trial_bound:
+        # A non-plan task is gated only when a delegated-write trial
+        # is in force for it. When plainly none is, preserve the
+        # legacy direct-task path: publication proceeds without
+        # loading the adopted controller, so the physical-core pin
+        # below cannot refuse an unrelated direct task (controller
+        # maintenance included) before any trial applies to it.
+        with _non_trial_publication_lock(target, accepted_commit) as legacy:
+            if legacy:
+                yield
+                return
     physical = Path(__file__).resolve()
     script_repository = Path(git_text(physical.parent, "rev-parse", "--show-toplevel"))
     relative = physical.relative_to(script_repository).as_posix()
@@ -1996,8 +2121,57 @@ def canonical_serial_publication(
         try:
             with chdir(checkout):
                 published = controller.necessity_policy(policy_path, source_tip, adopted=True)
-                controller.necessity_verify_control(published)
             with ExitStack() as locks:
+                if trial_bound:
+                    if not (hasattr(controller, "trial_read_registry")
+                            and hasattr(controller, "trial_registry_path")
+                            and hasattr(controller, "with_lock")):
+                        # The adopted controller predates the trial
+                        # machinery; no trial can be in force under it,
+                        # and the legacy direct-task path never invokes
+                        # verification the retired controller cannot
+                        # serve.
+                        yield
+                        return
+                    # Hold the registry's shared lock from the read
+                    # through the source advance, so a trial admitted
+                    # concurrently (its admission takes the exclusive
+                    # lock) cannot slip between the check and the
+                    # publication. The lock is held on the empty and
+                    # missing registry paths as well.
+                    with chdir(target):
+                        registry_path = controller.trial_registry_path(target)
+                    registry_lock = locks.enter_context(controller.with_lock(registry_path))
+                    fcntl.flock(registry_lock.fileno(), fcntl.LOCK_SH)
+                    with chdir(target):
+                        registry = controller.trial_read_registry(target)
+                    reservations = registry["reservations"]
+                    if not reservations:
+                        yield
+                        return
+                    if any(not entry["closed"] for entry in reservations.values()):
+                        raise WorktreeError(
+                            "publication is refused while a delegated-write trial is active")
+                    accepted = []
+                    for entry in reservations.values():
+                        state_file = Path(entry["state_path"])
+                        trial_state, _evidence = controller.trial_read_state(
+                            state_file,
+                            controller.cloud_json(controller.necessity_private_read(state_file)))
+                        if trial_state["current_work"]["accepted_commit"] == accepted_commit:
+                            accepted.append(trial_state)
+                    if len(accepted) > 1:
+                        raise WorktreeError(
+                            "publication commit matches more than one delegated-write trial")
+                    if accepted and accepted[0]["execution_policy"]["digest"] != published["digest"]:
+                        raise WorktreeError(
+                            "publication policy differs from the delegated-write trial")
+                    # No match: an unrelated task publishing after
+                    # every trial closed is not gated by the registry.
+                    yield
+                    return
+                with chdir(checkout):
+                    controller.necessity_verify_control(published)
                 with chdir(target):
                     index_lock = locks.enter_context(
                         controller.necessity_read_lock(controller.necessity_index(target))

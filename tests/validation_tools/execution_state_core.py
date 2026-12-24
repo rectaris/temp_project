@@ -4914,5 +4914,1367 @@ class SpecificationAliasTest(unittest.TestCase):
             self.assertEqual(state.resolve_specification_path(root, declared, commit), declared)
 
 
+class DelegatedWriteTrialTest(unittest.TestCase):
+    """Delegated-write vessel stage 2: necessity-2 policy reading, the
+    schema 8 historical split in published_policy, and the schema 9
+    trial machinery (acceptance records, genesis, fold, reservation)."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="delegated-write-trial-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                          ["config", "user.name", "Trial Fixture"],
+                          ["config", "commit.gpgsign", "false"]):
+            subprocess.run(["git", *arguments], cwd=self.repo, check=True)
+        self.policy_file = self.repo / "docs/agent/delegation-policy.json"
+        self.policy_file.parent.mkdir(parents=True)
+
+    def git(self, *arguments):
+        return subprocess.run(["git", *arguments], cwd=self.repo, check=True,
+                              stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    def commit_all(self, message):
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", message], cwd=self.repo, check=True)
+        return self.git("rev-parse", "HEAD")
+
+    def write_policy(self, value):
+        self.policy_file.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+    def policy_v1(self, adoption=None):
+        value = json.loads((ROOT / "template/docs/agent/delegation-policy.json.jinja").read_text())
+        value.update(owner_instruction="Necessity trial fixture instruction.",
+                     owner_source="offline fixture; not operational adoption",
+                     controller_adoption_commit=adoption)
+        return value
+
+    def policy_v2(self, adoption=None):
+        value = self.policy_v1(adoption)
+        value["schema_version"] = 2
+        value["policy_version"] = "necessity-2"
+        value["write_delegation"] = json.loads(json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION))
+        return value
+
+    def read_policy(self, commit, *, adopted=False):
+        with chdir(self.repo):
+            return STATE_MODULE.necessity_policy(
+                "docs/agent/delegation-policy.json", commit, adopted=adopted)
+
+    def test_necessity1_policy_still_reads(self):
+        self.write_policy(self.policy_v1())
+        self.commit_all("policy v1")
+        policy = self.read_policy(None)
+        self.assertEqual(policy["value"]["policy_version"], "necessity-1")
+
+    def test_necessity2_policy_reads_only_the_canonical_permission(self):
+        self.write_policy(self.policy_v2())
+        self.commit_all("policy v2")
+        policy = self.read_policy(None)
+        self.assertEqual(policy["value"]["policy_version"], "necessity-2")
+        weakened = self.policy_v2()
+        weakened["write_delegation"]["profiles"] = ["scoped_worker"]
+        self.write_policy(weakened)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        widened = self.policy_v2()
+        widened["write_delegation"]["capability"] = "plan_implementation"
+        self.write_policy(widened)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        unsafe = self.policy_v2()
+        unsafe["safety"]["refusal_bypass"] = True
+        self.write_policy(unsafe)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        missing = self.policy_v2()
+        del missing["write_delegation"]
+        missing["schema_version"] = 1
+        missing["policy_version"] = "necessity-1"
+        self.write_policy(missing)
+        self.assertEqual(self.read_policy(None)["value"]["policy_version"], "necessity-1")
+
+    def test_published_policy_accepts_only_the_necessity2_step(self):
+        (self.repo / "seed.txt").write_text("seed\n")
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v1(control))
+        first = self.commit_all("policy v1")
+        old = self.read_policy(first, adopted=True)
+        self.write_policy(self.policy_v2(first))
+        second = self.commit_all("policy v2")
+        current = self.read_policy(second, adopted=True)
+        with chdir(self.repo):
+            STATE_MODULE.published_policy(old, current)
+        changed = self.policy_v2(first)
+        changed["owner_instruction"] = "A different owner instruction."
+        self.write_policy(changed)
+        third = self.commit_all("policy v2 changed")
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.published_policy(old, self.read_policy(third, adopted=True))
+
+    def trial_record(self, source_head="a" * 40):
+        scope = ["scripts/lint-project-workflow.sh", "tests/smoke.sh"]
+        return {
+            "work_reference": {"type": "issue_trial", "issue_number": 999,
+                               "issue_url": "https://example.invalid/issues/999"},
+            "trial_approval_id": "trial-approval-1",
+            "source_head": source_head,
+            "invariant": "one bounded invariant",
+            "acceptance": "one acceptance condition",
+            "write_scope": ["product/example.py"],
+            "risk": "low", "ambiguity": "medium", "tier": 1,
+            "validation": {"focused": ["focused-check"], "authoritative": ["authoritative-check"]},
+            "validation_authority": {"rule_id": "mandatory-validation-reachability-v1",
+                                     "scope": scope,
+                                     "scope_digest": canonical_digest(
+                                         {"rule_id": "mandatory-validation-reachability-v1",
+                                          "scope": scope})},
+            "backend": "codex", "profile": "scoped_worker",
+            "profile_config_digest": digest("profile"),
+            "validation_route": "vps_handoff",
+            "candidate_attempts": {"initial": 1, "correction": 1},
+        }
+
+    def test_trial_acceptance_validation(self):
+        STATE_MODULE.validate_trial_acceptance(self.trial_record())
+        for mutate in (
+                lambda record: record.update(risk="high"),
+                lambda record: record.update(profile="other_worker"),
+                lambda record: record.update(tier=2),
+                lambda record: record.update(validation_route="local"),
+                lambda record: record.update(candidate_attempts={"initial": 2, "correction": 1}),
+                lambda record: record["validation_authority"].update(scope_digest=digest("tampered")),
+                lambda record: record["validation_authority"].update(rule_id="declared-rule-v9"),
+                lambda record: record.update(write_scope=["../outside.py"]),
+        ):
+            record = self.trial_record()
+            mutate(record)
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.validate_trial_acceptance(record)
+
+    def make_trial_state(self):
+        policy = {"path": "docs/agent/delegation-policy.json", "commit": "b" * 40,
+                  "digest": digest("policy"), "value": self.policy_v2("c" * 40),
+                  "repository_digest": digest("repository")}
+        record = self.trial_record()
+        binding = {
+            "approval_id": record["trial_approval_id"],
+            "acceptance_path": "docs/agent/delegated-write-trials/999-fixture.json",
+            "acceptance_record_digest": digest("record"),
+            "acceptance_publication_commit": "d" * 40,
+            "acceptance_source_head": record["source_head"],
+            "invariant_digest": digest(record["invariant"]),
+            "acceptance_condition_digest": digest(record["acceptance"]),
+            "write_scope_digest": canonical_digest(record["write_scope"]),
+            "validation_authority_rule_id": record["validation_authority"]["rule_id"],
+            "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
+            "validation_authority_floor_digest": canonical_digest([]),
+            "validation_commands": record["validation"],
+            "backend": record["backend"], "profile": record["profile"],
+            "profile_config_digest": record["profile_config_digest"],
+            "validation_route": record["validation_route"],
+        }
+        journal_path = self.base / "trial.state.events.jsonl"
+        state = {"schema_version": STATE_MODULE.TRIAL_SCHEMA_VERSION, "run_id": "trial-run-1",
+                 "state": "active", "work_reference": record["work_reference"],
+                 "source_head": record["source_head"], "implementation_mode": "candidate",
+                 "execution_policy": policy, "trial": binding,
+                 "journal": {"path": str(journal_path), "path_digest": digest(str(journal_path)),
+                             "store_id": digest("store"), "device": 1, "inode": 2, "event_count": 0},
+                 "current_work": STATE_MODULE.trial_initial_work(),
+                 "genesis_digest": "", "event_chain_digest": "", "last_monotonic_ns": 0}
+        state["genesis_digest"] = STATE_MODULE.canonical_digest(
+            {key: state[key] for key in STATE_MODULE.TRIAL_IDENTITY_KEYS}
+            | {"store_id": state["journal"]["store_id"]})
+        state["event_chain_digest"] = state["genesis_digest"]
+        STATE_MODULE.trial_projection(state)
+        return state
+
+    def fold(self, state, kind, evidence, event_id):
+        arguments = SimpleNamespace(event_id=event_id, elapsed_seconds=0.0)
+        event = STATE_MODULE.trial_new_event(state, arguments, kind, "", evidence)
+        STATE_MODULE.trial_fold(state, event)
+        return event
+
+    def run_attempt(self, state, prefix, attempt_id):
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": attempt_id, "kind": "initial" if prefix == "initial" else "correction",
+                   "basis_digest": "" if prefix == "initial" else self.basis}, f"{prefix}-reserve")
+        self.fold(state, "delegated_attempt_started", {"attempt_id": attempt_id}, f"{prefix}-start")
+        self.fold(state, "delegated_worker_finished",
+                  {"attempt_id": attempt_id, "completion_digest": digest("completion")},
+                  f"{prefix}-finish")
+        self.fold(state, "candidate_received",
+                  {"attempt_id": attempt_id, "paths": ["product/example.py"],
+                   "diff_digest": digest("diff-" + attempt_id),
+                   "result_state_digest": digest("result")}, f"{prefix}-candidate")
+
+    def test_trial_fold_happy_path_and_reservation_bounds(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_received",
+                      {"attempt_id": "attempt-0", "paths": ["product/example.py"],
+                       "diff_digest": digest("early"), "result_state_digest": digest("result")},
+                      "early-candidate")
+        self.run_attempt(state, "initial", "attempt-1")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-2", "kind": "initial", "basis_digest": ""},
+                      "second-initial")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")},
+                      "ready-early")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none", "attestation_digest": digest("attestation")},
+                  "handoff")
+        self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")}, "ready")
+        self.fold(state, "delegated_attempt_closed", {"outcome": "applied"}, "closed")
+        self.fold(state, "implementation_accepted", {"commit": "e" * 40}, "accepted")
+        self.assertEqual(state["state"], "accepted")
+        self.assertEqual(state["current_work"]["accepted_commit"], "e" * 40)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-3", "kind": "initial", "basis_digest": ""},
+                      "after-acceptance")
+
+    def test_trial_fold_correction_round(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        closed = self.fold(state, "delegated_attempt_closed", {"outcome": "correction_requested"},
+                           "close-correction")
+        self.basis = closed["event_digest"]
+        self.run_attempt(state, "correction", "attempt-2")
+        self.assertEqual(state["current_work"]["candidate"]["attempt_id"], "attempt-2")
+        self.assertEqual(state["current_work"]["reservations"], {"initial": 1, "correction": 1})
+        # Evidence recorded for the first candidate cannot be replayed for
+        # its correction: the handoff binds the candidate diff digest.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-replay", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                       "preflight_passed": True,
+                       "commands": [{"command": name, "exit_code": 0,
+                                     "output_digest": digest(name)}
+                                    for name in ("focused-check", "authoritative-check")],
+                       "failure_classification": "none",
+                       "attestation_digest": digest("attestation")}, "handoff-replay")
+
+    def test_repair_accepts_necessity2_policy_only_for_parent_direct_state(self):
+        self.write_policy(self.policy_v2())
+        self.commit_all("policy v2")
+        raw_bytes = self.policy_file.read_bytes()
+        spec = importlib.util.spec_from_file_location(
+            "delegated_write_repair_fixture", ROOT / "scripts/project_workflow/pr_review_repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = repair
+        spec.loader.exec_module(repair)
+        support = repair._support(ROOT / "scripts", tool_root=ROOT,
+                                  manifest_path=self.base / "unused-parent-pin.json",
+                                  manifest_digest=digest("fixture pin"))
+
+        def state_with(value, schema=8, mode="parent_direct"):
+            return {"schema_version": schema, "implementation_mode": mode,
+                    "execution_policy": {"path": "docs/agent/delegation-policy.json",
+                                         "digest": digest(raw_bytes), "value": value}}
+
+        repair._accept_policy(support, self.repo, state_with(json.loads(raw_bytes)))
+        future = self.policy_v2()
+        future["policy_version"] = "necessity-3"
+        with self.assertRaises(repair.RepairError):
+            repair._accept_policy(support, self.repo, state_with(future))
+        with self.assertRaises(repair.RepairError):
+            repair._accept_policy(support, self.repo,
+                                  state_with(json.loads(raw_bytes), schema=9, mode="candidate"))
+    def test_trial_fold_partial_and_preflight_handoffs(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        # Validation stopped after the focused command failed: the
+        # handoff records only the commands actually run.
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True,
+                   "commands": [{"command": "focused-check", "exit_code": 1,
+                                 "output_digest": digest("focused-check")}],
+                   "failure_classification": "content",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-partial")
+        self.assertIsNotNone(state["current_work"]["validation_handoff"])
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_ready_to_apply",
+                      {"diff_digest": digest("diff-attempt-1")}, "ready-after-failure")
+
+    def content_failure_handoff(self, state, handoff_id="handoff-1"):
+        return {"handoff_id": handoff_id, "runner": "vps-fixture",
+                "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                "preflight_passed": True,
+                "commands": [{"command": "focused-check", "exit_code": 0,
+                              "output_digest": digest("focused-check")},
+                             {"command": "authoritative-check", "exit_code": 1,
+                              "output_digest": digest("authoritative-check")}],
+                "failure_classification": "content",
+                "attestation_digest": digest("attestation")}
+
+    def passing_handoff(self, handoff_id="handoff-2"):
+        return {"handoff_id": handoff_id, "runner": "vps-fixture",
+                "diff_digest": digest("diff-attempt-1"), "base_head": None,
+                "preflight_passed": True,
+                "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                             for name in ("focused-check", "authoritative-check")],
+                "failure_classification": "none",
+                "attestation_digest": digest("attestation")}
+
+    def test_trial_fold_content_failure_diagnosis_latch(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        failing = self.fold(state, "validation_handoff_recorded",
+                            self.content_failure_handoff(state), "handoff-content-failure")
+        self.assertTrue(state["current_work"]["diagnosis_hold"])
+        passing = self.passing_handoff()
+        passing["base_head"] = state["source_head"]
+        # A later passing handoff for the unchanged candidate cannot
+        # replace the failure, and no ready decision, correction
+        # request or application follows while the hold is latched.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-replacement")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_ready_to_apply",
+                      {"diff_digest": digest("diff-attempt-1")}, "ready-under-hold")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "correction_requested"}, "correction-under-hold")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "applied"}, "applied-under-hold")
+        # A diagnosis that does not bind the failing handoff is
+        # refused, and an unconfirmed diagnosis keeps the hold latched.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      {"handoff_digest": digest("other-handoff"),
+                       "receipt_digest": digest("diagnosis-receipt"),
+                       "reproduction_digest": digest("reproduction"),
+                       "diagnosis_result": "confirmed",
+                       "classification": "repair_required",
+                       "invariant_affected": True}, "diagnosis-wrong-handoff")
+        # The pre-failure parent review's own receipt is not a fresh
+        # independent diagnosis either.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      {"handoff_digest": failing["event_digest"],
+                       "receipt_digest": digest("receipt"),
+                       "reproduction_digest": digest("reproduction"),
+                       "diagnosis_result": "confirmed",
+                       "classification": "repair_required",
+                       "invariant_affected": True}, "diagnosis-parent-receipt")
+        self.fold(state, "failure_diagnosis",
+                  {"handoff_digest": failing["event_digest"],
+                   "receipt_digest": digest("diagnosis-receipt"),
+                   "reproduction_digest": digest("reproduction"),
+                   "diagnosis_result": "inconclusive", "classification": "none",
+                   "invariant_affected": False}, "diagnosis-inconclusive")
+        self.assertTrue(state["current_work"]["diagnosis_hold"])
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-still-held")
+        # A confirmed diagnosis classifying the failure as repairable
+        # releases the hold into the correction path. The failed
+        # candidate itself still cannot be revalidated: the correction
+        # request and reservation follow, and the new candidate clears
+        # the diagnosis state.
+        # A later diagnosis must be a fresh review too: reusing the
+        # earlier diagnosis's receipt releases nothing.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      {"handoff_digest": failing["event_digest"],
+                       "receipt_digest": digest("diagnosis-receipt"),
+                       "reproduction_digest": digest("reproduction-2"),
+                       "diagnosis_result": "confirmed",
+                       "classification": "repair_required",
+                       "invariant_affected": True}, "diagnosis-reused-receipt")
+        self.fold(state, "failure_diagnosis",
+                  {"handoff_digest": failing["event_digest"],
+                   "receipt_digest": digest("diagnosis-receipt-2"),
+                   "reproduction_digest": digest("reproduction-2"),
+                   "diagnosis_result": "confirmed",
+                   "classification": "repair_required",
+                   "invariant_affected": True}, "diagnosis-confirmed")
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+        self.assertEqual(state["current_work"]["diagnosis_outcome"], "repair_required")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-after-diagnosis")
+        closed = self.fold(state, "delegated_attempt_closed",
+                           {"outcome": "correction_requested"}, "close-correction")
+        self.basis = closed["event_digest"]
+        self.run_attempt(state, "correction", "attempt-2")
+        self.assertIsNone(state["current_work"]["diagnosis_outcome"])
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+
+    def test_trial_fold_content_failure_replan_classification_stops_trial(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        failing = self.fold(state, "validation_handoff_recorded",
+                            self.content_failure_handoff(state), "handoff-content-failure")
+        self.fold(state, "failure_diagnosis",
+                  {"handoff_digest": failing["event_digest"],
+                   "receipt_digest": digest("diagnosis-receipt"),
+                   "reproduction_digest": digest("reproduction"),
+                   "diagnosis_result": "confirmed",
+                   "classification": "replan_required",
+                   "invariant_affected": True}, "diagnosis-replan")
+        self.assertEqual(state["current_work"]["diagnosis_outcome"], "replan_required")
+        # Nothing continues the trial after a replan classification:
+        # no correction request, no new handoff; only the rejected
+        # closure remains.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "correction_requested"}, "correction-after-replan")
+        passing = self.passing_handoff()
+        passing["base_head"] = state["source_head"]
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "handoff-after-replan")
+        self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"}, "close-rejected")
+        self.assertIsNotNone(state["current_work"]["closed"])
+
+    def test_trial_fold_preflight_failure_handoff(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        # Preflight failed before any command ran: the handoff records
+        # an empty command list and an environment classification.
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": False, "commands": [],
+                   "failure_classification": "environment",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-preflight")
+        self.assertIsNotNone(state["current_work"]["validation_handoff"])
+
+    def test_trial_fold_environment_retry_allowance(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        # The first environment failure is recorded against the
+        # candidate's single retry allowance.
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": False, "commands": [],
+                   "failure_classification": "environment",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-env-1")
+        self.assertEqual(state["current_work"]["environment_retries"], 1)
+        # The one permitted retry from the preflight may pass and
+        # support the ready decision.
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-2", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-retry-pass")
+        self.fold(state, "candidate_ready_to_apply",
+                  {"diff_digest": digest("diff-attempt-1")}, "ready")
+        self.assertTrue(state["current_work"]["ready_to_apply"])
+
+    def test_trial_fold_environment_retry_allowance_exhausted(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+
+        def env_failure(handoff_id):
+            return {"handoff_id": handoff_id, "runner": "vps-fixture",
+                    "diff_digest": digest("diff-attempt-1"),
+                    "base_head": state["source_head"], "preflight_passed": False,
+                    "commands": [], "failure_classification": "environment",
+                    "attestation_digest": digest("attestation")}
+
+        self.fold(state, "validation_handoff_recorded", env_failure("handoff-1"), "env-1")
+        self.fold(state, "validation_handoff_recorded", env_failure("handoff-2"), "env-2")
+        self.assertEqual(state["current_work"]["environment_retries"], 2)
+        # Once the first failure and its single retry are both spent,
+        # no further handoff is recorded for this candidate: neither
+        # another environment failure nor a passing rerun may replace
+        # the latest handoff and continue validation past the
+        # allowance.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", env_failure("handoff-3"), "env-3")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-4", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"),
+                       "base_head": state["source_head"], "preflight_passed": True,
+                       "commands": commands, "failure_classification": "none",
+                       "attestation_digest": digest("attestation")},
+                      "handoff-after-allowance")
+
+    def test_trial_fold_new_handoff_supersedes_ready_decision(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none", "attestation_digest": digest("attestation")},
+                  "handoff")
+        self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")},
+                  "ready")
+        self.assertTrue(state["current_work"]["ready_to_apply"])
+        # A later handoff recording a validation failure supersedes
+        # the passing one: the ready decision no longer stands and
+        # the candidate cannot be applied or accepted.
+        failed = [{"command": "focused-check", "exit_code": 1,
+                   "output_digest": digest("focused-check")}]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-2", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": failed,
+                   "failure_classification": "content",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-failed")
+        self.assertFalse(state["current_work"]["ready_to_apply"])
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed", {"outcome": "applied"}, "apply-after-failure")
+
+    def test_trial_fold_handoff_after_applied_closure_and_acceptance_recheck(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none", "attestation_digest": digest("attestation")},
+                  "handoff")
+        self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")},
+                  "ready")
+        self.fold(state, "delegated_attempt_closed", {"outcome": "applied"}, "closed")
+        # Once the applied closure is recorded, no further handoff is
+        # recorded for the candidate: a content failure arriving after
+        # application cannot latch the diagnosis hold behind the
+        # closure's back, and a passing one cannot replace the handoff
+        # the application was based on either.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      self.content_failure_handoff(state, "handoff-2"),
+                      "handoff-after-applied")
+        passing = self.passing_handoff("handoff-3")
+        passing["base_head"] = state["source_head"]
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "passing-after-applied")
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+        self.assertTrue(state["current_work"]["ready_to_apply"])
+        # Acceptance rechecks the current gates instead of trusting
+        # the earlier closure alone: a state whose diagnosis hold is
+        # latched, or whose ready decision no longer stands, is not
+        # accepted even with the applied closure recorded.
+        state["current_work"]["diagnosis_hold"] = True
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "implementation_accepted", {"commit": "e" * 40},
+                      "accepted-under-hold")
+        state["current_work"]["diagnosis_hold"] = False
+        state["current_work"]["ready_to_apply"] = False
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "implementation_accepted", {"commit": "e" * 40},
+                      "accepted-without-ready")
+        state["current_work"]["ready_to_apply"] = True
+        self.fold(state, "implementation_accepted", {"commit": "e" * 40}, "accepted")
+        self.assertEqual(state["state"], "accepted")
+
+    def test_trial_fold_correction_supersedes_ready_candidate(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none", "attestation_digest": digest("attestation")},
+                  "handoff")
+        self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")},
+                  "ready")
+        closed = self.fold(state, "delegated_attempt_closed", {"outcome": "correction_requested"},
+                           "close-correction")
+        self.basis = closed["event_digest"]
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-2", "kind": "correction",
+                   "basis_digest": self.basis}, "correction-reserve")
+        # Reserving the correction clears the previous candidate's
+        # readiness, and the previous candidate cannot be applied
+        # while the correction attempt is live.
+        self.assertFalse(state["current_work"]["ready_to_apply"])
+        self.assertIsNone(state["current_work"]["review"])
+        self.assertIsNone(state["current_work"]["validation_handoff"])
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed", {"outcome": "applied"},
+                      "apply-during-correction")
+
+    def test_trial_registry_path_is_scoped_to_the_repository(self):
+        # Two repositories that both carry an origin share the
+        # user-level current-executions directory; the trial registry
+        # must still resolve per repository, or one project's active
+        # trial would gate an unrelated project's publication.
+        other = self.base / "other-repo"
+        other.mkdir()
+        for repo in (self.repo, other):
+            for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                              ["config", "user.name", "Trial Fixture"],
+                              ["config", "commit.gpgsign", "false"]):
+                subprocess.run(["git", *arguments], cwd=repo, check=True)
+            subprocess.run(["git", "config", "remote.origin.url",
+                            "https://example.invalid/" + repo.name + ".git"],
+                           cwd=repo, check=True)
+        own = STATE_MODULE.trial_registry_path(self.repo)
+        foreign = STATE_MODULE.trial_registry_path(other)
+        self.assertNotEqual(own, foreign)
+        self.assertEqual(own.parent, foreign.parent)
+        for repo, path in ((self.repo, own), (other, foreign)):
+            index = STATE_MODULE.necessity_index(repo)
+            self.assertEqual(path, index.with_name(index.stem + ".trial-reservations.json"))
+            self.assertNotEqual(path.name, "delegated-write-trial-reservations.json")
+
+    def install_control(self):
+        for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
+            destination = self.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical,
+                         destination)
+
+    def cli(self, *arguments, check=True):
+        result = subprocess.run([sys.executable, str(STATE_SCRIPT), *arguments], cwd=self.repo,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if check and result.returncode != 0:
+            raise AssertionError(f"trial CLI failed: {arguments}: {result.stderr}")
+        return result
+
+    def evidence_file(self, label, value):
+        path = self.base / (label + ".json")
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+        return str(path)
+
+    def trial_review_artifacts(self, run_id, approval_id, attempt_id, candidate_digest,
+                               findings=None, session="trial-review-session", label=None):
+        """Build the actual review receipt and resource manifest a
+        trial parent review is recorded from, mirroring the schema 8
+        review fixtures: the manifest binds the reviewer session, the
+        packet start and the transcript carrying the verdict."""
+        helper = PlanExecutionStateTest()
+        helper.repo = self.repo
+        packet = {"run_id": run_id, "approval_id": approval_id, "attempt_id": attempt_id,
+                  "candidate_diff_digest": candidate_digest,
+                  "reviewer_session_digest": digest(session)}
+        packet_digest = canonical_digest(packet)
+        manifest = helper.resource_manifest(
+            label or run_id, session=session, review_packet_digest=packet_digest,
+            final_message=verdict_message(findings))
+        resources = json.loads(manifest.read_text())["resource_observations"]
+        receipt = {"schema_version": 1, **packet, "packet_digest": packet_digest,
+                   "inheritance_evidence_digest": resources["evidence_digests"]["codex_hooks"],
+                   "inherited_turns": 0}
+        evidence = {"receipt_digest": canonical_digest(receipt),
+                    "manifest_digest": STATE_MODULE.review_route_manifest_digest(manifest),
+                    "finding_severities": list(findings or [])}
+        return self.evidence_file("trial-review-receipt", receipt), str(manifest), evidence
+
+    def trial_handoff_attestation(self, run_id, approval_id, evidence):
+        """Build the actual approved-route attestation a trial
+        validation handoff is recorded from: the document binds the
+        trial and the candidate and carries the reported runner and
+        command results; the event evidence records its canonical
+        digest. Mutates the evidence's attestation digest to match."""
+        attestation = {"schema_version": 1, "run_id": run_id, "approval_id": approval_id,
+                       "handoff_id": evidence["handoff_id"], "runner": evidence["runner"],
+                       "candidate_diff_digest": evidence["diff_digest"],
+                       "base_head": evidence["base_head"],
+                       "preflight_passed": evidence["preflight_passed"],
+                       "commands": evidence["commands"],
+                       "failure_classification": evidence["failure_classification"]}
+        evidence["attestation_digest"] = canonical_digest(attestation)
+        return self.evidence_file(
+            f"trial-handoff-attestation-{evidence['handoff_id']}", attestation)
+
+    def test_trial_init_and_record_through_cli(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        record = self.trial_record(source_head=policy_commit)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        # The second acceptance record is committed before the first
+        # trial starts, so it cannot enter the first trial's history
+        # between its source head and its accepted commit; otherwise
+        # the accepted commit's changed paths would include
+        # 1000-fixture.json and differ from the candidate paths.
+        second = self.trial_record(source_head=head)
+        second["trial_approval_id"] = "trial-approval-2"
+        second["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
+                                    "issue_url": "https://example.invalid/issues/1000"}
+        second_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
+        second_path.write_text(json.dumps(second, indent=2, sort_keys=True) + "\n")
+        second_head = self.commit_all("second acceptance record")
+        state_path = str(self.base / "trial.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", second_head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", second_head, "--source-head", second_head)
+        duplicate = self.cli("trial-init", str(self.base / "trial-again.state"),
+                             "--run-id", "trial-run-2",
+                             "--execution-policy", "docs/agent/delegation-policy.json",
+                             "--execution-policy-commit", second_head,
+                             "--acceptance-record",
+                             "docs/agent/delegated-write-trials/999-fixture.json",
+                             "--acceptance-publication-commit", second_head, "--source-head", second_head,
+                             check=False)
+        self.assertNotEqual(duplicate.returncode, 0)
+        # A different approval identity is refused as well while the first
+        # trial is unclosed: simultaneously running executions stay at one
+        # across both execution forms.
+        refused = self.cli("trial-init", str(self.base / "trial-second.state"),
+                           "--run-id", "trial-run-3",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", second_head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", second_head,
+                           "--source-head", second_head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        serial = 0
+
+        def record_event(kind, evidence, *extra):
+            nonlocal serial
+            serial += 1
+            return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", kind,
+                            "--evidence-file", self.evidence_file(f"evidence-{serial}", evidence),
+                            *extra)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1", "completion_digest": digest("completion")})
+        # The accepted commit is a real commit on top of the source
+        # HEAD and the candidate digest is the real diff digest, so
+        # the parent's independent acceptance check can verify it.
+        product_file = self.repo / "product/example.py"
+        product_file.parent.mkdir(parents=True)
+        product_file.write_text("VALUE = 2\n")
+        accepted_commit = self.commit_all("candidate change")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", second_head, accepted_commit,
+             "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest, "result_state_digest": digest("result")})
+        outside = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                           "--event-id", "event-outside", "--event-type", "candidate_received",
+                           "--evidence-file", self.evidence_file(
+                               "evidence-outside",
+                               {"attempt_id": "attempt-1", "paths": ["scripts/escape.py"],
+                                "diff_digest": digest("diff-2"),
+                                "result_state_digest": digest("result")}),
+                           check=False)
+        self.assertNotEqual(outside.returncode, 0)
+        # Declared digests alone no longer record a review: without the
+        # actual receipt and manifest the operation is refused.
+        forged = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                          "--event-id", "event-forged-review", "--event-type", "parent_review",
+                          "--evidence-file", self.evidence_file(
+                              "evidence-forged-review",
+                              {"receipt_digest": digest("receipt"),
+                               "manifest_digest": digest("manifest"),
+                               "finding_severities": []}),
+                          check=False)
+        self.assertNotEqual(forged.returncode, 0)
+        receipt_path, manifest_path, review_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        serial += 1
+        self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                 "--event-id", f"event-{serial}", "--event-type", "parent_review",
+                 "--evidence-file", self.evidence_file(f"evidence-{serial}", review_evidence),
+                 "--review-receipt", receipt_path,
+                 "--review-resource-manifest", manifest_path)
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest, "base_head": second_head,
+                            "preflight_passed": True,
+                            "commands": [{"command": name, "exit_code": 0,
+                                          "output_digest": digest(name)}
+                                         for name in ("focused-check", "authoritative-check")],
+                            "failure_classification": "none",
+                            "attestation_digest": digest("attestation")}
+        attestation_path = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", handoff_evidence)
+        # Declared evidence alone records no handoff: without the
+        # actual attestation the operation is refused, and evidence
+        # whose runner is not the attested runner, or whose digest is
+        # not the attestation's own digest, is refused as well.
+        missing = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                           "--event-id", "event-handoff-missing",
+                           "--event-type", "validation_handoff_recorded",
+                           "--evidence-file", self.evidence_file(
+                               "evidence-handoff-missing", handoff_evidence),
+                           check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        forged_evidence = dict(handoff_evidence,
+                               runner="local-never-used-approved-vps",
+                               attestation_digest="0" * 64)
+        forged = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                          "--event-id", "event-handoff-forged",
+                          "--event-type", "validation_handoff_recorded",
+                          "--evidence-file", self.evidence_file(
+                              "evidence-handoff-forged", forged_evidence),
+                          "--handoff-attestation", attestation_path,
+                          check=False)
+        self.assertNotEqual(forged.returncode, 0)
+        record_event("validation_handoff_recorded", handoff_evidence,
+                     "--handoff-attestation", attestation_path)
+        record_event("candidate_ready_to_apply", {"diff_digest": candidate_digest})
+        record_event("delegated_attempt_closed", {"outcome": "applied"})
+        record_event("implementation_accepted", {"commit": accepted_commit})
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertTrue(registry["reservations"]["trial-approval-1"]["closed"])
+        # An interruption between the acceptance append and the
+        # reservation closure leaves the accepted state with its
+        # reservation still open: every other start is refused, and
+        # the recovery operation closes the reservation alone, without
+        # appending an event, and is idempotent once closed.
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+            registry["reservations"]["trial-approval-1"]["closed"] = False
+            STATE_MODULE.trial_write_registry(self.repo, registry)
+        blocked = self.cli("trial-init", str(self.base / "trial-blocked.state"),
+                           "--run-id", "trial-run-blocked",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", second_head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", second_head,
+                           "--source-head", second_head, check=False)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.cli("trial-close-reservation", state_path, "--run-id", "trial-run-1")
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertTrue(registry["reservations"]["trial-approval-1"]["closed"])
+        self.cli("trial-close-reservation", state_path, "--run-id", "trial-run-1")
+        # The same state file presented from a different repository is
+        # refused before any event is folded or any reservation in
+        # that repository is touched.
+        foreign = self.base / "foreign"
+        foreign.mkdir()
+        for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                          ["config", "user.name", "Trial Fixture"],
+                          ["config", "commit.gpgsign", "false"]):
+            subprocess.run(["git", *arguments], cwd=foreign, check=True)
+        foreign_args = SimpleNamespace(
+            state=state_path, run_id="trial-run-1", event_id="foreign-1",
+            event_type="parent_review",
+            evidence_file=self.evidence_file("evidence-foreign", {}),
+            target_digest="", elapsed_seconds=0.0)
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            STATE_MODULE.trial_operation(foreign_args, root=foreign)
+        self.assertIn("different repository", str(caught.exception))
+
+    def test_trial_diagnosis_through_cli_requires_fresh_independent_review(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        record = self.trial_record(source_head=policy_commit)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        state_path = str(self.base / "trial.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", head, "--source-head", head)
+        serial = 0
+
+        def record_event(kind, evidence, *extra, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", kind,
+                            "--evidence-file", self.evidence_file(f"evidence-{serial}", evidence),
+                            *extra, check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1", "completion_digest": digest("completion")})
+        product_file = self.repo / "product/example.py"
+        product_file.parent.mkdir(parents=True)
+        product_file.write_text("VALUE = 2\n")
+        accepted_commit = self.commit_all("candidate change")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", head, accepted_commit,
+             "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest, "result_state_digest": digest("result")})
+        receipt_path, manifest_path, review_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        record_event("parent_review", review_evidence,
+                     "--review-receipt", receipt_path,
+                     "--review-resource-manifest", manifest_path)
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest, "base_head": head,
+                            "preflight_passed": True,
+                            "commands": [{"command": "focused-check", "exit_code": 0,
+                                          "output_digest": digest("focused-check")},
+                                         {"command": "authoritative-check", "exit_code": 1,
+                                          "output_digest": digest("authoritative-check")}],
+                            "failure_classification": "content",
+                            "attestation_digest": digest("attestation")}
+        attestation_path = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", handoff_evidence)
+        record_event("validation_handoff_recorded", handoff_evidence,
+                     "--handoff-attestation", attestation_path)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertTrue(stored["current_work"]["diagnosis_hold"])
+        diagnosis = {"handoff_digest": stored["current_work"]["validation_handoff"]["event_digest"],
+                     "receipt_digest": digest("declared-diagnosis"),
+                     "reproduction_digest": digest("reproduction"),
+                     "diagnosis_result": "confirmed", "classification": "repair_required",
+                     "invariant_affected": True}
+        # Declared digests alone no longer record a diagnosis: without
+        # the actual receipt and manifest of a fresh independent
+        # review the operation is refused.
+        missing = record_event("failure_diagnosis", diagnosis, check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        # The pre-failure parent review's own receipt is not a fresh
+        # independent diagnosis.
+        reused = record_event(
+            "failure_diagnosis",
+            dict(diagnosis, receipt_digest=review_evidence["receipt_digest"]),
+            "--review-receipt", receipt_path,
+            "--review-resource-manifest", manifest_path, check=False)
+        self.assertNotEqual(reused.returncode, 0)
+        # A fresh review whose receipt digest the evidence does not
+        # reproduce is refused as well.
+        diag_receipt, diag_manifest, diag_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest,
+            session="trial-diagnosis-session", label="trial-run-1-diagnosis")
+        forged = record_event("failure_diagnosis", diagnosis,
+                              "--review-receipt", diag_receipt,
+                              "--review-resource-manifest", diag_manifest, check=False)
+        self.assertNotEqual(forged.returncode, 0)
+        # The fresh independent review's actual artifacts, with the
+        # evidence carrying the receipt's own canonical digest,
+        # release the hold into the correction path.
+        record_event("failure_diagnosis",
+                     dict(diagnosis, receipt_digest=diag_evidence["receipt_digest"]),
+                     "--review-receipt", diag_receipt,
+                     "--review-resource-manifest", diag_manifest)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertFalse(stored["current_work"]["diagnosis_hold"])
+        self.assertEqual(stored["current_work"]["diagnosis_outcome"], "repair_required")
+
+    def test_trial_acceptance_refuses_rename_from_outside_candidate_paths(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        protected = self.repo / "scripts/mandatory-check.py"
+        protected.parent.mkdir(parents=True, exist_ok=True)
+        protected.write_text("# protected check\n")
+        protected_head = self.commit_all("protected script")
+        record = self.trial_record(source_head=protected_head)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        state_path = str(self.base / "trial-rename.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", head, "--source-head", head)
+        serial = 0
+
+        def record_event(kind, evidence, *extra):
+            nonlocal serial
+            serial += 1
+            return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", kind,
+                            "--evidence-file", self.evidence_file(f"evidence-rename-{serial}", evidence),
+                            *extra, check=False)
+
+        self.assertEqual(record_event(
+            "delegated_attempt_reserved",
+            {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""}).returncode, 0)
+        self.assertEqual(record_event(
+            "delegated_attempt_started", {"attempt_id": "attempt-1"}).returncode, 0)
+        self.assertEqual(record_event(
+            "delegated_worker_finished",
+            {"attempt_id": "attempt-1", "completion_digest": digest("completion")}).returncode, 0)
+        # The candidate commit renames the protected script into the
+        # one candidate path: with rename detection the inventory
+        # names only the destination, so the out-of-scope source
+        # deletion used to escape both the scope comparison and the
+        # destination-scoped digest comparison.
+        destination = self.repo / "product/example.py"
+        destination.parent.mkdir(parents=True)
+        subprocess.run(["git", "mv", "scripts/mandatory-check.py", "product/example.py"],
+                       cwd=self.repo, check=True)
+        accepted_commit = self.commit_all("rename candidate")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", head, accepted_commit,
+             "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        self.assertEqual(record_event(
+            "candidate_received",
+            {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+             "diff_digest": candidate_digest,
+             "result_state_digest": digest("result")}).returncode, 0)
+        receipt_path, manifest_path, review_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        serial += 1
+        reviewed = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", "parent_review",
+                            "--evidence-file", self.evidence_file(
+                                f"evidence-rename-{serial}", review_evidence),
+                            "--review-receipt", receipt_path,
+                            "--review-resource-manifest", manifest_path, check=False)
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        rename_handoff = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                          "diff_digest": candidate_digest, "base_head": head,
+                          "preflight_passed": True,
+                          "commands": [{"command": name, "exit_code": 0,
+                                        "output_digest": digest(name)}
+                                       for name in ("focused-check", "authoritative-check")],
+                          "failure_classification": "none",
+                          "attestation_digest": digest("attestation")}
+        rename_attestation = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", rename_handoff)
+        self.assertEqual(record_event(
+            "validation_handoff_recorded", rename_handoff,
+            "--handoff-attestation", rename_attestation).returncode, 0)
+        self.assertEqual(record_event(
+            "candidate_ready_to_apply", {"diff_digest": candidate_digest}).returncode, 0)
+        self.assertEqual(record_event(
+            "delegated_attempt_closed", {"outcome": "applied"}).returncode, 0)
+        refused = record_event("implementation_accepted", {"commit": accepted_commit})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("paths differ", refused.stderr)
+
+    def test_trial_authority_floor_and_classifier(self):
+        for path in ("scripts/mandatory-check.py", "tests/smoke.sh",
+                     "docs/agent/SPEC_EXECUTION_STATE.md", ".github/workflows/ci.yml",
+                     "template/docs/agent/policy.md", "pyproject.toml",
+                     "src/test_widget.py", "src/widget.config.ts", "AGENTS.md"):
+            self.assertTrue(STATE_MODULE.trial_authority_classified(path), path)
+        for path in ("product/example.py", "src/widget.py", "evals/experiments/x.json"):
+            self.assertFalse(STATE_MODULE.trial_authority_classified(path), path)
+        smoke = self.repo / "tests/smoke.sh"
+        smoke.parent.mkdir(parents=True)
+        smoke.write_text("#!/bin/sh\npython3 \"$root/scripts/lint-project-workflow.sh\"\n"
+                         "python3 \"$root/tools/helper.py\"\n")
+        lint = self.repo / "scripts/lint-project-workflow.sh"
+        lint.parent.mkdir(parents=True)
+        lint.write_text("#!/bin/sh\npython3 \"$root/tests/test-agent-eval.py\"\n")
+        agent_eval = self.repo / "tests/test-agent-eval.py"
+        agent_eval.write_text("SMALL_FIX = \"evals/cases/coding-core-dev/small-fix\"\n")
+        case_file = self.repo / "evals/cases/coding-core-dev/small-fix/case.json"
+        case_file.parent.mkdir(parents=True)
+        case_file.write_text("{}\n")
+        helper = self.repo / "tools/helper.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("# helper\n")
+        product = self.repo / "product/example.py"
+        product.parent.mkdir(parents=True)
+        product.write_text("VALUE = 1\n")
+        head = self.commit_all("authority fixture")
+        floor = STATE_MODULE.trial_authority_floor(self.repo, head)
+        for path in ("tests/smoke.sh", "scripts/lint-project-workflow.sh",
+                     "tests/test-agent-eval.py", "tools/helper.py",
+                     "evals/cases/coding-core-dev/small-fix/case.json"):
+            self.assertIn(path, floor)
+        self.assertNotIn("product/example.py", floor)
+
+    def write_directory_validation_fixture(self):
+        # Mandatory validation reaches a whole directory: smoke runs
+        # the lint script, the lint script runs the agent-eval test,
+        # and that test enumerates the fixture repository directory.
+        smoke = self.repo / "tests/smoke.sh"
+        smoke.parent.mkdir(parents=True, exist_ok=True)
+        smoke.write_text("#!/bin/sh\npython3 \"$root/scripts/lint-project-workflow.sh\"\n")
+        lint = self.repo / "scripts/lint-project-workflow.sh"
+        lint.parent.mkdir(parents=True, exist_ok=True)
+        lint.write_text("#!/bin/sh\npython3 \"$root/tests/test-agent-eval.py\"\n")
+        agent_eval = self.repo / "tests/test-agent-eval.py"
+        agent_eval.write_text(
+            "FIXTURE = \"evals/cases/coding-core-dev/small-fix/repository\"\n")
+        original = self.repo / "evals/cases/coding-core-dev/small-fix/repository/original.py"
+        original.parent.mkdir(parents=True, exist_ok=True)
+        original.write_text("VALUE = 1\n")
+        sibling = self.repo / "evals/cases/coding-core-dev/small-fix/case.json"
+        sibling.write_text("{}\n")
+
+    def test_trial_authority_floor_pins_reached_directories(self):
+        self.write_directory_validation_fixture()
+        product = self.repo / "product/example.py"
+        product.parent.mkdir(parents=True, exist_ok=True)
+        product.write_text("VALUE = 1\n")
+        head = self.commit_all("directory authority fixture")
+        floor = STATE_MODULE.trial_authority_floor(self.repo, head)
+        directory = "evals/cases/coding-core-dev/small-fix/repository"
+        self.assertIn(directory + "/", floor)
+        self.assertIn(directory + "/original.py", floor)
+        covers = STATE_MODULE.trial_authority_floor_covers
+        # A file created beneath the reached directory after the
+        # source_head is protected even though it is not a floor file
+        # and no common selector classifies it.
+        self.assertTrue(covers(floor, directory + "/new_helper.py"))
+        self.assertTrue(covers(floor, directory + "/nested/deep.py"))
+        self.assertTrue(covers(floor, directory))
+        # Paths outside the reached directory stay unprotected.
+        self.assertFalse(covers(floor, "evals/cases/coding-core-dev/small-fix/case.json"))
+        self.assertFalse(
+            covers(floor, "evals/cases/coding-core-dev/small-fix/repository2/x.py"))
+        self.assertFalse(covers(floor, "product/new.py"))
+
+    def test_trial_init_refuses_write_scope_under_reached_directory(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        self.write_directory_validation_fixture()
+        self.commit_all("mandatory validation directory fixture")
+        # The reviewer's reproduction: the write scope names a new
+        # file beneath the directory mandatory validation enumerates.
+        # It is not a floor file and no selector classifies it, yet
+        # admission refuses it because the directory itself is pinned.
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = [
+            "evals/cases/coding-core-dev/small-fix/repository/new_helper.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record with directory write scope")
+        refused = self.cli("trial-init", str(self.base / "trial-a.state"),
+                           "--run-id", "trial-run-a",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/999-fixture.json",
+                           "--acceptance-publication-commit", head, "--source-head", head,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+
+    def test_trial_candidate_refuses_path_under_reached_directory(self):
+        # A state admitted while the directory pin was not enforced
+        # (admission check patched out to simulate it) still cannot
+        # receive a candidate that adds a file beneath a directory
+        # mandatory validation enumerates: the candidate check applies
+        # the pinned floor itself.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        self.write_directory_validation_fixture()
+        self.commit_all("mandatory validation directory fixture")
+        new_path = "evals/cases/coding-core-dev/small-fix/repository/new_helper.py"
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = [new_path, "product/example.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        arguments = SimpleNamespace(
+            state=str(self.base / "trial.state"), run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        with mock.patch.object(STATE_MODULE, "trial_authority_floor_covers",
+                               return_value=False):
+            with chdir(self.repo):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+
+        def operate(kind, evidence, event_id):
+            call = SimpleNamespace(
+                state=arguments.state, run_id="trial-run-1", event_id=event_id,
+                event_type=kind, evidence_file=self.evidence_file(event_id, evidence),
+                target_digest="", elapsed_seconds=0.0,
+                review_receipt=None, review_resource_manifest=None)
+            with chdir(self.repo):
+                STATE_MODULE.trial_operation(call, root=self.repo)
+
+        operate("delegated_attempt_reserved",
+                {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""}, "op-1")
+        operate("delegated_attempt_started", {"attempt_id": "attempt-1"}, "op-2")
+        operate("delegated_worker_finished",
+                {"attempt_id": "attempt-1", "completion_digest": digest("completion")}, "op-3")
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            operate("candidate_received",
+                    {"attempt_id": "attempt-1", "paths": [new_path],
+                     "diff_digest": digest("diff"), "result_state_digest": digest("result")},
+                    "op-4")
+        self.assertIn("validation-authority", str(caught.exception))
+
+    def test_trial_init_refuses_write_scope_touching_authority(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        smoke = self.repo / "tests/smoke.sh"
+        smoke.parent.mkdir(parents=True)
+        smoke.write_text("#!/bin/sh\npython3 \"$root/tools/helper.py\"\n")
+        helper = self.repo / "tools/helper.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("# helper\n")
+        self.commit_all("mandatory validation fixture")
+        # The reviewer's reproduction: the candidate path is a
+        # validation script the declared scope omits. Admission refuses
+        # it through the common selector classification.
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = ["scripts/mandatory-check.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record with authority write scope")
+        refused = self.cli("trial-init", str(self.base / "trial-a.state"),
+                           "--run-id", "trial-run-a",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/999-fixture.json",
+                           "--acceptance-publication-commit", head, "--source-head", head,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+        # A write scope path outside every selector prefix is refused
+        # as well when the mandatory validation reaches it: the floor
+        # fixed at admission protects it without any declaration.
+        record = self.trial_record(source_head=policy_commit)
+        record["trial_approval_id"] = "trial-approval-2"
+        record["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
+                                    "issue_url": "https://example.invalid/issues/1000"}
+        record["write_scope"] = ["tools/helper.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record with reachable write scope")
+        refused = self.cli("trial-init", str(self.base / "trial-b.state"),
+                           "--run-id", "trial-run-b",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", head, "--source-head", head,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+
+    def test_trial_candidate_refuses_authority_path_beyond_declared_scope(self):
+        # A state admitted before the floor existed (admission checks
+        # patched out to simulate it) still cannot receive a candidate
+        # whose path the common rules protect but the declared scope
+        # omits: the candidate check applies the adopted rules itself.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = ["product/example.py", "scripts/mandatory-check.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        arguments = SimpleNamespace(
+            state=str(self.base / "trial.state"), run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        with mock.patch.object(STATE_MODULE, "trial_authority_floor", return_value=[]), \
+                mock.patch.object(STATE_MODULE, "trial_authority_classified",
+                                  return_value=False):
+            with chdir(self.repo):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+
+        def operate(kind, evidence, event_id):
+            call = SimpleNamespace(
+                state=arguments.state, run_id="trial-run-1", event_id=event_id,
+                event_type=kind, evidence_file=self.evidence_file(event_id, evidence),
+                target_digest="", elapsed_seconds=0.0,
+                review_receipt=None, review_resource_manifest=None)
+            with chdir(self.repo):
+                STATE_MODULE.trial_operation(call, root=self.repo)
+
+        operate("delegated_attempt_reserved",
+                {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""}, "op-1")
+        operate("delegated_attempt_started", {"attempt_id": "attempt-1"}, "op-2")
+        operate("delegated_worker_finished",
+                {"attempt_id": "attempt-1", "completion_digest": digest("completion")}, "op-3")
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            operate("candidate_received",
+                    {"attempt_id": "attempt-1", "paths": ["scripts/mandatory-check.py"],
+                     "diff_digest": digest("diff"), "result_state_digest": digest("result")},
+                    "op-4")
+        self.assertIn("validation-authority", str(caught.exception))
+        # Reservation recovery refuses a trial with no recorded
+        # terminal outcome.
+        recover = SimpleNamespace(state=arguments.state, run_id="trial-run-1")
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_recover_reservation(recover, root=self.repo)
+
+
 if __name__ == "__main__":
     unittest.main()
