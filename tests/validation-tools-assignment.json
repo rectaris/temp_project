@@ -865,6 +865,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_new_handoff_supersedes_ready_decision", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_partial_and_preflight_handoffs", "seconds": 0.722, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_preflight_failure_handoff", "seconds": 0.696, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_registry_path_is_scoped_to_the_repository", "seconds": 0.61, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_and_record_through_cli", "seconds": 39.597, "shard": "shard-1"},
     {"id": "validation_tools.worktrees.ManagedPlanWorktreesTest.test_create_does_not_run_dirty_clean_filters", "seconds": 0.181, "shard": "shard-5"},
     {"id": "validation_tools.worktrees.ManagedPlanWorktreesTest.test_create_does_not_run_external_diff_drivers", "seconds": 0.177, "shard": "shard-4"},

@@ -5297,6 +5297,30 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             self.fold(state, "delegated_attempt_closed", {"outcome": "applied"},
                       "apply-during-correction")
 
+    def test_trial_registry_path_is_scoped_to_the_repository(self):
+        # Two repositories that both carry an origin share the
+        # user-level current-executions directory; the trial registry
+        # must still resolve per repository, or one project's active
+        # trial would gate an unrelated project's publication.
+        other = self.base / "other-repo"
+        other.mkdir()
+        for repo in (self.repo, other):
+            for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                              ["config", "user.name", "Trial Fixture"],
+                              ["config", "commit.gpgsign", "false"]):
+                subprocess.run(["git", *arguments], cwd=repo, check=True)
+            subprocess.run(["git", "config", "remote.origin.url",
+                            "https://example.invalid/" + repo.name + ".git"],
+                           cwd=repo, check=True)
+        own = STATE_MODULE.trial_registry_path(self.repo)
+        foreign = STATE_MODULE.trial_registry_path(other)
+        self.assertNotEqual(own, foreign)
+        self.assertEqual(own.parent, foreign.parent)
+        for repo, path in ((self.repo, own), (other, foreign)):
+            index = STATE_MODULE.necessity_index(repo)
+            self.assertEqual(path, index.with_name(index.stem + ".trial-reservations.json"))
+            self.assertNotEqual(path.name, "delegated-write-trial-reservations.json")
+
     def install_control(self):
         for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
             destination = self.repo / relative
