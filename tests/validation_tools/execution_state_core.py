@@ -471,6 +471,15 @@ class NecessityExecutionTest(unittest.TestCase):
         policy_source = (INSTALLED_SCRIPTS.parent.parent / "docs/agent/delegation-policy.json"
                          if INSTALLED_SCRIPTS else ROOT / "template/docs/agent/delegation-policy.json.jinja")
         self.policy = json.loads(policy_source.read_text())
+        if INSTALLED_SCRIPTS is not None:
+            # The installed composition drives the pinned era core, whose
+            # policy contract is the necessity-1 shape alone. The seed
+            # advances to necessity-2 at adoption; the installed fixture
+            # pins the necessity-1 shape explicitly instead of inheriting
+            # the seed, as the trial fixture's v1 policy does.
+            self.policy["schema_version"] = 1
+            self.policy["policy_version"] = "necessity-1"
+            self.policy.pop("write_delegation", None)
         if owner:
             self.policy.update(owner_instruction="Use necessary independent review and correction without repetition ceilings in this offline fixture only.",
                                owner_source="offline test instruction; not operational adoption")
