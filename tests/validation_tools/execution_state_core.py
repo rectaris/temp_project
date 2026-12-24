@@ -5466,6 +5466,56 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with self.assertRaises(STATE_MODULE.StateError):
             self.fold(state, "delegated_attempt_closed", {"outcome": "applied"}, "apply-after-failure")
 
+    def test_trial_fold_handoff_after_applied_closure_and_acceptance_recheck(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none", "attestation_digest": digest("attestation")},
+                  "handoff")
+        self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")},
+                  "ready")
+        self.fold(state, "delegated_attempt_closed", {"outcome": "applied"}, "closed")
+        # Once the applied closure is recorded, no further handoff is
+        # recorded for the candidate: a content failure arriving after
+        # application cannot latch the diagnosis hold behind the
+        # closure's back, and a passing one cannot replace the handoff
+        # the application was based on either.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      self.content_failure_handoff(state, "handoff-2"),
+                      "handoff-after-applied")
+        passing = self.passing_handoff("handoff-3")
+        passing["base_head"] = state["source_head"]
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", passing, "passing-after-applied")
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+        self.assertTrue(state["current_work"]["ready_to_apply"])
+        # Acceptance rechecks the current gates instead of trusting
+        # the earlier closure alone: a state whose diagnosis hold is
+        # latched, or whose ready decision no longer stands, is not
+        # accepted even with the applied closure recorded.
+        state["current_work"]["diagnosis_hold"] = True
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "implementation_accepted", {"commit": "e" * 40},
+                      "accepted-under-hold")
+        state["current_work"]["diagnosis_hold"] = False
+        state["current_work"]["ready_to_apply"] = False
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "implementation_accepted", {"commit": "e" * 40},
+                      "accepted-without-ready")
+        state["current_work"]["ready_to_apply"] = True
+        self.fold(state, "implementation_accepted", {"commit": "e" * 40}, "accepted")
+        self.assertEqual(state["state"], "accepted")
+
     def test_trial_fold_correction_supersedes_ready_candidate(self):
         state = self.make_trial_state()
         self.basis = ""
