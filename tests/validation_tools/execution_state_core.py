@@ -5232,6 +5232,71 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                   "handoff-preflight")
         self.assertIsNotNone(state["current_work"]["validation_handoff"])
 
+    def test_trial_fold_environment_retry_allowance(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        # The first environment failure is recorded against the
+        # candidate's single retry allowance.
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": False, "commands": [],
+                   "failure_classification": "environment",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-env-1")
+        self.assertEqual(state["current_work"]["environment_retries"], 1)
+        # The one permitted retry from the preflight may pass and
+        # support the ready decision.
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-2", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-retry-pass")
+        self.fold(state, "candidate_ready_to_apply",
+                  {"diff_digest": digest("diff-attempt-1")}, "ready")
+        self.assertTrue(state["current_work"]["ready_to_apply"])
+
+    def test_trial_fold_environment_retry_allowance_exhausted(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+
+        def env_failure(handoff_id):
+            return {"handoff_id": handoff_id, "runner": "vps-fixture",
+                    "diff_digest": digest("diff-attempt-1"),
+                    "base_head": state["source_head"], "preflight_passed": False,
+                    "commands": [], "failure_classification": "environment",
+                    "attestation_digest": digest("attestation")}
+
+        self.fold(state, "validation_handoff_recorded", env_failure("handoff-1"), "env-1")
+        self.fold(state, "validation_handoff_recorded", env_failure("handoff-2"), "env-2")
+        self.assertEqual(state["current_work"]["environment_retries"], 2)
+        # Once the first failure and its single retry are both spent,
+        # no further handoff is recorded for this candidate: neither
+        # another environment failure nor a passing rerun may replace
+        # the latest handoff and continue validation past the
+        # allowance.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded", env_failure("handoff-3"), "env-3")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-4", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"),
+                       "base_head": state["source_head"], "preflight_passed": True,
+                       "commands": commands, "failure_classification": "none",
+                       "attestation_digest": digest("attestation")},
+                      "handoff-after-allowance")
+
     def test_trial_fold_new_handoff_supersedes_ready_decision(self):
         state = self.make_trial_state()
         self.basis = ""
@@ -5527,6 +5592,91 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with self.assertRaises(STATE_MODULE.StateError) as caught:
             STATE_MODULE.trial_operation(foreign_args, root=foreign)
         self.assertIn("different repository", str(caught.exception))
+
+    def test_trial_acceptance_refuses_rename_from_outside_candidate_paths(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        protected = self.repo / "scripts/mandatory-check.py"
+        protected.parent.mkdir(parents=True, exist_ok=True)
+        protected.write_text("# protected check\n")
+        protected_head = self.commit_all("protected script")
+        record = self.trial_record(source_head=protected_head)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        state_path = str(self.base / "trial-rename.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", head, "--source-head", head)
+        serial = 0
+
+        def record_event(kind, evidence, **extra):
+            nonlocal serial
+            serial += 1
+            return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", kind,
+                            "--evidence-file", self.evidence_file(f"evidence-rename-{serial}", evidence),
+                            *extra, check=False)
+
+        self.assertEqual(record_event(
+            "delegated_attempt_reserved",
+            {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""}).returncode, 0)
+        self.assertEqual(record_event(
+            "delegated_attempt_started", {"attempt_id": "attempt-1"}).returncode, 0)
+        self.assertEqual(record_event(
+            "delegated_worker_finished",
+            {"attempt_id": "attempt-1", "completion_digest": digest("completion")}).returncode, 0)
+        # The candidate commit renames the protected script into the
+        # one candidate path: with rename detection the inventory
+        # names only the destination, so the out-of-scope source
+        # deletion used to escape both the scope comparison and the
+        # destination-scoped digest comparison.
+        destination = self.repo / "product/example.py"
+        destination.parent.mkdir(parents=True)
+        subprocess.run(["git", "mv", "scripts/mandatory-check.py", "product/example.py"],
+                       cwd=self.repo, check=True)
+        accepted_commit = self.commit_all("rename candidate")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", head, accepted_commit,
+             "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        self.assertEqual(record_event(
+            "candidate_received",
+            {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+             "diff_digest": candidate_digest,
+             "result_state_digest": digest("result")}).returncode, 0)
+        receipt_path, manifest_path, review_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        serial += 1
+        reviewed = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", "parent_review",
+                            "--evidence-file", self.evidence_file(
+                                f"evidence-rename-{serial}", review_evidence),
+                            "--review-receipt", receipt_path,
+                            "--review-resource-manifest", manifest_path, check=False)
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        self.assertEqual(record_event(
+            "validation_handoff_recorded",
+            {"handoff_id": "handoff-1", "runner": "vps-fixture",
+             "diff_digest": candidate_digest, "base_head": head,
+             "preflight_passed": True,
+             "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                          for name in ("focused-check", "authoritative-check")],
+             "failure_classification": "none",
+             "attestation_digest": digest("attestation")}).returncode, 0)
+        self.assertEqual(record_event(
+            "candidate_ready_to_apply", {"diff_digest": candidate_digest}).returncode, 0)
+        self.assertEqual(record_event(
+            "delegated_attempt_closed", {"outcome": "applied"}).returncode, 0)
+        refused = record_event("implementation_accepted", {"commit": accepted_commit})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("paths differ", refused.stderr)
 
     def test_trial_authority_floor_and_classifier(self):
         for path in ("scripts/mandatory-check.py", "tests/smoke.sh",

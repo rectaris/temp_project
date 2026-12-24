@@ -3288,6 +3288,42 @@ class TaskPublicationTest(unittest.TestCase):
                     self.repository, self.repository
                 )
 
+    def test_non_trial_publication_lock_only_yields_when_no_trial_applies(self) -> None:
+        # A non-plan publication is gated only when a delegated-write
+        # trial is in force for it. The gate reads the trial registry
+        # directly: with no registry, or with only closed trials that
+        # accepted a different commit, the legacy direct-task path
+        # holds (the lock yields True); an open reservation, or the
+        # closed trial that accepted this very commit, sends the
+        # publication to the controller path (False).
+        module = WORKTREE_MODULE
+        commit = "a" * 40
+        accepted = "b" * 40
+        with mock.patch("pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(self.home))):
+            registry_path = module._trial_registry_path(self.repository)
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertTrue(legacy)
+            state_file = self.base / "closed-trial.state"
+            state_file.write_text(json.dumps(
+                {"current_work": {"accepted_commit": accepted}}), encoding="utf-8")
+            registry_path.parent.mkdir(parents=True, exist_ok=True)
+            registry_path.write_text(json.dumps({
+                "schema_version": 1,
+                "reservations": {"approval-1": {
+                    "run_id": "run-1", "state_path": str(state_file),
+                    "genesis_digest": "sha256:" + "0" * 64, "closed": True}},
+            }), encoding="utf-8")
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertTrue(legacy)
+            with module._non_trial_publication_lock(self.repository, accepted) as legacy:
+                self.assertFalse(legacy)
+            value = json.loads(registry_path.read_text(encoding="utf-8"))
+            value["reservations"]["approval-1"]["closed"] = False
+            registry_path.write_text(json.dumps(value), encoding="utf-8")
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertFalse(legacy)
+
 
 class PlanIdentifierReservationTest(unittest.TestCase):
     """Disposable-repository tests for cross-worktree plan-identifier allocation."""
