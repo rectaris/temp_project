@@ -5046,6 +5046,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                 lambda record: record.update(validation_route="local"),
                 lambda record: record.update(candidate_attempts={"initial": 2, "correction": 1}),
                 lambda record: record["validation_authority"].update(scope_digest=digest("tampered")),
+                lambda record: record["validation_authority"].update(rule_id="declared-rule-v9"),
                 lambda record: record.update(write_scope=["../outside.py"]),
         ):
             record = self.trial_record()
@@ -5069,6 +5070,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             "write_scope_digest": canonical_digest(record["write_scope"]),
             "validation_authority_rule_id": record["validation_authority"]["rule_id"],
             "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
+            "validation_authority_floor_digest": canonical_digest([]),
             "validation_commands": record["validation"],
             "backend": record["backend"], "profile": record["profile"],
             "profile_config_digest": record["profile_config_digest"],
@@ -5341,6 +5343,30 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         path.chmod(0o600)
         return str(path)
 
+    def trial_review_artifacts(self, run_id, approval_id, attempt_id, candidate_digest,
+                               findings=None, session="trial-review-session"):
+        """Build the actual review receipt and resource manifest a
+        trial parent review is recorded from, mirroring the schema 8
+        review fixtures: the manifest binds the reviewer session, the
+        packet start and the transcript carrying the verdict."""
+        helper = PlanExecutionStateTest()
+        helper.repo = self.repo
+        packet = {"run_id": run_id, "approval_id": approval_id, "attempt_id": attempt_id,
+                  "candidate_diff_digest": candidate_digest,
+                  "reviewer_session_digest": digest(session)}
+        packet_digest = canonical_digest(packet)
+        manifest = helper.resource_manifest(
+            run_id, session=session, review_packet_digest=packet_digest,
+            final_message=verdict_message(findings))
+        resources = json.loads(manifest.read_text())["resource_observations"]
+        receipt = {"schema_version": 1, **packet, "packet_digest": packet_digest,
+                   "inheritance_evidence_digest": resources["evidence_digests"]["codex_hooks"],
+                   "inherited_turns": 0}
+        evidence = {"receipt_digest": canonical_digest(receipt),
+                    "manifest_digest": STATE_MODULE.review_route_manifest_digest(manifest),
+                    "finding_severities": list(findings or [])}
+        return self.evidence_file("trial-review-receipt", receipt), str(manifest), evidence
+
     def test_trial_init_and_record_through_cli(self):
         self.install_control()
         control = self.commit_all("control")
@@ -5428,9 +5454,25 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                                 "result_state_digest": digest("result")}),
                            check=False)
         self.assertNotEqual(outside.returncode, 0)
-        record_event("parent_review",
-                     {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
-                      "finding_severities": []})
+        # Declared digests alone no longer record a review: without the
+        # actual receipt and manifest the operation is refused.
+        forged = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                          "--event-id", "event-forged-review", "--event-type", "parent_review",
+                          "--evidence-file", self.evidence_file(
+                              "evidence-forged-review",
+                              {"receipt_digest": digest("receipt"),
+                               "manifest_digest": digest("manifest"),
+                               "finding_severities": []}),
+                          check=False)
+        self.assertNotEqual(forged.returncode, 0)
+        receipt_path, manifest_path, review_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        serial += 1
+        self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                 "--event-id", f"event-{serial}", "--event-type", "parent_review",
+                 "--evidence-file", self.evidence_file(f"evidence-{serial}", review_evidence),
+                 "--review-receipt", receipt_path,
+                 "--review-resource-manifest", manifest_path)
         record_event("validation_handoff_recorded",
                      {"handoff_id": "handoff-1", "runner": "vps-fixture",
                       "diff_digest": candidate_digest, "base_head": second_head,
@@ -5445,6 +5487,29 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             registry = STATE_MODULE.trial_read_registry(self.repo)
         self.assertTrue(registry["reservations"]["trial-approval-1"]["closed"])
+        # An interruption between the acceptance append and the
+        # reservation closure leaves the accepted state with its
+        # reservation still open: every other start is refused, and
+        # the recovery operation closes the reservation alone, without
+        # appending an event, and is idempotent once closed.
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+            registry["reservations"]["trial-approval-1"]["closed"] = False
+            STATE_MODULE.trial_write_registry(self.repo, registry)
+        blocked = self.cli("trial-init", str(self.base / "trial-blocked.state"),
+                           "--run-id", "trial-run-blocked",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", second_head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", second_head,
+                           "--source-head", second_head, check=False)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.cli("trial-close-reservation", state_path, "--run-id", "trial-run-1")
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertTrue(registry["reservations"]["trial-approval-1"]["closed"])
+        self.cli("trial-close-reservation", state_path, "--run-id", "trial-run-1")
         # The same state file presented from a different repository is
         # refused before any event is folded or any reservation in
         # that repository is touched.
@@ -5462,6 +5527,147 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with self.assertRaises(STATE_MODULE.StateError) as caught:
             STATE_MODULE.trial_operation(foreign_args, root=foreign)
         self.assertIn("different repository", str(caught.exception))
+
+    def test_trial_authority_floor_and_classifier(self):
+        for path in ("scripts/mandatory-check.py", "tests/smoke.sh",
+                     "docs/agent/SPEC_EXECUTION_STATE.md", ".github/workflows/ci.yml",
+                     "template/docs/agent/policy.md", "pyproject.toml",
+                     "src/test_widget.py", "src/widget.config.ts", "AGENTS.md"):
+            self.assertTrue(STATE_MODULE.trial_authority_classified(path), path)
+        for path in ("product/example.py", "src/widget.py", "evals/experiments/x.json"):
+            self.assertFalse(STATE_MODULE.trial_authority_classified(path), path)
+        smoke = self.repo / "tests/smoke.sh"
+        smoke.parent.mkdir(parents=True)
+        smoke.write_text("#!/bin/sh\npython3 \"$root/scripts/lint-project-workflow.sh\"\n"
+                         "python3 \"$root/tools/helper.py\"\n")
+        lint = self.repo / "scripts/lint-project-workflow.sh"
+        lint.parent.mkdir(parents=True)
+        lint.write_text("#!/bin/sh\npython3 \"$root/tests/test-agent-eval.py\"\n")
+        agent_eval = self.repo / "tests/test-agent-eval.py"
+        agent_eval.write_text("SMALL_FIX = \"evals/cases/coding-core-dev/small-fix\"\n")
+        case_file = self.repo / "evals/cases/coding-core-dev/small-fix/case.json"
+        case_file.parent.mkdir(parents=True)
+        case_file.write_text("{}\n")
+        helper = self.repo / "tools/helper.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("# helper\n")
+        product = self.repo / "product/example.py"
+        product.parent.mkdir(parents=True)
+        product.write_text("VALUE = 1\n")
+        head = self.commit_all("authority fixture")
+        floor = STATE_MODULE.trial_authority_floor(self.repo, head)
+        for path in ("tests/smoke.sh", "scripts/lint-project-workflow.sh",
+                     "tests/test-agent-eval.py", "tools/helper.py",
+                     "evals/cases/coding-core-dev/small-fix/case.json"):
+            self.assertIn(path, floor)
+        self.assertNotIn("product/example.py", floor)
+
+    def test_trial_init_refuses_write_scope_touching_authority(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        smoke = self.repo / "tests/smoke.sh"
+        smoke.parent.mkdir(parents=True)
+        smoke.write_text("#!/bin/sh\npython3 \"$root/tools/helper.py\"\n")
+        helper = self.repo / "tools/helper.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("# helper\n")
+        self.commit_all("mandatory validation fixture")
+        # The reviewer's reproduction: the candidate path is a
+        # validation script the declared scope omits. Admission refuses
+        # it through the common selector classification.
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = ["scripts/mandatory-check.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record with authority write scope")
+        refused = self.cli("trial-init", str(self.base / "trial-a.state"),
+                           "--run-id", "trial-run-a",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/999-fixture.json",
+                           "--acceptance-publication-commit", head, "--source-head", head,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+        # A write scope path outside every selector prefix is refused
+        # as well when the mandatory validation reaches it: the floor
+        # fixed at admission protects it without any declaration.
+        record = self.trial_record(source_head=policy_commit)
+        record["trial_approval_id"] = "trial-approval-2"
+        record["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
+                                    "issue_url": "https://example.invalid/issues/1000"}
+        record["write_scope"] = ["tools/helper.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record with reachable write scope")
+        refused = self.cli("trial-init", str(self.base / "trial-b.state"),
+                           "--run-id", "trial-run-b",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", head, "--source-head", head,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+
+    def test_trial_candidate_refuses_authority_path_beyond_declared_scope(self):
+        # A state admitted before the floor existed (admission checks
+        # patched out to simulate it) still cannot receive a candidate
+        # whose path the common rules protect but the declared scope
+        # omits: the candidate check applies the adopted rules itself.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = ["product/example.py", "scripts/mandatory-check.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        arguments = SimpleNamespace(
+            state=str(self.base / "trial.state"), run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        with mock.patch.object(STATE_MODULE, "trial_authority_floor", return_value=[]), \
+                mock.patch.object(STATE_MODULE, "trial_authority_classified",
+                                  return_value=False):
+            with chdir(self.repo):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+
+        def operate(kind, evidence, event_id):
+            call = SimpleNamespace(
+                state=arguments.state, run_id="trial-run-1", event_id=event_id,
+                event_type=kind, evidence_file=self.evidence_file(event_id, evidence),
+                target_digest="", elapsed_seconds=0.0,
+                review_receipt=None, review_resource_manifest=None)
+            with chdir(self.repo):
+                STATE_MODULE.trial_operation(call, root=self.repo)
+
+        operate("delegated_attempt_reserved",
+                {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""}, "op-1")
+        operate("delegated_attempt_started", {"attempt_id": "attempt-1"}, "op-2")
+        operate("delegated_worker_finished",
+                {"attempt_id": "attempt-1", "completion_digest": digest("completion")}, "op-3")
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            operate("candidate_received",
+                    {"attempt_id": "attempt-1", "paths": ["scripts/mandatory-check.py"],
+                     "diff_digest": digest("diff"), "result_state_digest": digest("result")},
+                    "op-4")
+        self.assertIn("validation-authority", str(caught.exception))
+        # Reservation recovery refuses a trial with no recorded
+        # terminal outcome.
+        recover = SimpleNamespace(state=arguments.state, run_id="trial-run-1")
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_recover_reservation(recover, root=self.repo)
 
 
 if __name__ == "__main__":
