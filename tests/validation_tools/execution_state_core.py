@@ -5562,6 +5562,128 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             self.assertIn(path, floor)
         self.assertNotIn("product/example.py", floor)
 
+    def write_directory_validation_fixture(self):
+        # Mandatory validation reaches a whole directory: smoke runs
+        # the lint script, the lint script runs the agent-eval test,
+        # and that test enumerates the fixture repository directory.
+        smoke = self.repo / "tests/smoke.sh"
+        smoke.parent.mkdir(parents=True, exist_ok=True)
+        smoke.write_text("#!/bin/sh\npython3 \"$root/scripts/lint-project-workflow.sh\"\n")
+        lint = self.repo / "scripts/lint-project-workflow.sh"
+        lint.parent.mkdir(parents=True, exist_ok=True)
+        lint.write_text("#!/bin/sh\npython3 \"$root/tests/test-agent-eval.py\"\n")
+        agent_eval = self.repo / "tests/test-agent-eval.py"
+        agent_eval.write_text(
+            "FIXTURE = \"evals/cases/coding-core-dev/small-fix/repository\"\n")
+        original = self.repo / "evals/cases/coding-core-dev/small-fix/repository/original.py"
+        original.parent.mkdir(parents=True, exist_ok=True)
+        original.write_text("VALUE = 1\n")
+        sibling = self.repo / "evals/cases/coding-core-dev/small-fix/case.json"
+        sibling.write_text("{}\n")
+
+    def test_trial_authority_floor_pins_reached_directories(self):
+        self.write_directory_validation_fixture()
+        product = self.repo / "product/example.py"
+        product.parent.mkdir(parents=True, exist_ok=True)
+        product.write_text("VALUE = 1\n")
+        head = self.commit_all("directory authority fixture")
+        floor = STATE_MODULE.trial_authority_floor(self.repo, head)
+        directory = "evals/cases/coding-core-dev/small-fix/repository"
+        self.assertIn(directory + "/", floor)
+        self.assertIn(directory + "/original.py", floor)
+        covers = STATE_MODULE.trial_authority_floor_covers
+        # A file created beneath the reached directory after the
+        # source_head is protected even though it is not a floor file
+        # and no common selector classifies it.
+        self.assertTrue(covers(floor, directory + "/new_helper.py"))
+        self.assertTrue(covers(floor, directory + "/nested/deep.py"))
+        self.assertTrue(covers(floor, directory))
+        # Paths outside the reached directory stay unprotected.
+        self.assertFalse(covers(floor, "evals/cases/coding-core-dev/small-fix/case.json"))
+        self.assertFalse(
+            covers(floor, "evals/cases/coding-core-dev/small-fix/repository2/x.py"))
+        self.assertFalse(covers(floor, "product/new.py"))
+
+    def test_trial_init_refuses_write_scope_under_reached_directory(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        self.write_directory_validation_fixture()
+        self.commit_all("mandatory validation directory fixture")
+        # The reviewer's reproduction: the write scope names a new
+        # file beneath the directory mandatory validation enumerates.
+        # It is not a floor file and no selector classifies it, yet
+        # admission refuses it because the directory itself is pinned.
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = [
+            "evals/cases/coding-core-dev/small-fix/repository/new_helper.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record with directory write scope")
+        refused = self.cli("trial-init", str(self.base / "trial-a.state"),
+                           "--run-id", "trial-run-a",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/999-fixture.json",
+                           "--acceptance-publication-commit", head, "--source-head", head,
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+
+    def test_trial_candidate_refuses_path_under_reached_directory(self):
+        # A state admitted while the directory pin was not enforced
+        # (admission check patched out to simulate it) still cannot
+        # receive a candidate that adds a file beneath a directory
+        # mandatory validation enumerates: the candidate check applies
+        # the pinned floor itself.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        self.write_directory_validation_fixture()
+        self.commit_all("mandatory validation directory fixture")
+        new_path = "evals/cases/coding-core-dev/small-fix/repository/new_helper.py"
+        record = self.trial_record(source_head=policy_commit)
+        record["write_scope"] = [new_path, "product/example.py"]
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        arguments = SimpleNamespace(
+            state=str(self.base / "trial.state"), run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        with mock.patch.object(STATE_MODULE, "trial_authority_floor_covers",
+                               return_value=False):
+            with chdir(self.repo):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+
+        def operate(kind, evidence, event_id):
+            call = SimpleNamespace(
+                state=arguments.state, run_id="trial-run-1", event_id=event_id,
+                event_type=kind, evidence_file=self.evidence_file(event_id, evidence),
+                target_digest="", elapsed_seconds=0.0,
+                review_receipt=None, review_resource_manifest=None)
+            with chdir(self.repo):
+                STATE_MODULE.trial_operation(call, root=self.repo)
+
+        operate("delegated_attempt_reserved",
+                {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""}, "op-1")
+        operate("delegated_attempt_started", {"attempt_id": "attempt-1"}, "op-2")
+        operate("delegated_worker_finished",
+                {"attempt_id": "attempt-1", "completion_digest": digest("completion")}, "op-3")
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            operate("candidate_received",
+                    {"attempt_id": "attempt-1", "paths": [new_path],
+                     "diff_digest": digest("diff"), "result_state_digest": digest("result")},
+                    "op-4")
+        self.assertIn("validation-authority", str(caught.exception))
+
     def test_trial_init_refuses_write_scope_touching_authority(self):
         self.install_control()
         control = self.commit_all("control")
