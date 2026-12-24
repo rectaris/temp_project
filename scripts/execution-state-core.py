@@ -6822,6 +6822,10 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
                 actual != admitted or any(item["exit_code"] != 0 for item in commands)):
             raise StateError("trial handoff records no failure but its commands did not all pass")
         work["validation_handoff"] = reference
+        # A newly recorded handoff supersedes the one the ready
+        # decision was based on: the candidate is not applicable
+        # again until a fresh ready decision follows this handoff.
+        work["ready_to_apply"] = False
     elif kind == "candidate_ready_to_apply":
         cloud_exact(evidence, {"diff_digest"}, "trial ready decision")
         candidate, review, handoff = work["candidate"], work["review"], work["validation_handoff"]
@@ -7157,6 +7161,8 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
         fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         state, _evidence = trial_read_state(path, stored)
+        if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
+            raise StateError("trial state belongs to a different repository")
         if args.run_id != state["run_id"]:
             raise StateError("trial run identity mismatch")
         evidence_path = necessity_private_destination(
