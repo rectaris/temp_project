@@ -42,6 +42,11 @@
 反例確認の残りの対象（VPS のやり直しの上限、コミット直前の差し替え、旧記録の読み取りの全体、計画でない経路からの公開の通し）は、段階3で扱う。
 - 方針の `necessity-2` への切り替えは、段階4の採用で行う。
 
+## レビュー指摘への対応
+
+- 試行の方針の写し: ルート側の3つの追加（`references/orchestration.md` の試行の規則、`docs/agent/SPEC_EXECUTION_STATE.md` の necessity-2 と schema 9 の節、`docs/agent/SPEC_WORK_LOG.md` の受け入れ記録の節）を、生成側の対応する仕様へ写した。生成側では実行状態の方針は `template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md` に置かれるため、試行の規則と実行状態の節はそこへ入れ、受け入れ記録の節は `template/.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md` へ入れた。相互参照は生成側の置き場所に合わせて調整した。
+- 公開の処理（PR 2 の変更への指摘4件）: `scripts/manage-task-worktrees.py` の `canonical_serial_publication` を組み替えた。計画でないタスクの経路ではコントローラの検証（necessity_verify_control）を呼ばないようにし、現在の採用コントローラでも通常の直接公開が失敗しないようにした。試行の登録簿は、共有ロックを取り、読み取りから公開の完了まで保持するようにした（登録簿が空の場合も含む）。閉じた試行がある場合の確認は、公開するコミットがその試行の受け入れ済みコミットと一致する場合だけに限定し、関係ない通常タスクは止まらないようにした。template 側の対応ファイルにも同じ変更を入れた。
+
 ## 関連 Issue
 
 - #183（役割ごとの4軸測定。この作業のテーマ）
