@@ -3980,6 +3980,33 @@ NECESSITY_SAFETY = {
     "subscription_only": True, "new_payment": False,
     "scope_expansion": False, "refusal_bypass": False,
 }
+# Policy necessity-2 (schema_version 2) keeps the necessity-1 defaults and
+# safety values and adds exactly one conditional permission: the bounded
+# delegated-write trial recorded under write_delegation. The reader admits
+# no other value for that item; the permission takes effect only through
+# the trial machinery below, never through ordinary parent-direct starts.
+NECESSITY_POLICY_VERSION_2 = "necessity-2"
+NECESSITY_POLICY_KEYS_V2 = NECESSITY_POLICY_KEYS | {"write_delegation"}
+NECESSITY_WRITE_DELEGATION = {
+    "state": "trial",
+    "capability": "bounded_implementation",
+    "profiles": ["fast_scoped_worker", "scoped_worker"],
+    "tier": 1,
+    "risk_must_not_be": "high",
+    "ambiguity_must_not_be": "high",
+    "candidate_attempts": {"initial": 1, "correction": 1},
+    "validation_route": "vps_handoff",
+    "parent_responsibilities": [
+        "independent_review", "validation_acceptance", "apply", "commit",
+        "completion_record",
+    ],
+}
+
+
+def validate_write_delegation(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict) or value != NECESSITY_WRITE_DELEGATION:
+        raise StateError("unsupported or weakened delegated-write trial permission")
+    return value
 NECESSITY_WORK_KEYS = {
     "route", "preflight", "review", "assessment", "open_review",
     "open_correction", "failure", "diagnosis", "focused", "authoritative",
@@ -4111,10 +4138,23 @@ def necessity_policy(path: str, commit: str | None, *, adopted: bool,
     _mode, raw = open_read(root / path, MAX_BYTES)
     if len(raw) > MAX_BYTES:
         raise StateError("execution policy exceeds its individual bound")
-    value = cloud_exact(cloud_json(raw), NECESSITY_POLICY_KEYS, "prospective policy")
-    if (type(value["schema_version"]) is not int or value["schema_version"] != 1
-            or value["policy_version"] != NECESSITY_POLICY_VERSION
-            or value["repeat_policy"] != "necessity"
+    parsed = cloud_json(raw)
+    if not isinstance(parsed, dict):
+        raise StateError("prospective policy is not an object")
+    if set(parsed) == NECESSITY_POLICY_KEYS:
+        value = cloud_exact(parsed, NECESSITY_POLICY_KEYS, "prospective policy")
+        if (type(value["schema_version"]) is not int or value["schema_version"] != 1
+                or value["policy_version"] != NECESSITY_POLICY_VERSION):
+            raise StateError("unsupported or weakened prospective policy")
+    elif set(parsed) == NECESSITY_POLICY_KEYS_V2:
+        value = cloud_exact(parsed, NECESSITY_POLICY_KEYS_V2, "prospective policy")
+        if (type(value["schema_version"]) is not int or value["schema_version"] != 2
+                or value["policy_version"] != NECESSITY_POLICY_VERSION_2):
+            raise StateError("unsupported or weakened prospective policy")
+        validate_write_delegation(value["write_delegation"])
+    else:
+        raise StateError("unsupported or weakened prospective policy")
+    if (value["repeat_policy"] != "necessity"
             or value["execution_mode"] != "parent_direct"
             or value["safety"] != NECESSITY_SAFETY
             or type(value["unknown_historical_consumption"]) is not bool):
@@ -4314,10 +4354,24 @@ def published_policy(old: Any, current: dict[str, Any], *, root: Path | None = N
     raw = git_output(root, "show", f"{old['commit']}:{old['path']}")
     if len(raw) > MAX_BYTES or digest(raw) != old["digest"] or cloud_json(raw) != old["value"]:
         raise StateError("retained policy differs from its exact published original")
-    cloud_exact(old["value"], set(current["value"]), "retained owner policy")
     old_value, current_value = dict(old["value"]), dict(current["value"])
     old_control = old_value.pop("controller_adoption_commit")
     current_control = current_value.pop("controller_adoption_commit")
+    if set(old["value"]) == set(current["value"]):
+        pass
+    elif set(old["value"]) == NECESSITY_POLICY_KEYS and set(current["value"]) == NECESSITY_POLICY_KEYS_V2:
+        # Historical split: a schema 8 record bound to necessity-1 stays
+        # readable after the policy gains the necessity-2 trial item. Only
+        # the version markers may advance and only the canonical
+        # write_delegation item may appear; every owner, safety and
+        # historical value must remain identical.
+        if (old_value.pop("schema_version") != 1 or old_value.pop("policy_version") != NECESSITY_POLICY_VERSION
+                or current_value.pop("schema_version") != 2
+                or current_value.pop("policy_version") != NECESSITY_POLICY_VERSION_2):
+            raise StateError("retained policy version transition is not the admitted necessity-2 step")
+        validate_write_delegation(current_value.pop("write_delegation"))
+    else:
+        raise StateError("retained policy differs in shape from the current policy")
     if (not isinstance(old_control, str) or not re.fullmatch(r"[0-9a-f]{40}", old_control)
             or necessity_bytes(old_value) != necessity_bytes(current_value)):
         raise StateError("corrected repair cannot change owner policy, safety or historical obligations")
@@ -5870,6 +5924,7 @@ def necessity_init(args: argparse.Namespace, *, root: Path | None = None) -> Non
     policy = necessity_policy(args.execution_policy, args.execution_policy_commit, adopted=True,
                               root=root)
     necessity_verify_control(policy, root=root)
+    trial_require_no_active_reservation(root=root)
     if not args.reviewer_registry:
         raise StateError("prospective execution requires its canonical reviewer registry")
     if timeout_input:
@@ -6458,7 +6513,657 @@ def necessity_current_work(args: argparse.Namespace, *, root: Path | None = None
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
+# Schema 9 is the delegated-write trial execution form. It exists only
+# under a necessity-2 policy whose write_delegation item carries the
+# canonical trial permission, it is carried by a work-item Issue plus a
+# committed acceptance record instead of a numbered plan, and it never
+# weakens the schema 8 parent-direct machinery above: the two forms share
+# no current-execution record, and each admission refuses while the other
+# form has an unfinished execution.
+TRIAL_SCHEMA_VERSION = 9
+TRIAL_ACCEPTANCE_PATH_RE = re.compile(
+    r"docs/agent/delegated-write-trials/([0-9]+)-[a-z0-9][a-z0-9-]*\.json")
+TRIAL_ACCEPTANCE_KEYS = {
+    "work_reference", "trial_approval_id", "source_head", "invariant",
+    "acceptance", "write_scope", "risk", "ambiguity", "tier", "validation",
+    "validation_authority", "backend", "profile", "profile_config_digest",
+    "validation_route", "candidate_attempts",
+}
+TRIAL_BINDING_KEYS = {
+    "approval_id", "acceptance_path", "acceptance_record_digest",
+    "acceptance_publication_commit", "acceptance_source_head", "invariant_digest",
+    "acceptance_condition_digest", "write_scope_digest",
+    "validation_authority_rule_id", "validation_authority_scope_digest",
+    "validation_commands", "backend", "profile", "profile_config_digest",
+    "validation_route",
+}
+TRIAL_IDENTITY_KEYS = (
+    "schema_version", "run_id", "work_reference", "source_head",
+    "implementation_mode", "execution_policy", "trial",
+)
+TRIAL_STATE_KEYS = {
+    "schema_version", "run_id", "state", "work_reference", "source_head",
+    "implementation_mode", "execution_policy", "trial", "journal",
+    "current_work", "genesis_digest", "event_chain_digest",
+    "last_monotonic_ns",
+}
+TRIAL_WORK_KEYS = {
+    "reservations", "open_attempt", "candidate", "review",
+    "validation_handoff", "ready_to_apply", "closed", "accepted_commit",
+}
+TRIAL_EVENT_TYPES = {
+    "delegated_attempt_reserved", "delegated_attempt_started",
+    "delegated_worker_finished", "candidate_received", "parent_review",
+    "validation_handoff_recorded", "candidate_ready_to_apply",
+    "delegated_attempt_closed", "implementation_accepted",
+}
+TRIAL_PROFILES = set(NECESSITY_WRITE_DELEGATION["profiles"])
+
+
+def trial_canonical_paths(value: Any, label: str) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise StateError(label + " must be a nonempty path list")
+    for path in value:
+        if (not isinstance(path, str) or not path or path.startswith("/")
+                or "\\" in path or ".." in Path(path).parts
+                or Path(path).as_posix() != path):
+            raise StateError(label + " must hold canonical relative paths")
+    if value != sorted(set(value)):
+        raise StateError(label + " must be sorted and unique")
+    return value
+
+
+def validate_trial_acceptance(value: Any) -> dict[str, Any]:
+    record = cloud_exact(value, TRIAL_ACCEPTANCE_KEYS, "delegated-write trial acceptance record")
+    reference = cloud_exact(record["work_reference"], {"type", "issue_number", "issue_url"},
+                            "trial work reference")
+    if reference["type"] != "issue_trial":
+        raise StateError("trial work reference must be an issue trial")
+    if type(reference["issue_number"]) is not int or reference["issue_number"] <= 0:
+        raise StateError("trial work reference needs a positive issue number")
+    cloud_text(reference["issue_url"], "trial issue URL", 400)
+    if not ID_RE.fullmatch(record["trial_approval_id"]):
+        raise StateError("trial approval identity is invalid")
+    if not re.fullmatch(r"[0-9a-f]{40}", record["source_head"]):
+        raise StateError("trial source head must be one exact commit")
+    cloud_text(record["invariant"], "trial invariant", 4000)
+    cloud_text(record["acceptance"], "trial acceptance condition", 4000)
+    trial_canonical_paths(record["write_scope"], "trial write scope")
+    if record["risk"] not in {"low", "medium"} or record["ambiguity"] not in {"low", "medium"}:
+        raise StateError("trial risk and ambiguity must both stay below high")
+    if type(record["tier"]) is not int or record["tier"] != 1:
+        raise StateError("delegated-write trials are Tier 1 only")
+    validation = cloud_exact(record["validation"], {"focused", "authoritative"},
+                             "trial validation commands")
+    for stage in ("focused", "authoritative"):
+        commands = validation[stage]
+        if not isinstance(commands, list) or not commands:
+            raise StateError("trial validation commands must be nonempty per stage")
+        for command in commands:
+            cloud_text(command, "trial validation command", 1000)
+    authority = cloud_exact(record["validation_authority"], {"rule_id", "scope", "scope_digest"},
+                            "trial validation authority")
+    cloud_text(authority["rule_id"], "validation authority rule", 400)
+    trial_canonical_paths(authority["scope"], "validation authority scope")
+    require_digest(authority["scope_digest"], "validation authority scope")
+    if authority["scope_digest"] != canonical_digest(
+            {"rule_id": authority["rule_id"], "scope": authority["scope"]}):
+        raise StateError("validation authority scope digest differs from its recorded scope")
+    if record["backend"] != "codex" or record["profile"] not in TRIAL_PROFILES:
+        raise StateError("trial backend/profile is outside the admitted trial permission")
+    require_digest(record["profile_config_digest"], "trial profile configuration")
+    if record["validation_route"] != NECESSITY_WRITE_DELEGATION["validation_route"]:
+        raise StateError("trial validation route is outside the admitted trial permission")
+    if record["candidate_attempts"] != NECESSITY_WRITE_DELEGATION["candidate_attempts"]:
+        raise StateError("trial candidate attempts are outside the admitted trial permission")
+    return record
+
+
+def trial_initial_work() -> dict[str, Any]:
+    return {"reservations": {"initial": 0, "correction": 0}, "open_attempt": None,
+            "candidate": None, "review": None, "validation_handoff": None,
+            "ready_to_apply": False, "closed": None, "accepted_commit": None}
+
+
+def trial_projection(value: Any) -> dict[str, Any]:
+    cloud_exact(value, TRIAL_STATE_KEYS, "delegated-write trial projection")
+    if (type(value["schema_version"]) is not int or value["schema_version"] != TRIAL_SCHEMA_VERSION
+            or value["implementation_mode"] != "candidate"
+            or value["state"] not in {"active", "accepted"}):
+        raise StateError("invalid delegated-write trial mode or state")
+    if not ID_RE.fullmatch(value["run_id"]):
+        raise StateError("invalid delegated-write trial run identity")
+    if not re.fullmatch(r"[0-9a-f]{40}", value["source_head"]):
+        raise StateError("invalid delegated-write trial source commit")
+    reference = cloud_exact(value["work_reference"], {"type", "issue_number", "issue_url"},
+                            "trial work reference")
+    if reference["type"] != "issue_trial" or type(reference["issue_number"]) is not int \
+            or reference["issue_number"] <= 0:
+        raise StateError("invalid delegated-write trial work reference")
+    cloud_exact(value["execution_policy"], {"path", "commit", "digest", "value", "repository_digest"},
+                "trial bound policy")
+    require_digest(value["execution_policy"]["digest"], "trial bound policy digest")
+    if value["execution_policy"]["value"].get("policy_version") != NECESSITY_POLICY_VERSION_2:
+        raise StateError("delegated-write trial requires the necessity-2 policy")
+    validate_write_delegation(value["execution_policy"]["value"].get("write_delegation"))
+    binding = cloud_exact(value["trial"], TRIAL_BINDING_KEYS, "trial binding")
+    if not ID_RE.fullmatch(binding["approval_id"]):
+        raise StateError("invalid trial approval identity")
+    if not TRIAL_ACCEPTANCE_PATH_RE.fullmatch(binding["acceptance_path"]):
+        raise StateError("invalid trial acceptance record path")
+    require_digest(binding["acceptance_record_digest"], "trial acceptance record")
+    if not re.fullmatch(r"[0-9a-f]{40}", binding["acceptance_publication_commit"]):
+        raise StateError("invalid trial acceptance publication commit")
+    if not re.fullmatch(r"[0-9a-f]{40}", binding["acceptance_source_head"]):
+        raise StateError("invalid trial acceptance source head")
+    for key in ("invariant_digest", "acceptance_condition_digest", "write_scope_digest",
+                "validation_authority_scope_digest", "profile_config_digest"):
+        require_digest(binding[key], key)
+    cloud_exact(binding["validation_commands"], {"focused", "authoritative"}, "trial validation commands")
+    if binding["profile"] not in TRIAL_PROFILES or binding["backend"] != "codex" \
+            or binding["validation_route"] != NECESSITY_WRITE_DELEGATION["validation_route"]:
+        raise StateError("trial binding is outside the admitted trial permission")
+    cloud_exact(value["journal"], {"path", "path_digest", "store_id", "device", "inode", "event_count"},
+                "trial journal")
+    require_digest(value["journal"]["path_digest"], "trial journal path")
+    require_digest(value["journal"]["store_id"], "trial journal store")
+    for key in ("device", "inode", "event_count"):
+        if type(value["journal"][key]) is not int or value["journal"][key] < 0:
+            raise StateError("trial journal identity/count must be nonnegative integers")
+    work = cloud_exact(value["current_work"], TRIAL_WORK_KEYS, "trial current work")
+    cloud_exact(work["reservations"], {"initial", "correction"}, "trial reservations")
+    for key in ("initial", "correction"):
+        if type(work["reservations"][key]) is not int or work["reservations"][key] not in (0, 1):
+            raise StateError("trial reservations are bounded single slots")
+    if type(work["ready_to_apply"]) is not bool:
+        raise StateError("trial ready flag must be boolean")
+    if work["accepted_commit"] is not None and not re.fullmatch(r"[0-9a-f]{40}", work["accepted_commit"]):
+        raise StateError("trial accepted commit must be one exact commit")
+    require_digest(value["genesis_digest"], "trial genesis")
+    require_digest(value["event_chain_digest"], "trial event chain")
+    if type(value["last_monotonic_ns"]) is not int or value["last_monotonic_ns"] < 0:
+        raise StateError("trial monotonic observation must be a nonnegative integer")
+    return value
+
+
+def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
+    cloud_exact(event, NECESSITY_EVENT_KEYS, "delegated-write trial event")
+    journal = state["journal"]
+    if (type(event["schema_version"]) is not int or event["schema_version"] != TRIAL_SCHEMA_VERSION
+            or type(event["sequence"]) is not int or event["sequence"] != journal["event_count"] + 1
+            or not ID_RE.fullmatch(event["event_id"])
+            or event["event_type"] not in TRIAL_EVENT_TYPES
+            or event["previous_event_digest"] != state["event_chain_digest"]
+            or type(event["monotonic_ns"]) is not int or event["monotonic_ns"] <= state["last_monotonic_ns"]):
+        raise StateError("trial event identity, order or hash predecessor is invalid")
+    require_digest(event["target_digest"], "trial target", allow_empty=True)
+    if (type(event["elapsed_seconds"]) not in (int, float)
+            or not math.isfinite(event["elapsed_seconds"]) or event["elapsed_seconds"] < 0):
+        raise StateError("trial elapsed observation must be finite and nonnegative")
+    if event["event_digest"] != canonical_digest({key: item for key, item in event.items()
+                                                  if key != "event_digest"}):
+        raise StateError("trial event digest differs from its actual bytes")
+    work = state["current_work"]
+    if work["accepted_commit"] is not None:
+        raise StateError("accepted delegated-write trial is closed")
+    kind, evidence = event["event_type"], event["evidence"]
+    reference = {"event_digest": event["event_digest"], "target_digest": event["target_digest"],
+                 "sequence": event["sequence"], "evidence": evidence}
+    if kind == "delegated_attempt_reserved":
+        cloud_exact(evidence, {"attempt_id", "kind", "basis_digest"}, "trial attempt reservation")
+        if not ID_RE.fullmatch(evidence["attempt_id"]):
+            raise StateError("trial attempt identity is invalid")
+        if work["open_attempt"] is not None or (work["closed"] is not None
+                and work["closed"]["evidence"]["outcome"] != "correction_requested"):
+            raise StateError("trial already holds an open or finally closed attempt")
+        if evidence["kind"] == "initial":
+            if work["reservations"]["initial"] or evidence["basis_digest"] != "":
+                raise StateError("initial trial attempt is already reserved or carries a basis")
+            work["reservations"]["initial"] = 1
+        elif evidence["kind"] == "correction":
+            if (work["reservations"]["correction"] or work["candidate"] is None
+                    or work["closed"] is None
+                    or evidence["basis_digest"] != work["closed"]["event_digest"]):
+                raise StateError("correction attempt needs the closed correction request it answers")
+            work["reservations"]["correction"] = 1
+        else:
+            raise StateError("unsupported trial attempt kind")
+        work["open_attempt"] = {"attempt_id": evidence["attempt_id"], "kind": evidence["kind"],
+                                "stage": "reserved", "completion_digest": None}
+        work["closed"] = None
+    elif kind == "delegated_attempt_started":
+        cloud_exact(evidence, {"attempt_id"}, "trial attempt start")
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] or attempt["stage"] != "reserved":
+            raise StateError("trial attempt start does not match the reserved attempt")
+        attempt["stage"] = "started"
+    elif kind == "delegated_worker_finished":
+        cloud_exact(evidence, {"attempt_id", "completion_digest"}, "trial worker completion")
+        require_digest(evidence["completion_digest"], "trial worker completion")
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] or attempt["stage"] != "started":
+            raise StateError("trial worker completion does not match the started attempt")
+        attempt["stage"] = "finished"
+        attempt["completion_digest"] = evidence["completion_digest"]
+    elif kind == "candidate_received":
+        cloud_exact(evidence, {"attempt_id", "paths", "diff_digest", "result_state_digest"},
+                    "trial candidate")
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] or attempt["stage"] != "finished":
+            raise StateError("trial candidate does not match the finished attempt")
+        trial_canonical_paths(evidence["paths"], "trial candidate paths")
+        require_digest(evidence["diff_digest"], "trial candidate diff")
+        require_digest(evidence["result_state_digest"], "trial candidate result state")
+        work["candidate"] = {"attempt_id": evidence["attempt_id"], "paths": evidence["paths"],
+                             "diff_digest": evidence["diff_digest"],
+                             "result_state_digest": evidence["result_state_digest"]}
+        work["open_attempt"] = None
+        work["review"] = None
+        work["validation_handoff"] = None
+        work["ready_to_apply"] = False
+    elif kind == "parent_review":
+        cloud_exact(evidence, {"receipt_digest", "manifest_digest", "finding_severities"},
+                    "trial parent review")
+        require_digest(evidence["receipt_digest"], "trial review receipt")
+        require_digest(evidence["manifest_digest"], "trial review manifest")
+        findings = evidence["finding_severities"]
+        if (not isinstance(findings, list)
+                or findings != [item for item in REVIEW_VERDICT_SEVERITIES if item in findings]
+                or any(item not in REVIEW_VERDICT_SEVERITIES for item in findings)):
+            raise StateError("invalid trial review findings")
+        if work["candidate"] is None or work["review"] is not None:
+            raise StateError("trial review requires one unreviewed candidate")
+        work["review"] = reference
+    elif kind == "validation_handoff_recorded":
+        cloud_exact(evidence, {"handoff_id", "runner", "diff_digest", "base_head", "preflight_passed",
+                               "commands", "failure_classification", "attestation_digest"},
+                    "trial validation handoff")
+        if not ID_RE.fullmatch(evidence["handoff_id"]):
+            raise StateError("trial handoff identity is invalid")
+        cloud_text(evidence["runner"], "trial validation runner", 400)
+        require_digest(evidence["attestation_digest"], "trial handoff attestation")
+        candidate = work["candidate"]
+        if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
+            raise StateError("trial handoff does not bind the current candidate")
+        if evidence["base_head"] != state["source_head"]:
+            raise StateError("trial handoff base differs from the trial source head")
+        if type(evidence["preflight_passed"]) is not bool:
+            raise StateError("trial handoff preflight result must be boolean")
+        commands = evidence["commands"]
+        if not isinstance(commands, list) or not commands:
+            raise StateError("trial handoff must record its validation commands")
+        for command in commands:
+            cloud_exact(command, {"command", "exit_code", "output_digest"}, "trial handoff command")
+            cloud_text(command["command"], "trial handoff command", 1000)
+            if type(command["exit_code"]) is not int:
+                raise StateError("trial handoff exit code must be an integer")
+            require_digest(command["output_digest"], "trial handoff command output")
+        expected = state["trial"]["validation_commands"]
+        if [item["command"] for item in commands] != expected["focused"] + expected["authoritative"]:
+            raise StateError("trial handoff commands differ from the admitted validation commands")
+        if evidence["failure_classification"] not in {"none", "content", "environment"}:
+            raise StateError("trial handoff failure classification is unsupported")
+        work["validation_handoff"] = reference
+    elif kind == "candidate_ready_to_apply":
+        cloud_exact(evidence, {"diff_digest"}, "trial ready decision")
+        candidate, review, handoff = work["candidate"], work["review"], work["validation_handoff"]
+        if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
+            raise StateError("ready decision does not bind the current candidate")
+        if review is None or review["evidence"]["finding_severities"] != []:
+            raise StateError("ready decision requires a finding-free parent review")
+        if (handoff is None or handoff["evidence"]["failure_classification"] != "none"
+                or not handoff["evidence"]["preflight_passed"]
+                or any(item["exit_code"] != 0 for item in handoff["evidence"]["commands"])):
+            raise StateError("ready decision requires a passing recorded validation handoff")
+        work["ready_to_apply"] = True
+    elif kind == "delegated_attempt_closed":
+        cloud_exact(evidence, {"outcome"}, "trial attempt closure")
+        if evidence["outcome"] not in {"rejected", "correction_requested", "applied"}:
+            raise StateError("unsupported trial closure outcome")
+        if work["closed"] is not None:
+            raise StateError("trial attempt is already closed")
+        if evidence["outcome"] == "correction_requested":
+            if work["candidate"] is None or work["reservations"]["correction"]:
+                raise StateError("correction request requires a candidate and an unused correction slot")
+        elif evidence["outcome"] == "applied":
+            if not work["ready_to_apply"]:
+                raise StateError("application requires the ready decision")
+        elif work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
+            raise StateError("rejection requires no live attempt")
+        work["open_attempt"] = None
+        work["closed"] = reference
+    elif kind == "implementation_accepted":
+        cloud_exact(evidence, {"commit"}, "trial implementation acceptance")
+        if not re.fullmatch(r"[0-9a-f]{40}", evidence["commit"]):
+            raise StateError("trial acceptance must bind one exact commit")
+        if work["closed"] is None or work["closed"]["evidence"]["outcome"] != "applied":
+            raise StateError("trial acceptance requires the applied closure")
+        work["accepted_commit"] = evidence["commit"]
+        state["state"] = "accepted"
+    state["journal"]["event_count"] += 1
+    state["event_chain_digest"] = event["event_digest"]
+    state["last_monotonic_ns"] = event["monotonic_ns"]
+
+
+def trial_registry_path(root: Path) -> Path:
+    return necessity_index(root).parent / "delegated-write-trial-reservations.json"
+
+
+def trial_read_registry(root: Path) -> dict[str, Any]:
+    path = trial_registry_path(root)
+    if not path.exists():
+        return {"schema_version": 1, "reservations": {}}
+    registry = cloud_exact(cloud_json(necessity_private_read(path)),
+                            {"schema_version", "reservations"}, "delegated-write trial registry")
+    if registry["schema_version"] != 1 or not isinstance(registry["reservations"], dict):
+        raise StateError("delegated-write trial registry is unsupported")
+    for approval_id, entry in registry["reservations"].items():
+        if not ID_RE.fullmatch(approval_id):
+            raise StateError("delegated-write trial registry holds an invalid approval identity")
+        cloud_exact(entry, {"run_id", "state_path", "genesis_digest", "closed"},
+                    "delegated-write trial reservation")
+        if type(entry["closed"]) is not bool:
+            raise StateError("delegated-write trial reservation closure must be boolean")
+    return registry
+
+
+def trial_require_no_active_reservation(*, root: Path | None = None) -> None:
+    root = repository_root() if root is None else root
+    registry = trial_read_registry(root)
+    if any(not entry["closed"] for entry in registry["reservations"].values()):
+        raise StateError("a delegated-write trial remains active; no other execution may start")
+
+
+def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
+    path = trial_registry_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write_private_bytes(path, necessity_bytes(registry), create_new=False)
+
+
+def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_path: str,
+                           genesis_digest: str) -> None:
+    registry = trial_read_registry(root)
+    if approval_id in registry["reservations"]:
+        raise StateError("trial approval identity is already consumed; trial slots never reopen")
+    if any(not entry["closed"] for entry in registry["reservations"].values()):
+        raise StateError("another delegated-write trial remains active")
+    registry["reservations"][approval_id] = {"run_id": run_id, "state_path": state_path,
+                                             "genesis_digest": genesis_digest, "closed": False}
+    trial_write_registry(root, registry)
+
+
+def trial_close_reservation(root: Path, approval_id: str) -> None:
+    registry = trial_read_registry(root)
+    entry = registry["reservations"].get(approval_id)
+    if entry is None:
+        raise StateError("trial reservation to close is missing")
+    entry["closed"] = True
+    trial_write_registry(root, registry)
+
+
+def trial_publish(path: Path, state: dict[str, Any]) -> None:
+    trial_projection(state)
+    raw = necessity_bytes(state)
+    if len(raw) > EXECUTION_STATE_MAX_BYTES:
+        raise StateError("delegated-write trial projection exceeds its bound")
+    atomic_write_private_bytes(path, raw, create_new=False)
+
+
+def trial_read_state(path: Path, stored: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    trial_projection(stored)
+    journal_path = Path(stored["journal"]["path"])
+    if (str(journal_path) != str(path.with_name(path.name + ".events.jsonl").absolute())
+            or stored["journal"]["path_digest"] != digest(str(journal_path))):
+        raise StateError("trial journal is relocated or unbound")
+    reject_symlink_ancestors(journal_path, include_target=True)
+    descriptor = os.open(journal_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1
+                or stat.S_IMODE(before.st_mode) != 0o600
+                or (before.st_dev, before.st_ino) != (stored["journal"]["device"], stored["journal"]["inode"])):
+            raise StateError("trial journal identity or permissions changed")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            first = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+            if len(first) > NECESSITY_EVENT_MAX_BYTES or not first.endswith(b"\n"):
+                raise StateError("trial journal header is truncated or oversized")
+            header = cloud_exact(cloud_json(first), {"record_type", "genesis"}, "trial journal header")
+            if header["record_type"] != "delegated_write_trial_journal" or necessity_bytes(header) != first:
+                raise StateError("trial journal header is noncanonical")
+            state = trial_projection(header["genesis"])
+            if (state["journal"]["event_count"] != 0 or state["current_work"] != trial_initial_work()
+                    or {k: state[k] for k in TRIAL_IDENTITY_KEYS} != {k: stored[k] for k in TRIAL_IDENTITY_KEYS}
+                    or state["genesis_digest"] != canonical_digest(
+                        {k: state[k] for k in TRIAL_IDENTITY_KEYS}
+                        | {"store_id": state["journal"]["store_id"]})):
+                raise StateError("trial journal genesis differs from its bound execution")
+            published = stored["journal"]["event_count"]
+            prefix = json.loads(json.dumps(state)) if published == 0 else None
+            record_directory = journal_path.with_name(journal_path.name + ".records")
+            reject_symlink_ancestors(record_directory, include_target=True)
+            if not record_directory.is_dir() or stat.S_IMODE(record_directory.stat().st_mode) != 0o700:
+                raise StateError("trial event identity directory is unsafe")
+            while True:
+                raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+                if not raw:
+                    break
+                if len(raw) > NECESSITY_EVENT_MAX_BYTES or not raw.endswith(b"\n"):
+                    raise StateError("trial journal tail is truncated or oversized; preserve it")
+                event = cloud_json(raw)
+                if necessity_bytes(event) != raw:
+                    raise StateError("trial journal event is noncanonical")
+                key = digest(event.get("event_id", "")).removeprefix("sha256:") + ".json"
+                if necessity_private_read(record_directory / key, NECESSITY_EVENT_MAX_BYTES) != raw:
+                    raise StateError("trial event identity was replayed or replaced")
+                trial_fold(state, event)
+                if state["journal"]["event_count"] == published:
+                    prefix = json.loads(json.dumps(state))
+            if prefix != stored:
+                raise StateError("trial projection diverged from its retained journal prefix")
+            if sum(1 for _ in record_directory.iterdir()) != state["journal"]["event_count"]:
+                raise StateError("unpublished trial event reservation remains held")
+        after = os.fstat(descriptor)
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise StateError("trial journal changed while being read")
+    finally:
+        os.close(descriptor)
+    if necessity_private_read(path) != necessity_bytes(stored):
+        raise StateError("trial projection changed while being read")
+    evidence_digest = canonical_digest({"genesis": state["genesis_digest"],
+                                      "leaf": state["event_chain_digest"]})
+    return state, evidence_digest
+
+
+def trial_append(path: Path, state: dict[str, Any], event: dict[str, Any]) -> None:
+    raw = necessity_bytes(event)
+    if len(raw) > NECESSITY_EVENT_MAX_BYTES:
+        raise StateError("trial individual event exceeds its bound")
+    trial = json.loads(json.dumps(state))
+    trial_fold(trial, event)
+    if len(necessity_bytes(trial)) > EXECUTION_STATE_MAX_BYTES:
+        raise StateError("trial current-work projection exceeds its per-record bound")
+    journal = Path(state["journal"]["path"])
+    records = journal.with_name(journal.name + ".records")
+    index = records / (digest(event["event_id"]).removeprefix("sha256:") + ".json")
+    if index.exists() or index.is_symlink():
+        raise StateError("trial event identity is already consumed")
+    atomic_write_private_bytes(index, raw, create_new=True)
+    descriptor = os.open(journal, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        metadata = os.fstat(descriptor)
+        if (metadata.st_dev, metadata.st_ino) != (state["journal"]["device"], state["journal"]["inode"]):
+            raise StateError("trial journal changed before append")
+        with os.fdopen(descriptor, "ab", closefd=False) as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        os.close(descriptor)
+    trial_publish(path, trial)
+
+
+def trial_new_event(state: dict[str, Any], args: argparse.Namespace, kind: str,
+                    target: str, evidence: dict[str, Any]) -> dict[str, Any]:
+    event = {"schema_version": TRIAL_SCHEMA_VERSION,
+             "sequence": state["journal"]["event_count"] + 1,
+             "event_id": args.event_id, "event_type": kind, "target_digest": target,
+             "evidence": evidence, "elapsed_seconds": getattr(args, "elapsed_seconds", 0.0),
+             "monotonic_ns": max(time.monotonic_ns(), state["last_monotonic_ns"] + 1),
+             "previous_event_digest": state["event_chain_digest"]}
+    event["event_digest"] = canonical_digest(event)
+    return event
+
+
+def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
+    root = repository_root() if root is None else root
+    if not ID_RE.fullmatch(args.run_id):
+        raise StateError("invalid delegated-write trial run identity")
+    policy = necessity_policy(args.execution_policy, args.execution_policy_commit, adopted=True,
+                              root=root)
+    if policy["value"]["policy_version"] != NECESSITY_POLICY_VERSION_2:
+        raise StateError("delegated-write trial admission requires the adopted necessity-2 policy")
+    necessity_verify_control(policy, root=root)
+    trial_require_no_active_reservation(root=root)
+    index_path = necessity_index(root)
+    if index_path.exists():
+        pointer = necessity_pointer(root)
+        previous = read_state(Path(pointer["state_path"]))
+        if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION and previous["state"] != "accepted":
+            raise StateError("complete the current parent-direct execution before admitting a trial")
+    match = TRIAL_ACCEPTANCE_PATH_RE.fullmatch(args.acceptance_record)
+    if not match:
+        raise StateError("trial acceptance record must live under docs/agent/delegated-write-trials/")
+    if current_head(root) != args.source_head:
+        raise StateError("trial admission requires the exact current source head")
+    raw = git_output(root, "show", f"{args.source_head}:{args.acceptance_record}")
+    if git_output(root, "show", f"{args.acceptance_publication_commit}:{args.acceptance_record}") != raw:
+        raise StateError("trial acceptance record differs from its publication commit")
+    require_predecessor_ancestry(args.acceptance_publication_commit, args.source_head, root=root)
+    record = validate_trial_acceptance(cloud_json(raw))
+    require_predecessor_ancestry(record["source_head"], args.source_head, root=root)
+    if record["work_reference"]["issue_number"] != int(match.group(1)):
+        raise StateError("trial acceptance record path and issue number differ")
+    path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
+    binding = {
+        "approval_id": record["trial_approval_id"],
+        "acceptance_path": args.acceptance_record,
+        "acceptance_record_digest": digest(raw),
+        "acceptance_publication_commit": args.acceptance_publication_commit,
+        "acceptance_source_head": record["source_head"],
+        "invariant_digest": digest(record["invariant"]),
+        "acceptance_condition_digest": digest(record["acceptance"]),
+        "write_scope_digest": canonical_digest(record["write_scope"]),
+        "validation_authority_rule_id": record["validation_authority"]["rule_id"],
+        "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
+        "validation_commands": record["validation"],
+        "backend": record["backend"],
+        "profile": record["profile"],
+        "profile_config_digest": record["profile_config_digest"],
+        "validation_route": record["validation_route"],
+    }
+    state = {"schema_version": TRIAL_SCHEMA_VERSION, "run_id": args.run_id, "state": "active",
+             "work_reference": record["work_reference"], "source_head": args.source_head,
+             "implementation_mode": "candidate", "execution_policy": policy, "trial": binding,
+             "current_work": trial_initial_work(),
+             "genesis_digest": "", "event_chain_digest": "", "last_monotonic_ns": 0}
+    journal = path.with_name(path.name + ".events.jsonl")
+    state["journal"] = {"path": str(journal), "path_digest": digest(str(journal)),
+                        "store_id": digest(secrets.token_hex(32)), "device": 0, "inode": 0,
+                        "event_count": 0}
+    state["genesis_digest"] = canonical_digest({k: state[k] for k in TRIAL_IDENTITY_KEYS}
+                                               | {"store_id": state["journal"]["store_id"]})
+    state["event_chain_digest"] = state["genesis_digest"]
+    trial_projection(state)
+    if len(necessity_bytes({"record_type": "delegated_write_trial_journal", "genesis": state})) \
+            > NECESSITY_EVENT_MAX_BYTES:
+        raise StateError("trial genesis exceeds its individual bound")
+    registry_path = trial_registry_path(root)
+    registry_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with with_lock(registry_path) as registry_lock, with_lock(path) as state_lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
+        if path.exists() or path.is_symlink() or journal.exists() or journal.is_symlink():
+            raise StateError("delegated-write trial destination already exists")
+        trial_reserve_approval(root, binding["approval_id"], run_id=args.run_id,
+                               state_path=str(path), genesis_digest=state["genesis_digest"])
+        reject_symlink_ancestors(journal, include_target=True)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        records = journal.with_name(journal.name + ".records")
+        records.mkdir(mode=0o700)
+        descriptor = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+                             | os.O_NOFOLLOW, 0o600)
+        try:
+            metadata = os.fstat(descriptor)
+            state["journal"].update({"device": metadata.st_dev, "inode": metadata.st_ino})
+            raw_header = necessity_bytes({"record_type": "delegated_write_trial_journal",
+                                          "genesis": state})
+            if len(raw_header) > NECESSITY_EVENT_MAX_BYTES:
+                raise StateError("trial genesis exceeds its individual bound")
+            with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                handle.write(raw_header)
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            os.close(descriptor)
+        atomic_write_private_bytes(path, necessity_bytes(state), create_new=True)
+
+
+def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> None:
+    root = repository_root() if root is None else root
+    path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
+    stored = cloud_json(necessity_private_read(path))
+    if not isinstance(stored, dict) or stored.get("schema_version") != TRIAL_SCHEMA_VERSION:
+        raise StateError("trial operation requires a schema 9 trial state")
+    with with_lock(trial_registry_path(root)) as registry_lock, with_lock(path) as lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state, _evidence = trial_read_state(path, stored)
+        if args.run_id != state["run_id"]:
+            raise StateError("trial run identity mismatch")
+        evidence_path = necessity_private_destination(
+            str(Path(args.evidence_file).absolute()), "trial event evidence")
+        evidence = cloud_json(necessity_private_read(evidence_path))
+        if not isinstance(evidence, dict):
+            raise StateError("trial event evidence must be an object")
+        if args.event_type == "candidate_received":
+            # The parent derives the candidate's changed paths from Git;
+            # before recording them, bind them to the committed acceptance
+            # record: every path must sit inside the admitted write scope
+            # and none may touch the recorded validation-authority scope.
+            raw = git_output(root, "show",
+                             f"{state['source_head']}:{state['trial']['acceptance_path']}")
+            if digest(raw) != state["trial"]["acceptance_record_digest"]:
+                raise StateError("trial acceptance record differs from its bound bytes")
+            record = validate_trial_acceptance(cloud_json(raw))
+            paths = evidence.get("paths")
+            if not isinstance(paths, list) or not set(paths) <= set(record["write_scope"]):
+                raise StateError("candidate changes a path outside the admitted write scope")
+            if set(paths) & set(record["validation_authority"]["scope"]):
+                raise StateError("candidate changes a validation-authority path; route it to the parent")
+        event = trial_new_event(state, args, args.event_type,
+                                getattr(args, "target_digest", "") or "", evidence)
+        trial_append(path, state, event)
+        if args.event_type == "implementation_accepted" or (
+                args.event_type == "delegated_attempt_closed"
+                and evidence.get("outcome") == "rejected"):
+            trial_close_reservation(root, state["trial"]["approval_id"])
+
+
 def necessity_dispatch(args: argparse.Namespace) -> bool:
+    if args.command == "trial-init":
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        trial_init(args)
+        return True
+    if args.command == "trial-record":
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        trial_operation(args)
+        return True
     if args.command == "current-work":
         sys.dont_write_bytecode = True
         os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -6687,6 +7392,22 @@ def core_parser() -> argparse.ArgumentParser:
     review.add_argument("--integration-session-pid", type=int)
     current_work = sub.add_parser("current-work")
     current_work.add_argument("--state")
+    trial_init_parser = sub.add_parser("trial-init")
+    trial_init_parser.add_argument("state")
+    trial_init_parser.add_argument("--run-id", required=True)
+    trial_init_parser.add_argument("--execution-policy", required=True)
+    trial_init_parser.add_argument("--execution-policy-commit", required=True)
+    trial_init_parser.add_argument("--acceptance-record", required=True)
+    trial_init_parser.add_argument("--acceptance-publication-commit", required=True)
+    trial_init_parser.add_argument("--source-head", required=True)
+    trial_record_parser = sub.add_parser("trial-record")
+    trial_record_parser.add_argument("state")
+    trial_record_parser.add_argument("--run-id", required=True)
+    trial_record_parser.add_argument("--event-id", required=True)
+    trial_record_parser.add_argument("--event-type", choices=sorted(TRIAL_EVENT_TYPES), required=True)
+    trial_record_parser.add_argument("--evidence-file", required=True)
+    trial_record_parser.add_argument("--target-digest", default="")
+    trial_record_parser.add_argument("--elapsed-seconds", type=float, default=0.0)
     return root
 
 

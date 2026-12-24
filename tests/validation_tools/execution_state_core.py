@@ -4914,5 +4914,338 @@ class SpecificationAliasTest(unittest.TestCase):
             self.assertEqual(state.resolve_specification_path(root, declared, commit), declared)
 
 
+class DelegatedWriteTrialTest(unittest.TestCase):
+    """Delegated-write vessel stage 2: necessity-2 policy reading, the
+    schema 8 historical split in published_policy, and the schema 9
+    trial machinery (acceptance records, genesis, fold, reservation)."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="delegated-write-trial-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                          ["config", "user.name", "Trial Fixture"],
+                          ["config", "commit.gpgsign", "false"]):
+            subprocess.run(["git", *arguments], cwd=self.repo, check=True)
+        self.policy_file = self.repo / "docs/agent/delegation-policy.json"
+        self.policy_file.parent.mkdir(parents=True)
+
+    def git(self, *arguments):
+        return subprocess.run(["git", *arguments], cwd=self.repo, check=True,
+                              stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    def commit_all(self, message):
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", message], cwd=self.repo, check=True)
+        return self.git("rev-parse", "HEAD")
+
+    def write_policy(self, value):
+        self.policy_file.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+    def policy_v1(self, adoption=None):
+        value = json.loads((ROOT / "template/docs/agent/delegation-policy.json.jinja").read_text())
+        value.update(owner_instruction="Necessity trial fixture instruction.",
+                     owner_source="offline fixture; not operational adoption",
+                     controller_adoption_commit=adoption)
+        return value
+
+    def policy_v2(self, adoption=None):
+        value = self.policy_v1(adoption)
+        value["schema_version"] = 2
+        value["policy_version"] = "necessity-2"
+        value["write_delegation"] = json.loads(json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION))
+        return value
+
+    def read_policy(self, commit, *, adopted=False):
+        with chdir(self.repo):
+            return STATE_MODULE.necessity_policy(
+                "docs/agent/delegation-policy.json", commit, adopted=adopted)
+
+    def test_necessity1_policy_still_reads(self):
+        self.write_policy(self.policy_v1())
+        self.commit_all("policy v1")
+        policy = self.read_policy(None)
+        self.assertEqual(policy["value"]["policy_version"], "necessity-1")
+
+    def test_necessity2_policy_reads_only_the_canonical_permission(self):
+        self.write_policy(self.policy_v2())
+        self.commit_all("policy v2")
+        policy = self.read_policy(None)
+        self.assertEqual(policy["value"]["policy_version"], "necessity-2")
+        weakened = self.policy_v2()
+        weakened["write_delegation"]["profiles"] = ["scoped_worker"]
+        self.write_policy(weakened)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        widened = self.policy_v2()
+        widened["write_delegation"]["capability"] = "plan_implementation"
+        self.write_policy(widened)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        unsafe = self.policy_v2()
+        unsafe["safety"]["refusal_bypass"] = True
+        self.write_policy(unsafe)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        missing = self.policy_v2()
+        del missing["write_delegation"]
+        missing["schema_version"] = 1
+        missing["policy_version"] = "necessity-1"
+        self.write_policy(missing)
+        self.assertEqual(self.read_policy(None)["value"]["policy_version"], "necessity-1")
+
+    def test_published_policy_accepts_only_the_necessity2_step(self):
+        (self.repo / "seed.txt").write_text("seed\n")
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v1(control))
+        first = self.commit_all("policy v1")
+        old = self.read_policy(first, adopted=True)
+        self.write_policy(self.policy_v2(first))
+        second = self.commit_all("policy v2")
+        current = self.read_policy(second, adopted=True)
+        with chdir(self.repo):
+            STATE_MODULE.published_policy(old, current)
+        changed = self.policy_v2(first)
+        changed["owner_instruction"] = "A different owner instruction."
+        self.write_policy(changed)
+        third = self.commit_all("policy v2 changed")
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.published_policy(old, self.read_policy(third, adopted=True))
+
+    def trial_record(self, source_head="a" * 40):
+        scope = ["scripts/lint-project-workflow.sh", "tests/smoke.sh"]
+        return {
+            "work_reference": {"type": "issue_trial", "issue_number": 999,
+                               "issue_url": "https://example.invalid/issues/999"},
+            "trial_approval_id": "trial-approval-1",
+            "source_head": source_head,
+            "invariant": "one bounded invariant",
+            "acceptance": "one acceptance condition",
+            "write_scope": ["product/example.py"],
+            "risk": "low", "ambiguity": "medium", "tier": 1,
+            "validation": {"focused": ["focused-check"], "authoritative": ["authoritative-check"]},
+            "validation_authority": {"rule_id": "mandatory-validation-reachability-v1",
+                                     "scope": scope,
+                                     "scope_digest": canonical_digest(
+                                         {"rule_id": "mandatory-validation-reachability-v1",
+                                          "scope": scope})},
+            "backend": "codex", "profile": "scoped_worker",
+            "profile_config_digest": digest("profile"),
+            "validation_route": "vps_handoff",
+            "candidate_attempts": {"initial": 1, "correction": 1},
+        }
+
+    def test_trial_acceptance_validation(self):
+        STATE_MODULE.validate_trial_acceptance(self.trial_record())
+        for mutate in (
+                lambda record: record.update(risk="high"),
+                lambda record: record.update(profile="other_worker"),
+                lambda record: record.update(tier=2),
+                lambda record: record.update(validation_route="local"),
+                lambda record: record.update(candidate_attempts={"initial": 2, "correction": 1}),
+                lambda record: record["validation_authority"].update(scope_digest=digest("tampered")),
+                lambda record: record.update(write_scope=["../outside.py"]),
+        ):
+            record = self.trial_record()
+            mutate(record)
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.validate_trial_acceptance(record)
+
+    def make_trial_state(self):
+        policy = {"path": "docs/agent/delegation-policy.json", "commit": "b" * 40,
+                  "digest": digest("policy"), "value": self.policy_v2("c" * 40),
+                  "repository_digest": digest("repository")}
+        record = self.trial_record()
+        binding = {
+            "approval_id": record["trial_approval_id"],
+            "acceptance_path": "docs/agent/delegated-write-trials/999-fixture.json",
+            "acceptance_record_digest": digest("record"),
+            "acceptance_publication_commit": "d" * 40,
+            "acceptance_source_head": record["source_head"],
+            "invariant_digest": digest(record["invariant"]),
+            "acceptance_condition_digest": digest(record["acceptance"]),
+            "write_scope_digest": canonical_digest(record["write_scope"]),
+            "validation_authority_rule_id": record["validation_authority"]["rule_id"],
+            "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
+            "validation_commands": record["validation"],
+            "backend": record["backend"], "profile": record["profile"],
+            "profile_config_digest": record["profile_config_digest"],
+            "validation_route": record["validation_route"],
+        }
+        journal_path = self.base / "trial.state.events.jsonl"
+        state = {"schema_version": STATE_MODULE.TRIAL_SCHEMA_VERSION, "run_id": "trial-run-1",
+                 "state": "active", "work_reference": record["work_reference"],
+                 "source_head": record["source_head"], "implementation_mode": "candidate",
+                 "execution_policy": policy, "trial": binding,
+                 "journal": {"path": str(journal_path), "path_digest": digest(str(journal_path)),
+                             "store_id": digest("store"), "device": 1, "inode": 2, "event_count": 0},
+                 "current_work": STATE_MODULE.trial_initial_work(),
+                 "genesis_digest": "", "event_chain_digest": "", "last_monotonic_ns": 0}
+        state["genesis_digest"] = STATE_MODULE.canonical_digest(
+            {key: state[key] for key in STATE_MODULE.TRIAL_IDENTITY_KEYS}
+            | {"store_id": state["journal"]["store_id"]})
+        state["event_chain_digest"] = state["genesis_digest"]
+        STATE_MODULE.trial_projection(state)
+        return state
+
+    def fold(self, state, kind, evidence, event_id):
+        arguments = SimpleNamespace(event_id=event_id, elapsed_seconds=0.0)
+        event = STATE_MODULE.trial_new_event(state, arguments, kind, "", evidence)
+        STATE_MODULE.trial_fold(state, event)
+        return event
+
+    def run_attempt(self, state, prefix, attempt_id):
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": attempt_id, "kind": "initial" if prefix == "initial" else "correction",
+                   "basis_digest": "" if prefix == "initial" else self.basis}, f"{prefix}-reserve")
+        self.fold(state, "delegated_attempt_started", {"attempt_id": attempt_id}, f"{prefix}-start")
+        self.fold(state, "delegated_worker_finished",
+                  {"attempt_id": attempt_id, "completion_digest": digest("completion")},
+                  f"{prefix}-finish")
+        self.fold(state, "candidate_received",
+                  {"attempt_id": attempt_id, "paths": ["product/example.py"],
+                   "diff_digest": digest("diff-" + attempt_id),
+                   "result_state_digest": digest("result")}, f"{prefix}-candidate")
+
+    def test_trial_fold_happy_path_and_reservation_bounds(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_received",
+                      {"attempt_id": "attempt-0", "paths": ["product/example.py"],
+                       "diff_digest": digest("early"), "result_state_digest": digest("result")},
+                      "early-candidate")
+        self.run_attempt(state, "initial", "attempt-1")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-2", "kind": "initial", "basis_digest": ""},
+                      "second-initial")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")},
+                      "ready-early")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none", "attestation_digest": digest("attestation")},
+                  "handoff")
+        self.fold(state, "candidate_ready_to_apply", {"diff_digest": digest("diff-attempt-1")}, "ready")
+        self.fold(state, "delegated_attempt_closed", {"outcome": "applied"}, "closed")
+        self.fold(state, "implementation_accepted", {"commit": "e" * 40}, "accepted")
+        self.assertEqual(state["state"], "accepted")
+        self.assertEqual(state["current_work"]["accepted_commit"], "e" * 40)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-3", "kind": "initial", "basis_digest": ""},
+                      "after-acceptance")
+
+    def test_trial_fold_correction_round(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        closed = self.fold(state, "delegated_attempt_closed", {"outcome": "correction_requested"},
+                           "close-correction")
+        self.basis = closed["event_digest"]
+        self.run_attempt(state, "correction", "attempt-2")
+        self.assertEqual(state["current_work"]["candidate"]["attempt_id"], "attempt-2")
+        self.assertEqual(state["current_work"]["reservations"], {"initial": 1, "correction": 1})
+
+    def install_control(self):
+        for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
+            destination = self.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical,
+                         destination)
+
+    def cli(self, *arguments, check=True):
+        result = subprocess.run([sys.executable, str(STATE_SCRIPT), *arguments], cwd=self.repo,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if check and result.returncode != 0:
+            raise AssertionError(f"trial CLI failed: {arguments}: {result.stderr}")
+        return result
+
+    def evidence_file(self, label, value):
+        path = self.base / (label + ".json")
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+        return str(path)
+
+    def test_trial_init_and_record_through_cli(self):
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all("policy v2")
+        record = self.trial_record(source_head=policy_commit)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        state_path = str(self.base / "trial.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", head, "--source-head", head)
+        duplicate = self.cli("trial-init", str(self.base / "trial-again.state"),
+                             "--run-id", "trial-run-2",
+                             "--execution-policy", "docs/agent/delegation-policy.json",
+                             "--execution-policy-commit", head,
+                             "--acceptance-record",
+                             "docs/agent/delegated-write-trials/999-fixture.json",
+                             "--acceptance-publication-commit", head, "--source-head", head,
+                             check=False)
+        self.assertNotEqual(duplicate.returncode, 0)
+        serial = 0
+
+        def record_event(kind, evidence):
+            nonlocal serial
+            serial += 1
+            return self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                            "--event-id", f"event-{serial}", "--event-type", kind,
+                            "--evidence-file", self.evidence_file(f"evidence-{serial}", evidence))
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1", "completion_digest": digest("completion")})
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                      "diff_digest": digest("diff-1"), "result_state_digest": digest("result")})
+        outside = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                           "--event-id", "event-outside", "--event-type", "candidate_received",
+                           "--evidence-file", self.evidence_file(
+                               "evidence-outside",
+                               {"attempt_id": "attempt-1", "paths": ["scripts/escape.py"],
+                                "diff_digest": digest("diff-2"),
+                                "result_state_digest": digest("result")}),
+                           check=False)
+        self.assertNotEqual(outside.returncode, 0)
+        record_event("parent_review",
+                     {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                      "finding_severities": []})
+        record_event("validation_handoff_recorded",
+                     {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                      "diff_digest": digest("diff-1"), "base_head": head,
+                      "preflight_passed": True,
+                      "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                                   for name in ("focused-check", "authoritative-check")],
+                      "failure_classification": "none",
+                      "attestation_digest": digest("attestation")})
+        record_event("candidate_ready_to_apply", {"diff_digest": digest("diff-1")})
+        record_event("delegated_attempt_closed", {"outcome": "applied"})
+        record_event("implementation_accepted", {"commit": "f" * 40})
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertTrue(registry["reservations"]["trial-approval-1"]["closed"])
+
+
 if __name__ == "__main__":
     unittest.main()
