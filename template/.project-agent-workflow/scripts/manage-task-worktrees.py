@@ -2009,7 +2009,17 @@ def _non_trial_publication_lock(target: Path, accepted_commit: str):
         return
     with os.fdopen(descriptor, "wb") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_SH)
-        yield True
+        # The registry read above ran before this lock was taken, so a
+        # trial admitted in between (its admission takes the same lock
+        # exclusively) would leave this publication acting on a stale
+        # no-trial result. Re-read applicability under the shared lock
+        # and yield that fresh result, still holding the lock through
+        # the publication.
+        try:
+            applies = _trial_applies_to_publication(registry_path, accepted_commit)
+        except (OSError, ValueError, WorktreeError):
+            applies = None
+        yield applies is False
 
 
 @contextmanager

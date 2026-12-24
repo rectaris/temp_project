@@ -6555,13 +6555,20 @@ TRIAL_STATE_KEYS = {
 TRIAL_WORK_KEYS = {
     "reservations", "open_attempt", "candidate", "review",
     "validation_handoff", "environment_retries", "ready_to_apply", "closed", "accepted_commit",
+    "diagnosis_hold", "diagnosis_outcome", "diagnosis",
 }
 TRIAL_EVENT_TYPES = {
     "delegated_attempt_reserved", "delegated_attempt_started",
     "delegated_worker_finished", "candidate_received", "parent_review",
-    "validation_handoff_recorded", "candidate_ready_to_apply",
+    "validation_handoff_recorded", "failure_diagnosis", "candidate_ready_to_apply",
     "delegated_attempt_closed", "implementation_accepted",
 }
+TRIAL_HANDOFF_ATTESTATION_KEYS = {
+    "schema_version", "run_id", "approval_id", "handoff_id", "runner",
+    "candidate_diff_digest", "base_head", "preflight_passed",
+    "commands", "failure_classification",
+}
+TRIAL_HANDOFF_COMMAND_KEYS = {"command", "exit_code", "output_digest"}
 TRIAL_PROFILES = set(NECESSITY_WRITE_DELEGATION["profiles"])
 TRIAL_REVIEW_RECEIPT_KEYS = {
     "schema_version", "run_id", "approval_id", "attempt_id",
@@ -6789,7 +6796,8 @@ def trial_initial_work() -> dict[str, Any]:
     return {"reservations": {"initial": 0, "correction": 0}, "open_attempt": None,
             "candidate": None, "review": None, "validation_handoff": None,
             "environment_retries": 0,
-            "ready_to_apply": False, "closed": None, "accepted_commit": None}
+            "ready_to_apply": False, "closed": None, "accepted_commit": None,
+            "diagnosis_hold": False, "diagnosis_outcome": None, "diagnosis": None}
 
 
 def trial_projection(value: Any) -> dict[str, Any]:
@@ -6847,6 +6855,12 @@ def trial_projection(value: Any) -> dict[str, Any]:
         raise StateError("trial environment retry count must be a nonnegative integer")
     if type(work["ready_to_apply"]) is not bool:
         raise StateError("trial ready flag must be boolean")
+    if type(work["diagnosis_hold"]) is not bool:
+        raise StateError("trial diagnosis hold must be boolean")
+    if work["diagnosis_outcome"] not in {None, "repair_required", "replan_required"}:
+        raise StateError("trial diagnosis outcome is unsupported")
+    if work["diagnosis_hold"] and work["diagnosis_outcome"] is not None:
+        raise StateError("trial diagnosis hold and outcome cannot both be set")
     if work["accepted_commit"] is not None and not re.fullmatch(r"[0-9a-f]{40}", work["accepted_commit"]):
         raise StateError("trial accepted commit must be one exact commit")
     require_digest(value["genesis_digest"], "trial genesis")
@@ -6895,6 +6909,9 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
                     or work["closed"] is None
                     or evidence["basis_digest"] != work["closed"]["event_digest"]):
                 raise StateError("correction attempt needs the closed correction request it answers")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] == "replan_required":
+                raise StateError("correction waits for a confirmed diagnosis that "
+                                 "classifies the failure as repairable")
             work["reservations"]["correction"] = 1
             # A correction supersedes the previous candidate: its review,
             # handoff and ready decision no longer apply, so the previous
@@ -6939,6 +6956,9 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         work["validation_handoff"] = None
         work["environment_retries"] = 0
         work["ready_to_apply"] = False
+        work["diagnosis_hold"] = False
+        work["diagnosis_outcome"] = None
+        work["diagnosis"] = None
     elif kind == "parent_review":
         cloud_exact(evidence, {"receipt_digest", "manifest_digest", "finding_severities"},
                     "trial parent review")
@@ -6951,6 +6971,8 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
             raise StateError("invalid trial review findings")
         if work["candidate"] is None or work["review"] is not None:
             raise StateError("trial review requires one unreviewed candidate")
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("trial is stopped for diagnosis; review waits for its outcome")
         work["review"] = reference
     elif kind == "validation_handoff_recorded":
         cloud_exact(evidence, {"handoff_id", "runner", "diff_digest", "base_head", "preflight_passed",
@@ -6963,6 +6985,9 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         candidate = work["candidate"]
         if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
             raise StateError("trial handoff does not bind the current candidate")
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("trial is stopped for diagnosis; a content-failed candidate "
+                             "cannot be revalidated or replaced by a later handoff")
         if evidence["base_head"] != state["source_head"]:
             raise StateError("trial handoff base differs from the trial source head")
         if type(evidence["preflight_passed"]) is not bool:
@@ -6998,13 +7023,51 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
             raise StateError("trial environment validation retry allowance is exhausted")
         if evidence["failure_classification"] == "environment":
             work["environment_retries"] += 1
+        if evidence["failure_classification"] == "content":
+            # An authoritative content failure latches the diagnosis
+            # hold: until a confirmed diagnosis classifies the failure,
+            # no further handoff, review, correction or application is
+            # recorded for this candidate, so a later passing handoff
+            # cannot replace the failure without diagnosis.
+            work["diagnosis_hold"] = True
         work["validation_handoff"] = reference
         # A newly recorded handoff supersedes the one the ready
         # decision was based on: the candidate is not applicable
         # again until a fresh ready decision follows this handoff.
         work["ready_to_apply"] = False
+    elif kind == "failure_diagnosis":
+        cloud_exact(evidence, {"handoff_digest", "receipt_digest", "reproduction_digest",
+                               "diagnosis_result", "classification", "invariant_affected"},
+                    "trial failure diagnosis")
+        if not work["diagnosis_hold"] or work["validation_handoff"] is None:
+            raise StateError("trial diagnosis requires a latched content failure")
+        if work["closed"] is not None:
+            raise StateError("trial diagnosis requires an unclosed trial")
+        if evidence["handoff_digest"] != work["validation_handoff"]["event_digest"]:
+            raise StateError("trial diagnosis does not bind the recorded failing handoff")
+        require_digest(evidence["receipt_digest"], "trial diagnosis review receipt")
+        require_digest(evidence["reproduction_digest"], "trial diagnosis reproduction")
+        if evidence["diagnosis_result"] not in {"confirmed", "inconclusive", "disputed"}:
+            raise StateError("trial diagnosis result is unsupported")
+        if type(evidence["invariant_affected"]) is not bool:
+            raise StateError("trial diagnosis invariant finding must be boolean")
+        if evidence["diagnosis_result"] == "confirmed":
+            if not evidence["invariant_affected"]:
+                raise StateError("confirmed trial diagnosis must identify the affected invariant")
+            if evidence["classification"] not in {"repair_required", "replan_required"}:
+                raise StateError("confirmed trial diagnosis must classify the failure")
+            work["diagnosis_hold"] = False
+            work["diagnosis_outcome"] = evidence["classification"]
+        else:
+            if evidence["invariant_affected"] or evidence["classification"] != "none":
+                raise StateError("unconfirmed trial diagnosis cannot claim an invariant "
+                                 "or a classification")
+        work["diagnosis"] = reference
     elif kind == "candidate_ready_to_apply":
         cloud_exact(evidence, {"diff_digest"}, "trial ready decision")
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("trial is stopped for diagnosis; no ready decision follows "
+                             "a content failure without a correction candidate")
         candidate, review, handoff = work["candidate"], work["review"], work["validation_handoff"]
         if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
             raise StateError("ready decision does not bind the current candidate")
@@ -7026,9 +7089,15 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
                 raise StateError("correction request requires a candidate and an unused correction slot")
             if work["open_attempt"] is not None:
                 raise StateError("correction request requires no live attempt")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] == "replan_required":
+                raise StateError("correction request waits for a confirmed diagnosis that "
+                                 "classifies the failure as repairable")
         elif evidence["outcome"] == "applied":
             if work["open_attempt"] is not None:
                 raise StateError("application requires no live attempt")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+                raise StateError("application is stopped while a content failure "
+                                 "awaits or follows diagnosis")
             if not work["ready_to_apply"]:
                 raise StateError("application requires the ready decision")
         elif work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
@@ -7370,6 +7439,47 @@ def validate_trial_review_receipt(value: Any, state: dict[str, Any]) -> dict[str
     return receipt
 
 
+def validate_trial_handoff_attestation(value: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """Validate the actual VPS handoff attestation the parent read
+    from the approved route: it must bind this trial and the current
+    candidate, and carry the runner identity and the recorded command
+    results the event evidence claims. A digest-shaped string alone
+    proves nothing; the attestation document itself is read and its
+    canonical digest must equal the digest the evidence records."""
+    attestation = cloud_exact(value, TRIAL_HANDOFF_ATTESTATION_KEYS,
+                              "trial handoff attestation")
+    if type(attestation["schema_version"]) is not int or attestation["schema_version"] != 1:
+        raise StateError("trial handoff attestation schema is unsupported")
+    candidate = state["current_work"]["candidate"]
+    if candidate is None:
+        raise StateError("trial handoff requires a received candidate")
+    for field in ("run_id", "approval_id", "handoff_id"):
+        if not isinstance(attestation[field], str) or not ID_RE.fullmatch(attestation[field]):
+            raise StateError("trial handoff attestation identity is invalid")
+    if (attestation["run_id"] != state["run_id"]
+            or attestation["approval_id"] != state["trial"]["approval_id"]):
+        raise StateError("trial handoff attestation does not bind this trial")
+    if attestation["candidate_diff_digest"] != candidate["diff_digest"]:
+        raise StateError("trial handoff attestation does not bind the current candidate")
+    if attestation["base_head"] != state["source_head"]:
+        raise StateError("trial handoff attestation base differs from the trial source head")
+    cloud_text(attestation["runner"], "trial handoff attestation runner", 400)
+    if type(attestation["preflight_passed"]) is not bool:
+        raise StateError("trial handoff attestation preflight result must be boolean")
+    commands = attestation["commands"]
+    if not isinstance(commands, list) or (not commands and attestation["preflight_passed"]):
+        raise StateError("trial handoff attestation must record its validation commands")
+    for command in commands:
+        cloud_exact(command, TRIAL_HANDOFF_COMMAND_KEYS, "trial handoff attestation command")
+        cloud_text(command["command"], "trial handoff attestation command", 1000)
+        if type(command["exit_code"]) is not int:
+            raise StateError("trial handoff attestation exit code must be an integer")
+        require_digest(command["output_digest"], "trial handoff attestation command output")
+    if attestation["failure_classification"] not in {"none", "content", "environment"}:
+        raise StateError("trial handoff attestation failure classification is unsupported")
+    return attestation
+
+
 def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> None:
     root = repository_root() if root is None else root
     path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
@@ -7414,6 +7524,33 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                    or trial_authority_floor_covers(floor, item)
                    or item in record["validation_authority"]["scope"] for item in paths):
                 raise StateError("candidate changes a validation-authority path; route it to the parent")
+        if args.event_type == "validation_handoff_recorded":
+            # The parent records a handoff only from the actual
+            # attestation the approved VPS route issued: the document
+            # is read from a parent-held file outside the repository,
+            # it must bind this trial and the current candidate, and
+            # every result the event evidence reports must equal the
+            # attested result, whose canonical digest is the digest
+            # the evidence records. Declared runner text and a
+            # digest-shaped string alone record nothing.
+            attestation_file = getattr(args, "handoff_attestation", None)
+            if not attestation_file:
+                raise StateError("trial validation handoff requires the actual "
+                                 "approved-route attestation")
+            attestation = validate_trial_handoff_attestation(
+                read_bounded_json(Path(attestation_file), "trial handoff attestation",
+                                  outside_repository=True), state)
+            if (evidence.get("handoff_id") != attestation["handoff_id"]
+                    or evidence.get("runner") != attestation["runner"]
+                    or evidence.get("diff_digest") != attestation["candidate_diff_digest"]
+                    or evidence.get("base_head") != attestation["base_head"]
+                    or evidence.get("preflight_passed") != attestation["preflight_passed"]
+                    or evidence.get("commands") != attestation["commands"]
+                    or evidence.get("failure_classification")
+                    != attestation["failure_classification"]
+                    or evidence.get("attestation_digest") != canonical_digest(attestation)):
+                raise StateError("trial handoff evidence disagrees with the actual "
+                                 "approved-route attestation")
         if args.event_type == "parent_review":
             # Like the schema 8 review command, the parent reads the
             # actual review artifacts instead of trusting declared
@@ -7802,6 +7939,7 @@ def core_parser() -> argparse.ArgumentParser:
     trial_record_parser.add_argument("--elapsed-seconds", type=float, default=0.0)
     trial_record_parser.add_argument("--review-receipt")
     trial_record_parser.add_argument("--review-resource-manifest")
+    trial_record_parser.add_argument("--handoff-attestation")
     trial_close_parser = sub.add_parser("trial-close-reservation")
     trial_close_parser.add_argument("state")
     trial_close_parser.add_argument("--run-id", required=True)
