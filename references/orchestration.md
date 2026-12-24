@@ -183,6 +183,17 @@ For a separately approved independent task while an unfinished source remains st
 - Keep repeated helper prompt templates under `docs/plan/sub-agents/` when a project needs them.
 - Use deterministic Stop hooks only as review prompts; they do not replace validation.
 
+### Delegated-write trials
+
+A delegated write is admitted only as a trial under the execution-state policy `necessity-2`, whose `write_delegation` item carries the canonical trial permission (see `docs/agent/SPEC_EXECUTION_STATE.md`). The Delegation Rules above stay in force unchanged; the trial machinery is the form that lets those rules run for one bounded write delegation.
+
+- Carry a trial on a work-item Issue plus a machine-readable acceptance record at `docs/agent/delegated-write-trials/<issue-number>-<slug>.json`, never on a new numbered plan. The Issue text is not trusted during the run; the committed acceptance record and the owner's individual approval are.
+- Admit only `bounded_implementation` work at Tier 1: exactly one invariant, a write scope enumerable as exact paths, and neither `implementation_risk` nor `implementation_ambiguity` high. Admit only the Codex native profiles `scoped_worker` and `fast_scoped_worker`. A candidate that changes a validation-authority or CI-authority path is refused and routed to parent implementation; for the first trial, paths under the broad authority prefixes (`.codex/`, `.github/`, `.project-agent-workflow/`, `template/`, `docs/agent/`, `scripts/`, `tests/`, and dependency or configuration files) are out of scope, while `evals/` paths are judged per target by reachability from the mandatory validation commands, never by name alone.
+- The validation-authority scope is computed once, at the trial's `source_head`, from the pre-change mandatory-validation command definitions and the adopted controller's rules, and is fixed into the acceptance record with its rule identifier and digest. It is never recomputed during the run, and a declaration in the record may only add protected paths, never remove one the common rules protect.
+- Reserve the attempt slot on the parent side before starting the worker: one initial candidate and one correction at most. A slot whose start is uncertain stays consumed. The worker never commits; the parent derives the changed paths from Git independently, reviews the candidate, and owns validation acceptance, apply, commit, and the completion record.
+- Validation runs only through the VPS handoff route. The handoff record binds the run and candidate identities, the candidate diff digest, the validation base, the preflight result, and each command's exit code and output digest, together with the failure classification. The parent records the validation result only after confirming both the handoff's origin on the approved route and the digest match. An environment failure is not a product validation failure: it permits exactly one retry from the preflight for the same target, and an unclassifiable result stops the trial and returns the decision to the owner.
+- Close every trial after one work item, whatever the outcome, and record the result. Continuation is a separate owner decision; an unclosed trial blocks every other execution start, in either execution form.
+
 ## Cost Gate
 
 Use local execution for short deterministic commands, direct user clarification, final integration, validation acceptance, commits, tags, pushes, releases, and high-risk decisions.

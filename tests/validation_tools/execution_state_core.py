@@ -5156,6 +5156,18 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.run_attempt(state, "correction", "attempt-2")
         self.assertEqual(state["current_work"]["candidate"]["attempt_id"], "attempt-2")
         self.assertEqual(state["current_work"]["reservations"], {"initial": 1, "correction": 1})
+        # Evidence recorded for the first candidate cannot be replayed for
+        # its correction: the handoff binds the candidate diff digest.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-replay", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                       "preflight_passed": True,
+                       "commands": [{"command": name, "exit_code": 0,
+                                     "output_digest": digest(name)}
+                                    for name in ("focused-check", "authoritative-check")],
+                       "failure_classification": "none",
+                       "attestation_digest": digest("attestation")}, "handoff-replay")
 
     def test_repair_accepts_necessity2_policy_only_for_parent_direct_state(self):
         self.write_policy(self.policy_v2())
@@ -5229,6 +5241,25 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                              "--acceptance-publication-commit", head, "--source-head", head,
                              check=False)
         self.assertNotEqual(duplicate.returncode, 0)
+        # A different approval identity is refused as well while the first
+        # trial is unclosed: simultaneously running executions stay at one
+        # across both execution forms.
+        second = self.trial_record(source_head=head)
+        second["trial_approval_id"] = "trial-approval-2"
+        second["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
+                                    "issue_url": "https://example.invalid/issues/1000"}
+        second_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
+        second_path.write_text(json.dumps(second, indent=2, sort_keys=True) + "\n")
+        second_head = self.commit_all("second acceptance record")
+        refused = self.cli("trial-init", str(self.base / "trial-second.state"),
+                           "--run-id", "trial-run-3",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", second_head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/1000-fixture.json",
+                           "--acceptance-publication-commit", second_head,
+                           "--source-head", second_head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
         serial = 0
 
         def record_event(kind, evidence):
