@@ -857,6 +857,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_necessity1_policy_still_reads", "seconds": 3.115, "shard": "shard-6"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_necessity2_policy_reads_only_the_canonical_permission", "seconds": 3.493, "shard": "shard-4"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_published_policy_accepts_only_the_necessity2_step", "seconds": 10.277, "shard": "shard-3"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_repair_accepts_necessity2_policy_only_for_parent_direct_state", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_acceptance_validation", "seconds": 0.936, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_correction_round", "seconds": 0.785, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_correction_supersedes_ready_candidate", "seconds": 0.68, "shard": "shard-2"},
