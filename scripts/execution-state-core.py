@@ -6674,11 +6674,16 @@ def trial_authority_floor(root: Path, source_head: str) -> list[str]:
     in everything they reach; a token that names a directory includes
     every file beneath it, because validation inputs are read by
     directory as well as by name (for example the eval fixtures the
-    lint suite's agent-eval test loads)."""
+    lint suite's agent-eval test loads). A reached directory is also
+    pinned in its own right, recorded with a trailing slash:
+    validation may enumerate the directory when it runs, so a file
+    created beneath it later is a validation input too, even though
+    it does not exist at the source_head."""
     listing = {item for item in git_output(
         root, "ls-tree", "-r", "--name-only", "-z", source_head,
     ).decode("utf-8").split("\0") if item}
     seen: set[str] = set()
+    directories: set[str] = set()
     queue = [entry for entry in TRIAL_MANDATORY_VALIDATION_ENTRIES if entry in listing]
     while queue:
         current = queue.pop()
@@ -6698,12 +6703,24 @@ def trial_authority_floor(root: Path, source_head: str) -> list[str]:
                 prefix = variant + "/"
                 members = [item for item in listing if item.startswith(prefix)]
                 if members:
+                    directories.add(prefix)
                     queue.extend(item for item in members if item not in seen)
                     break
                 if "/" not in variant:
                     break
                 variant = variant.split("/", 1)[1]
-    return sorted(seen)
+    return sorted(seen | directories)
+
+
+def trial_authority_floor_covers(floor: list[str], path: str) -> bool:
+    """Whether the floor fixed at admission protects this path: the
+    path is one of the reached files, or it is a reached directory or
+    sits anywhere beneath one, including a file that did not exist
+    when the floor was computed."""
+    if path in floor:
+        return True
+    return any(entry.endswith("/") and (path.startswith(entry) or entry == path + "/")
+               for entry in floor)
 
 
 def trial_canonical_paths(value: Any, label: str) -> list[str]:
@@ -7226,7 +7243,8 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     # may not touch the floor, the selectors or the declared scope.
     floor = trial_authority_floor(root, args.source_head)
     for scope_path in record["write_scope"]:
-        if (trial_authority_classified(scope_path) or scope_path in floor
+        if (trial_authority_classified(scope_path)
+                or trial_authority_floor_covers(floor, scope_path)
                 or scope_path in record["validation_authority"]["scope"]):
             raise StateError("trial write scope touches a validation-authority path; "
                              "route it to the parent")
@@ -7378,7 +7396,8 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             paths = evidence.get("paths")
             if not isinstance(paths, list) or not set(paths) <= set(record["write_scope"]):
                 raise StateError("candidate changes a path outside the admitted write scope")
-            if any(trial_authority_classified(item) or item in floor
+            if any(trial_authority_classified(item)
+                   or trial_authority_floor_covers(floor, item)
                    or item in record["validation_authority"]["scope"] for item in paths):
                 raise StateError("candidate changes a validation-authority path; route it to the parent")
         if args.event_type == "parent_review":
