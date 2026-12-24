@@ -6058,6 +6058,10 @@ def necessity_init(args: argparse.Namespace, *, root: Path | None = None) -> Non
         observed_pointer = necessity_private_read(index_path) if index_path.exists() else None
         if observed_pointer != previous_pointer_bytes:
             raise StateError("prospective current execution changed before admission")
+        # Re-check the trial registry while holding the admission
+        # locks: trial admission takes the same index lock, so a trial
+        # admitted between the first check and this one is seen here.
+        trial_require_no_active_reservation(root=root)
         if previous_pointer_bytes is not None:
             if maintenance_pending(previous_state):
                 raise StateError("maintenance effect was claimed before this source admission; retain the stopped source")
@@ -6726,6 +6730,13 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
                     or evidence["basis_digest"] != work["closed"]["event_digest"]):
                 raise StateError("correction attempt needs the closed correction request it answers")
             work["reservations"]["correction"] = 1
+            # A correction supersedes the previous candidate: its review,
+            # handoff and ready decision no longer apply, so the previous
+            # candidate cannot be applied or accepted while the
+            # correction attempt is live or after it lands.
+            work["review"] = None
+            work["validation_handoff"] = None
+            work["ready_to_apply"] = False
         else:
             raise StateError("unsupported trial attempt kind")
         work["open_attempt"] = {"attempt_id": evidence["attempt_id"], "kind": evidence["kind"],
@@ -6790,7 +6801,7 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         if type(evidence["preflight_passed"]) is not bool:
             raise StateError("trial handoff preflight result must be boolean")
         commands = evidence["commands"]
-        if not isinstance(commands, list) or not commands:
+        if not isinstance(commands, list) or (not commands and evidence["preflight_passed"]):
             raise StateError("trial handoff must record its validation commands")
         for command in commands:
             cloud_exact(command, {"command", "exit_code", "output_digest"}, "trial handoff command")
@@ -6799,11 +6810,22 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
                 raise StateError("trial handoff exit code must be an integer")
             require_digest(command["output_digest"], "trial handoff command output")
         expected = state["trial"]["validation_commands"]
-        if [item["command"] for item in commands] != expected["focused"] + expected["authoritative"]:
-            raise StateError("trial handoff commands differ from the admitted validation commands")
+        admitted = expected["focused"] + expected["authoritative"]
+        actual = [item["command"] for item in commands]
+        if actual != admitted[:len(actual)]:
+            raise StateError("trial handoff commands are not the admitted validation prefix")
+        if commands and commands[-1]["exit_code"] == 0 and actual != admitted:
+            raise StateError("trial handoff stops early after a passing command")
         if evidence["failure_classification"] not in {"none", "content", "environment"}:
             raise StateError("trial handoff failure classification is unsupported")
+        if evidence["failure_classification"] == "none" and (
+                actual != admitted or any(item["exit_code"] != 0 for item in commands)):
+            raise StateError("trial handoff records no failure but its commands did not all pass")
         work["validation_handoff"] = reference
+        # A newly recorded handoff supersedes the one the ready
+        # decision was based on: the candidate is not applicable
+        # again until a fresh ready decision follows this handoff.
+        work["ready_to_apply"] = False
     elif kind == "candidate_ready_to_apply":
         cloud_exact(evidence, {"diff_digest"}, "trial ready decision")
         candidate, review, handoff = work["candidate"], work["review"], work["validation_handoff"]
@@ -6825,7 +6847,11 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         if evidence["outcome"] == "correction_requested":
             if work["candidate"] is None or work["reservations"]["correction"]:
                 raise StateError("correction request requires a candidate and an unused correction slot")
+            if work["open_attempt"] is not None:
+                raise StateError("correction request requires no live attempt")
         elif evidence["outcome"] == "applied":
+            if work["open_attempt"] is not None:
+                raise StateError("application requires no live attempt")
             if not work["ready_to_apply"]:
                 raise StateError("application requires the ready decision")
         elif work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
@@ -6846,7 +6872,12 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
 
 
 def trial_registry_path(root: Path) -> Path:
-    return necessity_index(root).parent / "delegated-write-trial-reservations.json"
+    # The registry sits beside the current-execution index and carries
+    # the index's repository-scoped name: for repositories with an
+    # origin, the index lives in a shared user-level directory, so a
+    # constant filename would mix every repository's reservations.
+    index = necessity_index(root)
+    return index.with_name(index.stem + ".trial-reservations.json")
 
 
 def trial_read_registry(root: Path) -> dict[str, Any]:
@@ -7079,9 +7110,21 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         raise StateError("trial genesis exceeds its individual bound")
     registry_path = trial_registry_path(root)
     registry_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with with_lock(registry_path) as registry_lock, with_lock(path) as state_lock:
+    with with_lock(registry_path) as registry_lock, with_lock(index_path) as index_lock, \
+            with_lock(path) as state_lock:
         fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
         fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
+        # Admission is serialized with parent-direct admission through
+        # the shared index lock: re-check both registries under it, so
+        # a concurrent schema 8 init and trial-init cannot both pass.
+        trial_require_no_active_reservation(root=root)
+        if index_path.exists():
+            pointer = necessity_pointer(root)
+            previous = read_state(Path(pointer["state_path"]))
+            if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION \
+                    and previous["state"] != "accepted":
+                raise StateError("complete the current parent-direct execution before admitting a trial")
         if path.exists() or path.is_symlink() or journal.exists() or journal.is_symlink():
             raise StateError("delegated-write trial destination already exists")
         trial_reserve_approval(root, binding["approval_id"], run_id=args.run_id,
@@ -7118,6 +7161,8 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
         fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         state, _evidence = trial_read_state(path, stored)
+        if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
+            raise StateError("trial state belongs to a different repository")
         if args.run_id != state["run_id"]:
             raise StateError("trial run identity mismatch")
         evidence_path = necessity_private_destination(
@@ -7140,6 +7185,34 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 raise StateError("candidate changes a path outside the admitted write scope")
             if set(paths) & set(record["validation_authority"]["scope"]):
                 raise StateError("candidate changes a validation-authority path; route it to the parent")
+        if args.event_type == "implementation_accepted":
+            # The parent independently verifies the accepted commit
+            # against the reviewed candidate instead of trusting the
+            # reported hash: the commit must exist, descend from the
+            # admitted source HEAD, change exactly the candidate paths
+            # and reproduce the candidate diff digest.
+            candidate = state["current_work"]["candidate"]
+            if candidate is None:
+                raise StateError("trial acceptance needs a received candidate")
+            commit = evidence.get("commit")
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise StateError("trial acceptance commit is malformed")
+            if git_output(root, "cat-file", "-t", commit).strip() != b"commit":
+                raise StateError("trial acceptance commit does not exist")
+            require_predecessor_ancestry(state["source_head"], commit, root=root)
+            changed = [
+                item for item in git_output(
+                    root, "diff", "--name-only", "-z", state["source_head"], commit,
+                ).decode("utf-8").split("\0") if item
+            ]
+            if sorted(changed) != sorted(candidate["paths"]):
+                raise StateError("accepted commit paths differ from the candidate")
+            committed = git_output(
+                root, "diff", "--binary", "--full-index",
+                state["source_head"], commit, "--", *candidate["paths"],
+            )
+            if digest(committed) != candidate["diff_digest"]:
+                raise StateError("accepted commit differs from the reviewed candidate")
         event = trial_new_event(state, args, args.event_type,
                                 getattr(args, "target_digest", "") or "", evidence)
         trial_append(path, state, event)
