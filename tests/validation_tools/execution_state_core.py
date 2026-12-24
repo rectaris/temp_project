@@ -5351,24 +5351,11 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         record_path.parent.mkdir(parents=True)
         record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         head = self.commit_all("acceptance record")
-        state_path = str(self.base / "trial.state")
-        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
-                 "--execution-policy", "docs/agent/delegation-policy.json",
-                 "--execution-policy-commit", head,
-                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
-                 "--acceptance-publication-commit", head, "--source-head", head)
-        duplicate = self.cli("trial-init", str(self.base / "trial-again.state"),
-                             "--run-id", "trial-run-2",
-                             "--execution-policy", "docs/agent/delegation-policy.json",
-                             "--execution-policy-commit", head,
-                             "--acceptance-record",
-                             "docs/agent/delegated-write-trials/999-fixture.json",
-                             "--acceptance-publication-commit", head, "--source-head", head,
-                             check=False)
-        self.assertNotEqual(duplicate.returncode, 0)
-        # A different approval identity is refused as well while the first
-        # trial is unclosed: simultaneously running executions stay at one
-        # across both execution forms.
+        # The second acceptance record is committed before the first
+        # trial starts, so it cannot enter the first trial's history
+        # between its source head and its accepted commit; otherwise
+        # the accepted commit's changed paths would include
+        # 1000-fixture.json and differ from the candidate paths.
         second = self.trial_record(source_head=head)
         second["trial_approval_id"] = "trial-approval-2"
         second["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
@@ -5376,6 +5363,24 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         second_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
         second_path.write_text(json.dumps(second, indent=2, sort_keys=True) + "\n")
         second_head = self.commit_all("second acceptance record")
+        state_path = str(self.base / "trial.state")
+        self.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", second_head,
+                 "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                 "--acceptance-publication-commit", second_head, "--source-head", second_head)
+        duplicate = self.cli("trial-init", str(self.base / "trial-again.state"),
+                             "--run-id", "trial-run-2",
+                             "--execution-policy", "docs/agent/delegation-policy.json",
+                             "--execution-policy-commit", second_head,
+                             "--acceptance-record",
+                             "docs/agent/delegated-write-trials/999-fixture.json",
+                             "--acceptance-publication-commit", second_head, "--source-head", second_head,
+                             check=False)
+        self.assertNotEqual(duplicate.returncode, 0)
+        # A different approval identity is refused as well while the first
+        # trial is unclosed: simultaneously running executions stay at one
+        # across both execution forms.
         refused = self.cli("trial-init", str(self.base / "trial-second.state"),
                            "--run-id", "trial-run-3",
                            "--execution-policy", "docs/agent/delegation-policy.json",
@@ -5407,7 +5412,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         product_file.write_text("VALUE = 2\n")
         accepted_commit = self.commit_all("candidate change")
         candidate_diff = subprocess.run(
-            ["git", "diff", "--binary", "--full-index", head, accepted_commit,
+            ["git", "diff", "--binary", "--full-index", second_head, accepted_commit,
              "--", "product/example.py"],
             cwd=self.repo, check=True, capture_output=True).stdout
         candidate_digest = digest(candidate_diff)
@@ -5428,7 +5433,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                       "finding_severities": []})
         record_event("validation_handoff_recorded",
                      {"handoff_id": "handoff-1", "runner": "vps-fixture",
-                      "diff_digest": candidate_digest, "base_head": head,
+                      "diff_digest": candidate_digest, "base_head": second_head,
                       "preflight_passed": True,
                       "commands": [{"command": name, "exit_code": 0, "output_digest": digest(name)}
                                    for name in ("focused-check", "authoritative-check")],
