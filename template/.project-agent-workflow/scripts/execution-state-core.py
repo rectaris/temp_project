@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import CodeType, ModuleType
 from typing import Any
 
@@ -6538,6 +6538,7 @@ TRIAL_BINDING_KEYS = {
     "acceptance_publication_commit", "acceptance_source_head", "invariant_digest",
     "acceptance_condition_digest", "write_scope_digest",
     "validation_authority_rule_id", "validation_authority_scope_digest",
+    "validation_authority_floor_digest",
     "validation_commands", "backend", "profile", "profile_config_digest",
     "validation_route",
 }
@@ -6562,6 +6563,147 @@ TRIAL_EVENT_TYPES = {
     "delegated_attempt_closed", "implementation_accepted",
 }
 TRIAL_PROFILES = set(NECESSITY_WRITE_DELEGATION["profiles"])
+TRIAL_REVIEW_RECEIPT_KEYS = {
+    "schema_version", "run_id", "approval_id", "attempt_id",
+    "candidate_diff_digest", "reviewer_session_digest", "packet_digest",
+    "inheritance_evidence_digest", "inherited_turns",
+}
+TRIAL_REVIEW_PACKET_KEYS = (
+    "run_id", "approval_id", "attempt_id", "candidate_diff_digest",
+    "reviewer_session_digest",
+)
+
+# The one validation-authority rule the adopted controller implements
+# for delegated-write trials. The protected range is derived from the
+# adopted rules, never from the acceptance record's declaration alone:
+# the record's declared scope may only add protected paths. The floor
+# has two parts. The selector classification below mirrors the common
+# validation-authority selectors (test, manifest, dependency, hook,
+# Git/CI and validation selectors). The reachable set is computed once,
+# at the trial's source_head, from the pre-change mandatory-validation
+# command definitions, and its digest is fixed into the genesis
+# binding; during the run it is only re-derived from that same pinned
+# source_head to verify the digest, never recomputed from a moved tree.
+TRIAL_AUTHORITY_RULE_ID = "mandatory-validation-reachability-v1"
+TRIAL_MANDATORY_VALIDATION_ENTRIES = (
+    "scripts/lint-project-workflow.sh", "tests/smoke.sh",
+)
+TRIAL_AUTHORITY_SCOPE = (
+    ".codex/",
+    ".codex/hooks/",
+    ".github/",
+    ".project-agent-workflow/",
+    "template/",
+    "docs/agent/",
+    "scripts/",
+    "tests/",
+    "AGENTS.md",
+    "Makefile",
+    "Cargo.toml",
+    "Cargo.lock",
+    "Gemfile",
+    "Gemfile.lock",
+    "go.mod",
+    "go.sum",
+    "package.json",
+    "package-lock.json",
+    ".node-version",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "requirements.txt",
+    "requirements-dev.txt",
+    "setup.cfg",
+    "pytest.ini",
+    "noxfile.py",
+    "tox.ini",
+)
+TRIAL_AUTHORITY_BASENAMES = frozenset({
+    "conftest.py",
+    "sitecustomize.py",
+    "usercustomize.py",
+    "build.rs",
+    "jest.config.js",
+    "jest.config.cjs",
+    "jest.config.mjs",
+    "jest.config.ts",
+    "vitest.config.js",
+    "vitest.config.mjs",
+    "vitest.config.ts",
+    "vite.config.js",
+    "vite.config.ts",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "tsconfig.json",
+})
+TRIAL_AUTHORITY_MANIFEST_BASENAMES = frozenset(
+    PurePosixPath(entry).name for entry in TRIAL_AUTHORITY_SCOPE if not entry.endswith("/"))
+TRIAL_AUTHORITY_TEST_NAME = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+[._-](?:test|spec))\.[^/]+$")
+TRIAL_AUTHORITY_CONFIG_NAME = re.compile(
+    r"(?:^|/)(?:[^/]+\.config\.[^/]+|tsconfig[^/]*\.json|[^/]*(?:rc|rc\.[^/]+))$")
+TRIAL_AUTHORITY_REFERENCE_RE = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+")
+TRIAL_AUTHORITY_SCAN_MAX_BYTES = 1024 * 1024
+
+
+def trial_authority_classified(path: str) -> bool:
+    """Whether the common selectors protect this path, whatever any
+    acceptance record declares."""
+    for entry in TRIAL_AUTHORITY_SCOPE:
+        if entry.endswith("/"):
+            if path.startswith(entry):
+                return True
+        elif path == entry:
+            return True
+    name = PurePosixPath(path).name
+    if name in TRIAL_AUTHORITY_BASENAMES or name in TRIAL_AUTHORITY_MANIFEST_BASENAMES:
+        return True
+    parts = PurePosixPath(path).parts
+    if parts and parts[0].startswith("."):
+        return True
+    return (TRIAL_AUTHORITY_TEST_NAME.search(path) is not None
+            or TRIAL_AUTHORITY_CONFIG_NAME.search(path) is not None)
+
+
+def trial_authority_floor(root: Path, source_head: str) -> list[str]:
+    """The paths reachable from the mandatory-validation command
+    definitions as they stand at the trial's source_head.
+
+    References are literal path tokens in the command definitions and
+    in everything they reach; a token that names a directory includes
+    every file beneath it, because validation inputs are read by
+    directory as well as by name (for example the eval fixtures the
+    lint suite's agent-eval test loads)."""
+    listing = {item for item in git_output(
+        root, "ls-tree", "-r", "--name-only", "-z", source_head,
+    ).decode("utf-8").split("\0") if item}
+    seen: set[str] = set()
+    queue = [entry for entry in TRIAL_MANDATORY_VALIDATION_ENTRIES if entry in listing]
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        raw = git_output(root, "show", f"{source_head}:{current}")
+        if len(raw) > TRIAL_AUTHORITY_SCAN_MAX_BYTES:
+            continue
+        for token in TRIAL_AUTHORITY_REFERENCE_RE.findall(raw.decode("utf-8", "ignore")):
+            variant = token
+            while variant:
+                if variant in listing:
+                    if variant not in seen:
+                        queue.append(variant)
+                    break
+                prefix = variant + "/"
+                members = [item for item in listing if item.startswith(prefix)]
+                if members:
+                    queue.extend(item for item in members if item not in seen)
+                    break
+                if "/" not in variant:
+                    break
+                variant = variant.split("/", 1)[1]
+    return sorted(seen)
 
 
 def trial_canonical_paths(value: Any, label: str) -> list[str]:
@@ -6608,6 +6750,9 @@ def validate_trial_acceptance(value: Any) -> dict[str, Any]:
     authority = cloud_exact(record["validation_authority"], {"rule_id", "scope", "scope_digest"},
                             "trial validation authority")
     cloud_text(authority["rule_id"], "validation authority rule", 400)
+    if authority["rule_id"] != TRIAL_AUTHORITY_RULE_ID:
+        raise StateError("trial validation authority rule is not the rule the adopted "
+                         "controller implements")
     trial_canonical_paths(authority["scope"], "validation authority scope")
     require_digest(authority["scope_digest"], "validation authority scope")
     if authority["scope_digest"] != canonical_digest(
@@ -6661,7 +6806,8 @@ def trial_projection(value: Any) -> dict[str, Any]:
     if not re.fullmatch(r"[0-9a-f]{40}", binding["acceptance_source_head"]):
         raise StateError("invalid trial acceptance source head")
     for key in ("invariant_digest", "acceptance_condition_digest", "write_scope_digest",
-                "validation_authority_scope_digest", "profile_config_digest"):
+                "validation_authority_scope_digest", "validation_authority_floor_digest",
+                "profile_config_digest"):
         require_digest(binding[key], key)
     cloud_exact(binding["validation_commands"], {"focused", "authoritative"}, "trial validation commands")
     if binding["profile"] not in TRIAL_PROFILES or binding["backend"] != "codex" \
@@ -7074,6 +7220,16 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     require_predecessor_ancestry(record["source_head"], args.source_head, root=root)
     if record["work_reference"]["issue_number"] != int(match.group(1)):
         raise StateError("trial acceptance record path and issue number differ")
+    # The protected floor comes from the adopted rules at the trial's
+    # source_head, not from the record's declaration: the declared
+    # scope may only add protected paths, and the admitted write scope
+    # may not touch the floor, the selectors or the declared scope.
+    floor = trial_authority_floor(root, args.source_head)
+    for scope_path in record["write_scope"]:
+        if (trial_authority_classified(scope_path) or scope_path in floor
+                or scope_path in record["validation_authority"]["scope"]):
+            raise StateError("trial write scope touches a validation-authority path; "
+                             "route it to the parent")
     path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
     binding = {
         "approval_id": record["trial_approval_id"],
@@ -7086,6 +7242,7 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         "write_scope_digest": canonical_digest(record["write_scope"]),
         "validation_authority_rule_id": record["validation_authority"]["rule_id"],
         "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
+        "validation_authority_floor_digest": canonical_digest(floor),
         "validation_commands": record["validation"],
         "backend": record["backend"],
         "profile": record["profile"],
@@ -7151,6 +7308,36 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         atomic_write_private_bytes(path, necessity_bytes(state), create_new=True)
 
 
+def validate_trial_review_receipt(value: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """Validate the actual trial review receipt the parent read from
+    disk: it must bind this trial, the current candidate and the
+    reviewer session, and its packet digest must cover those bindings,
+    mirroring the schema 8 review receipt's self-consistency rules."""
+    receipt = cloud_exact(value, TRIAL_REVIEW_RECEIPT_KEYS, "trial review receipt")
+    if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
+        raise StateError("trial review receipt schema is unsupported")
+    candidate = state["current_work"]["candidate"]
+    if candidate is None:
+        raise StateError("trial review requires a received candidate")
+    for field in ("run_id", "approval_id", "attempt_id"):
+        if not isinstance(receipt[field], str) or not ID_RE.fullmatch(receipt[field]):
+            raise StateError("trial review receipt identity is invalid")
+    if (receipt["run_id"] != state["run_id"]
+            or receipt["approval_id"] != state["trial"]["approval_id"]):
+        raise StateError("trial review receipt does not bind this trial")
+    if (receipt["attempt_id"] != candidate["attempt_id"]
+            or receipt["candidate_diff_digest"] != candidate["diff_digest"]):
+        raise StateError("trial review receipt does not bind the current candidate")
+    for field in ("reviewer_session_digest", "packet_digest", "inheritance_evidence_digest"):
+        require_digest(receipt[field], field)
+    if type(receipt["inherited_turns"]) is not int or receipt["inherited_turns"] != 0:
+        raise StateError("trial review requires observed turn-zero inheritance")
+    packet = {key: receipt[key] for key in TRIAL_REVIEW_PACKET_KEYS}
+    if canonical_digest(packet) != receipt["packet_digest"]:
+        raise StateError("trial review packet digest mismatch")
+    return receipt
+
+
 def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> None:
     root = repository_root() if root is None else root
     path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
@@ -7174,17 +7361,55 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             # The parent derives the candidate's changed paths from Git;
             # before recording them, bind them to the committed acceptance
             # record: every path must sit inside the admitted write scope
-            # and none may touch the recorded validation-authority scope.
+            # and none may touch the validation-authority range. That
+            # range is the floor the adopted rules fixed at admission
+            # (re-derived here from the same pinned source_head only to
+            # verify its digest), the common selector classification,
+            # and the record's declared scope, which may only add paths.
             raw = git_output(root, "show",
                              f"{state['source_head']}:{state['trial']['acceptance_path']}")
             if digest(raw) != state["trial"]["acceptance_record_digest"]:
                 raise StateError("trial acceptance record differs from its bound bytes")
             record = validate_trial_acceptance(cloud_json(raw))
+            floor = trial_authority_floor(root, state["source_head"])
+            if canonical_digest(floor) != state["trial"]["validation_authority_floor_digest"]:
+                raise StateError("trial validation-authority floor differs from the floor "
+                                 "fixed at admission")
             paths = evidence.get("paths")
             if not isinstance(paths, list) or not set(paths) <= set(record["write_scope"]):
                 raise StateError("candidate changes a path outside the admitted write scope")
-            if set(paths) & set(record["validation_authority"]["scope"]):
+            if any(trial_authority_classified(item) or item in floor
+                   or item in record["validation_authority"]["scope"] for item in paths):
                 raise StateError("candidate changes a validation-authority path; route it to the parent")
+        if args.event_type == "parent_review":
+            # Like the schema 8 review command, the parent reads the
+            # actual review artifacts instead of trusting declared
+            # digests: the receipt must bind this trial and the current
+            # candidate, the resource manifest's digest is computed
+            # from the file itself, its turn-zero observation must
+            # carry the receipt's packet, and the finding severities
+            # are derived from the manifest-bound transcript verdict.
+            receipt_file = getattr(args, "review_receipt", None)
+            manifest_file = getattr(args, "review_resource_manifest", None)
+            if not receipt_file or not manifest_file:
+                raise StateError("trial parent review requires the actual review receipt "
+                                 "and resource manifest")
+            receipt = validate_trial_review_receipt(
+                read_bounded_json(Path(receipt_file), "trial review receipt",
+                                  outside_repository=True), state)
+            manifest = Path(manifest_file)
+            manifest_digest = review_route_manifest_digest(manifest)
+            review_turn_zero_from_manifest(manifest, receipt["reviewer_session_digest"],
+                                           receipt["packet_digest"],
+                                           receipt["inheritance_evidence_digest"])
+            findings = list(review_verdict_from_manifest(
+                manifest, receipt["reviewer_session_digest"]))
+            if (review_route_manifest_digest(manifest) != manifest_digest
+                    or evidence.get("receipt_digest") != canonical_digest(receipt)
+                    or evidence.get("manifest_digest") != manifest_digest
+                    or evidence.get("finding_severities") != findings):
+                raise StateError("trial review evidence disagrees with the actual receipt, "
+                                 "manifest or verdict")
         if args.event_type == "implementation_accepted":
             # The parent independently verifies the accepted commit
             # against the reviewed candidate instead of trusting the
@@ -7222,6 +7447,56 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             trial_close_reservation(root, state["trial"]["approval_id"])
 
 
+def trial_recover_reservation(args: argparse.Namespace, *, root: Path | None = None) -> None:
+    """Resume only the reservation closure of a trial whose terminal
+    outcome is already recorded.
+
+    Recording acceptance (or a rejected closure) appends the event and
+    then closes the registry reservation as a separate step; an
+    interruption between the two leaves an accepted state whose
+    reservation still blocks every other start, and the fold refuses
+    any further event on a closed trial. This operation re-binds the
+    retained journal to the registry entry and closes the reservation
+    alone: it appends no event and repeats no candidate or commit
+    work, and it is idempotent once the entry is closed."""
+    root = repository_root() if root is None else root
+    path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
+    stored = cloud_json(necessity_private_read(path))
+    if not isinstance(stored, dict) or stored.get("schema_version") != TRIAL_SCHEMA_VERSION:
+        raise StateError("trial reservation recovery requires a schema 9 trial state")
+    with with_lock(trial_registry_path(root)) as registry_lock, with_lock(path) as lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state, _evidence = trial_read_state(path, stored)
+        if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
+            raise StateError("trial state belongs to a different repository")
+        if args.run_id != state["run_id"]:
+            raise StateError("trial run identity mismatch")
+        work = state["current_work"]
+        accepted = state["state"] == "accepted" and work["accepted_commit"] is not None
+        rejected = (work["closed"] is not None
+                    and work["closed"]["evidence"]["outcome"] == "rejected")
+        if not (accepted or rejected):
+            raise StateError("trial has no recorded terminal outcome to close against")
+        registry = trial_read_registry(root)
+        entry = registry["reservations"].get(state["trial"]["approval_id"])
+        if entry is None:
+            raise StateError("trial reservation to close is missing")
+        if (entry["run_id"] != state["run_id"] or entry["state_path"] != str(path)
+                or entry["genesis_digest"] != state["genesis_digest"]):
+            raise StateError("trial registry entry does not bind this trial state")
+        already_closed = entry["closed"]
+        if not already_closed:
+            entry["closed"] = True
+            trial_write_registry(root, registry)
+        print(json.dumps({"schema_version": 1,
+                          "record_type": "delegated_write_trial_reservation_recovery",
+                          "run_id": state["run_id"],
+                          "approval_id": state["trial"]["approval_id"],
+                          "closed": True, "already_closed": already_closed},
+                         sort_keys=True, separators=(",", ":")))
+
+
 def necessity_dispatch(args: argparse.Namespace) -> bool:
     if args.command == "trial-init":
         sys.dont_write_bytecode = True
@@ -7236,6 +7511,13 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         sys.pycache_prefix = os.devnull
         os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
         trial_operation(args)
+        return True
+    if args.command == "trial-close-reservation":
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        trial_recover_reservation(args)
         return True
     if args.command == "current-work":
         sys.dont_write_bytecode = True
@@ -7481,6 +7763,11 @@ def core_parser() -> argparse.ArgumentParser:
     trial_record_parser.add_argument("--evidence-file", required=True)
     trial_record_parser.add_argument("--target-digest", default="")
     trial_record_parser.add_argument("--elapsed-seconds", type=float, default=0.0)
+    trial_record_parser.add_argument("--review-receipt")
+    trial_record_parser.add_argument("--review-resource-manifest")
+    trial_close_parser = sub.add_parser("trial-close-reservation")
+    trial_close_parser.add_argument("state")
+    trial_close_parser.add_argument("--run-id", required=True)
     return root
 
 
