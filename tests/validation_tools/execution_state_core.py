@@ -4948,6 +4948,11 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         value.update(owner_instruction="Necessity trial fixture instruction.",
                      owner_source="offline fixture; not operational adoption",
                      controller_adoption_commit=adoption)
+        # The seed advances to necessity-2 at adoption; the v1 fixture pins
+        # the necessity-1 shape explicitly instead of inheriting the seed.
+        value["schema_version"] = 1
+        value["policy_version"] = "necessity-1"
+        value.pop("write_delegation", None)
         return value
 
     def policy_v2(self, adoption=None):

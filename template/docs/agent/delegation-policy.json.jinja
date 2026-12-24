@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "policy_version": "necessity-1",
+  "schema_version": 2,
+  "policy_version": "necessity-2",
   "repeat_policy": "necessity",
   "execution_mode": "parent_direct",
   "owner_instruction": null,
@@ -15,5 +15,28 @@
     "refusal_bypass": false
   },
   "historical_references": [],
-  "unknown_historical_consumption": true
+  "unknown_historical_consumption": true,
+  "write_delegation": {
+    "state": "trial",
+    "capability": "bounded_implementation",
+    "profiles": [
+      "fast_scoped_worker",
+      "scoped_worker"
+    ],
+    "tier": 1,
+    "risk_must_not_be": "high",
+    "ambiguity_must_not_be": "high",
+    "candidate_attempts": {
+      "initial": 1,
+      "correction": 1
+    },
+    "validation_route": "vps_handoff",
+    "parent_responsibilities": [
+      "independent_review",
+      "validation_acceptance",
+      "apply",
+      "commit",
+      "completion_record"
+    ]
+  }
 }
