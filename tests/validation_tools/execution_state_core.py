@@ -6382,6 +6382,192 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                     state_path=str(self.base / "other.state"),
                     genesis_digest=digest("other"))
 
+    def test_trial_pending_marker_survives_failed_resume(self):
+        # While a pending operation is being resumed, its marker in
+        # the control record is the only designation under which the
+        # retained record file may be read. A failure after the resume
+        # resolution — here an evidence file that does not exist —
+        # must leave the marker in place, or the retry stops at the
+        # replay with the record file held as an unpublished
+        # reservation and the operation can never complete.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+        event = STATE_MODULE.trial_new_event(
+            state, SimpleNamespace(event_id="event-2", elapsed_seconds=0.0),
+            "delegated_attempt_started", "", {"attempt_id": "attempt-1"})
+        preview = json.loads(json.dumps(state))
+        STATE_MODULE.trial_fold(preview, event)
+        with chdir(self.repo):
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+            record["executions"]["trial-run-1"]["pending_operation"] = {
+                "operation_id": "event-2", "kind": "delegated_attempt_started",
+                "from_event_count": 1, "expected_event_count": 2,
+                "expected_event_chain_digest": preview["event_chain_digest"]}
+            STATE_MODULE.control_write_record(record_path, record)
+        journal = Path(state["journal"]["path"])
+        records = journal.with_name(journal.name + ".records")
+        index = records / (digest("event-2").removeprefix("sha256:") + ".json")
+        STATE_MODULE.atomic_write_private_bytes(
+            index, STATE_MODULE.necessity_bytes(event), create_new=True)
+        refused = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                           "--event-id", "event-2",
+                           "--event-type", "delegated_attempt_started",
+                           "--evidence-file", str(self.base / "missing.json"),
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 1)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 2)
+        self.assertIsNone(entry["pending_operation"])
+
+    def test_trial_landed_recovery_refuses_swapped_journal(self):
+        # An append that landed in the journal but was never confirmed
+        # is completed by the recovery path from the replay alone. If
+        # the journal was replaced by identical bytes at a different
+        # inode within the same boot generation, the recovery must
+        # refuse before advancing the confirmed position: adopting it
+        # would leave every later confirmed read failing on the
+        # physical identity the record still holds.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+        event = STATE_MODULE.trial_new_event(
+            state, SimpleNamespace(event_id="event-2", elapsed_seconds=0.0),
+            "delegated_attempt_started", "", {"attempt_id": "attempt-1"})
+        preview = json.loads(json.dumps(state))
+        STATE_MODULE.trial_fold(preview, event)
+        with chdir(self.repo):
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+            record["executions"]["trial-run-1"]["pending_operation"] = {
+                "operation_id": "event-2", "kind": "delegated_attempt_started",
+                "from_event_count": 1, "expected_event_count": 2,
+                "expected_event_chain_digest": preview["event_chain_digest"]}
+            STATE_MODULE.control_write_record(record_path, record)
+            STATE_MODULE.trial_append(Path(state_path), state, event,
+                                      root=self.repo)
+        journal = Path(state["journal"]["path"])
+        data = journal.read_bytes()
+        replacement = journal.with_name(journal.name + ".replacement")
+        replacement.write_bytes(data)
+        os.chmod(replacement, 0o600)
+        os.replace(replacement, journal)
+        self.assertEqual(journal.read_bytes(), data)
+        refused = self.record_cli_event(state_path, "delegated_attempt_started",
+                                        {"attempt_id": "attempt-1"}, "event-2",
+                                        check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("identity changed within the same environment",
+                      refused.stderr)
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 1)
+        self.assertIsNotNone(entry["pending_operation"])
+
+    def test_prepared_migration_refuses_normal_operations(self):
+        # A migration that fails after writing its control record
+        # leaves the record at the prepared stage, before the legacy
+        # history is imported and the target execution registered.
+        # Until the migration completes, normal operations must
+        # refuse: the record's empty reservations would otherwise let
+        # another execution start and let a consumed legacy approval
+        # be reserved again. The migration itself stays resumable.
+        fixture = self.build_two_trial_history()
+        old_state = Path(fixture["old_state"])
+        saved = old_state.read_bytes()
+        old_state.unlink()
+        refused = self.cli(*fixture["arguments"], check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"][0]["stage"], "prepared")
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_reserve_approval(
+                    self.repo, "trial-approval-old", run_id="trial-run-9",
+                    state_path=str(self.base / "other.state"),
+                    genesis_digest=digest("other"))
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_require_no_active_reservation(
+                    root=self.repo)
+        old_state.write_bytes(saved)
+        os.chmod(old_state, 0o600)
+        migrated = self.cli(*fixture["arguments"])
+        self.assertIn('"stage":"completed"', migrated.stdout)
+
+    def test_initial_registration_refuses_legacy_trial_history(self):
+        # Initial registration creates an empty control record. If
+        # the repository still carries a legacy reservation registry,
+        # that registry is the only record of trials run before the
+        # control record existed: registering over it would discard
+        # the consumed approvals and any unclosed trial, so the
+        # registration must refuse and leave the repository to the
+        # formal migration, which adopts the history.
+        self.build_two_trial_history()
+        with self.assertRaises(AssertionError) as caught:
+            self.register_control()
+        self.assertIn("legacy reservation registry", str(caught.exception))
+        stem = STATE_MODULE.control_record_stem(
+            f"example.invalid/{self.repository_id}")
+        self.assertFalse(stem.with_suffix(".json").exists())
+
+    def test_migration_refuses_record_with_another_active_trial(self):
+        # A migration into an existing control record completes by
+        # fixing its target as the record's current trial. When the
+        # record already holds another unclosed trial, completing
+        # would displace it — the simultaneous execution a normal
+        # start refuses. The migration must stop before writing
+        # anything, leaving the active trial and the record's current
+        # trial untouched.
+        fixture = self.build_two_trial_history()
+        index = STATE_MODULE.necessity_index(self.repo)
+        legacy = index.with_name(index.stem + ".trial-reservations.json")
+        legacy_bytes = legacy.read_bytes()
+        legacy.unlink()
+        self.register_control()
+        record = self.trial_record(source_head=self.git("rev-parse", "HEAD"))
+        record["trial_approval_id"] = "trial-approval-active"
+        record["work_reference"] = {
+            "type": "issue_trial", "issue_number": 1000,
+            "issue_url": "https://example.invalid/issues/1000"}
+        relative = "docs/agent/delegated-write-trials/1000-fixture.json"
+        active_path = self.repo / relative
+        active_path.parent.mkdir(parents=True, exist_ok=True)
+        active_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("active acceptance record")
+        active_state = str(self.base / "active.state")
+        self.cli("trial-init", active_state, "--run-id", "trial-run-active",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", head,
+                 "--acceptance-record", relative,
+                 "--acceptance-publication-commit", head,
+                 "--source-head", head)
+        STATE_MODULE.atomic_write_private_bytes(
+            legacy, legacy_bytes, create_new=True)
+        refused = self.cli(*fixture["arguments"], check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("another unclosed trial", refused.stderr)
+        with chdir(self.repo):
+            _record_path, record_after = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record_after["current_trial"], "trial-run-active")
+        self.assertNotIn("trial-run-1", record_after["executions"])
+        self.assertEqual(record_after["migrations"], [])
+
     def test_migration_stops_on_unclosed_legacy_reservation(self):
         # A legacy registry holding another unclosed reservation
         # means another trial is still in force; migration must stop

@@ -7487,6 +7487,26 @@ def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any]
             or (entry["closed"] and not closed)):
         raise StateError(
             "trial reservation disagrees with the execution control record")
+    if control_confirm_trial_physical(
+            entry, state, journal_stat, fix_environment=confirm_environment):
+        control_write_record(record_path, record)
+
+
+def control_confirm_trial_physical(entry: dict[str, Any], state: dict[str, Any],
+                                   journal_stat: os.stat_result, *,
+                                   fix_environment: bool) -> bool:
+    """Judge one entry's journal physical identity (layer 2).
+
+    Within one boot generation the recorded (device, inode) pair must
+    match exactly. After a boot change the full layer 1 replay is the
+    revalidation: a caller that may fix the record appends the
+    environment change and stores the new pair on the entry, and this
+    returns True so the caller persists the record; any other caller
+    accepts the position without fixing it. Callers that advance a
+    confirmed position on a replay alone (the interrupted-append
+    recovery) must pass through here first, so a same-content
+    replacement at a different inode is refused instead of adopted.
+    """
     physical = entry["physical"]
     if physical is None:
         raise StateError(
@@ -7497,9 +7517,9 @@ def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any]
                 physical["device"], physical["inode"]):
             raise StateError(
                 "trial journal identity changed within the same environment")
-        return
-    if not confirm_environment:
-        return
+        return False
+    if not fix_environment:
+        return False
     entry["environment_history"].append({
         "at": utc_now_text(),
         "from_boot_id": physical["boot_id"],
@@ -7516,7 +7536,7 @@ def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any]
         "device": journal_stat.st_dev,
         "inode": journal_stat.st_ino,
     }
-    control_write_record(record_path, record)
+    return True
 
 
 def trial_registry_path(root: Path) -> Path:
@@ -7530,8 +7550,28 @@ def trial_registry_path(root: Path) -> Path:
     return record_path.with_suffix("")
 
 
+def control_refuse_prepared_migration(record: dict[str, Any]) -> None:
+    """Refuse normal operations while a migration is only prepared.
+
+    A migration writes its control record with the migration still at
+    the prepared stage before the legacy history is imported and the
+    target execution is registered. Until the migration completes,
+    that record's reservations do not yet carry the consumption it
+    exists to preserve, so every normal operation (a new reservation,
+    an event recording, a reservation closure, a registry read that
+    gates another start or a publication) must stop: the only
+    operations allowed are the migration's own confirmation and
+    resumption, which do not pass through here.
+    """
+    if any(item["stage"] == "prepared" for item in record["migrations"]):
+        raise StateError(
+            "an execution control migration is prepared but not completed; "
+            "normal operations are refused until the migration completes")
+
+
 def trial_read_registry(root: Path) -> dict[str, Any]:
     _path, record = control_read_record(root)
+    control_refuse_prepared_migration(record)
     return {"schema_version": 1, "reservations": record["reservations"]}
 
 
@@ -7592,6 +7632,7 @@ def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
     # entries' closure flags and the current-trial pointer are kept in
     # agreement with them.
     path, record = control_read_record(root)
+    control_refuse_prepared_migration(record)
     reservations = registry["reservations"]
     for approval_id, entry in reservations.items():
         if not ID_RE.fullmatch(approval_id):
@@ -7616,6 +7657,7 @@ def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
 def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_path: str,
                            genesis_digest: str) -> None:
     path, record = control_read_record(root)
+    control_refuse_prepared_migration(record)
     if run_id in record["executions"]:
         raise StateError("trial run identity is already registered; "
                          "execution records are never replaced")
@@ -7649,6 +7691,7 @@ def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_p
 
 def trial_close_reservation(root: Path, approval_id: str) -> None:
     path, record = control_read_record(root)
+    control_refuse_prepared_migration(record)
     entry = record["reservations"].get(approval_id)
     if entry is None:
         raise StateError("trial reservation to close is missing")
@@ -8092,6 +8135,7 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
         fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         record_path, record = control_read_record(root)
+        control_refuse_prepared_migration(record)
         entry = record["executions"].get(stored["run_id"])
         if entry is None:
             raise StateError(
@@ -8120,6 +8164,15 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 and state["event_chain_digest"]
                 == pending["expected_event_chain_digest"])
             if landed:
+                # The replay alone does not judge the journal's
+                # physical identity: confirm it against the retained
+                # physical identity before the confirmed position
+                # advances, so a same-content replacement at a
+                # different inode is refused here instead of being
+                # adopted and breaking every later confirmed read.
+                control_confirm_trial_physical(
+                    entry, state, os.stat(Path(state["journal"]["path"])),
+                    fix_environment=True)
                 entry = control_sync_execution(record, state)
                 entry["pending_operation"] = None
                 control_write_record(record_path, record)
@@ -8146,8 +8199,15 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                             and candidate_event.get("previous_event_digest")
                             == state["event_chain_digest"]):
                         resume_event = candidate_event
-                entry["pending_operation"] = None
-                control_write_record(record_path, record)
+                # The pending marker stays in the control record
+                # until the resumed append below has landed and the
+                # entry has been synced: it is the only designation
+                # under which the retained record file may be read,
+                # so clearing it here would make any later failure
+                # (an unreadable evidence file, an interruption)
+                # unrecoverable. The append path re-records the same
+                # pending operation before it writes, and clears the
+                # marker only after the sync.
                 # The pending operation's record file still sits ahead
                 # of the journal until the resumed append below lands
                 # it, so the confirmed re-read permits that one file
@@ -8487,6 +8547,19 @@ def execution_control_init(args: argparse.Namespace) -> None:
             raise StateError(
                 "this clone is already registered in another execution "
                 "control record")
+        # The legacy reservation registry beside the current-execution
+        # index is the only record of trials run before the control
+        # record existed. Registering a fresh empty record here would
+        # discard that history: consumed approvals could be reserved
+        # again and an unclosed trial would lose the reservation that
+        # keeps other executions from starting. A repository with
+        # legacy trial history enters the control record only through
+        # the formal migration, which adopts the history.
+        if trial_read_legacy_registry(root)["reservations"]:
+            raise StateError(
+                "the legacy reservation registry holds trial history for "
+                "this repository; initial registration would discard it — "
+                "use the formal migration")
         record = control_new_record(
             root, identity=identity, host=host,
             repository_id=args.repository_id, full_name=full_name,
@@ -8706,6 +8779,33 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 raise StateError(
                     "the execution is already registered without a prepared "
                     "migration")
+            # The migration fixes the target as the record's current
+            # trial when it completes. A normal start refuses to run
+            # while another trial is unclosed, and migration is held
+            # to the same rule: an existing record holding another
+            # unclosed reservation, or naming another current trial,
+            # stops the migration before anything is written, instead
+            # of displacing the trial already in force. A reservation
+            # already held for the target's own approval must bind
+            # this trial, or completing would silently replace it.
+            target_reservation = record["reservations"].get(
+                state["trial"]["approval_id"])
+            if target_reservation is not None and (
+                    target_reservation["run_id"] != args.run_id
+                    or target_reservation["state_path"] != str(path)
+                    or target_reservation["genesis_digest"]
+                    != state["genesis_digest"]):
+                raise StateError(
+                    "the control record already holds a different "
+                    "reservation for the migration target's approval")
+            if (any(not entry["closed"]
+                    for approval_id, entry in record["reservations"].items()
+                    if approval_id != state["trial"]["approval_id"])
+                    or (record["current_trial"] is not None
+                        and record["current_trial"] != args.run_id)):
+                raise StateError(
+                    "the control record already holds another unclosed "
+                    "trial; migration cannot displace it")
             if migration is None:
                 migration = {
                     "migration_id": migration_id, "stage": "prepared",
