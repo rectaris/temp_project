@@ -414,6 +414,7 @@
     {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_missing_reservation_and_foreign_identities_cannot_produce_a_packet", "seconds": 8.796, "shard": "shard-5"},
     {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_native_descriptor_executes_authorized_image_despite_path_shadow_and_rejects_wrong_digest", "seconds": 0.051, "shard": "shard-4"},
     {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_native_environment_does_not_expose_parent_secrets_or_redirect_the_account", "seconds": 0.004, "shard": "shard-1"},
+    {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_native_environment_forwards_only_the_standard_proxy_settings", "seconds": 0.01, "shard": "shard-1"},
     {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_native_metadata_account_recheck_refuses_change_before_synthetic_execution", "seconds": 8.843, "shard": "shard-6"},
     {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_native_metadata_cli_preserves_notifications_and_fresh_internal_identity", "seconds": 8.867, "shard": "shard-2"},
     {"id": "validation_tools.native_review_inputs.NativeReviewInputsTest.test_native_metadata_cli_refuses_incoherent_or_unrelated_responses", "seconds": 104.672, "shard": "shard-6"},
