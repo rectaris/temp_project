@@ -93,6 +93,11 @@ def trial_binding(controller: Any, state: dict[str, Any],
             "failure_digest": None}
 
 
+PROXY_ENVIRONMENT_NAMES = ("http_proxy", "https_proxy", "all_proxy",
+                           "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                           "no_proxy", "NO_PROXY")
+
+
 def process_environment(native_run_id: str, account_home: str | None = None) -> dict[str, str]:
     account = pwd.getpwuid(os.getuid())
     default = Path(account.pw_dir) / ".codex"
@@ -102,11 +107,25 @@ def process_environment(native_run_id: str, account_home: str | None = None) -> 
             or not configured.is_absolute() or not selected.is_absolute() or selected != configured
             or any(os.environ.get(key) for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"))):
         raise ExecutionError("supply only the original configured account home; account/provider switching is refused")
-    return {"HOME": account.pw_dir, "CODEX_HOME": str(selected),
-            "USER": account.pw_name, "LOGNAME": account.pw_name,
-            "PATH": os.defpath, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": "/var/tmp",
-            "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0",
-            "AGENT_LOG_RUN_ID": native_run_id, "CODEX_AGENT_LOG_RUN_ID": native_run_id}
+    environment = {"HOME": account.pw_dir, "CODEX_HOME": str(selected),
+                   "USER": account.pw_name, "LOGNAME": account.pw_name,
+                   "PATH": os.defpath, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": "/var/tmp",
+                   "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0",
+                   "AGENT_LOG_RUN_ID": native_run_id, "CODEX_AGENT_LOG_RUN_ID": native_run_id}
+    # The route and account checks above need network egress from the
+    # app-server child. On a host whose egress only works through a
+    # proxy, the fixed environment must carry the proxy settings or the
+    # session cannot be created at all. Only the standard proxy names
+    # are forwarded, and only when the parent environment sets them to
+    # a non-empty value; the values go to the child process environment
+    # alone and are never recorded (this route's records hold digests,
+    # not environment values), so a credential inside a proxy value
+    # cannot reach a record or a log through this environment.
+    for name in PROXY_ENVIRONMENT_NAMES:
+        value = os.environ.get(name)
+        if value:
+            environment[name] = value
+    return environment
 
 
 def _trusted_write_authority(info: os.stat_result) -> bool:
