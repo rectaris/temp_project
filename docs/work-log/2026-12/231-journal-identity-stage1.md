@@ -1,7 +1,7 @@
 # 実行状態の記録ファイルの同一性の設計し直し 段階1: 制御コードの変更
 
 - Issue: #231（https://github.com/rectaris/temp_project/issues/231）
-- プルリクエスト: #<PR番号>（記入待ち）
+- プルリクエスト: #232（https://github.com/rectaris/temp_project/pull/232）
 - 完了日: 2026-12-25
 - 結果: 完了
 - 記録の種別: 通常
@@ -34,7 +34,7 @@
   - TaskPublicationTest は合格（24件）。
   - check-copier-template.py は合格（root と生成元側のそろい方を含む）。
   - この VM の環境に起因する既存の失敗2件は、変更前の状態でも同じ形で失敗することを実物で確認した（pr_review_repair の Git 能力の確認、候補の作業場所の diff ドライバーのテスト）。今回の変更による失敗ではない。
-- 確認した版: このプルリクエストの先頭コミット（マージ前に記入する）
+- 確認した版: このプルリクエストの先頭コミット
 - CI: （プルリクエストの CI リンクを記入する）
 - 行っていない検証と、その理由:
   - 必須検証2件（scripts/lint-project-workflow.sh と tests/smoke.sh）の全体実行は、この VM では実行環境の事前確認が通らないため行っていない。CI で確認する。
