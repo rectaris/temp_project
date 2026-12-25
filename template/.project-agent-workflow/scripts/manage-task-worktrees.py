@@ -1915,49 +1915,60 @@ def retire_worktree(
         raise WorktreeError("temporary task branch remains after deletion")
 
 
-def _trial_registry_path(target: Path) -> Path:
-    """Mirror the adopted controller's trial registry placement.
+def _trial_control_record_path(target: Path) -> Path | None:
+    """Mirror the adopted controller's execution control record placement.
 
-    The registry sits beside the current-execution index and carries
-    the index's repository-scoped name (the controller's
-    necessity_index and trial_registry_path). The publication gate
-    reads it directly, without executing controller bytes, so a
-    non-plan task can learn whether any trial is in force before the
-    controller pin is consulted.
+    One record per repository lives in the fixed control directory
+    (the persistent operator home's .project-agent-workflow-control/v1,
+    with the ephemeral /root home redirected to the persistent
+    operator home), is named by the digest of the repository identity,
+    and maps every clone of the repository by the controller's clone
+    identity (the digest of the resolved common directory). The
+    publication gate reads it directly, without executing controller
+    bytes. Returns None when no record plainly binds this clone,
+    leaving the decision to the controller path.
     """
     import hashlib
     import pwd
 
     common = git_text(target, "rev-parse", "--git-common-dir")
     common_path = (target / common).resolve()
-    origin = subprocess.run(
-        ["git", "config", "--get", "remote.origin.url"],
-        cwd=target, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    if origin.returncode != 0:
-        index = common_path / "project-agent-workflow-current-execution.json"
-    else:
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        identity = hashlib.sha256(str(common_path).encode()).hexdigest()
-        index = (home / ".local/state/project-agent-workflow/current-executions"
-                 / f"{identity}.json")
-    return index.with_name(index.stem + ".trial-reservations.json")
+    identity = "sha256:" + hashlib.sha256(str(common_path).encode()).hexdigest()
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if home == Path("/root") and Path("/home/hatch").is_dir():
+        home = Path("/home/hatch")
+    directory = home / ".project-agent-workflow-control" / "v1"
+    if not directory.is_dir():
+        return None
+    try:
+        candidates = sorted(directory.glob("*.json"))
+    except OSError:
+        return None
+    for candidate in candidates:
+        try:
+            record = json.loads(candidate.read_bytes())
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if isinstance(record, dict) and identity in (
+                record.get("clone_identities") or {}):
+            return candidate
+    return None
 
 
-def _trial_applies_to_publication(registry_path: Path, accepted_commit: str) -> bool | None:
+def _trial_applies_to_publication(record_path: Path, accepted_commit: str) -> bool | None:
     """Whether trial enforcement can apply to this publication.
 
-    Returns False only when the registry plainly holds no reservation
-    that can bind it: no reservations at all, or every reservation
-    closed and none of them the trial that accepted this commit.
-    Returns None when the registry or a closed trial's recorded state
-    cannot be read plainly, leaving the decision to the controller
-    path, which re-reads both under its own locks.
+    Returns False only when the control record plainly holds no
+    reservation that can bind it: no reservations at all, or every
+    reservation closed and none of them the trial that accepted this
+    commit. Returns None when the record or a closed trial's recorded
+    state cannot be read plainly, leaving the decision to the
+    controller path, which re-reads both under its own locks.
     """
-    if not registry_path.exists():
-        return False
+    if not record_path.exists():
+        return None
     try:
-        registry = json.loads(registry_path.read_bytes())
+        registry = json.loads(record_path.read_bytes())
     except (OSError, ValueError, UnicodeError):
         return None
     if not isinstance(registry, dict) or not isinstance(registry.get("reservations"), dict):
@@ -1982,25 +1993,27 @@ def _trial_applies_to_publication(registry_path: Path, accepted_commit: str) -> 
 
 @contextmanager
 def _non_trial_publication_lock(target: Path, accepted_commit: str):
-    """Yield True, holding the trial registry's shared lock, when no
+    """Yield True, holding the control record's shared lock, when no
     delegated-write trial is in force for this publication.
 
     The shared lock is held through the yield so a trial admitted
     concurrently (its admission takes the same lock exclusively)
-    cannot slip between this check and the source advance, on the
-    empty and missing registry paths as well. Yield False when a
-    trial may apply or the registry cannot be read plainly; the
-    controller path then decides.
+    cannot slip between this check and the source advance. Yield
+    False when a trial may apply, when no control record binds this
+    clone, or when the record cannot be read plainly; the controller
+    path then decides.
     """
     try:
-        registry_path = _trial_registry_path(target)
-        applies = _trial_applies_to_publication(registry_path, accepted_commit)
+        registry_path = _trial_control_record_path(target)
+        applies = (
+            _trial_applies_to_publication(registry_path, accepted_commit)
+            if registry_path is not None else None)
     except (OSError, ValueError, WorktreeError):
         applies = None
     if applies is not False:
         yield False
         return
-    lock_path = registry_path.with_name(registry_path.name + ".lock")
+    lock_path = registry_path.with_suffix(".lock")
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -2009,14 +2022,17 @@ def _non_trial_publication_lock(target: Path, accepted_commit: str):
         return
     with os.fdopen(descriptor, "wb") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_SH)
-        # The registry read above ran before this lock was taken, so a
+        # The record read above ran before this lock was taken, so a
         # trial admitted in between (its admission takes the same lock
         # exclusively) would leave this publication acting on a stale
         # no-trial result. Re-read applicability under the shared lock
         # and yield that fresh result, still holding the lock through
         # the publication.
         try:
-            applies = _trial_applies_to_publication(registry_path, accepted_commit)
+            registry_path = _trial_control_record_path(target)
+            applies = (
+                _trial_applies_to_publication(registry_path, accepted_commit)
+                if registry_path is not None else None)
         except (OSError, ValueError, WorktreeError):
             applies = None
         yield applies is False
