@@ -7152,6 +7152,27 @@ def control_write_pending_payload(record_path: Path, operation_id: str,
     return digest(payload)
 
 
+def control_retained_pending_payload(record_path: Path,
+                                     operation_id: str) -> bytes | None:
+    """The payload already fixed for an operation, when one is retained.
+
+    A pending operation's payload is written before the marker that
+    references it, so an interruption in that interval leaves the
+    payload with no marker in the record. The retry of the same
+    operation finds the retained bytes here and validates and reuses
+    them instead of regenerating the operation's content; no marker
+    means no other state has been fixed for the operation yet.
+    """
+    path = control_pending_payload_path(record_path, operation_id)
+    if path.is_symlink():
+        raise StateError("the pending operation payload is not a regular file")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise StateError("the pending operation payload is not a regular file")
+    return necessity_private_read(path, CONTROL_PAYLOAD_MAX_BYTES)
+
+
 def control_read_pending_payload(record_path: Path, pending: dict) -> bytes:
     path = control_pending_payload_path(record_path, pending["operation_id"])
     if not path.is_file() or path.is_symlink():
@@ -8359,6 +8380,36 @@ def trial_new_event(state: dict[str, Any], args: argparse.Namespace, kind: str,
     return event
 
 
+def trial_ensure_records_directory(records: Path) -> None:
+    """Create a trial's per-event record directory, or reuse the one an
+    interrupted start left behind.
+
+    A start interrupted after creating the directory but before
+    opening the journal leaves exactly this directory behind, and its
+    completion re-enters the same creation step. An existing directory
+    is reused only when it is the directory itself (no symlink in the
+    path or at the target), owned by the executing account, mode
+    exactly 0700, and still empty: no event has been recorded yet, so
+    any content is a stop rather than something to adopt.
+    """
+    if records.is_symlink():
+        raise StateError("trial event identity directory is unsafe")
+    if records.exists():
+        if not records.is_dir():
+            raise StateError("trial event identity directory is unsafe")
+        reject_symlink_ancestors(records, include_target=True)
+        info = records.lstat()
+        if info.st_uid != os.getuid() \
+                or stat.S_IMODE(info.st_mode) != 0o700:
+            raise StateError("trial event identity directory is unsafe")
+        if any(records.iterdir()):
+            raise StateError(
+                "trial event identity directory is not empty; the "
+                "interrupted start cannot reuse it")
+        return
+    records.mkdir(mode=0o700)
+
+
 def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: Path,
                                  binding: dict, record_path: Path, record: dict) -> None:
     """Complete a trial start interrupted after its reservation.
@@ -8431,7 +8482,7 @@ def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: 
             reject_symlink_ancestors(journal, include_target=True)
             journal.parent.mkdir(parents=True, exist_ok=True)
             records = journal.with_name(journal.name + ".records")
-            records.mkdir(mode=0o700)
+            trial_ensure_records_directory(records)
             descriptor = os.open(
                 journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
                 | os.O_NOFOLLOW, 0o600)
@@ -8523,6 +8574,42 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
             args, root=root, path=path, binding=binding,
             record_path=record_path, record=control_record)
         return
+    # A start interrupted after its payload was fixed but before the
+    # reservation marker was recorded leaves the payload retained with
+    # no execution entry: the identical retry validates and reuses the
+    # saved genesis (its random store identity included) instead of
+    # generating a new start whose bytes could never match it.
+    retained_start = control_retained_pending_payload(
+        record_path, "trial-start:" + args.run_id)
+    retained_state = None
+    if retained_start is not None:
+        saved_start = cloud_json(retained_start)
+        journal_candidate = path.with_name(path.name + ".events.jsonl")
+        if (not isinstance(saved_start, dict)
+                or necessity_bytes(saved_start) != retained_start
+                or saved_start.get("schema_version") != TRIAL_SCHEMA_VERSION
+                or saved_start.get("run_id") != args.run_id
+                or saved_start.get("state") != "active"
+                or saved_start.get("work_reference") != record["work_reference"]
+                or saved_start.get("source_head") != args.source_head
+                or saved_start.get("implementation_mode") != "candidate"
+                or saved_start.get("execution_policy") != policy
+                or saved_start.get("trial") != binding
+                or saved_start.get("current_work") != trial_initial_work()
+                or saved_start.get("last_monotonic_ns") != 0
+                or not isinstance(saved_start.get("journal"), dict)
+                or saved_start["journal"].get("path") != str(journal_candidate)
+                or saved_start["journal"].get("event_count") != 0
+                or saved_start["journal"].get("device") != 0
+                or saved_start["journal"].get("inode") != 0
+                or saved_start.get("genesis_digest") != canonical_digest(
+                    {k: saved_start[k] for k in TRIAL_IDENTITY_KEYS}
+                    | {"store_id": saved_start["journal"]["store_id"]})
+                or saved_start.get("event_chain_digest")
+                != saved_start.get("genesis_digest")):
+            raise StateError(
+                "the retained trial start payload does not bind this trial start")
+        retained_state = saved_start
     trial_require_no_active_reservation(root=root)
     if index_path.exists():
         pointer = necessity_pointer(root)
@@ -8541,6 +8628,8 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     state["genesis_digest"] = canonical_digest({k: state[k] for k in TRIAL_IDENTITY_KEYS}
                                                | {"store_id": state["journal"]["store_id"]})
     state["event_chain_digest"] = state["genesis_digest"]
+    if retained_state is not None:
+        state = retained_state
     trial_projection(state)
     if len(necessity_bytes({"record_type": "delegated_write_trial_journal", "genesis": state})) \
             > NECESSITY_EVENT_MAX_BYTES:
@@ -8679,6 +8768,15 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 "trial execution is not registered in the execution control record")
         pending = entry["pending_operation"]
         resume_event = None
+        retained_payload = None
+        if pending is None and getattr(args, "event_id", None):
+            # The payload is fixed before its marker, so an append
+            # interrupted in that interval leaves the payload retained
+            # with no marker: the identical retry reuses the retained
+            # event below instead of generating a new one whose
+            # monotonic value could never match the retained bytes.
+            retained_payload = control_retained_pending_payload(
+                record_path, args.event_id)
         if pending is not None and pending["kind"] == "trial_start":
             raise StateError(
                 "the trial start is still pending; complete it by "
@@ -8942,6 +9040,22 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 raise StateError("accepted commit differs from the reviewed candidate")
         if resume_event is not None:
             event = resume_event
+        elif retained_payload is not None:
+            saved_event = cloud_json(retained_payload)
+            if (not isinstance(saved_event, dict)
+                    or necessity_bytes(saved_event) != retained_payload
+                    or saved_event.get("event_id") != args.event_id
+                    or saved_event.get("event_type") != args.event_type
+                    or saved_event.get("sequence")
+                    != state["journal"]["event_count"] + 1
+                    or saved_event.get("previous_event_digest")
+                    != state["event_chain_digest"]
+                    or saved_event.get("evidence") != evidence
+                    or saved_event.get("target_digest")
+                    != (getattr(args, "target_digest", "") or "")):
+                raise StateError(
+                    "a different payload is already fixed for this operation")
+            event = saved_event
         else:
             event = trial_new_event(state, args, args.event_type,
                                     getattr(args, "target_digest", "") or "", evidence)

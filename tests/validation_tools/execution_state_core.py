@@ -6316,6 +6316,189 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                          STATE_MODULE.current_boot_id())
         self.assertEqual(len(entry["environment_history"]), 1)
 
+    def test_trial_append_payload_retained_before_marker_is_reused(self):
+        # An append interrupted after its payload file is fixed but
+        # before the pending marker is recorded leaves the payload
+        # retained with no marker. The identical retry must validate
+        # and reuse the retained event — its monotonic value included —
+        # instead of generating a new event that can never match the
+        # retained bytes, and a retry carrying different content is
+        # refused against the retained payload without appending.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        original = STATE_MODULE.control_write_record
+
+        def interrupted(path, record):
+            raise STATE_MODULE.StateError("simulated interruption")
+
+        STATE_MODULE.control_write_record = interrupted
+        try:
+            with chdir(self.repo):
+                args = SimpleNamespace(
+                    state=state_path, run_id="trial-run-1", event_id="event-2",
+                    event_type="delegated_attempt_started",
+                    evidence_file=self.evidence_file(
+                        "event-2", {"attempt_id": "attempt-1"}),
+                    target_digest="", elapsed_seconds=0.0)
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.trial_operation(args, root=self.repo)
+        finally:
+            STATE_MODULE.control_write_record = original
+        with chdir(self.repo):
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+        payload_path = STATE_MODULE.control_pending_payload_path(
+            record_path, "event-2")
+        self.assertTrue(payload_path.is_file())
+        entry = record["executions"]["trial-run-1"]
+        self.assertIsNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 1)
+        retained = json.loads(payload_path.read_bytes())
+        refused = self.record_cli_event(
+            state_path, "delegated_attempt_started",
+            {"attempt_id": "attempt-2"}, "event-2", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different payload", refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(stored["journal"]["event_count"], 1)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(stored["journal"]["event_count"], 2)
+        self.assertEqual(stored["last_monotonic_ns"],
+                         retained["monotonic_ns"])
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 2)
+        self.assertIsNone(entry["pending_operation"])
+        self.assertFalse(payload_path.exists())
+
+    def test_trial_start_payload_retained_before_marker_is_reused(self):
+        # A start interrupted after its payload file is fixed but
+        # before the reservation marker is recorded leaves the payload
+        # retained with no execution entry. The identical retry must
+        # validate and reuse the saved genesis — its random store
+        # identity included — instead of generating a new start whose
+        # bytes can never match the retained payload.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        record = self.trial_record(source_head=self.git("rev-parse", "HEAD"))
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        self.register_control()
+        state_path = str(self.base / "trial.state")
+        arguments = SimpleNamespace(
+            state=state_path, run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        original = STATE_MODULE.control_write_record
+
+        def interrupted(path, record):
+            raise STATE_MODULE.StateError("simulated interruption")
+
+        STATE_MODULE.control_write_record = interrupted
+        try:
+            with chdir(self.repo):
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.trial_init(arguments, root=self.repo)
+        finally:
+            STATE_MODULE.control_write_record = original
+        with chdir(self.repo):
+            control_path, control_record = STATE_MODULE.control_read_record(
+                self.repo)
+        self.assertNotIn("trial-run-1", control_record["executions"])
+        payload_path = STATE_MODULE.control_pending_payload_path(
+            control_path, "trial-start:trial-run-1")
+        self.assertTrue(payload_path.is_file())
+        saved = json.loads(payload_path.read_bytes())
+        self.assertFalse(Path(state_path).exists())
+        self.assertFalse(Path(state_path + ".events.jsonl").exists())
+        with chdir(self.repo):
+            STATE_MODULE.trial_init(arguments, root=self.repo)
+        entry = self.read_control_entry()
+        self.assertEqual(entry["genesis_digest"], saved["genesis_digest"])
+        self.assertIsNotNone(entry["physical"])
+        self.assertIsNone(entry["pending_operation"])
+        self.assertFalse(payload_path.exists())
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.assertEqual(self.read_control_entry()["event_count"], 1)
+
+    def test_trial_pending_start_reuses_verified_records_directory(self):
+        # A start interrupted after creating the per-event record
+        # directory but before opening the journal leaves the empty
+        # directory behind with the start still pending: completing
+        # the pending start must validate and reuse that directory
+        # instead of failing on its existence. A directory that is
+        # not empty, or whose permissions are not the safe ones, is
+        # refused rather than adopted.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        record = self.trial_record(source_head=self.git("rev-parse", "HEAD"))
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        self.register_control()
+        state_path = str(self.base / "trial.state")
+        arguments = SimpleNamespace(
+            state=state_path, run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        journal_path = Path(state_path + ".events.jsonl")
+        real_open = os.open
+
+        def interrupted(path, flags, mode=0o777, *, dir_fd=None):
+            if Path(path) == journal_path and flags & os.O_EXCL:
+                raise STATE_MODULE.StateError("simulated interruption")
+            if dir_fd is not None:
+                return real_open(path, flags, mode, dir_fd=dir_fd)
+            return real_open(path, flags, mode)
+
+        with mock.patch.object(os, "open", interrupted):
+            with chdir(self.repo):
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.trial_init(arguments, root=self.repo)
+        records = journal_path.with_name(journal_path.name + ".records")
+        self.assertTrue(records.is_dir())
+        self.assertFalse(journal_path.exists())
+        self.assertFalse(Path(state_path).exists())
+        entry = self.read_control_entry()
+        self.assertEqual(entry["pending_operation"]["kind"], "trial_start")
+        stray = records / "stray.json"
+        stray.write_text("{}\n")
+        stray.chmod(0o600)
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+        stray.unlink()
+        records.chmod(0o755)
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+        records.chmod(0o700)
+        with chdir(self.repo):
+            STATE_MODULE.trial_init(arguments, root=self.repo)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["physical"])
+        self.assertIsNone(entry["pending_operation"])
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.assertEqual(self.read_control_entry()["event_count"], 1)
+
     def test_trial_start_interrupted_before_genesis_confirmation_recovers(self):
         # A start interrupted after the reservation and the files are
         # written but before the genesis confirmation leaves the
