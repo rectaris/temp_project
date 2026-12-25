@@ -1,11 +1,11 @@
 {
-  "schema_version": 1,
-  "policy_version": "necessity-1",
+  "schema_version": 2,
+  "policy_version": "necessity-2",
   "repeat_policy": "necessity",
   "execution_mode": "parent_direct",
   "owner_instruction": "旧回数制限は必要ないので新仕様で進めて良い。",
   "owner_source": "https://github.com/rectaris/temp_project/issues/18",
-  "controller_adoption_commit": "1a610d24855e5d9433ae405f570e4726548a37f7",
+  "controller_adoption_commit": "f9521fcbd965cdd62e0c1d1ec6f9645f5a80af2b",
   "safety": {
     "independent_review": true,
     "mandatory_validation": true,
@@ -19,5 +19,28 @@
     "docs/plan/active/449-connect-bounded-read-only-execution-evidence.md",
     ".agent-artifacts/issue18-resume-20261010-preserved/historical-artifact-availability.json"
   ],
-  "unknown_historical_consumption": true
+  "unknown_historical_consumption": true,
+  "write_delegation": {
+    "state": "trial",
+    "capability": "bounded_implementation",
+    "profiles": [
+      "fast_scoped_worker",
+      "scoped_worker"
+    ],
+    "tier": 1,
+    "risk_must_not_be": "high",
+    "ambiguity_must_not_be": "high",
+    "candidate_attempts": {
+      "initial": 1,
+      "correction": 1
+    },
+    "validation_route": "vps_handoff",
+    "parent_responsibilities": [
+      "independent_review",
+      "validation_acceptance",
+      "apply",
+      "commit",
+      "completion_record"
+    ]
+  }
 }
