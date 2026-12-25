@@ -1,0 +1,42 @@
+{
+  "acceptance": "\u89aa\u304c Git \u304b\u3089\u5c0e\u3044\u305f\u5019\u88dc\u306e\u5dee\u5206\u304c CHANGELOG.md \u306e\u300c\u672a\u30ea\u30ea\u30fc\u30b9\u300d\u306e\u7bc0\u3078\u306e\u8ffd\u8a18\u3060\u3051\u3067\u3042\u308a\u3001\u5b88\u308b\u3079\u304d\u6761\u4ef6\u3092\u6e80\u305f\u3057\u3001\u5fc5\u9808\u691c\u8a3c2\u4ef6\uff08tests/smoke.sh \u3068 scripts/lint-project-workflow.sh\uff09\u304c VPS \u306e\u53d7\u3051\u6e21\u3057\u3067\u5408\u683c\u3059\u308b\u3053\u3068",
+  "ambiguity": "low",
+  "backend": "codex",
+  "candidate_attempts": {
+    "correction": 1,
+    "initial": 1
+  },
+  "invariant": "\u300c\u672a\u30ea\u30ea\u30fc\u30b9\u300d\u306e\u7bc0\u306b PR #221 \u3068 PR #224 \u306e\u5909\u66f4\u304c\u65e2\u5b58\u306e\u66f8\u5f0f\u3067\u8a18\u9332\u3055\u308c\u3001\u305d\u308c\u4ee5\u5916\u306e\u7bc0\u304c\u5909\u308f\u3089\u306a\u3044\u3053\u3068",
+  "profile": "fast_scoped_worker",
+  "profile_config_digest": "sha256:0fe6116a6c67da8e0c768618af28ceef98332a49149a31ae9a739924d41992a0",
+  "risk": "low",
+  "source_head": "89cdb8e4940e388d6ac2b2a2985a4cb7a5ea2134",
+  "tier": 1,
+  "trial_approval_id": "trial-approval-issue225",
+  "validation": {
+    "authoritative": [
+      "tests/smoke.sh",
+      "scripts/lint-project-workflow.sh"
+    ],
+    "focused": [
+      "python3 scripts/check-copier-template.py"
+    ]
+  },
+  "validation_authority": {
+    "rule_id": "mandatory-validation-reachability-v1",
+    "scope": [
+      "scripts/lint-project-workflow.sh",
+      "tests/smoke.sh"
+    ],
+    "scope_digest": "sha256:b8d45099243a3cdd3c9d68561d73e77c1672cc01657c8dc81f2d9d3e1cec8498"
+  },
+  "validation_route": "vps_handoff",
+  "work_reference": {
+    "issue_number": 225,
+    "issue_url": "https://github.com/rectaris/temp_project/issues/225",
+    "type": "issue_trial"
+  },
+  "write_scope": [
+    "CHANGELOG.md"
+  ]
+}
