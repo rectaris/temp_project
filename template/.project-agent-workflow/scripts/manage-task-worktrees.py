@@ -1952,8 +1952,58 @@ def _trial_control_record_path(target: Path) -> Path | None:
             continue
         if isinstance(record, dict) and identity in (
                 record.get("clone_identities") or {}):
+            if not _trial_record_binds_current_origin(target, record, identity):
+                return None
             return candidate
     return None
+
+
+def _trial_record_binds_current_origin(target: Path, record: dict,
+                                       identity: str) -> bool:
+    """Whether the record plainly binds this clone under its current
+    origin.
+
+    Matching the clone identity alone is not enough: a clone whose
+    origin was repointed at another repository after registration
+    still carries the old record's clone identity, and the early
+    publication pass must not act on that record. When the clone has
+    an origin, the name it presents must equal the name the record
+    registered for this clone (and the record's own repository name
+    and host, when the record carries them); any mismatch, or an
+    origin in a form this check cannot parse, defers the decision to
+    the controller path. A clone with no origin presents nothing to
+    contradict the record, so the plain reading stands.
+    """
+    import re
+
+    url = git_text(target, "config", "--get", "remote.origin.url",
+                   check=False)
+    if not url:
+        return True
+    host = ""
+    remainder = ""
+    service = re.fullmatch(r"(?:https?|ssh|git)://(?:[^@/]+@)?([^/]+)/(.+)", url)
+    if service is not None:
+        host, remainder = service.group(1), service.group(2)
+    else:
+        scp_like = re.fullmatch(r"[^@/]+@([^:/]+):(.+)", url)
+        if scp_like is None:
+            return False
+        host, remainder = scp_like.group(1), scp_like.group(2)
+    full_name = remainder.removesuffix(".git").strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", full_name):
+        return False
+    expected = record.get("repository_full_name")
+    if expected is None:
+        # The record carries no registered repository name to judge
+        # the origin against, so nothing here plainly contradicts it.
+        return True
+    if full_name != expected:
+        return False
+    registered_host = record.get("repository_host")
+    if registered_host is not None and host.lower() != registered_host:
+        return False
+    return True
 
 
 def _trial_applies_to_publication(record_path: Path, accepted_commit: str) -> bool | None:

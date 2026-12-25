@@ -6922,9 +6922,24 @@ def control_read_record_file(path: Path) -> dict:
     executions = dict(history_executions)
     for key, value in body["executions"].items():
         if key in executions:
-            raise StateError(
-                "execution control record holds an execution in both "
-                "its body and its history")
+            # A body entry for an archived execution is the overlay
+            # that carries only the entry's environment position
+            # (physical identity and its change history): history
+            # units are never rewritten, so a boot change confirmed
+            # after the execution closed is preserved here instead.
+            # Anything beyond those two fields in the overlay is a
+            # disagreement with the archived entry, not an update.
+            archived = executions[key]
+            if any(value[field] != archived[field] for field in archived
+                   if field not in ("physical", "environment_history")):
+                raise StateError(
+                    "execution control record holds an execution in both "
+                    "its body and its history")
+            merged = dict(archived)
+            merged["physical"] = value["physical"]
+            merged["environment_history"] = value["environment_history"]
+            executions[key] = merged
+            continue
         executions[key] = value
     record["reservations"] = reservations
     record["executions"] = executions
@@ -7007,6 +7022,7 @@ def control_write_record(path: Path, record: dict) -> None:
     """
     control_validate_record(record)
     stem = path.with_suffix("")
+    environment_overlays: set[str] = set()
     if path.is_file():
         current_body = control_read_body(path)
         archived_reservations, archived_executions = control_read_history(
@@ -7024,9 +7040,18 @@ def control_write_record(path: Path, record: dict) -> None:
         for key, value in archived_executions.items():
             if key in record["executions"] \
                     and record["executions"][key] != value:
-                raise StateError(
-                    "the execution control record history disagrees "
-                    "with this operation")
+                differing = {
+                    field for field in value
+                    if record["executions"][key].get(field) != value[field]}
+                if differing - {"physical", "environment_history"}:
+                    raise StateError(
+                        "the execution control record history disagrees "
+                        "with this operation")
+                # Only the environment position moved: the archived
+                # entry stays as history wrote it, and the updated
+                # position is carried as the body's overlay for this
+                # execution (see the body construction below).
+                environment_overlays.add(key)
     else:
         if record["history"] != {"units": 0, "tip_digest": None}:
             raise StateError(
@@ -7059,9 +7084,22 @@ def control_write_record(path: Path, record: dict) -> None:
             raise StateError(
                 "an execution control history unit exceeds the size limit")
         control_require_directory(control_history_directory(stem))
-        atomic_write_private_bytes(
-            control_history_unit_path(stem, sequence), unit_bytes,
-            create_new=True)
+        unit_path = control_history_unit_path(stem, sequence)
+        if unit_path.is_file() and not unit_path.is_symlink():
+            # A previous attempt of this same operation created the
+            # unit and was interrupted before the body replacement
+            # that first references it: the body still holds the old
+            # history position, so the retry computes the identical
+            # unit for the identical sequence. Verify the retained
+            # unit is exactly that unit and reuse it; a different unit
+            # under the sequence this operation would claim is a stop.
+            if necessity_private_read(unit_path, CONTROL_RECORD_MAX_BYTES) \
+                    != unit_bytes:
+                raise StateError(
+                    "an execution control history unit already exists "
+                    "with different content for this sequence")
+        else:
+            atomic_write_private_bytes(unit_path, unit_bytes, create_new=True)
         history = {"units": sequence, "tip_digest": unit["unit_digest"]}
     body = dict(record)
     body["reservations"] = {
@@ -7069,7 +7107,8 @@ def control_write_record(path: Path, record: dict) -> None:
         if key not in archived_reservations and not value["closed"]}
     body["executions"] = {
         key: value for key, value in record["executions"].items()
-        if key not in archived_executions and not value["closed"]}
+        if (key not in archived_executions and not value["closed"])
+        or key in environment_overlays}
     body["history"] = history
     body["update_counter"] = record["update_counter"] + 1
     control_validate_record(body)
@@ -8129,7 +8168,8 @@ def trial_publish(path: Path, state: dict[str, Any]) -> None:
 
 def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = None,
                      confirm_environment: bool = False,
-                     pending_event_id: str | None = None) -> tuple[dict[str, Any], str]:
+                     pending_event_id: str | None = None,
+                     published_may_be_missing: bool = False) -> tuple[dict[str, Any], str]:
     trial_projection(stored)
     journal_path = Path(stored["journal"]["path"])
     if (str(journal_path) != str(path.with_name(path.name + ".events.jsonl").absolute())
@@ -8208,7 +8248,18 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
             raise StateError("trial journal changed while being read")
     finally:
         os.close(descriptor)
-    if necessity_private_read(path) != necessity_bytes(stored):
+    if published_may_be_missing and not path.exists() and not path.is_symlink():
+        # The pending-start completion replays the journal against
+        # its genesis before the published state exists: an
+        # interrupted start that wrote the journal header but never
+        # the state file is exactly the state this read must verify,
+        # and the caller recreates the file from the replayed state
+        # once this read has bound it. Any other missing-file read
+        # keeps the ordinary comparison below. The replay above has
+        # already refused any divergence between the stored genesis
+        # and the journal's retained prefix.
+        pass
+    elif necessity_private_read(path) != necessity_bytes(stored):
         raise StateError("trial projection changed while being read")
     if root is not None:
         control_confirm_trial_position(
@@ -8367,7 +8418,8 @@ def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: 
                 stored = cloud_json(necessity_private_read(path))
                 state, _evidence = trial_read_state(path, stored)
             else:
-                state, _evidence = trial_read_state(path, genesis)
+                state, _evidence = trial_read_state(
+                    path, genesis, published_may_be_missing=True)
                 atomic_write_private_bytes(
                     path, necessity_bytes(state), create_new=True)
         else:

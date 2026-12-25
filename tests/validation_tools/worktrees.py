@@ -3354,6 +3354,33 @@ class TaskPublicationTest(unittest.TestCase):
             with module._non_trial_publication_lock(self.repository, commit) as legacy:
                 self.assertFalse(legacy)
 
+    def test_non_trial_publication_lock_defers_when_origin_no_longer_matches(self) -> None:
+        # The early pass selects the control record by the clone's
+        # identity alone, so a clone whose origin was repointed at a
+        # different repository after registration would otherwise act
+        # on the old record and take the legacy path without the
+        # controller ever checking the origin. When the current
+        # origin no longer matches the name the record registered for
+        # this clone, the gate defers to the controller path; when it
+        # matches again, the plain reading stands.
+        module = WORKTREE_MODULE
+        commit = "a" * 40
+        with mock.patch("pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(self.home))):
+            record_path = self._write_control_record({})
+            value = json.loads(record_path.read_text(encoding="utf-8"))
+            value["repository_full_name"] = "example/reserve"
+            value["repository_host"] = "example.invalid"
+            record_path.write_text(json.dumps(value), encoding="utf-8")
+            git(self.repository, "remote", "set-url", "origin",
+                "https://example.invalid/other/repository.git")
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertFalse(legacy)
+            git(self.repository, "remote", "set-url", "origin",
+                "https://example.invalid/example/reserve.git")
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertTrue(legacy)
+
     def test_non_trial_publication_lock_defers_to_a_prepared_migration(self) -> None:
         # A migration between its preparation and its completion
         # holds the control record in transition: its reservations
