@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import importlib.util
+import inspect
 import os
 import json
 import shlex
@@ -2171,9 +2172,21 @@ def canonical_serial_publication(
                     accepted = []
                     for entry in reservations.values():
                         state_file = Path(entry["state_path"])
-                        trial_state, _evidence = controller.trial_read_state(
-                            state_file,
-                            controller.cloud_json(controller.necessity_private_read(state_file)))
+                        stored_state = controller.cloud_json(
+                            controller.necessity_private_read(state_file))
+                        if "root" in inspect.signature(
+                                controller.trial_read_state).parameters:
+                            # The redesigned controller confirms the
+                            # replayed position against the target
+                            # repository's control record; called
+                            # without the root, the read would carry
+                            # neither the former physical-identity
+                            # check nor the new confirmation.
+                            trial_state, _evidence = controller.trial_read_state(
+                                state_file, stored_state, root=target)
+                        else:
+                            trial_state, _evidence = controller.trial_read_state(
+                                state_file, stored_state)
                         if trial_state["current_work"]["accepted_commit"] == accepted_commit:
                             accepted.append(trial_state)
                     if len(accepted) > 1:

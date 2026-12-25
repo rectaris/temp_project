@@ -7465,7 +7465,7 @@ def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any]
             "trial execution is not registered in the execution control record")
     work = state["current_work"]
     reservations = work.get("trial_reservations") or {"initial": 0, "correction": 0}
-    closed = state["state"] in ("accepted", "rejected")
+    closed = trial_terminal(state)
     if (entry["approval_id"] != state["trial"]["approval_id"]
             or entry["state_path"] != str(path)
             or entry["journal_path"] != state["journal"]["path"]
@@ -7535,6 +7535,50 @@ def trial_read_registry(root: Path) -> dict[str, Any]:
     return {"schema_version": 1, "reservations": record["reservations"]}
 
 
+def trial_legacy_registry_path(root: Path) -> Path:
+    # Before the control record existed, the reservation registry sat
+    # beside the current-execution index under the index's
+    # repository-scoped name. The formal migration reads that file to
+    # carry its history into the control record; nothing else reads
+    # it, and no operation writes it any more.
+    index = necessity_index(root)
+    return index.with_name(index.stem + ".trial-reservations.json")
+
+
+def trial_read_legacy_registry(root: Path) -> dict[str, Any]:
+    path = trial_legacy_registry_path(root)
+    if not path.exists():
+        return {"schema_version": 1, "reservations": {}}
+    registry = cloud_exact(cloud_json(necessity_private_read(path)),
+                           {"schema_version", "reservations"},
+                           "delegated-write trial legacy registry")
+    if registry["schema_version"] != 1 or not isinstance(registry["reservations"], dict):
+        raise StateError("delegated-write trial legacy registry is unsupported")
+    for approval_id, entry in registry["reservations"].items():
+        if not ID_RE.fullmatch(approval_id):
+            raise StateError(
+                "delegated-write trial legacy registry holds an invalid approval identity")
+        cloud_exact(entry, TRIAL_REGISTRY_ENTRY_KEYS,
+                    "delegated-write trial legacy reservation")
+        if type(entry["closed"]) is not bool:
+            raise StateError(
+                "delegated-write trial legacy reservation closure must be boolean")
+    return registry
+
+
+def trial_terminal(state: dict[str, Any]) -> bool:
+    """Whether a trial state records a terminal outcome.
+
+    The state value itself only ever reads active or accepted, so a
+    rejection is read from the recorded attempt closure: acceptance
+    and a rejected closure are the two terminal outcomes.
+    """
+    if state["state"] == "accepted":
+        return True
+    closed = state["current_work"]["closed"]
+    return closed is not None and closed["evidence"]["outcome"] == "rejected"
+
+
 def trial_require_no_active_reservation(*, root: Path | None = None) -> None:
     root = repository_root() if root is None else root
     registry = trial_read_registry(root)
@@ -7572,6 +7616,9 @@ def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
 def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_path: str,
                            genesis_digest: str) -> None:
     path, record = control_read_record(root)
+    if run_id in record["executions"]:
+        raise StateError("trial run identity is already registered; "
+                         "execution records are never replaced")
     if approval_id in record["reservations"]:
         raise StateError("trial approval identity is already consumed; trial slots never reopen")
     if any(not entry["closed"] for entry in record["reservations"].values()):
@@ -7651,7 +7698,7 @@ def control_sync_execution(record: dict[str, Any], state: dict[str, Any]) -> dic
     entry["initial_reservations"] = reservations["initial"]
     entry["correction_reservations"] = reservations["correction"]
     entry["accepted_commit"] = work["accepted_commit"]
-    entry["closed"] = state["state"] in ("accepted", "rejected")
+    entry["closed"] = trial_terminal(state)
     return entry
 
 
@@ -7664,7 +7711,8 @@ def trial_publish(path: Path, state: dict[str, Any]) -> None:
 
 
 def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = None,
-                     confirm_environment: bool = False) -> tuple[dict[str, Any], str]:
+                     confirm_environment: bool = False,
+                     pending_event_id: str | None = None) -> tuple[dict[str, Any], str]:
     trial_projection(stored)
     journal_path = Path(stored["journal"]["path"])
     if (str(journal_path) != str(path.with_name(path.name + ".events.jsonl").absolute())
@@ -7697,6 +7745,7 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
             reject_symlink_ancestors(record_directory, include_target=True)
             if not record_directory.is_dir() or stat.S_IMODE(record_directory.stat().st_mode) != 0o700:
                 raise StateError("trial event identity directory is unsafe")
+            record_keys: set[str] = set()
             while True:
                 raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
                 if not raw:
@@ -7709,13 +7758,34 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
                 key = digest(event.get("event_id", "")).removeprefix("sha256:") + ".json"
                 if necessity_private_read(record_directory / key, NECESSITY_EVENT_MAX_BYTES) != raw:
                     raise StateError("trial event identity was replayed or replaced")
+                record_keys.add(key)
                 trial_fold(state, event)
                 if state["journal"]["event_count"] == published:
                     prefix = json.loads(json.dumps(state))
             if prefix != stored:
                 raise StateError("trial projection diverged from its retained journal prefix")
-            if sum(1 for _ in record_directory.iterdir()) != state["journal"]["event_count"]:
-                raise StateError("unpublished trial event reservation remains held")
+            extras = {item.name for item in record_directory.iterdir()} - record_keys
+            if extras:
+                # An append interrupted after creating its per-event
+                # record file but before writing the journal line
+                # leaves exactly that one file ahead of the journal.
+                # Only the recovery replay may pass it, and only for
+                # the operation the control record specifically
+                # recorded as pending: the file must be that event,
+                # canonical, and fold cleanly onto the replayed tip.
+                # Ordinary reads keep refusing every extra file.
+                pending_key = None if pending_event_id is None else (
+                    digest(pending_event_id).removeprefix("sha256:") + ".json")
+                if pending_key is None or extras != {pending_key}:
+                    raise StateError("unpublished trial event reservation remains held")
+                pending_raw = necessity_private_read(
+                    record_directory / pending_key, NECESSITY_EVENT_MAX_BYTES)
+                pending_event = cloud_json(pending_raw)
+                if (not isinstance(pending_event, dict)
+                        or necessity_bytes(pending_event) != pending_raw
+                        or pending_event.get("event_id") != pending_event_id):
+                    raise StateError("unpublished trial event reservation remains held")
+                trial_fold(json.loads(json.dumps(state)), pending_event)
         after = os.fstat(descriptor)
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise StateError("trial journal changed while being read")
@@ -8035,8 +8105,11 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             # A previous append was interrupted between fixing the
             # operation in the control record and confirming it. The
             # confirmed read refuses that lag by design, so resolve the
-            # pending operation against the layer 1 replay first.
-            state, _evidence = trial_read_state(path, stored)
+            # pending operation against the layer 1 replay first. The
+            # replay may carry the pending operation's own record
+            # file, created before the journal line it never reached.
+            state, _evidence = trial_read_state(
+                path, stored, pending_event_id=pending["operation_id"])
         if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
             raise StateError("trial state belongs to a different repository")
         if args.run_id != state["run_id"]:
@@ -8075,8 +8148,13 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                         resume_event = candidate_event
                 entry["pending_operation"] = None
                 control_write_record(record_path, record)
-                state, _evidence = trial_read_state(path, stored, root=root,
-                                                    confirm_environment=True)
+                # The pending operation's record file still sits ahead
+                # of the journal until the resumed append below lands
+                # it, so the confirmed re-read permits that one file
+                # for the operation being resolved here.
+                state, _evidence = trial_read_state(
+                    path, stored, root=root, confirm_environment=True,
+                    pending_event_id=pending["operation_id"])
             else:
                 raise StateError(
                     "trial control record holds an unresolved interrupted operation")
@@ -8432,10 +8510,13 @@ def migrate_restore_candidate(root: Path, state: dict[str, Any], worktree: Path,
 
     The clone-side registration and index survive a VM replacement;
     only the working directory is gone. Restoration recreates the
-    directory and its .git file from the registration, restores the
-    HEAD files, and re-applies the saved candidate diff into the
-    index. Verification compares the worktree HEAD and the staged
-    diff against the candidate the trial recorded.
+    directory and its .git file from the registration and rebuilds
+    the working files: from the retained index when it survives,
+    because it already carries the candidate staged and applying
+    the saved candidate diff on top of it would fail; otherwise
+    from the HEAD files with the saved candidate diff applied into
+    a fresh index. Verification compares the worktree HEAD and the
+    staged diff against the candidate the trial recorded.
     """
     candidate = state["current_work"]["candidate"]
     if candidate is None:
@@ -8464,16 +8545,25 @@ def migrate_restore_candidate(root: Path, state: dict[str, Any], worktree: Path,
             raise StateError("saved candidate diff differs from the recorded candidate")
         worktree.mkdir(parents=True)
         (worktree / ".git").write_text(f"gitdir: {admin}\n")
-        git_output(worktree, "restore", "--source=HEAD", "--worktree", "--", ".")
-        with tempfile.NamedTemporaryFile(
-                dir="/tmp", prefix="migration-candidate-", suffix=".diff",
-                delete=False) as handle:
-            handle.write(diff_bytes)
-            temporary = Path(handle.name)
-        try:
-            git_output(worktree, "apply", "--index", str(temporary))
-        finally:
-            temporary.unlink(missing_ok=True)
+        if (admin / "index").is_file():
+            git_output(worktree, "checkout-index", "-f", "-a")
+        else:
+            # Rebuild the index from HEAD and materialise its files;
+            # the refresh records their stat information, without
+            # which applying into the index refuses files it cannot
+            # yet trust as matching.
+            git_output(worktree, "read-tree", "HEAD")
+            git_output(worktree, "checkout-index", "-f", "-a")
+            git_output(worktree, "update-index", "--refresh")
+            with tempfile.NamedTemporaryFile(
+                    dir="/tmp", prefix="migration-candidate-", suffix=".diff",
+                    delete=False) as handle:
+                handle.write(diff_bytes)
+                temporary = Path(handle.name)
+            try:
+                git_output(worktree, "apply", "--index", str(temporary))
+            finally:
+                temporary.unlink(missing_ok=True)
         restored = True
     head = git_output(worktree, "rev-parse", "HEAD").decode().strip()
     if head != state["source_head"]:
@@ -8524,6 +8614,29 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
         raise StateError("migration target must be an unclosed trial")
     if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
         raise StateError("trial state belongs to a different repository")
+    # The legacy reservation registry beside the current-execution
+    # index is the only record of approvals consumed before the
+    # control record existed. Its entry for the migration target must
+    # bind this trial, and every other entry must be closed: an
+    # unclosed one is another trial still in force, whose consumption
+    # migration cannot adopt or drop.
+    legacy = trial_read_legacy_registry(root)
+    legacy_target = legacy["reservations"].get(state["trial"]["approval_id"])
+    if legacy_target is not None and (
+            legacy_target["run_id"] != args.run_id
+            or legacy_target["state_path"] != str(path)
+            or legacy_target["genesis_digest"] != state["genesis_digest"]
+            or legacy_target["closed"]):
+        raise StateError(
+            "the legacy reservation registry does not bind the migration target")
+    legacy_history = {
+        approval_id: entry for approval_id, entry
+        in legacy["reservations"].items()
+        if approval_id != state["trial"]["approval_id"]}
+    if any(not entry["closed"] for entry in legacy_history.values()):
+        raise StateError(
+            "the legacy reservation registry holds another unclosed trial; "
+            "migration cannot adopt its unknown consumption")
     host = args.repository_host.lower()
     full_name = args.repository_full_name
     if not REPOSITORY_FULL_NAME_RE.fullmatch(full_name):
@@ -8632,6 +8745,75 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
             control_validate_record(record)
             atomic_write_private_bytes(
                 record_file, necessity_bytes(record), create_new=True)
+        # Carry the legacy registry's closed history into the control
+        # record before the migration completes: each consumed
+        # approval keeps its reservation, and each closed trial keeps
+        # a confirmed execution entry fixed by replaying its journal,
+        # so its history stays readable and its approval stays
+        # consumed. A history entry whose state is missing, does not
+        # replay, or records no terminal outcome stops the migration
+        # instead of being silently dropped.
+        for approval_id, legacy_entry in legacy_history.items():
+            existing_reservation = record["reservations"].get(approval_id)
+            if existing_reservation is not None:
+                if existing_reservation != legacy_entry:
+                    raise StateError(
+                        "the control record already holds a different "
+                        "reservation for a legacy approval")
+                continue
+            if legacy_entry["run_id"] in record["executions"]:
+                raise StateError(
+                    "the control record already holds a different "
+                    "execution for a legacy run identity")
+            history_path = necessity_private_destination(
+                legacy_entry["state_path"], "legacy trial state")
+            history_stored = cloud_json(necessity_private_read(history_path))
+            if not isinstance(history_stored, dict) \
+                    or history_stored.get("schema_version") != TRIAL_SCHEMA_VERSION:
+                raise StateError(
+                    "legacy trial history requires a schema 9 trial state")
+            history_state, _evidence = trial_read_state(
+                history_path, history_stored)
+            history_work = history_state["current_work"]
+            if (history_state["run_id"] != legacy_entry["run_id"]
+                    or history_state["genesis_digest"]
+                    != legacy_entry["genesis_digest"]
+                    or history_state["trial"]["approval_id"] != approval_id):
+                raise StateError(
+                    "legacy trial history does not bind its registry entry")
+            if not trial_terminal(history_state):
+                raise StateError(
+                    "legacy trial history is closed in the registry but "
+                    "its state records no terminal outcome")
+            history_journal = Path(history_state["journal"]["path"])
+            with open(history_journal, "rb") as handle:
+                history_header_raw = handle.readline(
+                    NECESSITY_EVENT_MAX_BYTES + 1)
+            history_info = os.stat(history_journal)
+            history_counts = history_work.get("trial_reservations") or {
+                "initial": 0, "correction": 0}
+            record["executions"][legacy_entry["run_id"]] = {
+                "schema_version": TRIAL_SCHEMA_VERSION,
+                "approval_id": approval_id,
+                "state_path": legacy_entry["state_path"],
+                "journal_path": str(history_journal),
+                "genesis_digest": history_state["genesis_digest"],
+                "genesis_header_digest": digest(history_header_raw),
+                "event_count": history_state["journal"]["event_count"],
+                "event_chain_digest": history_state["event_chain_digest"],
+                "initial_reservations": history_counts["initial"],
+                "correction_reservations": history_counts["correction"],
+                "closed": True,
+                "accepted_commit": history_work["accepted_commit"],
+                "physical": {
+                    "boot_id": current_boot_id(),
+                    "device": history_info.st_dev,
+                    "inode": history_info.st_ino,
+                },
+                "pending_operation": None,
+                "environment_history": [],
+            }
+            record["reservations"][approval_id] = dict(legacy_entry)
         repaired = {item["path"] for item in migration["permission_repairs"]}
         for folder in (path.parent, path.parent / "evidence"):
             if not folder.exists() or str(folder) in repaired:
