@@ -1365,6 +1365,31 @@ for line in sys.stdin:
         refused = self.prepare_trial(trial, state_path, other, session_digest)
         self.assertNotEqual(0, refused.returncode)
 
+    def test_trial_prepare_refuses_candidate_worktree_diff_driver(self):
+        trial, state_path, worktree, _ = self.trial_fixture()
+        marker = trial.base / "diff-driver-executed"
+        driver = trial.base / "diff-driver.sh"
+        driver.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        driver.chmod(0o755)
+        self.command(["git", "config", "diff.evil.command", str(driver)], trial.repo)
+        (worktree / ".gitattributes").write_text("product/example.py diff=evil\n")
+        refused = self.prepare_trial(
+            trial, state_path, worktree, self.execution.digest("trial-driver-session"))
+        self.assertNotEqual(0, refused.returncode)
+        self.assertFalse(marker.exists())
+
+    def test_trial_prepare_refuses_state_from_a_different_repository(self):
+        trial, state_path, worktree, _ = self.trial_fixture()
+        copied = trial.base / "copied-repo"
+        shutil.copytree(trial.repo, copied)
+        refused = self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "prepare-native-review",
+             "--plan-execution-state", state_path, "--orchestration-run-id", "trial-run-1",
+             "--reviewer-session-digest", self.execution.digest("trial-copy-session"),
+             "--candidate-worktree", str(worktree)],
+            copied, check=False)
+        self.assertNotEqual(0, refused.returncode)
+
     def test_trial_dispatch_and_collect_admit_parent_review(self):
         trial, state_path, worktree, candidate_digest = self.trial_fixture()
         inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py",

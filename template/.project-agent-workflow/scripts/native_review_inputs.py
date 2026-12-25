@@ -396,6 +396,13 @@ def _trial_current_inputs(controller: ModuleType, root: Path, path: Path, run_id
                 or stored.get("run_id") != run_id):
             raise PreparationError("preparation requires the named delegated-write trial execution")
         state, _evidence = controller.trial_read_state(path, stored)
+        # Mirror trial_operation's unconditional repository check: the
+        # published-policy branch below runs only when the policy values
+        # differ and compares the two policy records with each other, so
+        # a foreign trial whose policy values happen to match would
+        # otherwise pass with no repository comparison at all.
+        if state["execution_policy"]["repository_digest"] != controller.necessity_common_identity(root):
+            raise PreparationError("trial state belongs to a different repository")
         if state["execution_policy"]["value"] != policy["value"]:
             # Mirror the schema 8 history split: the bound policy may
             # predate the current one only by the admitted step the
@@ -1113,6 +1120,12 @@ def _prepare_trial(controller: ModuleType, state: dict[str, Any], target: str,
     except controller.StateError as exc:
         raise PreparationError("trial acceptance record is not admitted") from exc
     worktree = Path(candidate_worktree).absolute()
+    # The diff below runs in the named worktree, whose own working-tree
+    # attributes select its diff and filter drivers; the root-scoped
+    # checks in current_inputs read the controller checkout's attributes
+    # and cannot see a candidate-only .gitattributes. Verify the
+    # worktree's own Git execution settings before any diff runs there.
+    refuse_git_effects(controller, worktree, scope)
     runtime = shared_module(scripts_directory(), "process_runtime.py",
                             "project_workflow_trial_diff_runtime")
     environment = controller.sanitized_git_environment()
