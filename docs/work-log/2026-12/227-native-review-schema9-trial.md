@@ -2,7 +2,7 @@
 
 - Issue: [#227](https://github.com/rectaris/temp_project/issues/227)
 - 完了日: 2026-12-25
-- 結果: 完了（PR はこの記録の後に作成する。マージは別の流れで行う）
+- 結果: 完了（[PR #228](https://github.com/rectaris/temp_project/pull/228) を作成した。マージは別の流れで行う）
 
 ## 背景
 
