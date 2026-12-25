@@ -100,6 +100,8 @@ def _native_review(args: argparse.Namespace) -> int:
                 read_guidance=args.read_guidance,
                 diagnosis_observations=args.diagnosis_observations,
                 diagnosis_observations_digest=args.diagnosis_observations_digest,
+                reviewer_session_digest=args.reviewer_session_digest,
+                candidate_worktree=args.candidate_worktree,
             )
             sys.stdout.buffer.write(request.encode("utf-8"))
             return 0
@@ -140,11 +142,14 @@ def _build_parser() -> argparse.ArgumentParser:
         native.add_argument("--previous-inputs")
         native.add_argument("--diagnosis-observations")
         native.add_argument("--diagnosis-observations-digest")
+        native.add_argument("--reviewer-session-digest")
+        native.add_argument("--candidate-worktree")
         if name == "prepare-native-review":
             native.add_argument("--format", choices=("text", "json"), default="text")
             native.add_argument("--diff-locations", action="store_true")
             native.add_argument("--review-locations", action="store_true")
         if name == "dispatch-native-review":
+            native.add_argument("--trial-candidate-worktree")
             native.add_argument("--native-run-id", required=True)
             native.add_argument("--evidence-directory", required=True)
             native.add_argument("--native-executable")

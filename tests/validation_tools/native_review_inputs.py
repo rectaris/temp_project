@@ -25,6 +25,82 @@ from unittest.mock import patch
 from .support import ROOT, load_module
 
 
+TRIAL_APP_SERVER_PEER = r'''
+import json
+import sys
+
+def emit(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialized":
+        continue
+    if method == "initialize":
+        result = {}
+    elif method == "config/read":
+        result = {"config": {"model_provider": "openai",
+                  "chatgpt_base_url": "https://chatgpt.com/backend-api/", "model_providers": {}}}
+    elif method == "thread/start":
+        parameters = request["params"]
+        if parameters.get("ephemeral") is not False or parameters.get("sandbox") != "read-only":
+            raise RuntimeError("The trial fixture only creates one persistent read-only thread")
+        result = {"modelProvider": "openai", "model": parameters["model"],
+                  "thread": {"id": "trial-dispatch-offline-session",
+                             "modelProvider": "openai", "ephemeral": False,
+                             "path": None, "turns": []}}
+    elif method == "account/read":
+        if request["params"].get("refreshToken") is not False:
+            raise RuntimeError("The fixture never refreshes authentication")
+        result = {"account": {"type": "chatgpt", "id": "PRIVATE_ACCOUNT_BODY_A"},
+                  "requiresOpenaiAuth": True}
+    else:
+        raise RuntimeError("unexpected method " + method)
+    emit({"id": request["id"], "result": result})
+'''
+
+TRIAL_EXEC_PEER = r'''
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+SESSION = "__SESSION__"
+root = Path.cwd()
+request = sys.stdin.read()
+hook = root / ".codex/hooks/agent_log_event.py"
+
+def run_hook(event, payload):
+    subprocess.run([sys.executable, str(hook), "--event", event],
+                   input=json.dumps(payload), text=True, cwd=root,
+                   env=dict(os.environ), check=True, capture_output=True)
+
+run_hook("UserPromptSubmit", {"prompt": request, "session_id": SESSION})
+run_hook("PreToolUse", {"session_id": SESSION, "tool_name": "read_file",
+                        "tool_input": {"path": "product/example.py"}})
+rollout = root / ".agent-artifacts/trial-rollout.jsonl"
+rollout.parent.mkdir(mode=0o700, exist_ok=True)
+lines = [
+    {"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+     "payload": {"id": SESSION, "cwd": str(root), "model_provider": "openai",
+                 "cli_version": "fixture"}},
+    {"timestamp": "2026-01-01T00:00:01Z", "type": "response_item",
+     "payload": {"type": "message", "role": "user",
+                 "content": [{"type": "input_text", "text": request}]}},
+    {"timestamp": "2026-01-01T00:00:02Z", "type": "response_item",
+     "payload": {"type": "message", "role": "assistant",
+                 "content": [{"type": "output_text",
+                              "text": "REVIEW-VERDICT: none\nNo findings."}]}},
+]
+rollout.write_text("".join(json.dumps(line) + "\n" for line in lines))
+run_hook("Stop", {"session_id": SESSION, "transcript_path": str(rollout)})
+print("{}")
+'''
+
+
 class NativeReviewInputsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1132,6 +1208,230 @@ for line in sys.stdin:
                 self.assertEqual(self.snapshot(fixture), before)
                 self.assertNotIn("PRIVATE_PRODUCT_BODY_SENTINEL", result)
                 self.admit_through_existing_consumers(fixture, result, generated=generated)
+
+    # -- Delegated-write trial (schema 9) review path ---------------------
+
+    @staticmethod
+    def run_trial_cleanups(trial):
+        while trial._cleanups:
+            function, args, kwargs = trial._cleanups.pop()
+            function(*args, **kwargs)
+
+    def trial_fixture(self, *, with_candidate=True):
+        """One schema 9 trial with a received candidate in a real worktree."""
+        trial = self.execution.DelegatedWriteTrialTest(methodName="run")
+        trial.setUp()
+        self.addCleanup(self.run_trial_cleanups, trial)
+        trial.install_control()
+        control = trial.commit_all("control")
+        trial.write_policy(trial.policy_v2(control))
+        trial.commit_all("policy v2")
+        reviewer = trial.repo / ".codex/agents/change_reviewer.toml"
+        reviewer.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / ".codex/agents/change_reviewer.toml", reviewer)
+        head = trial.commit_all("reviewer profile")
+        record = trial.trial_record(source_head=head)
+        record_path = trial.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = trial.commit_all("acceptance record")
+        prefix = trial.repo / "scripts"
+        for name in ("native_review_inputs.py", "native_review_execution.py",
+                     "process_runtime.py", "parent_authority.py"):
+            destination = prefix / "project_workflow" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "scripts/project_workflow" / name, destination)
+        self.install_runner_standin(prefix / "run-sandboxed-plan-worker.py")
+        state_path = str(trial.base / "trial.state")
+        trial.cli("trial-init", state_path, "--run-id", "trial-run-1",
+                  "--execution-policy", "docs/agent/delegation-policy.json",
+                  "--execution-policy-commit", head,
+                  "--acceptance-record", "docs/agent/delegated-write-trials/999-fixture.json",
+                  "--acceptance-publication-commit", head, "--source-head", head)
+        worktree = trial.base / "candidate-worktree"
+        candidate_digest = None
+        if with_candidate:
+            self.command(["git", "worktree", "add", str(worktree), head], trial.repo)
+            product = worktree / "product/example.py"
+            product.parent.mkdir(parents=True)
+            product.write_text("VALUE = 2\n")
+            self.command(["git", "add", "product/example.py"], worktree)
+            diff = subprocess.run(
+                ["git", "diff", "--binary", "--full-index", head, "--", "product/example.py"],
+                cwd=worktree, check=True, capture_output=True).stdout
+            candidate_digest = self.execution.digest(diff)
+            serial = 0
+
+            def record_event(kind, evidence):
+                nonlocal serial
+                serial += 1
+                return trial.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                                 "--event-id", f"event-{serial}", "--event-type", kind,
+                                 "--evidence-file",
+                                 trial.evidence_file(f"evidence-{serial}", evidence))
+
+            record_event("delegated_attempt_reserved",
+                         {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+            record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+            record_event("delegated_worker_finished",
+                         {"attempt_id": "attempt-1",
+                          "completion_digest": self.execution.digest("completion")})
+            record_event("candidate_received",
+                         {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                          "diff_digest": candidate_digest,
+                          "result_state_digest": self.execution.digest("result")})
+        return trial, state_path, worktree, candidate_digest
+
+    def prepare_trial(self, trial, state_path, worktree, session_digest, *extra, check=False):
+        return self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "prepare-native-review",
+             "--plan-execution-state", state_path, "--orchestration-run-id", "trial-run-1",
+             "--reviewer-session-digest", session_digest,
+             "--candidate-worktree", str(worktree), *extra],
+            trial.repo, check=check)
+
+    def test_trial_prepare_packet_reaches_hook_and_trial_record(self):
+        trial, state_path, worktree, candidate_digest = self.trial_fixture()
+        session = "trial-prepare-offline-session"
+        session_digest = self.execution.digest(session)
+        result = self.prepare_trial(trial, state_path, worktree, session_digest)
+        self.assertEqual(0, result.returncode, result.stderr)
+        prompt = result.stdout
+        self.assertIn("Invariant: one bounded invariant", prompt)
+        packet = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(packet, {"run_id": "trial-run-1", "approval_id": "trial-approval-1",
+                                  "attempt_id": "attempt-1",
+                                  "candidate_diff_digest": candidate_digest,
+                                  "reviewer_session_digest": session_digest})
+        hook = ROOT / ".codex/hooks/agent_log_event.py"
+        run_id = "trial-prepare-hook"
+        self.command([sys.executable, hook, "--event", "UserPromptSubmit"], trial.repo,
+                     input=json.dumps({"prompt": prompt, "session_id": session}),
+                     env={**os.environ, "CODEX_AGENT_LOG_RUN_ID": run_id,
+                          "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": os.devnull})
+        events = trial.repo / ".agent-logs" / run_id / "raw/events.jsonl"
+        records = [json.loads(line) for line in events.read_text().splitlines()]
+        starts = [row for row in records if row["event"] == "ReviewPacketStart"]
+        self.assertEqual(1, len(starts))
+        packet_digest = self.execution.canonical_digest(packet)
+        self.assertEqual(packet_digest, starts[0]["payload"]["review_packet_digest"])
+        self.assertEqual(0, starts[0]["payload"]["inherited_turns"])
+        helper = self.execution.PlanExecutionStateTest(methodName="run")
+        helper.repo = trial.repo
+        manifest = helper.resource_manifest(run_id, session=session,
+                                            review_packet_digest=packet_digest,
+                                            hook_events=events.read_bytes())
+        resources = json.loads(manifest.read_text())["resource_observations"]
+        receipt = {"schema_version": 1, **packet, "packet_digest": packet_digest,
+                   "inheritance_evidence_digest": resources["evidence_digests"]["codex_hooks"],
+                   "inherited_turns": 0}
+        evidence = {"receipt_digest": self.execution.canonical_digest(receipt),
+                    "manifest_digest":
+                        self.execution.STATE_MODULE.review_route_manifest_digest(manifest),
+                    "finding_severities": []}
+        trial.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                  "--event-id", "event-review", "--event-type", "parent_review",
+                  "--evidence-file", trial.evidence_file("evidence-review", evidence),
+                  "--review-receipt", trial.evidence_file("trial-review-receipt", receipt),
+                  "--review-resource-manifest", str(manifest))
+        stored = json.loads(Path(state_path).read_text())
+        self.assertIsNotNone(stored["current_work"]["review"])
+        # A second preparation is refused once the review is recorded.
+        refused = self.prepare_trial(trial, state_path, worktree, session_digest)
+        self.assertNotEqual(0, refused.returncode)
+
+    def test_trial_prepare_refuses_missing_candidate_and_foreign_inputs(self):
+        session_digest = self.execution.digest("trial-refusal-offline-session")
+        trial, state_path, worktree, _ = self.trial_fixture(with_candidate=False)
+        refused = self.prepare_trial(trial, state_path, worktree, session_digest)
+        self.assertNotEqual(0, refused.returncode)
+        trial, state_path, worktree, _ = self.trial_fixture()
+        malformed = self.prepare_trial(trial, state_path, worktree, "sha256:not-hex")
+        self.assertNotEqual(0, malformed.returncode)
+        foreign = trial.evidence_file("foreign-evidence", {"note": "not trial evidence"})
+        refused = self.prepare_trial(trial, state_path, worktree, session_digest,
+                                     "--before-evidence", foreign)
+        self.assertNotEqual(0, refused.returncode)
+        head = self.command(["git", "rev-parse", "HEAD"], trial.repo).stdout.strip()
+        other = trial.base / "other-worktree"
+        self.command(["git", "worktree", "add", str(other), head], trial.repo)
+        refused = self.prepare_trial(trial, state_path, other, session_digest)
+        self.assertNotEqual(0, refused.returncode)
+
+    def test_trial_dispatch_and_collect_admit_parent_review(self):
+        trial, state_path, worktree, candidate_digest = self.trial_fixture()
+        inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py",
+                                "native_trial_fixture_inventory")
+        for relative in inventory.SOURCE_REQUIRED:
+            if relative == "docs/agent/delegation-policy.json":
+                continue  # The fixture's own adopted policy is already in place.
+            if relative.startswith(("scripts/", "docs/agent/")):
+                destination = trial.repo / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+        for relative in ("scripts/check-external-service-policy.py",
+                         "template/.project-agent-workflow/scripts/check-external-service-policy.py",
+                         "docs/agent/external-services.yaml",
+                         ".codex/hooks/agent_log_event.py",
+                         "template/.project-agent-workflow/scripts/import-codex-transcript.py"):
+            destination = trial.repo / ("scripts/import-codex-transcript.py"
+                                        if relative.endswith("import-codex-transcript.py") else relative)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        session = "trial-dispatch-offline-session"
+        (trial.repo / "trial-app-server.py").write_text(TRIAL_APP_SERVER_PEER)
+        (trial.repo / "trial-exec.py").write_text(
+            TRIAL_EXEC_PEER.replace("__SESSION__", session))
+        python = shlex.quote(str(Path(sys.executable).resolve()))
+        for entry, script in (("app-server", "trial-app-server.py"), ("exec", "trial-exec.py")):
+            target = shlex.quote(str(trial.repo / script))
+            (trial.repo / entry).write_text(f'exec {python} -I -S -B {target} "$@"\n')
+        selected = shutil.which("bash", path=os.defpath)
+        if selected is None:
+            self.skipTest("The offline native CLI fixture requires an existing Bash ELF")
+        binary = Path(selected).resolve()
+        with binary.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                self.skipTest("The native executable boundary requires an existing ELF")
+            stream.seek(0)
+            binary_digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        account = trial.base / "synthetic-trial-account"
+        account.mkdir(mode=0o700)
+        environment = dict(os.environ)
+        environment.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, CODEX_HOME=str(account))
+        destination = trial.base / "synthetic-trial-effect"
+        result = self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "dispatch-native-review",
+             "--purpose", "review", "--plan-execution-state", state_path,
+             "--orchestration-run-id", "trial-run-1", "--native-run-id", "trial-native-run",
+             "--native-executable", binary, "--native-executable-digest", binary_digest,
+             "--native-account-home", account, "--evidence-directory", destination,
+             "--provider-configured", "--task-authorized",
+             "--trial-candidate-worktree", str(worktree)],
+            trial.repo, env=environment, check=False, timeout=60)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        process = json.loads((destination / "process.json").read_text())
+        self.assertEqual("completed", process["outcome"])
+        self.assertEqual(session, process["trial"]["reviewer_session_id"])
+        self.assertEqual(candidate_digest, process["trial"]["candidate_diff_digest"])
+        collected = self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "collect-native-review",
+             "--evidence-directory", destination, "--event-id", "event-review"],
+            trial.repo, check=False, timeout=60)
+        self.assertEqual(0, collected.returncode, collected.stdout + collected.stderr)
+        summary = json.loads(collected.stdout)
+        self.assertFalse(summary["receipt_admitted"])
+        receipt = json.loads((destination / "receipt.json").read_text())
+        self.assertEqual(1, receipt["schema_version"])
+        self.assertEqual(self.execution.digest(session), receipt["reviewer_session_digest"])
+        command = summary["parent_command"]
+        completed = subprocess.run(command, cwd=trial.repo, capture_output=True, text=True,
+                                   env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                                        "PYTHONPYCACHEPREFIX": os.devnull})
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertIsNotNone(stored["current_work"]["review"])
+        self.assertEqual([], stored["current_work"]["review"]["evidence"]["finding_severities"])
 
     def test_missing_registry_lock_is_refused_not_recreated(self):
         fixture, runner, _ = self.fixture()
