@@ -712,6 +712,30 @@ for line in sys.stdin:
                         with self.assertRaises(module.ExecutionError):
                             module.process_environment("no-account-switch", str(Path(existing) / "other"))
 
+    def test_native_environment_forwards_only_the_standard_proxy_settings(self):
+        proxy_values = {"http_proxy": "http://proxy-user:proxy-secret@proxy.example:3128",
+                        "https_proxy": "http://proxy-user:proxy-secret@proxy.example:3128",
+                        "all_proxy": "http://proxy.example:3128",
+                        "HTTP_PROXY": "http://proxy.example:3128",
+                        "HTTPS_PROXY": "http://proxy.example:3128",
+                        "ALL_PROXY": "http://proxy.example:3128",
+                        "no_proxy": "localhost,127.0.0.1",
+                        "NO_PROXY": "localhost,127.0.0.1"}
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                module = self.effect_module(generated)
+                with patch.dict(os.environ, {**proxy_values, "ALL_PROXY": "",
+                                             "UNRELATED_PRIVATE_ENV": "PRIVATE_ENV_SENTINEL"}, clear=True):
+                    child = module.process_environment("proxy-forwarding")
+                    for name, value in proxy_values.items():
+                        if name != "ALL_PROXY":
+                            self.assertEqual(child[name], value)
+                    self.assertNotIn("ALL_PROXY", child)
+                    self.assertNotIn("UNRELATED_PRIVATE_ENV", child)
+                with patch.dict(os.environ, {}, clear=True):
+                    child = module.process_environment("no-proxy-settings")
+                    self.assertTrue(set(proxy_values).isdisjoint(child))
+
     def test_native_descriptor_executes_authorized_image_despite_path_shadow_and_rejects_wrong_digest(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "native_runtime_reader")
         binary = Path(sys.executable).resolve()
