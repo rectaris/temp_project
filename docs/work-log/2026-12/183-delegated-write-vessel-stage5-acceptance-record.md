@@ -1,7 +1,7 @@
 # 書き込み委任の受け皿 段階5: 最初の試行の受け入れ記録の用意
 
 - Issue: [#183](https://github.com/rectaris/temp_project/issues/183)（テーマ）、[#225](https://github.com/rectaris/temp_project/issues/225)（試行の対象作業）
-- PR: （作成後に追記）
+- PR: [#226](https://github.com/rectaris/temp_project/pull/226)
 - 完了日: 2026-12-25
 - 結果: 完了（受け入れ記録を用意し、実行管理の検証を通した。試行はまだ始まっていない）
 
