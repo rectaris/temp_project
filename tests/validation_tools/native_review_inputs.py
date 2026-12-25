@@ -45,12 +45,19 @@ for line in sys.stdin:
                   "chatgpt_base_url": "https://chatgpt.com/backend-api/", "model_providers": {}}}
     elif method == "thread/start":
         parameters = request["params"]
-        if parameters.get("ephemeral") is not False or parameters.get("sandbox") != "read-only":
-            raise RuntimeError("The trial fixture only creates one persistent read-only thread")
-        result = {"modelProvider": "openai", "model": parameters["model"],
-                  "thread": {"id": "trial-dispatch-offline-session",
-                             "modelProvider": "openai", "ephemeral": False,
-                             "path": None, "turns": []}}
+        if parameters.get("sandbox") != "read-only":
+            raise RuntimeError("The trial fixture only creates read-only threads")
+        if parameters.get("ephemeral") is True:
+            result = {"modelProvider": "openai", "model": parameters["model"],
+                      "thread": {"modelProvider": "openai", "ephemeral": True,
+                                 "path": None, "turns": []}}
+        elif parameters.get("ephemeral") is False:
+            result = {"modelProvider": "openai", "model": parameters["model"],
+                      "thread": {"id": "trial-dispatch-offline-session",
+                                 "modelProvider": "openai", "ephemeral": False,
+                                 "path": None, "turns": []}}
+        else:
+            raise RuntimeError("The trial fixture requires an explicit ephemeral flag")
     elif method == "account/read":
         if request["params"].get("refreshToken") is not False:
             raise RuntimeError("The fixture never refreshes authentication")

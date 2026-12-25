@@ -658,12 +658,13 @@ def dispatch(args: Any, inputs: Any) -> int:
             if (selected.get("record_type") != "read_only_resolution" or selected.get("backend") != "codex"
                     or selected.get("process_started") is not False or selected.get("profiles") != ["change_reviewer"]):
                 raise ExecutionError("existing native capability did not resolve to its unchanged review profile")
-            if not trial:
-                # The trial route was already resolved when its reviewer
-                # session was created above; a second ephemeral probe
-                # would verify a different session than the one resumed.
-                runtime["provider_route"] = _configured_route(
-                    reader, runtime_fd, runtime, environment, root, profile["model"])
+            # The route probe runs for a trial as well: it verifies the
+            # route and account again here, and _run_native re-verifies
+            # them immediately before invocation, exactly as for a plan
+            # review. The trial's own session route stays recorded
+            # separately under trial_route.
+            runtime["provider_route"] = _configured_route(
+                reader, runtime_fd, runtime, environment, root, profile["model"])
             request_digest = controller.digest(request)
             runtime_digest = controller.canonical_digest(runtime)
             operation = "inference.native_route" if purpose == "route" else "inference.native_review"
