@@ -94,10 +94,14 @@ lines = [
     {"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
      "payload": {"id": SESSION, "cwd": str(root), "model_provider": "openai",
                  "cli_version": "fixture"}},
-    {"timestamp": "2026-01-01T00:00:01Z", "type": "response_item",
+    {"timestamp": "2026-01-01T00:00:01Z", "type": "turn_context",
+     "payload": {"turn_id": "trial-turn-1", "root_turn_id": "trial-turn-1",
+                 "cwd": str(root), "model": "gpt-5.6-sol", "effort": "high",
+                 "session_id": SESSION}},
+    {"timestamp": "2026-01-01T00:00:02Z", "type": "response_item",
      "payload": {"type": "message", "role": "user",
                  "content": [{"type": "input_text", "text": request}]}},
-    {"timestamp": "2026-01-01T00:00:02Z", "type": "response_item",
+    {"timestamp": "2026-01-01T00:00:03Z", "type": "response_item",
      "payload": {"type": "message", "role": "assistant",
                  "content": [{"type": "output_text",
                               "text": "REVIEW-VERDICT: none\nNo findings."}]}},
@@ -1405,9 +1409,9 @@ for line in sys.stdin:
                          "template/.project-agent-workflow/scripts/check-external-service-policy.py",
                          "docs/agent/external-services.yaml",
                          ".codex/hooks/agent_log_event.py",
+                         ".project-agent-workflow/hooks/agent_log_event.py",
                          "template/.project-agent-workflow/scripts/import-codex-transcript.py"):
-            destination = trial.repo / ("scripts/import-codex-transcript.py"
-                                        if relative.endswith("import-codex-transcript.py") else relative)
+            destination = trial.repo / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)
         session = "trial-dispatch-offline-session"
